@@ -36,6 +36,7 @@ function requireFields(fields) {
 }
 
 module.exports = {
+  requireFields,
   validateRegister: requireFields(REGISTER_FIELDS),
   validateLogin: requireFields(LOGIN_FIELDS),
 };
