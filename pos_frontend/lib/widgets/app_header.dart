@@ -128,8 +128,9 @@ class _AppHeaderState extends State<AppHeader> {
           final showLabels = constraints.maxWidth >= 460;
 
           return Row(
-            mainAxisAlignment: MainAxisAlignment.end,
             children: [
+              _buildBranding(showWordmark: showLabels),
+              const Spacer(),
               if (showClock) ...[
                 _buildClock(),
                 const SizedBox(width: 12),
@@ -143,6 +144,60 @@ class _AppHeaderState extends State<AppHeader> {
           );
         },
       ),
+    );
+  }
+
+  // ── Branding ──────────────────────────────────────────────
+
+  /// IQ POS mark and wordmark, anchored to the left of the bar.
+  Widget _buildBranding({required bool showWordmark}) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 42,
+          height: 42,
+          decoration: BoxDecoration(
+            color: AppConstants.posGreen,
+            borderRadius: BorderRadius.circular(11),
+            boxShadow: [
+              BoxShadow(
+                color: AppConstants.posGreen.withValues(alpha: 0.28),
+                blurRadius: 8,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: const Icon(Icons.point_of_sale_rounded, size: 23, color: Colors.white),
+        ),
+        if (showWordmark) ...[
+          const SizedBox(width: 11),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'IQ POS',
+                style: GoogleFonts.inter(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w900,
+                  color: AppConstants.posTextDark,
+                  letterSpacing: 0.4,
+                ),
+              ),
+              Text(
+                'Point of Sale',
+                style: GoogleFonts.inter(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  color: AppConstants.posTextLight,
+                  letterSpacing: 0.3,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
     );
   }
 

@@ -34,3 +34,6 @@ pos_backend/logs/
 **/windows/flutter/ephemeral/
 **/macos/Flutter/ephemeral/
 **/linux/flutter/ephemeral/
+
+# Local agent config
+.claude/

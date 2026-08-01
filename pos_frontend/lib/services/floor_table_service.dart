@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../models/floor_table_model.dart';
@@ -7,13 +8,17 @@ class FloorTableService {
   FloorTableService._();
   static final FloorTableService instance = FloorTableService._();
 
+  /// Overridable for tests; defaults to a plain client.
+  @visibleForTesting
+  http.Client client = http.Client();
+
   // ── FLOOR APIs ────────────────────────────────────
 
   /// Get list of floors
   Future<Map<String, dynamic>> getFloors() async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/floors');
-      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
 
       if (body['success'] == true) {
@@ -95,7 +100,7 @@ class FloorTableService {
     try {
       final q = floorId != null ? '?floor_id=$floorId' : '';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/tables$q');
-      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
 
       if (body['success'] == true) {

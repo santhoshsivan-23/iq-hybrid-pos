@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../models/product_model.dart';
@@ -6,6 +7,10 @@ import '../models/product_model.dart';
 class ProductService {
   ProductService._();
   static final ProductService instance = ProductService._();
+
+  /// Overridable for tests; defaults to a plain client.
+  @visibleForTesting
+  http.Client client = http.Client();
 
   // ── Get Products ──
   Future<Map<String, dynamic>> getProducts({
@@ -20,7 +25,7 @@ class ProductService {
         '${AppConstants.baseUrl}/api/products?page=$page&limit=$limit&search=${Uri.encodeComponent(search)}&status=$status&category_id=$categoryId',
       );
 
-      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
 
       if (body['success'] == true) {

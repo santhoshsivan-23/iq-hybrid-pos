@@ -7,6 +7,8 @@ import '../models/floor_table_model.dart';
 import '../models/product_model.dart';
 import '../services/category_service.dart';
 import '../services/floor_table_service.dart';
+import '../widgets/category_selector.dart';
+import '../widgets/product_search_bar.dart';
 import '../services/order_service.dart';
 import '../services/product_service.dart';
 import '../services/settings_service.dart';
@@ -59,9 +61,7 @@ class _TableCartState {
 // ══════════════════════════════════════════════════════
 
 class DineInScreen extends StatefulWidget {
-  final VoidCallback? onMenuToggle;
-
-  const DineInScreen({super.key, this.onMenuToggle});
+  const DineInScreen({super.key});
 
   @override
   State<DineInScreen> createState() => _DineInScreenState();
@@ -70,7 +70,9 @@ class DineInScreen extends StatefulWidget {
 class _DineInScreenState extends State<DineInScreen> {
   bool _isLoading = true;
 
-  // Floors & Tables
+  // Floors & Tables — the table selection view picks a floor and shows that
+  // floor's tables. Once a table is open, its own floor is used for the order
+  // and the menu view offers no floor control at all.
   List<FloorModel>  _floors        = [];
   FloorModel?       _selectedFloor;
   List<TableModel>  _tables        = [];
@@ -518,7 +520,6 @@ class _DineInScreenState extends State<DineInScreen> {
     );
 
     final table     = _cartTable!;
-    final floor     = _selectedFloor;
     final cartState = _stateFor(table.id);
 
     final itemsPayload = _currentCart
@@ -559,8 +560,8 @@ class _DineInScreenState extends State<DineInScreen> {
       grandTotal:     _grandTotal,
       orderStatus:    OrderService.statusKitchenIn,
       orderType:      OrderService.typeDineIn,
-      floorId:        floor?.id,
-      floorName:      floor?.name,
+      floorId:        table.floorId,
+      floorName:      table.floorName,
       tableId:        table.id,
       tableName:      table.tableName,
     );
@@ -606,7 +607,7 @@ class _DineInScreenState extends State<DineInScreen> {
             children: [
               Text('Order: $orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 15)),
               const SizedBox(height: 4),
-              Text('Floor: ${floor?.name ?? "—"}  •  Table: ${table.tableName}',
+              Text('Floor: ${table.floorName ?? "—"}  •  Table: ${table.tableName}',
                   style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium)),
               const SizedBox(height: 8),
               Container(
@@ -693,7 +694,6 @@ class _DineInScreenState extends State<DineInScreen> {
     );
 
     final table     = _cartTable!;
-    final floor     = _selectedFloor;
     final cartState = _stateFor(table.id);
 
     String orderNum = 'ORD-DINEIN';
@@ -743,8 +743,8 @@ class _DineInScreenState extends State<DineInScreen> {
         grandTotal:     _grandTotal,
         orderStatus:    OrderService.statusCompleted,
         orderType:      OrderService.typeDineIn,
-        floorId:        floor?.id,
-        floorName:      floor?.name,
+        floorId:        table.floorId,
+        floorName:      table.floorName,
         tableId:        table.id,
         tableName:      table.tableName,
       );
@@ -813,7 +813,7 @@ class _DineInScreenState extends State<DineInScreen> {
             children: [
               Text('Order: $orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 15)),
               const SizedBox(height: 4),
-              Text('Floor: ${floor?.name ?? "—"}  •  Table: ${table.tableName}',
+              Text('Floor: ${table.floorName ?? "—"}  •  Table: ${table.tableName}',
                   style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium)),
               const SizedBox(height: 8),
               Text('Total: \$${_grandTotal.toStringAsFixed(2)}',
@@ -854,132 +854,59 @@ class _DineInScreenState extends State<DineInScreen> {
   //  BUILD
   // ══════════════════════════════════════════════════
 
+  /// No top bar in either view: table selection opens on the Floor card, and
+  /// an open table opens straight onto the menu section. The table's identity
+  /// lives in the cart panel, which also carries the way back.
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        _buildTopBar(),
-        // The cart view keeps the slim floor bar so a floor can still be
-        // switched from there. The table selection view presents the same
-        // floors as a card instead — see _buildFloorCard().
-        if (_cartTable != null) _buildFloorSelectorBar(),
-        Expanded(
-          child: _isLoading
-              ? const Center(child: CircularProgressIndicator(color: AppConstants.posGreen))
-              : _cartTable != null
-                  ? _buildCartView()     // Table cart opened
-                  : _buildTableGrid(),   // Floor/table selection view
-        ),
-      ],
-    );
+    if (_isLoading) {
+      return Container(
+        color: AppConstants.posBackground,
+        child: const Center(child: CircularProgressIndicator(color: AppConstants.posGreen)),
+      );
+    }
+
+    return _cartTable != null
+        ? _buildCartView()     // Table cart opened
+        : _buildTableGrid();   // Floor/table selection view
   }
 
   // ══════════════════════════════════════════════════
-  //  TOP BAR
+  //  SEARCH BAR — category dropdown + product search
   // ══════════════════════════════════════════════════
 
-  Widget _buildTopBar() {
-    return Container(
-      height: 64,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      decoration: const BoxDecoration(
-        color:  Colors.white,
-        border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
-      ),
-      child: Row(
-        children: [
-          if (_cartTable != null) ...[
-            // Back button when inside cart view
-            GestureDetector(
-              onTap: _closeCart,
-              child: Container(
-                width: 36, height: 36,
-                decoration: BoxDecoration(color: const Color(0xFFF5F5F5), borderRadius: BorderRadius.circular(9)),
-                child: const Icon(Icons.arrow_back_rounded, size: 20, color: Color(0xFF6B7280)),
-              ),
-            ),
-          ] else ...[
-            GestureDetector(
-              onTap: widget.onMenuToggle,
-              child: Container(
-                width: 36, height: 36,
-                decoration: BoxDecoration(color: const Color(0xFFF5F5F5), borderRadius: BorderRadius.circular(9)),
-                child: const Icon(Icons.menu_rounded, size: 20, color: Color(0xFF6B7280)),
-              ),
-            ),
-          ],
-          const SizedBox(width: 14),
-
-          Text(
-            _cartTable != null
-                ? 'Dine-In — ${_selectedFloor?.name ?? ""} · ${_cartTable!.tableName}'
-                : 'Dine-In Management',
-            style: GoogleFonts.inter(fontSize: 17, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
-          ),
-          const SizedBox(width: 16),
-
-          if (_cartTable != null) ...[
-            Expanded(
-              child: Container(
-                height: 40,
-                decoration: BoxDecoration(color: const Color(0xFFF5F5F5), borderRadius: BorderRadius.circular(12)),
-                child: TextField(
-                  controller: _searchCtrl,
-                  onChanged:  (v) => setState(() => _searchQuery = v),
-                  style:      GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
-                  decoration: InputDecoration(
-                    hintText:       'Search Product...',
-                    hintStyle:      GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextLight),
-                    prefixIcon:     const Icon(Icons.search_rounded, color: Color(0xFF9CA3AF), size: 20),
-                    border:         InputBorder.none,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 11),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-          ] else
-            const Spacer(),
-
-          IconButton(
-            onPressed: _fetchDineInData,
-            icon:    const Icon(Icons.refresh_rounded, color: Color(0xFF6B7280)),
-            tooltip: 'Refresh',
-          ),
-        ],
-      ),
+  /// Sits at the top of the ordering view: the category popup trigger on the
+  /// left, the product search filling the rest.
+  Widget _buildSearchBar() {
+    return ProductSearchBar(
+      categories:         _categories,
+      selectedCategory:   _selectedCategoryName,
+      productCounts:      _categoryCounts,
+      onCategorySelected: (name) => setState(() => _selectedCategoryName = name),
+      controller:         _searchCtrl,
+      query:              _searchQuery,
+      onQueryChanged:     (v) => setState(() => _searchQuery = v),
     );
   }
 
-  // ══════════════════════════════════════════════════
-  //  FLOOR SELECTOR — Horizontal Scrollable Chip Bar
-  // ══════════════════════════════════════════════════
-
-  Widget _buildFloorSelectorBar() {
-    if (_floors.isEmpty) return const SizedBox.shrink();
-
-    return Container(
-      height: 56,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
-      ),
-      child: Row(
-
-        children: [
-          const Icon(Icons.domain_rounded, size: 16, color: AppConstants.posTextMedium),
-          const SizedBox(width: 8),
-          Text('Floor:', style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium, fontWeight: FontWeight.w600)),
-          const SizedBox(width: 10),
-          Expanded(child: _buildFloorChips()),
-        ],
-      ),
-    );
+  /// Product count per category name, for the category cards and popup.
+  Map<String, int> get _categoryCounts {
+    final counts = <String, int>{kAllCategories: _allProducts.length};
+    for (final category in _categories) {
+      counts[category.name] =
+          _allProducts.where((p) => p.categoryName == category.name).length;
+    }
+    return counts;
   }
 
-  /// Horizontally scrollable floor chips, shared by the slim bar in the cart
-  /// view and by [_buildFloorCard] in the table selection view.
+  // ══════════════════════════════════════════════════
+  //  FLOOR CHIPS — table selection view only
+  // ══════════════════════════════════════════════════
+
+  /// Horizontally scrollable floor chips, used by [_buildFloorCard].
+  ///
+  /// This is the only floor control in the screen: once a table is open the
+  /// menu view has none, and the order takes its floor from the table.
   Widget _buildFloorChips() {
     return ListView.builder(
       scrollDirection: Axis.horizontal,
@@ -990,7 +917,6 @@ class _DineInScreenState extends State<DineInScreen> {
 
         return GestureDetector(
           onTap: () {
-            if (_cartTable != null) _closeCart();
             setState(() => _selectedFloor = floor);
             _loadTablesForFloor(floor.id);
           },
@@ -1296,7 +1222,7 @@ class _DineInScreenState extends State<DineInScreen> {
                     ),
                     child: Center(
                       child: Text(
-                        isAvail ? 'Open Cart' : 'View Order',
+                        isAvail ? 'Open Table' : 'View Order',
                         style: GoogleFonts.inter(
                           fontSize: 12, fontWeight: FontWeight.w700,
                           color: isAvail ? AppConstants.posGreen : const Color(0xFFF97316),
@@ -1339,16 +1265,18 @@ class _DineInScreenState extends State<DineInScreen> {
   //  CART VIEW (Products + Cart Panel)
   // ══════════════════════════════════════════════════
 
+  /// Search bar, then category cards, then the product grid — with the cart
+  /// panel alongside.
   Widget _buildCartView() {
     return Row(
       children: [
-        // Left: Category bar + Product grid
         Expanded(
           child: Container(
             color: AppConstants.posBackground,
             child: Column(
               children: [
-                _buildCategoryBar(),
+                _buildSearchBar(),
+                _buildCategorySection(),
                 Expanded(child: _buildProductGrid()),
               ],
             ),
@@ -1360,58 +1288,34 @@ class _DineInScreenState extends State<DineInScreen> {
     );
   }
 
-  // ── Category Bar ─────────────────────────────────────────────
+  // ── Category cards ───────────────────────────────────────────
 
-  Widget _buildCategoryBar() {
-    final catNames = ['All', ..._categories.map((c) => c.name)];
-    return Container(
-      height: 56,
-      color: Colors.white,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      child: ListView.builder(
-        scrollDirection: Axis.horizontal,
-        itemCount:       catNames.length,
-        itemBuilder: (_, i) {
-          final name       = catNames[i];
-          final isSelected = _selectedCategoryName == name;
-          return GestureDetector(
-            onTap: () => setState(() => _selectedCategoryName = name),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              margin:   const EdgeInsets.only(right: 10),
-              padding:  const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              decoration: BoxDecoration(
-                color:        isSelected ? AppConstants.posGreen : const Color(0xFFF3F4F6),
-                borderRadius: BorderRadius.circular(18),
-              ),
-              child: Center(
-                child: Text(
-                  name,
-                  style: GoogleFonts.inter(
-                    fontSize:   12,
-                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                    color:      isSelected ? Colors.white : AppConstants.posTextDark,
-                  ),
-                ),
-              ),
-            ),
-          );
-        },
+  Widget _buildCategorySection() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+      child: CategoryCardsRow(
+        categories:    _categories,
+        selected:      _selectedCategoryName,
+        productCounts: _categoryCounts,
+        onSelected:    (name) => setState(() => _selectedCategoryName = name),
       ),
     );
   }
 
   // ── Product Grid ─────────────────────────────────────────────
 
-  double get _childAspectRatio {
-    switch (_gridColumns) {
-      case 3: return 0.85;
-      case 4: return 0.78;
-      case 5: return 0.72;
-      case 6: return 0.68;
-      case 7: return 0.64;
-      default: return 0.78;
-    }
+  /// Square cards at every column count.
+  static const double _childAspectRatio = 1.0;
+
+  /// Smallest a square tile may get before columns are dropped — below this a
+  /// card has no room for its name and price.
+  static const double _minTileWidth = 150;
+
+  /// The configured column count, capped so tiles stay legible when the
+  /// product area is narrow (small window, or the cart panel taking its share).
+  int _effectiveColumns(double availableWidth) {
+    final fits = ((availableWidth - 28) / _minTileWidth).floor();
+    return fits.clamp(1, _gridColumns);
   }
 
   Widget _buildProductGrid() {
@@ -1419,16 +1323,18 @@ class _DineInScreenState extends State<DineInScreen> {
     if (products.isEmpty) {
       return Center(child: Text('No products found', style: GoogleFonts.inter(color: AppConstants.posTextLight)));
     }
-    return GridView.builder(
-      padding: const EdgeInsets.all(14),
-      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount:   _gridColumns,
-        childAspectRatio: _childAspectRatio,
-        crossAxisSpacing: 12,
-        mainAxisSpacing:  12,
+    return LayoutBuilder(
+      builder: (context, constraints) => GridView.builder(
+        padding: const EdgeInsets.all(14),
+        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount:   _effectiveColumns(constraints.maxWidth),
+          childAspectRatio: _childAspectRatio,
+          crossAxisSpacing: 12,
+          mainAxisSpacing:  12,
+        ),
+        itemCount:   products.length,
+        itemBuilder: (_, i) => _buildProductCard(products[i]),
       ),
-      itemCount:   products.length,
-      itemBuilder: (_, i) => _buildProductCard(products[i]),
     );
   }
 
@@ -1459,7 +1365,7 @@ class _DineInScreenState extends State<DineInScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
-              flex: 5,
+              flex: 6,
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -1472,7 +1378,7 @@ class _DineInScreenState extends State<DineInScreen> {
                         ? ClipRRect(
                             borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
                             child: Image.network(product.imageUrl!, fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => _emojiFallback(product.name)),
+                                errorBuilder: (_, _, _) => _emojiFallback(product.name)),
                           )
                         : _emojiFallback(product.name),
                   ),
@@ -1505,21 +1411,36 @@ class _DineInScreenState extends State<DineInScreen> {
             ),
             Expanded(
               flex: 4,
-              child: Padding(
-                padding: const EdgeInsets.all(8),
-                child: Column(
+              child: LayoutBuilder(builder: (context, details) {
+                // A square card gives the details block less height than the
+                // old portrait one, so the layout is chosen from the room it
+                // actually has rather than from the column count.
+                final compact = details.maxHeight < 70;
+
+                return Padding(
+                  padding: EdgeInsets.all(compact ? 6 : 8),
+                  child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      product.name,
-                      style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
-                      maxLines: 2, overflow: TextOverflow.ellipsis,
+                    Flexible(
+                      child: Text(
+                        product.name,
+                        style: GoogleFonts.inter(fontSize: compact ? 11 : 12, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                        maxLines: compact ? 1 : 2, overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                    const SizedBox(height: 6),
+                    SizedBox(height: compact ? 2 : 4),
                     Row(
                       children: [
-                        Text('\$${product.price.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w800, color: AppConstants.posGreen)),
+                        Flexible(
+                          child: Text(
+                            '\$${product.price.toStringAsFixed(2)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(fontSize: compact ? 12 : 13, fontWeight: FontWeight.w800, color: AppConstants.posGreen),
+                          ),
+                        ),
                         const Spacer(),
                         if (product.isModifier)
                           Container(
@@ -1543,15 +1464,17 @@ class _DineInScreenState extends State<DineInScreen> {
                           )
                         else
                           Container(
-                            width: 24, height: 24,
+                            width: compact ? 20 : 24,
+                            height: compact ? 20 : 24,
                             decoration: const BoxDecoration(color: AppConstants.posGreenLight, shape: BoxShape.circle),
-                            child: const Icon(Icons.add, size: 16, color: AppConstants.posGreen),
+                            child: Icon(Icons.add, size: compact ? 14 : 16, color: AppConstants.posGreen),
                           ),
                       ],
                     ),
                   ],
-                ),
-              ),
+                  ),
+                );
+              }),
             ),
           ],
         ),
@@ -1599,10 +1522,23 @@ class _DineInScreenState extends State<DineInScreen> {
             ),
             child: Row(
               children: [
-                Container(
-                  width: 36, height: 36,
-                  decoration: BoxDecoration(color: AppConstants.posGreenLight, borderRadius: BorderRadius.circular(10)),
-                  child: const Icon(Icons.table_restaurant_rounded, size: 20, color: AppConstants.posGreen),
+                // The menu section has no header, so the way back to table
+                // selection lives here, beside the table it belongs to.
+                Tooltip(
+                  message: 'Back to tables',
+                  child: InkWell(
+                    onTap: _closeCart,
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      width: 36, height: 36,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: AppConstants.posGreenBorder),
+                      ),
+                      child: const Icon(Icons.arrow_back_rounded, size: 19, color: AppConstants.posGreenDark),
+                    ),
+                  ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -1614,7 +1550,7 @@ class _DineInScreenState extends State<DineInScreen> {
                         style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w800, color: AppConstants.posGreen),
                       ),
                       Text(
-                        '${_selectedFloor?.name ?? ""}  •  ID: #${table.id}',
+                        '${table.floorName ?? ""}  •  ID: #${table.id}',
                         style: GoogleFonts.inter(fontSize: 11, color: AppConstants.posTextMedium),
                       ),
                     ],

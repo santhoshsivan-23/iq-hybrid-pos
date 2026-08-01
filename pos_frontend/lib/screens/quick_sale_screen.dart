@@ -7,6 +7,8 @@ import '../models/product_modifier_model.dart';
 import '../services/category_service.dart';
 import '../services/product_service.dart';
 import '../services/settings_service.dart';
+import '../widgets/category_selector.dart';
+import '../widgets/product_search_bar.dart';
 import '../services/order_service.dart';
 import '../services/receipt_service.dart';
 import '../models/receipt_model.dart';
@@ -44,9 +46,7 @@ class _CartItem {
 // ══════════════════════════════════════════════════════
 
 class QuickSaleScreen extends StatefulWidget {
-  final VoidCallback? onMenuToggle;
-
-  const QuickSaleScreen({super.key, this.onMenuToggle});
+  const QuickSaleScreen({super.key});
 
   @override
   State<QuickSaleScreen> createState() => _QuickSaleScreenState();
@@ -382,14 +382,6 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
     );
   }
 
-  // ── OPEN ORDERS MANAGER ──────────────────────────────────────
-  void _openOrdersManagerDialog() {
-    showDialog(
-      context: context,
-      builder: (ctx) => const _OrdersManagerModal(),
-    );
-  }
-
   @override
   void dispose() {
     _searchCtrl.dispose();
@@ -400,161 +392,66 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
   //  BUILD
   // ══════════════════════════════════════════════════
 
+  /// No top bar: the screen opens straight onto the menu section — category
+  /// filter, search, category tabs, product grid — with the cart alongside.
   @override
   Widget build(BuildContext context) {
-    return Column(
+    if (_isLoading) {
+      return Container(
+        color: AppConstants.posBackground,
+        child: const Center(child: CircularProgressIndicator(color: AppConstants.posGreen)),
+      );
+    }
+
+    return Row(
       children: [
-        _buildTopBar(),
+        // Menu section: its own search and category controls, so nothing here
+        // reaches across into the cart.
         Expanded(
-          child: _isLoading
-              ? const Center(child: CircularProgressIndicator(color: AppConstants.posGreen))
-              : Row(
-                  children: [
-                    Expanded(
-                      child: Container(
-                        color: AppConstants.posBackground,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _buildCategoryBar(),
-                            Expanded(child: _buildProductGrid()),
-                          ],
-                        ),
-                      ),
-                    ),
-                    _buildCartPanel(),
-                  ],
-                ),
+          child: Container(
+            color: AppConstants.posBackground,
+            child: Column(
+              children: [
+                _buildSearchBar(),
+                _buildCategorySection(),
+                Expanded(child: _buildProductGrid()),
+              ],
+            ),
+          ),
         ),
+        _buildCartPanel(),
       ],
     );
   }
 
   // ══════════════════════════════════════════════════
-  //  TOP BAR
+  //  SEARCH BAR — category dropdown + product search
   // ══════════════════════════════════════════════════
 
-  Widget _buildTopBar() {
-    return Container(
-      height: 64,
-      padding: const EdgeInsets.symmetric(horizontal: 20),
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
-      ),
-      child: Row(
-        children: [
-          if (widget.onMenuToggle != null) ...[
-            IconButton(
-              icon: const Icon(Icons.menu, color: AppConstants.posTextDark),
-              onPressed: widget.onMenuToggle,
-            ),
-            const SizedBox(width: 8),
-          ],
-          Text(
-            'Quick Sale',
-            style: GoogleFonts.inter(
-              fontSize: 18,
-              fontWeight: FontWeight.w800,
-              color: AppConstants.posTextDark,
-            ),
-          ),
-          const SizedBox(width: 24),
-          Expanded(
-            child: SizedBox(
-              height: 40,
-              child: TextField(
-                controller: _searchCtrl,
-                style: GoogleFonts.inter(fontSize: 13),
-                decoration: InputDecoration(
-                  hintText: 'Search product or SKU...',
-                  hintStyle: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextLight),
-                  prefixIcon: const Icon(Icons.search, size: 18, color: Color(0xFF9CA3AF)),
-                  filled: true,
-                  fillColor: const Color(0xFFF9FAFB),
-                  contentPadding: const EdgeInsets.symmetric(vertical: 0),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: const BorderSide(color: AppConstants.posGreen),
-                  ),
-                ),
-                onChanged: (val) => setState(() => _searchQuery = val),
-              ),
-            ),
-          ),
-          const SizedBox(width: 16),
-          OutlinedButton.icon(
-            onPressed: _openOrdersManagerDialog,
-            icon: const Icon(Icons.receipt_long_rounded, size: 18, color: AppConstants.posGreen),
-            label: Text(
-              'Orders',
-              style: GoogleFonts.inter(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: AppConstants.posGreen,
-              ),
-            ),
-            style: OutlinedButton.styleFrom(
-              side: const BorderSide(color: AppConstants.posGreen),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            ),
-          ),
-        ],
-      ),
+  /// Belongs to the menu section, not the page: it sits inside the product
+  /// column so it never spans across the cart panel.
+  Widget _buildSearchBar() {
+    return ProductSearchBar(
+      categories: _categories,
+      selectedCategory: _selectedCategoryName,
+      productCounts: _categoryCounts,
+      onCategorySelected: (name) => setState(() => _selectedCategoryName = name),
+      controller: _searchCtrl,
+      query: _searchQuery,
+      onQueryChanged: (val) => setState(() => _searchQuery = val),
     );
   }
 
-  // ══════════════════════════════════════════════════
-  //  CATEGORY BAR
-  // ══════════════════════════════════════════════════
+  // ── Category tabs ────────────────────────────────────────────
 
-  Widget _buildCategoryBar() {
-    final catNames = ['All', ..._categories.map((c) => c.name)];
-    return Container(
-      height: 52,
-      color: Colors.white,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      child: ListView.builder(
-        scrollDirection: Axis.horizontal,
-        itemCount: catNames.length,
-        itemBuilder: (_, i) {
-          final name = catNames[i];
-          final isSelected = _selectedCategoryName == name;
-          return GestureDetector(
-            onTap: () => setState(() => _selectedCategoryName = name),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              margin: const EdgeInsets.only(right: 10),
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-              decoration: BoxDecoration(
-                color: isSelected ? AppConstants.posGreen : const Color(0xFFF3F4F6),
-                borderRadius: BorderRadius.circular(20),
-                boxShadow: isSelected
-                    ? [BoxShadow(color: AppConstants.posGreen.withValues(alpha: 0.3), blurRadius: 6, offset: const Offset(0, 2))]
-                    : [],
-              ),
-              child: Center(
-                child: Text(
-                  name,
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                    color: isSelected ? Colors.white : AppConstants.posTextDark,
-                  ),
-                ),
-              ),
-            ),
-          );
-        },
+  Widget _buildCategorySection() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: CategoryCardsRow(
+        categories: _categories,
+        selected: _selectedCategoryName,
+        productCounts: _categoryCounts,
+        onSelected: (name) => setState(() => _selectedCategoryName = name),
       ),
     );
   }
@@ -563,21 +460,28 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
   //  PRODUCT GRID
   // ══════════════════════════════════════════════════
 
-  double get _childAspectRatio {
-    switch (_gridColumns) {
-      case 3:
-        return 0.85;
-      case 4:
-        return 0.78;
-      case 5:
-        return 0.72;
-      case 6:
-        return 0.68;
-      case 7:
-        return 0.64;
-      default:
-        return 0.78;
+  /// Product count per category name, for the dropdown's badges.
+  Map<String, int> get _categoryCounts {
+    final counts = <String, int>{kAllCategories: _allProducts.length};
+    for (final category in _categories) {
+      counts[category.name] =
+          _allProducts.where((p) => p.categoryName == category.name).length;
     }
+    return counts;
+  }
+
+  /// Square cards at every column count.
+  static const double _childAspectRatio = 1.0;
+
+  /// Smallest a square tile may get before columns are dropped — below this a
+  /// card has no room for its name and price.
+  static const double _minTileWidth = 150;
+
+  /// The configured column count, capped so tiles stay legible when the
+  /// product area is narrow (small window, or the cart panel taking its share).
+  int _effectiveColumns(double availableWidth) {
+    final fits = ((availableWidth - 32) / _minTileWidth).floor();
+    return fits.clamp(1, _gridColumns);
   }
 
   Widget _buildProductGrid() {
@@ -597,16 +501,18 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
         ),
       );
     }
-    return GridView.builder(
-      padding: const EdgeInsets.all(16),
-      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: _gridColumns,
-        childAspectRatio: _childAspectRatio,
-        crossAxisSpacing: 12,
-        mainAxisSpacing: 12,
+    return LayoutBuilder(
+      builder: (context, constraints) => GridView.builder(
+        padding: const EdgeInsets.all(16),
+        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: _effectiveColumns(constraints.maxWidth),
+          childAspectRatio: _childAspectRatio,
+          crossAxisSpacing: 12,
+          mainAxisSpacing: 12,
+        ),
+        itemCount: products.length,
+        itemBuilder: (_, i) => _buildProductCard(products[i]),
       ),
-      itemCount: products.length,
-      itemBuilder: (_, i) => _buildProductCard(products[i]),
     );
   }
 
@@ -637,7 +543,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
-              flex: 5,
+              flex: 6,
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -652,7 +558,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
                             child: Image.network(
                               product.imageUrl!,
                               fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) => _emojiFallback(product.name),
+                              errorBuilder: (_, _, _) => _emojiFallback(product.name),
                             ),
                           )
                         : _emojiFallback(product.name),
@@ -695,29 +601,43 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
             ),
             Expanded(
               flex: 4,
-              child: Padding(
-                padding: const EdgeInsets.all(8),
-                child: Column(
+              child: LayoutBuilder(builder: (context, details) {
+                // A square card gives the details block less height than the
+                // old portrait one, so the layout is chosen from the room it
+                // actually has rather than from the column count.
+                final compact = details.maxHeight < 70;
+
+                return Padding(
+                  padding: EdgeInsets.all(compact ? 6 : 8),
+                  child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      product.name,
-                      style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: AppConstants.posTextDark, height: 1.2),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
+                    Flexible(
+                      child: Text(
+                        product.name,
+                        style: GoogleFonts.inter(fontSize: compact ? 11 : 12, fontWeight: FontWeight.w700, color: AppConstants.posTextDark, height: 1.2),
+                        maxLines: compact ? 1 : 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      product.categoryName ?? 'General',
-                      style: GoogleFonts.inter(fontSize: 10, color: AppConstants.posTextMedium),
-                    ),
-                    const SizedBox(height: 6),
+                    if (!compact)
+                      Text(
+                        product.categoryName ?? 'General',
+                        style: GoogleFonts.inter(fontSize: 10, color: AppConstants.posTextMedium),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    SizedBox(height: compact ? 2 : 4),
                     Row(
                       children: [
-                        Text(
-                          '\$${product.price.toStringAsFixed(2)}',
-                          style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w800, color: AppConstants.posGreen),
+                        Flexible(
+                          child: Text(
+                            '\$${product.price.toStringAsFixed(2)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(fontSize: compact ? 12 : 13, fontWeight: FontWeight.w800, color: AppConstants.posGreen),
+                          ),
                         ),
                         const Spacer(),
 
@@ -744,15 +664,17 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
                           )
                         else
                           Container(
-                            width: 24, height: 24,
+                            width: compact ? 20 : 24,
+                            height: compact ? 20 : 24,
                             decoration: const BoxDecoration(color: AppConstants.posGreenLight, shape: BoxShape.circle),
-                            child: const Icon(Icons.add_rounded, size: 16, color: AppConstants.posGreen),
+                            child: Icon(Icons.add_rounded, size: compact ? 14 : 16, color: AppConstants.posGreen),
                           ),
                       ],
                     ),
                   ],
-                ),
-              ),
+                  ),
+                );
+              }),
             ),
           ],
         ),
@@ -1598,221 +1520,6 @@ class _InlinePriceFieldState extends State<_InlinePriceField> {
           ),
           const SizedBox(width: 3),
           const Icon(Icons.edit, size: 10, color: AppConstants.posTextLight),
-        ],
-      ),
-    );
-  }
-}
-
-// ══════════════════════════════════════════════════════
-//  ORDERS MANAGER MODAL
-// ══════════════════════════════════════════════════════
-
-class _OrdersManagerModal extends StatefulWidget {
-  const _OrdersManagerModal();
-
-  @override
-  State<_OrdersManagerModal> createState() => _OrdersManagerModalState();
-}
-
-class _OrdersManagerModalState extends State<_OrdersManagerModal> {
-  bool _isLoading = true;
-  List<Map<String, dynamic>> _orders = [];
-  String _selectedFilter = 'all';
-
-  @override
-  void initState() {
-    super.initState();
-    _fetchOrders();
-  }
-
-  Future<void> _fetchOrders() async {
-    setState(() => _isLoading = true);
-    final statusParam = _selectedFilter == 'all' ? '' : _selectedFilter;
-    final res = await OrderService.instance.getOrders(status: statusParam);
-    if (!mounted) return;
-    setState(() {
-      _isLoading = false;
-      if (res['success'] == true) {
-        _orders = (res['orders'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
-      }
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      titlePadding: EdgeInsets.zero,
-      contentPadding: EdgeInsets.zero,
-      content: SizedBox(
-        width: 700,
-        height: 520,
-        child: Column(
-          children: [
-            // Modal Header
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-              decoration: const BoxDecoration(
-                border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 36, height: 36,
-                    decoration: BoxDecoration(color: AppConstants.posGreenLight, borderRadius: BorderRadius.circular(10)),
-                    child: const Icon(Icons.receipt_long_rounded, color: AppConstants.posGreen, size: 20),
-                  ),
-                  const SizedBox(width: 12),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Orders Manager', style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w700, color: AppConstants.posTextDark)),
-                      Text('View and manage past sales', style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium)),
-                    ],
-                  ),
-                  const Spacer(),
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close_rounded, color: Color(0xFF9CA3AF)),
-                  ),
-                ],
-              ),
-            ),
-
-            // Filters Bar
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-              child: Row(
-                children: [
-                  _filterChip('all', 'All Orders'),
-                  const SizedBox(width: 8),
-                  _filterChip(OrderService.statusCompleted, 'Paid'),
-                  const SizedBox(width: 8),
-                  _filterChip(OrderService.statusPending, 'Pending'),
-                  const SizedBox(width: 8),
-                  _filterChip(OrderService.statusKitchenIn, 'Kitchen In'),
-                ],
-              ),
-            ),
-            const Divider(height: 1, color: Color(0xFFF0F0F0)),
-
-            // Orders Table / List
-            Expanded(
-              child: _isLoading
-                  ? const Center(child: CircularProgressIndicator(color: AppConstants.posGreen))
-                  : _orders.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(Icons.inbox_outlined, size: 44, color: Color(0xFF9CA3AF)),
-                              const SizedBox(height: 8),
-                              Text('No orders found', style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextMedium)),
-                            ],
-                          ),
-                        )
-                      : ListView.separated(
-                          padding: const EdgeInsets.all(16),
-                          itemCount: _orders.length,
-                          separatorBuilder: (_, __) => const SizedBox(height: 10),
-                          itemBuilder: (_, i) => _buildOrderRow(_orders[i]),
-                        ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _filterChip(String key, String label) {
-    final sel = _selectedFilter == key;
-    return GestureDetector(
-      onTap: () {
-        setState(() => _selectedFilter = key);
-        _fetchOrders();
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-        decoration: BoxDecoration(
-          color: sel ? AppConstants.posGreen : const Color(0xFFF3F4F6),
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Text(
-          label,
-          style: GoogleFonts.inter(
-            fontSize: 12,
-            fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
-            color: sel ? Colors.white : AppConstants.posTextDark,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildOrderRow(Map<String, dynamic> ord) {
-    final num = ord['order_number'] as String? ?? 'ORD-000';
-    final status = ord['payment_status'] as String? ?? 'Paid';
-    final type = ord['order_type'] as String? ?? 'Quick Sale';
-    final total = ord['grand_total'] != null
-        ? double.tryParse(ord['grand_total'].toString()) ?? 0.0
-        : 0.0;
-    final itemsCount = (ord['items'] as List<dynamic>? ?? []).length;
-    final createdAt = ord['created_at'] as String? ?? '';
-
-    Color statusBg = const Color(0xFFDCFCE7);
-    Color statusColor = const Color(0xFF15803D);
-    if (status == OrderService.statusPending) {
-      statusBg = const Color(0xFFFEF3C7);
-      statusColor = const Color(0xFFB45309);
-    } else if (status == OrderService.statusKitchenIn) {
-      statusBg = const Color(0xFFFFEDD5);
-      statusColor = const Color(0xFFC2410C);
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFE5E7EB)),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 38, height: 38,
-            decoration: BoxDecoration(color: const Color(0xFFF9FAFB), borderRadius: BorderRadius.circular(8)),
-            child: const Icon(Icons.shopping_bag_outlined, color: AppConstants.posTextMedium, size: 20),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Text(num, style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: AppConstants.posTextDark)),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      decoration: BoxDecoration(color: statusBg, borderRadius: BorderRadius.circular(6)),
-                      child: Text(status, style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: statusColor)),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '$type • $itemsCount items • $createdAt',
-                  style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
-                ),
-              ],
-            ),
-          ),
-          Text(
-            '\$${total.toStringAsFixed(2)}',
-            style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w800, color: AppConstants.posGreen),
-          ),
         ],
       ),
     );

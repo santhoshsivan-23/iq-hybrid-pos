@@ -59,6 +59,15 @@ void main() {
   });
 
   group('AppHeader', () {
+    testWidgets('shows IQ POS branding on the left', (tester) async {
+      await _pumpHeader(tester);
+
+      expect(find.text('IQ POS'), findsOneWidget);
+      expect(find.byIcon(Icons.point_of_sale_rounded), findsOneWidget);
+      // The old branding is gone from the shell entirely.
+      expect(find.text('CHILI POS'), findsNothing);
+    });
+
     testWidgets('renders the clock, Settings, Logout and profile', (tester) async {
       await _pumpHeader(tester);
 
@@ -213,6 +222,13 @@ void main() {
       expect(find.text('Analysis'), findsNothing);
       expect(find.text('Settings'), findsNothing);
       expect(find.text('Logout'), findsNothing);
+    });
+
+    testWidgets('no longer carries its own branding', (tester) async {
+      await pumpSidebar(tester);
+
+      expect(find.text('CHILI POS'), findsNothing);
+      expect(find.text('🌶️'), findsNothing);
     });
   });
 }
