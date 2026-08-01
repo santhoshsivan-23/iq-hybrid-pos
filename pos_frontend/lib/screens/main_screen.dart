@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import '../constants/app_constants.dart';
+import '../constants/pos_sections.dart';
+import '../widgets/app_header.dart';
 import '../widgets/sidebar_widget.dart';
 import '../screens/quick_sale_screen.dart';
 import '../screens/inventory_screen.dart';
@@ -10,24 +13,12 @@ import '../screens/sales_history_screen.dart';
 import '../screens/placeholder_screen.dart';
 import '../screens/printers_screen.dart';
 import '../screens/analytics_dashboard_screen.dart';
+import '../screens/dashboard_screen.dart';
 
-/// Nav item definitions for the POS sidebar.
-const List<SidebarNavItem> _navItems = [
-  SidebarNavItem('Dashboard',     Icons.dashboard_rounded),
-  SidebarNavItem('Dine In',       Icons.table_restaurant_rounded),
-  SidebarNavItem('Quick Sale',    Icons.point_of_sale_rounded),
-  SidebarNavItem('Kitchen In',    Icons.kitchen_rounded),
-  SidebarNavItem('Sales History', Icons.history_rounded),
-  SidebarNavItem('Inventory',     Icons.inventory_2_rounded),
-  SidebarNavItem('Categories',    Icons.category_rounded),
-  SidebarNavItem('Analysis',      Icons.analytics_rounded),
-  SidebarNavItem('Printers',      Icons.print_rounded),
-  SidebarNavItem('Account',       Icons.manage_accounts_rounded),
-];
-
-/// Root POS screen: persistent sidebar on the left + content area on the right.
+/// Root POS screen: a fixed header across the top, the sidebar on the left,
+/// and the active section's content filling the rest.
 ///
-/// Defaults to the Quick Sale screen (index 2) after login.
+/// Defaults to Quick Sale after login.
 class MainScreen extends StatefulWidget {
   const MainScreen({super.key});
 
@@ -36,9 +27,7 @@ class MainScreen extends StatefulWidget {
 }
 
 class _MainScreenState extends State<MainScreen> {
-  /// Selected nav index; defaults to Quick Sale (2).
-  /// 99 = Settings screen (accessed via Settings button above Logout).
-  int _selectedIndex = 2;
+  PosSection _selectedSection = PosSection.quickSale;
 
   /// True  → list view  (icon + label, 220 px wide)
   /// False → grid view  (icon only,    72 px wide)
@@ -48,51 +37,69 @@ class _MainScreenState extends State<MainScreen> {
     setState(() => _isListView = !_isListView);
   }
 
+  void _selectSection(PosSection section) {
+    if (_selectedSection == section) return;
+    setState(() => _selectedSection = section);
+  }
+
   Widget _buildContent() {
-    switch (_selectedIndex) {
-      case 0:
-        return const AnalyticsDashboardScreen();
-      case 1:
+    switch (_selectedSection) {
+      case PosSection.dashboard:
+        // "New Order" on the dashboard jumps straight to Quick Sale.
+        return DashboardScreen(onNewOrder: () => _selectSection(PosSection.quickSale));
+      case PosSection.dineIn:
         return DineInScreen(onMenuToggle: _toggleSidebar);
-      case 2:
+      case PosSection.quickSale:
         return QuickSaleScreen(onMenuToggle: _toggleSidebar);
-      case 3:
+      case PosSection.kitchenIn:
         return KitchenInScreen(onMenuToggle: _toggleSidebar);
-      case 4:
+      case PosSection.salesHistory:
         return SalesHistoryScreen(onMenuToggle: _toggleSidebar);
-      case 5:
+      case PosSection.inventory:
         return const InventoryScreen();
-      case 6:
+      case PosSection.categories:
         return const CategoryScreen();
-      case 7:
+      case PosSection.analysis:
         return const AnalyticsDashboardScreen();
-      case 8:
+      case PosSection.printers:
         return PrintersScreen(onMenuToggle: _toggleSidebar);
-      case 9:
-        return const PlaceholderScreen(title: 'Account',   icon: Icons.manage_accounts_rounded);
-      case 99:
+      case PosSection.account:
+        return const PlaceholderScreen(
+          title: 'Account',
+          icon: Icons.manage_accounts_rounded,
+        );
+      case PosSection.settings:
         return const SettingsScreen();
-      default:
-        return const PlaceholderScreen(title: 'Dashboard');
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF5F7FA),
-      body: Row(
+      backgroundColor: AppConstants.posBackground,
+      body: Column(
         children: [
-          SidebarWidget(
-            selectedIndex:   _selectedIndex,
-            isListView:      _isListView,
-            navItems:        _navItems,
-            onItemSelected:  (i) => setState(() => _selectedIndex = i),
-            onToggleToList:  () => setState(() => _isListView = true),
-            onToggleToGrid:  () => setState(() => _isListView = false),
-            onSettingsSelected: () => setState(() => _selectedIndex = 99),
+          // Fixed across every section — the body below is what swaps.
+          AppHeader(
+            activeSection: _selectedSection,
+            onSectionSelected: _selectSection,
           ),
-          Expanded(child: _buildContent()),
+          Expanded(
+            child: Row(
+              children: [
+                SidebarWidget(
+                  selectedSection: _selectedSection,
+                  isListView: _isListView,
+                  primarySections: kSidebarPrimarySections,
+                  bottomSections: kSidebarBottomSections,
+                  onSectionSelected: _selectSection,
+                  onToggleToList: () => setState(() => _isListView = true),
+                  onToggleToGrid: () => setState(() => _isListView = false),
+                ),
+                Expanded(child: _buildContent()),
+              ],
+            ),
+          ),
         ],
       ),
     );
