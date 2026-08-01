@@ -9,6 +9,8 @@ class AppConstants {
   // static const String baseUrl = 'https://eleni-unjoyous-nonprovocatively.ngrok-free.dev';
   static const String registerEndpoint = '/api/auth/register';
   static const String loginEndpoint = '/api/auth/login';
+  static const String accountEndpoint = '/api/account';
+  static const String changePasswordEndpoint = '/api/account/password';
 
   /// Headers that must accompany every request to [baseUrl].
   ///

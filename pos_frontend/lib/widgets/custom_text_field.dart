@@ -1,7 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 
-/// A reusable styled text input field for the POS app.
+/// A reusable styled text input for the auth screens.
+///
+/// Themed to match the POS shell: white field, subtle grey border, green focus
+/// state, and a green leading icon. The icon stays green whether or not the
+/// field is focused, so a form reads as one consistent set of inputs rather
+/// than one highlighted row and several dim ones.
 class CustomTextField extends StatefulWidget {
   final String label;
   final String hint;
@@ -9,7 +15,11 @@ class CustomTextField extends StatefulWidget {
   final bool isPassword;
   final TextInputType keyboardType;
   final String? Function(String?)? validator;
-  final Widget? prefixIcon;
+
+  /// Leading icon, rendered in green. Pass the bare [IconData] — sizing and
+  /// colour are applied here so every field matches.
+  final IconData? prefixIcon;
+
   final bool enabled;
   final int maxLines;
 
@@ -32,7 +42,13 @@ class CustomTextField extends StatefulWidget {
 
 class _CustomTextFieldState extends State<CustomTextField> {
   bool _obscure = true;
-  bool _isFocused = false;
+
+  OutlineInputBorder _border(Color color, {double width = 1}) {
+    return OutlineInputBorder(
+      borderRadius: BorderRadius.circular(12),
+      borderSide: BorderSide(color: color, width: width),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -41,109 +57,64 @@ class _CustomTextFieldState extends State<CustomTextField> {
       children: [
         Text(
           widget.label,
-          style: const TextStyle(
-            color: AppConstants.textSecondary,
+          style: GoogleFonts.inter(
+            color: AppConstants.posTextDark,
             fontSize: 13,
-            fontWeight: FontWeight.w500,
-            letterSpacing: 0.3,
+            fontWeight: FontWeight.w700,
           ),
         ),
         const SizedBox(height: 8),
-        Focus(
-          onFocusChange: (focused) => setState(() => _isFocused = focused),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: _isFocused
-                    ? AppConstants.primary
-                    : AppConstants.borderColor,
-                width: _isFocused ? 1.5 : 1.0,
-              ),
-              boxShadow: _isFocused
-                  ? [
-                      BoxShadow(
-                        color: AppConstants.primary.withOpacity(0.15),
-                        blurRadius: 8,
-                        offset: const Offset(0, 2),
-                      )
-                    ]
-                  : [],
+        TextFormField(
+          controller: widget.controller,
+          obscureText: widget.isPassword && _obscure,
+          keyboardType: widget.keyboardType,
+          validator: widget.validator,
+          enabled: widget.enabled,
+          maxLines: widget.isPassword ? 1 : widget.maxLines,
+          autovalidateMode: AutovalidateMode.onUserInteraction,
+          style: GoogleFonts.inter(
+            color: AppConstants.posTextDark,
+            fontSize: 14.5,
+          ),
+          decoration: InputDecoration(
+            hintText: widget.hint,
+            hintStyle: GoogleFonts.inter(
+              color: AppConstants.posTextLight,
+              fontSize: 14,
             ),
-            child: TextFormField(
-              controller: widget.controller,
-              obscureText: widget.isPassword && _obscure,
-              keyboardType: widget.keyboardType,
-              validator: widget.validator,
-              enabled: widget.enabled,
-              maxLines: widget.isPassword ? 1 : widget.maxLines,
-              style: const TextStyle(
-                color: AppConstants.textPrimary,
-                fontSize: 15,
-              ),
-              decoration: InputDecoration(
-                hintText: widget.hint,
-                hintStyle: const TextStyle(
-                  color: AppConstants.textHint,
-                  fontSize: 14,
-                ),
-                filled: true,
-                fillColor: AppConstants.inputFill,
-                prefixIcon: widget.prefixIcon != null
-                    ? Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        child: IconTheme(
-                          data: IconThemeData(
-                            color: _isFocused
-                                ? AppConstants.primary
-                                : AppConstants.textHint,
-                            size: 20,
-                          ),
-                          child: widget.prefixIcon!,
-                        ),
-                      )
-                    : null,
-                suffixIcon: widget.isPassword
-                    ? IconButton(
-                        icon: Icon(
-                          _obscure ? Icons.visibility_off_rounded : Icons.visibility_rounded,
-                          color: AppConstants.textHint,
-                          size: 20,
-                        ),
-                        onPressed: () => setState(() => _obscure = !_obscure),
-                      )
-                    : null,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-                errorBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: const BorderSide(color: AppConstants.error, width: 1),
-                ),
-                focusedErrorBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: const BorderSide(color: AppConstants.error, width: 1.5),
-                ),
-                errorStyle: const TextStyle(
-                  color: AppConstants.error,
-                  fontSize: 12,
-                ),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 14,
-                ),
-              ),
+            filled: true,
+            fillColor: Colors.white,
+            prefixIcon: widget.prefixIcon == null
+                ? null
+                : Icon(widget.prefixIcon, color: AppConstants.posGreen, size: 20),
+            prefixIconConstraints:
+                const BoxConstraints(minWidth: 48, minHeight: 48),
+            suffixIcon: widget.isPassword
+                ? IconButton(
+                    icon: Icon(
+                      _obscure
+                          ? Icons.visibility_off_rounded
+                          : Icons.visibility_rounded,
+                      color: AppConstants.posTextLight,
+                      size: 20,
+                    ),
+                    tooltip: _obscure ? 'Show password' : 'Hide password',
+                    onPressed: () => setState(() => _obscure = !_obscure),
+                  )
+                : null,
+            border: _border(AppConstants.posBorderMedium),
+            enabledBorder: _border(AppConstants.posBorderMedium),
+            focusedBorder: _border(AppConstants.posGreen, width: 1.6),
+            errorBorder: _border(AppConstants.posRed),
+            focusedErrorBorder: _border(AppConstants.posRed, width: 1.6),
+            disabledBorder: _border(AppConstants.posBorder),
+            errorStyle: GoogleFonts.inter(
+              color: AppConstants.posRed,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
             ),
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
           ),
         ),
       ],

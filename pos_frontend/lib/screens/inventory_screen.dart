@@ -1,12 +1,11 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../models/category_model.dart';
 import '../models/product_model.dart';
 import '../services/category_service.dart';
 import '../services/product_service.dart';
+import '../widgets/image_upload_field.dart';
 
 class InventoryScreen extends StatefulWidget {
   const InventoryScreen({super.key});
@@ -45,11 +44,13 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
   final _skuCtrl = TextEditingController();
   final _brandCtrl = TextEditingController();
   final _priceCtrl = TextEditingController();
-  final _imageUrlCtrl = TextEditingController();
+
+  /// URL of the uploaded product image, set by [ImageUploadField]. Images only
+  /// ever arrive by uploading a file from the device — never by pasting a link.
+  String? _productImageUrl;
   int? _selectedCategoryId;
   String _productStatus = 'Active';
   bool _isSavingProduct = false;
-  bool _isUploadingImage = false;
 
   // Modifier Controllers (for 'modifier' product type)
   final List<TextEditingController> _modNameCtrls = [];
@@ -82,7 +83,6 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
     _skuCtrl.dispose();
     _brandCtrl.dispose();
     _priceCtrl.dispose();
-    _imageUrlCtrl.dispose();
     _clearModifierControllers();
     super.dispose();
   }
@@ -311,46 +311,6 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
     );
   }
 
-  // ── IMAGE UPLOAD FUNCTION ──
-  Future<void> _uploadImageSample() async {
-    setState(() => _isUploadingImage = true);
-    try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/upload');
-      final request = http.MultipartRequest('POST', uri)
-        ..headers.addAll(AppConstants.apiHeaders);
-
-      const samplePng = [
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
-        0, 0, 31, 213, 196, 200, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 96, 248, 15, 4, 0, 9, 251,
-        3, 253, 166, 70, 78, 114, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130
-      ];
-
-      request.files.add(
-        http.MultipartFile.fromBytes('image', samplePng, filename: 'product_img.png'),
-      );
-
-      final streamedRes = await request.send().timeout(const Duration(seconds: 10));
-      final res = await http.Response.fromStream(streamedRes);
-
-      if (res.statusCode == 200) {
-        final body = jsonDecode(res.body) as Map<String, dynamic>;
-        if (body['success'] == true) {
-          setState(() {
-            _imageUrlCtrl.text = body['imageUrl'] as String? ?? '';
-            _isUploadingImage = false;
-          });
-          _showSnackBar('Product image uploaded successfully!');
-          return;
-        }
-      }
-      setState(() => _isUploadingImage = false);
-      _showSnackBar('Failed to upload image', isError: true);
-    } catch (e) {
-      setState(() => _isUploadingImage = false);
-      _showSnackBar('Upload error: $e', isError: true);
-    }
-  }
-
   // ── RIGHT SIDE SLIDE-OUT DRAWER CONTROLS ──
   void _openProductDrawer({ProductModel? product, String productType = 'normal'}) {
     _clearModifierControllers();
@@ -362,7 +322,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
       _skuCtrl.text = product?.sku ?? '';
       _brandCtrl.text = product?.brand ?? '';
       _priceCtrl.text = product != null ? product.price.toString() : '';
-      _imageUrlCtrl.text = product?.imageUrl ?? '';
+      _productImageUrl = product?.imageUrl;
       _selectedCategoryId = product?.categoryId;
       _productStatus = product?.status ?? 'Active';
 
@@ -434,7 +394,8 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
     setState(() => _isSavingProduct = true);
 
     final double price = double.tryParse(_priceCtrl.text.trim()) ?? 0.0;
-    final String? imgUrl = _imageUrlCtrl.text.trim().isNotEmpty ? _imageUrlCtrl.text.trim() : null;
+    final String? imgUrl =
+        (_productImageUrl != null && _productImageUrl!.isNotEmpty) ? _productImageUrl : null;
 
     final Map<String, dynamic> res;
     if (_editingProduct != null) {
@@ -1288,34 +1249,10 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Image Upload Box
-                    _drawerLabel('Product Image Upload'),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextFormField(
-                            controller: _imageUrlCtrl,
-                            style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextDark),
-                            decoration: _drawerInputDeco('http://localhost:5000/uploads/...'),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        ElevatedButton.icon(
-                          onPressed: _isUploadingImage ? null : _uploadImageSample,
-                          icon: _isUploadingImage
-                              ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                              : const Icon(Icons.cloud_upload_rounded, size: 18, color: Colors.white),
-                          label: Text(
-                            'Upload',
-                            style: GoogleFonts.inter(fontSize: 13, color: Colors.white, fontWeight: FontWeight.w600),
-                          ),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppConstants.posGreen,
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                        ),
-                      ],
+                    // Product image — uploaded from device storage
+                    ImageUploadField(
+                      imageUrl: _productImageUrl,
+                      onChanged: (url) => setState(() => _productImageUrl = url),
                     ),
                     const SizedBox(height: 18),
 

@@ -73,32 +73,26 @@ class _LoginScreenState extends State<LoginScreen>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppConstants.backgroundDark,
-      body: Container(
-        decoration: const BoxDecoration(
-          gradient: AppConstants.backgroundGradient,
-        ),
-        child: SafeArea(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-              child: FadeTransition(
-                opacity: _fadeAnim,
-                child: SlideTransition(
-                  position: _slideAnim,
+      backgroundColor: AppConstants.posBackground,
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+            child: FadeTransition(
+              opacity: _fadeAnim,
+              child: SlideTransition(
+                position: _slideAnim,
+                child: ConstrainedBox(
+                  // Keeps the form a comfortable reading width on a desktop
+                  // display while still filling a phone screen.
+                  constraints: const BoxConstraints(maxWidth: 440),
                   child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      // ── Logo / Header ──────────────────────
                       _buildHeader(),
-                      const SizedBox(height: 40),
-
-                      // ── Card ───────────────────────────────
+                      const SizedBox(height: 32),
                       _buildCard(),
-
-                      const SizedBox(height: 28),
-
-                      // ── Register link ──────────────────────
+                      const SizedBox(height: 24),
                       _buildRegisterLink(),
                     ],
                   ),
@@ -114,17 +108,16 @@ class _LoginScreenState extends State<LoginScreen>
   Widget _buildHeader() {
     return Column(
       children: [
-        // Logo mark
         Container(
-          width: 72,
-          height: 72,
+          width: 68,
+          height: 68,
           decoration: BoxDecoration(
-            gradient: AppConstants.primaryGradient,
+            color: AppConstants.posGreen,
             borderRadius: BorderRadius.circular(20),
             boxShadow: [
               BoxShadow(
-                color: AppConstants.primary.withOpacity(0.4),
-                blurRadius: 24,
+                color: AppConstants.posGreen.withValues(alpha: 0.3),
+                blurRadius: 20,
                 offset: const Offset(0, 8),
               ),
             ],
@@ -132,7 +125,7 @@ class _LoginScreenState extends State<LoginScreen>
           child: const Icon(
             Icons.point_of_sale_rounded,
             color: Colors.white,
-            size: 38,
+            size: 34,
           ),
         ),
         const SizedBox(height: 20),
@@ -140,17 +133,17 @@ class _LoginScreenState extends State<LoginScreen>
           'Welcome Back',
           style: GoogleFonts.inter(
             fontSize: 28,
-            fontWeight: FontWeight.w700,
-            color: AppConstants.textPrimary,
+            fontWeight: FontWeight.w800,
+            color: AppConstants.posTextDark,
             letterSpacing: -0.5,
           ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
         Text(
           'Sign in to your POS account',
           style: GoogleFonts.inter(
-            fontSize: 15,
-            color: AppConstants.textSecondary,
+            fontSize: 14.5,
+            color: AppConstants.posTextMedium,
           ),
         ),
       ],
@@ -161,13 +154,13 @@ class _LoginScreenState extends State<LoginScreen>
     return Container(
       padding: const EdgeInsets.all(28),
       decoration: BoxDecoration(
-        color: AppConstants.surfaceDark,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: AppConstants.borderColor, width: 1),
+        color: AppConstants.posSurface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.3),
-            blurRadius: 32,
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 24,
             offset: const Offset(0, 8),
           ),
         ],
@@ -177,18 +170,16 @@ class _LoginScreenState extends State<LoginScreen>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Error banner
             if (_errorMessage != null) ...[
               _buildErrorBanner(_errorMessage!),
               const SizedBox(height: 20),
             ],
-
             CustomTextField(
               label: 'Email or Username',
               hint: 'Enter your email or username',
               controller: _identifierCtrl,
               keyboardType: TextInputType.emailAddress,
-              prefixIcon: const Icon(Icons.person_outline_rounded),
+              prefixIcon: Icons.person_outline_rounded,
               validator: (v) {
                 if (v == null || v.trim().isEmpty) {
                   return 'Email or username is required';
@@ -197,22 +188,21 @@ class _LoginScreenState extends State<LoginScreen>
               },
             ),
             const SizedBox(height: 20),
-
             CustomTextField(
               label: 'Password',
               hint: 'Enter your password',
               controller: _passwordCtrl,
               isPassword: true,
-              prefixIcon: const Icon(Icons.lock_outline_rounded),
+              prefixIcon: Icons.lock_outline_rounded,
               validator: (v) {
                 if (v == null || v.isEmpty) return 'Password is required';
                 return null;
               },
             ),
-            const SizedBox(height: 32),
-
+            const SizedBox(height: 28),
             PrimaryButton(
               text: 'Sign In',
+              icon: Icons.login_rounded,
               isLoading: _isLoading,
               onPressed: _handleLogin,
             ),
@@ -226,22 +216,22 @@ class _LoginScreenState extends State<LoginScreen>
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
-        color: AppConstants.error.withOpacity(0.1),
+        color: AppConstants.posRedLight,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: AppConstants.error.withOpacity(0.3)),
+        border: Border.all(color: AppConstants.posRed.withValues(alpha: 0.35)),
       ),
       child: Row(
         children: [
           const Icon(Icons.error_outline_rounded,
-              color: AppConstants.error, size: 18),
+              color: AppConstants.posRed, size: 18),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
               message,
               style: GoogleFonts.inter(
-                color: AppConstants.error,
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
+                color: AppConstants.posRed,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
               ),
             ),
           ),
@@ -251,24 +241,30 @@ class _LoginScreenState extends State<LoginScreen>
   }
 
   Widget _buildRegisterLink() {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
+    // Wraps rather than a Row: on a narrow screen the prompt and the link move
+    // onto two lines instead of overflowing.
+    return Wrap(
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         Text(
           "Don't have an account? ",
           style: GoogleFonts.inter(
-            color: AppConstants.textSecondary,
+            color: AppConstants.posTextMedium,
             fontSize: 14,
           ),
         ),
-        GestureDetector(
-          onTap: () => Navigator.of(context).pushNamed('/register'),
-          child: Text(
-            'Create Account',
-            style: GoogleFonts.inter(
-              color: AppConstants.primaryLight,
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
+        MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            onTap: () => Navigator.of(context).pushNamed('/register'),
+            child: Text(
+              'Create Account',
+              style: GoogleFonts.inter(
+                color: AppConstants.posGreen,
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ),

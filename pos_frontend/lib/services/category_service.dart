@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../models/category_model.dart';
@@ -6,6 +7,10 @@ import '../models/category_model.dart';
 class CategoryService {
   CategoryService._();
   static final CategoryService instance = CategoryService._();
+
+  /// Overridable for tests; defaults to a plain client.
+  @visibleForTesting
+  http.Client client = http.Client();
 
   // ── Get Categories (Paginated, 40 per page default) ──
   Future<Map<String, dynamic>> getCategories({
@@ -19,7 +24,7 @@ class CategoryService {
         '${AppConstants.baseUrl}/api/categories?page=$page&limit=$limit&search=${Uri.encodeComponent(search)}&all=$all',
       );
 
-      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
 
       if (body['success'] == true) {

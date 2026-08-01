@@ -12,6 +12,7 @@ const floorRoutes = require('./routes/floorRoutes');
 const tableRoutes = require('./routes/tableRoutes');
 const analyticsRoutes = require('./routes/analyticsRoutes');
 const dashboardRoutes = require('./routes/dashboardRoutes');
+const accountRoutes = require('./routes/accountRoutes');
 const { ensureDashboardSchema } = require('./config/ensureSchema');
 
 const app = express();
@@ -34,6 +35,7 @@ app.use('/api/floors', floorRoutes);
 app.use('/api/tables', tableRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/dashboard', dashboardRoutes);
+app.use('/api/account', accountRoutes);
 
 // ── Health check ─────────────────────────────────────
 app.get('/', (req, res) => {
