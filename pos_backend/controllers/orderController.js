@@ -20,6 +20,7 @@ async function generateOrderNumber() {
 // ── Valid statuses & types ──────────────────────────────────────
 const VALID_STATUSES = ['Pending', 'KitchenIn', 'Completed', 'Cancelled', 'Canceled'];
 const VALID_TYPES    = ['QuickSale', 'DineIn'];
+const VALID_PAYMENTS = ['Cash', 'Credit Card', 'Debit Card', 'UPI', 'Wallet', 'Other'];
 
 // POST /api/orders - Create Order (QuickSale or DineIn)
 async function createOrder(req, res) {
@@ -40,6 +41,8 @@ async function createOrder(req, res) {
       table_id        = null,
       table_name      = null,
       order_type      = 'QuickSale',
+      customer_name   = null,
+      payment_method  = 'Cash',
     } = req.body;
 
     if (!Array.isArray(items) || items.length === 0) {
@@ -65,6 +68,10 @@ async function createOrder(req, res) {
     // Validate type — QuickSale or DineIn
     const typeVal = VALID_TYPES.includes(order_type) ? order_type : 'QuickSale';
 
+    // Customer + payment method surface on the dashboard's Recent Orders table.
+    const customerVal = customer_name ? String(customer_name).trim().substring(0, 150) : null;
+    const paymentVal  = VALID_PAYMENTS.includes(payment_method) ? payment_method : 'Cash';
+
     // For QuickSale, floor/table must always be NULL
     const fId   = typeVal === 'DineIn' && floor_id  ? parseInt(floor_id, 10)    : null;
     const fName = typeVal === 'DineIn' && floor_name ? String(floor_name).trim() : null;
@@ -87,9 +94,11 @@ async function createOrder(req, res) {
         await db.execute(
           `UPDATE orders SET
             subtotal = ?, discount_type = ?, discount_value = ?, discount_amount = ?,
-            tax_percentage = ?, tax_amount = ?, grand_total = ?
+            tax_percentage = ?, tax_amount = ?, grand_total = ?,
+            customer_name = COALESCE(?, customer_name), payment_method = ?
            WHERE id = ?`,
-          [subtotalVal, discount_type, discountVal, discountAmt, taxPct, taxAmt, totalVal, orderId]
+          [subtotalVal, discount_type, discountVal, discountAmt, taxPct, taxAmt, totalVal,
+           customerVal, paymentVal, orderId]
         );
 
         // Clear existing items to insert updated list
@@ -103,8 +112,9 @@ async function createOrder(req, res) {
         `INSERT INTO orders 
           (order_number, business_id, subtotal, discount_type, discount_value, discount_amount,
            tax_percentage, tax_amount, grand_total, payment_status, order_status,
-           floor_id, floor_name, table_id, table_name, order_type) 
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?)`,
+           floor_id, floor_name, table_id, table_name, order_type,
+           customer_name, payment_method)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           finalOrderNum,
           String(business_id).trim(),
@@ -121,6 +131,8 @@ async function createOrder(req, res) {
           tId,
           tName,
           typeVal,
+          customerVal,
+          paymentVal,
         ]
       );
       orderId = result.insertId;

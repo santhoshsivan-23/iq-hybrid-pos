@@ -11,6 +11,8 @@ const orderRoutes = require('./routes/orderRoutes');
 const floorRoutes = require('./routes/floorRoutes');
 const tableRoutes = require('./routes/tableRoutes');
 const analyticsRoutes = require('./routes/analyticsRoutes');
+const dashboardRoutes = require('./routes/dashboardRoutes');
+const { ensureDashboardSchema } = require('./config/ensureSchema');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -31,6 +33,7 @@ app.use('/api/orders', orderRoutes);
 app.use('/api/floors', floorRoutes);
 app.use('/api/tables', tableRoutes);
 app.use('/api/analytics', analyticsRoutes);
+app.use('/api/dashboard', dashboardRoutes);
 
 // ── Health check ─────────────────────────────────────
 app.get('/', (req, res) => {
@@ -49,6 +52,7 @@ app.use((err, req, res, next) => {
 });
 
 // ── Start server ─────────────────────────────────────
-app.listen(PORT, () => {
+app.listen(PORT, async () => {
   console.log(`✅ Server running on http://localhost:${PORT}`);
+  await ensureDashboardSchema();
 });
