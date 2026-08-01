@@ -10,10 +10,10 @@ import '../screens/settings_screen.dart';
 import '../screens/dine_in_screen.dart';
 import '../screens/kitchen_in_screen.dart';
 import '../screens/sales_history_screen.dart';
-import '../screens/placeholder_screen.dart';
 import '../screens/printers_screen.dart';
 import '../screens/analytics_dashboard_screen.dart';
 import '../screens/dashboard_screen.dart';
+import '../screens/account_screen.dart';
 
 /// Root POS screen: a fixed header across the top, the sidebar on the left,
 /// and the active section's content filling the rest.
@@ -48,9 +48,11 @@ class _MainScreenState extends State<MainScreen> {
         // "New Order" on the dashboard jumps straight to Quick Sale.
         return DashboardScreen(onNewOrder: () => _selectSection(PosSection.quickSale));
       case PosSection.dineIn:
-        return DineInScreen(onMenuToggle: _toggleSidebar);
+        // Both ordering screens are header-free — the sidebar is collapsed
+        // from its own toggle rather than from inside the screen.
+        return const DineInScreen();
       case PosSection.quickSale:
-        return QuickSaleScreen(onMenuToggle: _toggleSidebar);
+        return const QuickSaleScreen();
       case PosSection.kitchenIn:
         return KitchenInScreen(onMenuToggle: _toggleSidebar);
       case PosSection.salesHistory:
@@ -64,10 +66,7 @@ class _MainScreenState extends State<MainScreen> {
       case PosSection.printers:
         return PrintersScreen(onMenuToggle: _toggleSidebar);
       case PosSection.account:
-        return const PlaceholderScreen(
-          title: 'Account',
-          icon: Icons.manage_accounts_rounded,
-        );
+        return const AccountScreen();
       case PosSection.settings:
         return const SettingsScreen();
     }
