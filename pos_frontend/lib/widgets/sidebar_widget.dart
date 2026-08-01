@@ -8,6 +8,9 @@ import '../constants/pos_sections.dart';
 /// Carries only the primary sections plus a pinned secondary group at the
 /// bottom — Sales History, Inventory, Category, Analysis, Settings and Logout
 /// live in the fixed header instead.
+///
+/// Every section renders as its own white card: green icon, black label, and a
+/// green border plus light green fill once selected.
 class SidebarWidget extends StatelessWidget {
   final PosSection selectedSection;
   final bool isListView;
@@ -15,7 +18,7 @@ class SidebarWidget extends StatelessWidget {
   /// Main scrolling column of sections.
   final List<PosSection> primarySections;
 
-  /// Pinned group at the bottom, rendered on its own tinted surface.
+  /// Pinned group at the bottom, set apart by a divider.
   final List<PosSection> bottomSections;
 
   final ValueChanged<PosSection> onSectionSelected;
@@ -33,14 +36,38 @@ class SidebarWidget extends StatelessWidget {
     required this.onToggleToGrid,
   });
 
+  /// Single source of truth for the card transition, shared by every animated
+  /// piece of the rail so hover, selection and collapse stay in step.
+  static const Duration _transition = Duration(milliseconds: 240);
+
+  /// Gutter around the cards — also the gap between them, so the rhythm stays
+  /// even on every edge.
+  static const double _gutter = 10;
+
+  /// Tighter than the left, but enough to keep the cards off the content area.
+  static const double _rightGutter = 6;
+
+  static const EdgeInsets _railInsets =
+      EdgeInsets.only(left: _gutter, right: _rightGutter);
+
+  /// Expanded width shrinks a little on short-width displays so the cards keep
+  /// their padding instead of squeezing the labels.
+  double _railWidth(BuildContext context) {
+    if (!isListView) return 76;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    if (screenWidth < 1100) return 196;
+    return 224;
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedContainer(
       duration: const Duration(milliseconds: 260),
       curve: Curves.easeInOut,
-      width: isListView ? 220 : 72,
+      width: _railWidth(context),
       decoration: BoxDecoration(
-        color: Colors.white,
+        // Tinted rail so the white cards read as individual surfaces.
+        color: AppConstants.posBackground,
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.07),
@@ -52,12 +79,18 @@ class SidebarWidget extends StatelessWidget {
       child: Column(
         children: [
           _buildHeader(),
-          const SizedBox(height: 10),
+          const SizedBox(height: _gutter),
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
+              padding: _railInsets,
               children: [
-                for (final section in primarySections) _buildNavItem(section),
+                for (final section in primarySections)
+                  _NavCard(
+                    section: section,
+                    isSelected: selectedSection == section,
+                    isListView: isListView,
+                    onTap: () => onSectionSelected(section),
+                  ),
               ],
             ),
           ),
@@ -74,27 +107,28 @@ class SidebarWidget extends StatelessWidget {
     return Container(
       height: 72,
       decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: Color(0xFFF5F5F5))),
+        color: AppConstants.posSurface,
+        border: Border(bottom: BorderSide(color: AppConstants.posBorder)),
       ),
       child: isListView ? _buildListHeader() : _buildIconHeader(),
     );
   }
 
+  /// Branding lives in the fixed app header now, so this row only carries the
+  /// view toggles.
   Widget _buildListHeader() {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14),
       child: Row(
         children: [
-          _logo(),
-          const SizedBox(width: 10),
           Expanded(
             child: Text(
-              'CHILI POS',
+              'MENU',
               style: GoogleFonts.inter(
-                fontSize: 14,
+                fontSize: 11,
                 fontWeight: FontWeight.w800,
-                color: AppConstants.posTextDark,
-                letterSpacing: 0.8,
+                color: AppConstants.posTextLight,
+                letterSpacing: 1.2,
               ),
             ),
           ),
@@ -120,41 +154,28 @@ class SidebarWidget extends StatelessWidget {
 
   Widget _buildIconHeader() {
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          _logo(),
-          const SizedBox(height: 6),
-          GestureDetector(
+      child: Tooltip(
+        message: 'Expand menu',
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
             onTap: onToggleToList,
             child: Container(
-              padding: const EdgeInsets.all(4),
+              width: 36,
+              height: 36,
               decoration: BoxDecoration(
                 color: AppConstants.posGreenLight,
-                borderRadius: BorderRadius.circular(5),
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: AppConstants.posGreenBorder),
               ),
               child: const Icon(
                 Icons.view_list_rounded,
-                size: 14,
+                size: 18,
                 color: AppConstants.posGreen,
               ),
             ),
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _logo() {
-    return Container(
-      width: 40,
-      height: 40,
-      decoration: BoxDecoration(
-        color: AppConstants.posGreen,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: const Center(
-        child: Text('🌶️', style: TextStyle(fontSize: 20)),
+        ),
       ),
     );
   }
@@ -167,74 +188,23 @@ class SidebarWidget extends StatelessWidget {
   }) {
     return Tooltip(
       message: tooltip,
-      child: GestureDetector(
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          width: 28,
-          height: 28,
-          decoration: BoxDecoration(
-            color: isActive ? AppConstants.posGreenLight : Colors.transparent,
-            borderRadius: BorderRadius.circular(7),
-          ),
-          child: Icon(
-            icon,
-            size: 16,
-            color: isActive ? AppConstants.posGreen : const Color(0xFFBDBDBD),
-          ),
-        ),
-      ),
-    );
-  }
-
-  // ── Nav items ──────────────────────────────────────
-
-  Widget _buildNavItem(PosSection section) {
-    final isSelected = selectedSection == section;
-
-    return Tooltip(
-      message: isListView ? '' : section.title,
-      waitDuration: const Duration(milliseconds: 400),
-      child: GestureDetector(
-        onTap: () => onSectionSelected(section),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          margin: const EdgeInsets.symmetric(vertical: 3),
-          padding: EdgeInsets.symmetric(
-            horizontal: isListView ? 14 : 0,
-            vertical: 12,
-          ),
-          decoration: BoxDecoration(
-            color: isSelected ? AppConstants.posGreen : Colors.transparent,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Row(
-            mainAxisAlignment:
-                isListView ? MainAxisAlignment.start : MainAxisAlignment.center,
-            children: [
-              Icon(
-                section.icon,
-                size: 22,
-                color: isSelected ? Colors.white : const Color(0xFF9E9E9E),
-              ),
-              if (isListView) ...[
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    section.title,
-                    style: GoogleFonts.inter(
-                      fontSize: 14,
-                      fontWeight:
-                          isSelected ? FontWeight.w600 : FontWeight.w500,
-                      color: isSelected
-                          ? Colors.white
-                          : const Color(0xFF6B7280),
-                    ),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ],
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: _transition,
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: isActive ? AppConstants.posGreenLight : Colors.transparent,
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: Icon(
+              icon,
+              size: 16,
+              color: isActive ? AppConstants.posGreen : const Color(0xFFBDBDBD),
+            ),
           ),
         ),
       ),
@@ -243,71 +213,114 @@ class SidebarWidget extends StatelessWidget {
 
   // ── Pinned bottom group ────────────────────────────
 
-  /// Printers and Account, set apart from the primary sections by their own
-  /// tinted surface and border.
+  /// Printers and Account — same cards as above, separated by a hairline so the
+  /// grouping reads without breaking the card rhythm.
   Widget _buildBottomGroup() {
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 10),
-      padding: EdgeInsets.symmetric(horizontal: isListView ? 6 : 4, vertical: 6),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF8FAFC),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppConstants.posBorderMedium),
-      ),
+    return Padding(
+      padding: _railInsets,
       child: Column(
         children: [
-          for (final section in bottomSections) _buildBottomItem(section),
+          const Divider(
+            height: 20,
+            thickness: 1,
+            color: AppConstants.posBorderMedium,
+          ),
+          for (final section in bottomSections)
+            _NavCard(
+              section: section,
+              isSelected: selectedSection == section,
+              isListView: isListView,
+              onTap: () => onSectionSelected(section),
+            ),
         ],
       ),
     );
   }
+}
 
-  Widget _buildBottomItem(PosSection section) {
-    final isSelected = selectedSection == section;
+/// One navigation entry drawn as a standalone card.
+///
+/// The icon stays green and the label stays black in every state — selection is
+/// carried by the card's fill and border alone.
+class _NavCard extends StatelessWidget {
+  final PosSection section;
+  final bool isSelected;
+  final bool isListView;
+  final VoidCallback onTap;
 
+  const _NavCard({
+    required this.section,
+    required this.isSelected,
+    required this.isListView,
+    required this.onTap,
+  });
+
+  /// Held constant across states so swapping the border colour never nudges the
+  /// card's contents — Flutter lays borders out inside the box.
+  static const double _borderWidth = 2.5;
+
+  @override
+  Widget build(BuildContext context) {
     return Tooltip(
       message: isListView ? '' : section.title,
       waitDuration: const Duration(milliseconds: 400),
-      child: GestureDetector(
-        onTap: () => onSectionSelected(section),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          margin: const EdgeInsets.symmetric(vertical: 2),
-          padding: EdgeInsets.symmetric(
-            horizontal: isListView ? 10 : 0,
-            vertical: 10,
-          ),
-          decoration: BoxDecoration(
-            color: isSelected ? AppConstants.posGreen : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Row(
-            mainAxisAlignment:
-                isListView ? MainAxisAlignment.start : MainAxisAlignment.center,
-            children: [
-              Icon(
-                section.icon,
-                size: 20,
-                color: isSelected ? Colors.white : AppConstants.posTextMedium,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: SidebarWidget._transition,
+            curve: Curves.easeOutCubic,
+            margin: const EdgeInsets.symmetric(vertical: 5),
+            padding: EdgeInsets.symmetric(
+              horizontal: isListView ? 12 : 0,
+              vertical: 12,
+            ),
+            decoration: BoxDecoration(
+              color: isSelected
+                  ? AppConstants.posGreenLight
+                  : AppConstants.posSurface,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: isSelected
+                    ? AppConstants.posGreen
+                    : AppConstants.posBorder,
+                width: _borderWidth,
               ),
-              if (isListView) ...[
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    section.title,
-                    style: GoogleFonts.inter(
-                      fontSize: 13.5,
-                      fontWeight:
-                          isSelected ? FontWeight.w700 : FontWeight.w600,
-                      color: isSelected
-                          ? Colors.white
-                          : AppConstants.posTextDark,
-                    ),
-                    overflow: TextOverflow.ellipsis,
-                  ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.045),
+                  blurRadius: 5,
+                  offset: const Offset(0, 1),
                 ),
               ],
-            ],
+            ),
+            child: Row(
+              mainAxisAlignment:
+                  isListView ? MainAxisAlignment.start : MainAxisAlignment.center,
+              children: [
+                Icon(
+                  section.icon,
+                  size: 22,
+                  color: AppConstants.posGreen,
+                ),
+                if (isListView) ...[
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      section.title,
+                      style: GoogleFonts.inter(
+                        fontSize: 14,
+                        fontWeight:
+                            isSelected ? FontWeight.w700 : FontWeight.w600,
+                        color: AppConstants.posTextDark,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
       ),
