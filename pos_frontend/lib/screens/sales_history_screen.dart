@@ -1,0 +1,1192 @@
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import '../constants/app_constants.dart';
+import '../services/order_service.dart';
+import '../services/receipt_service.dart';
+
+// ══════════════════════════════════════════════════════
+//  SALES HISTORY SCREEN
+// ══════════════════════════════════════════════════════
+
+class SalesHistoryScreen extends StatefulWidget {
+  final VoidCallback? onMenuToggle;
+
+  const SalesHistoryScreen({super.key, this.onMenuToggle});
+
+  @override
+  State<SalesHistoryScreen> createState() => _SalesHistoryScreenState();
+}
+
+class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
+  bool _isLoading = true;
+
+  // Filter state
+  String _selectedStatusFilter = 'All'; // 'All' | 'Completed' | 'Pending' | 'Canceled'
+  DateTime? _startDate;
+  DateTime? _endDate;
+
+  // Data state
+  List<dynamic> _orders = [];
+  Map<String, dynamic> _stats = {
+    'all': 0,
+    'completed': 0,
+    'pending': 0,
+    'cancelled': 0,
+  };
+
+  // Pagination state (40 orders per page)
+  int _currentPage = 1;
+  int _totalPages  = 1;
+  static const int _pageSize = 40;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchData();
+  }
+
+  Future<void> _fetchData({int? page}) async {
+    final pageToLoad = page ?? _currentPage;
+    setState(() => _isLoading = true);
+
+    // Format dates for API query (yyyy-MM-dd)
+    final startStr = _startDate != null ? _formatDateYMD(_startDate!) : '';
+    final endStr   = _endDate != null   ? _formatDateYMD(_endDate!)   : '';
+
+    // Map status filter to backend query
+    String statusQuery = '';
+    if (_selectedStatusFilter == 'Completed') statusQuery = OrderService.statusCompleted;
+    if (_selectedStatusFilter == 'Pending')   statusQuery = OrderService.statusPending;
+    if (_selectedStatusFilter == 'Canceled')  statusQuery = OrderService.statusCancelled;
+
+    // Fetch stats + orders in parallel
+    final statsRes  = await OrderService.instance.getOrderStats();
+    final ordersRes = await OrderService.instance.getOrders(
+      page:      pageToLoad,
+      limit:     _pageSize,
+      status:    statusQuery,
+      startDate: startStr,
+      endDate:   endStr,
+    );
+
+    if (!mounted) return;
+
+    setState(() {
+      if (statsRes['success'] == true && statsRes['stats'] != null) {
+        _stats = statsRes['stats'] as Map<String, dynamic>;
+      }
+
+      if (ordersRes['success'] == true) {
+        _orders      = ordersRes['orders'] as List<dynamic>? ?? [];
+        final pagination = ordersRes['pagination'] as Map<String, dynamic>? ?? {};
+        _currentPage = AppConstants.parseInt(pagination['page'], pageToLoad);
+        _totalPages  = AppConstants.parseInt(pagination['totalPages'], 1);
+      }
+
+      _isLoading = false;
+    });
+  }
+
+  void _applyFilter() {
+    _fetchData(page: 1);
+  }
+
+  void _clearFilter() {
+    setState(() {
+      _selectedStatusFilter = 'All';
+      _startDate = null;
+      _endDate   = null;
+    });
+    _fetchData(page: 1);
+  }
+
+  // ── DATE PICKERS ──────────────────────────────────────────────
+
+  Future<void> _pickStartDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _startDate ?? DateTime.now(),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2030),
+      builder: (context, child) => Theme(
+        data: Theme.of(context).copyWith(
+          colorScheme: const ColorScheme.light(primary: AppConstants.posGreen),
+        ),
+        child: child!,
+      ),
+    );
+    if (picked != null) {
+      setState(() => _startDate = picked);
+    }
+  }
+
+  Future<void> _pickEndDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _endDate ?? DateTime.now(),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2030),
+      builder: (context, child) => Theme(
+        data: Theme.of(context).copyWith(
+          colorScheme: const ColorScheme.light(primary: AppConstants.posGreen),
+        ),
+        child: child!,
+      ),
+    );
+    if (picked != null) {
+      setState(() => _endDate = picked);
+    }
+  }
+
+  // ── DELETE CANCELED ORDERS ────────────────────────────────────
+
+  Future<void> _confirmDeleteCanceledOrders() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            Container(
+              width: 36, height: 36,
+              decoration: BoxDecoration(color: AppConstants.posRedLight, borderRadius: BorderRadius.circular(8)),
+              child: const Icon(Icons.delete_forever_rounded, color: AppConstants.posRed, size: 20),
+            ),
+            const SizedBox(width: 10),
+            Text('Delete Canceled Orders', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16)),
+          ],
+        ),
+        content: Text(
+          'Are you sure you want to permanently delete ALL canceled orders? This action cannot be undone.',
+          style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.posRed,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            child: Text('Delete All', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true) {
+      final res = await OrderService.instance.deleteCancelledOrders();
+      if (!mounted) return;
+
+      if (res['success'] == true) {
+        _showSnackBar(res['message'] ?? 'Canceled orders deleted successfully.');
+        _fetchData(page: 1);
+      } else {
+        _showSnackBar(res['message'] ?? 'Failed to delete canceled orders', isError: true);
+      }
+    }
+  }
+
+  // ── PENDING ORDER ACTIONS ─────────────────────────────────────
+
+  void _showPendingOrderActionsModal(Map<String, dynamic> order) {
+    final orderId  = AppConstants.parseInt(order['id']);
+    final orderNum = order['order_number'] as String? ?? 'ORD-0000';
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Row(
+          children: [
+            Container(
+              width: 36, height: 36,
+              decoration: BoxDecoration(color: const Color(0xFFEFF6FF), borderRadius: BorderRadius.circular(10)),
+              child: const Icon(Icons.pending_actions_rounded, color: Color(0xFF3B82F6), size: 20),
+            ),
+            const SizedBox(width: 10),
+            Text('Pending Order Actions', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16)),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Order: #$orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 14)),
+            const SizedBox(height: 6),
+            Text(
+              'Select an action for this pending order:',
+              style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
+            ),
+            const SizedBox(height: 16),
+
+            // Complete Order Button
+            //
+            // Completing a pending order is the moment its receipt is printed —
+            // pending orders are saved without printing (see Quick Sale).
+            GestureDetector(
+              onTap: () async {
+                Navigator.pop(ctx);
+                final res = await OrderService.instance.updateOrderStatus(orderId, OrderService.statusCompleted);
+                if (res['success'] == true && mounted) {
+                  _showSnackBar('Order #$orderNum marked as Completed.');
+                  await _printReceiptFor(order);
+                  if (!mounted) return;
+                  _fetchData();
+                }
+              },
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                decoration: BoxDecoration(
+                  color: AppConstants.posGreen,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(Icons.check_circle_rounded, color: Colors.white, size: 18),
+                    const SizedBox(width: 8),
+                    Text('Complete Order', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+
+            // Cancel Order Button
+            GestureDetector(
+              onTap: () async {
+                Navigator.pop(ctx);
+                final res = await OrderService.instance.updateOrderStatus(orderId, OrderService.statusCancelled);
+                if (res['success'] == true && mounted) {
+                  _showSnackBar('Order #$orderNum canceled.');
+                  _fetchData();
+                }
+              },
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                decoration: BoxDecoration(
+                  color: AppConstants.posRedLight,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppConstants.posRed.withValues(alpha: 0.3)),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(Icons.cancel_rounded, color: AppConstants.posRed, size: 18),
+                    const SizedBox(width: 8),
+                    Text('Cancel Order', style: GoogleFonts.inter(color: AppConstants.posRed, fontWeight: FontWeight.w700, fontSize: 13)),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('Close', style: GoogleFonts.inter(color: AppConstants.posTextMedium)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── ORDER DETAILS MODAL ───────────────────────────────────────
+
+  /// Sends an order's receipt to every enabled USB / LAN printer, using the
+  /// same receipt layout as the JavaScript implementation.
+  Future<void> _printReceiptFor(Map<String, dynamic> order) async {
+    await ReceiptService.printOrderReceipt(context: context, order: order);
+  }
+
+  /// Loads the complete order (all money columns + items) before showing the
+  /// details modal, so the receipt printed from here carries every field.
+  Future<void> _showOrderDetailsModal(Map<String, dynamic> rawOrder) async {
+    final order = await ReceiptService.fetchFullOrder(rawOrder);
+    if (!mounted) return;
+
+    final orderNum   = order['order_number'] as String? ?? 'ORD-0000';
+    final items      = order['items'] as List<dynamic>? ?? [];
+    final subtotal   = AppConstants.parseDouble(order['subtotal']);
+    final discount   = AppConstants.parseDouble(order['discount_amount']);
+    final taxAmount  = AppConstants.parseDouble(order['tax_amount']);
+    final taxPct     = AppConstants.parseDouble(order['tax_percentage']);
+    final grandTotal = AppConstants.parseDouble(order['grand_total']);
+    final status     = order['order_status'] as String? ?? 'Pending';
+    final createdAt  = order['created_at'] as String? ?? '';
+    final orderType  = order['order_type'] as String? ?? 'QuickSale';
+    final floorName  = order['floor_name'] as String?;
+    final tableName  = order['table_name'] as String?;
+
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Row(
+          children: [
+            const Icon(Icons.receipt_long_rounded, color: AppConstants.posGreen, size: 22),
+            const SizedBox(width: 10),
+            Text('Order Details — #$orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16)),
+          ],
+        ),
+        content: SizedBox(
+          width: 450,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  _statusBadge(status),
+                  const Spacer(),
+                  Text(_formatDateTime(createdAt), style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextLight)),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                orderType == OrderService.typeDineIn
+                    ? 'Dine-In · ${floorName ?? '—'} · ${tableName ?? '—'}'
+                    : 'Quick Sale · Takeaway',
+                style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+              ),
+              const SizedBox(height: 14),
+              Text('Items (${items.length}):', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 13)),
+              const SizedBox(height: 8),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 220),
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: items.length,
+                  itemBuilder: (_, i) {
+                    final it      = items[i] as Map<String, dynamic>;
+                    final rawName = it['product_name'] as String? ?? 'Product';
+                    final qty     = AppConstants.parseInt(it['quantity'], 1);
+                    final price   = AppConstants.parseDouble(it['price']);
+                    final total   = price * qty;
+
+                    final nameLines = rawName.split('\n');
+                    final mainName  = nameLines.first;
+                    final subLines  = nameLines.skip(1).toList();
+
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  mainName,
+                                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                                ),
+                              ),
+                              Text('x$qty', style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium)),
+                              const SizedBox(width: 12),
+                              Text('\$${total.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700)),
+                            ],
+                          ),
+                          if (subLines.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(left: 8, top: 2),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: subLines.map((line) {
+                                  final isCombo = line.trimLeft().startsWith('>');
+                                  final color = isCombo ? const Color(0xFFD97706) : const Color(0xFF8B5CF6);
+                                  return Text(
+                                    line,
+                                    style: GoogleFonts.inter(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: color,
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const Divider(height: 20),
+
+              // Full money breakdown — the same figures the receipt prints.
+              _summaryRow('Subtotal', subtotal),
+              if (taxAmount > 0)
+                _summaryRow(taxPct > 0 ? 'Tax (${_trimPct(taxPct)}%)' : 'Tax', taxAmount, prefix: '+ '),
+              if (discount > 0)
+                _summaryRow('Discount', discount, prefix: '- '),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Text('Grand Total:', style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w700)),
+                  const Spacer(),
+                  Text('\$${grandTotal.toStringAsFixed(2)}',
+                      style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: AppConstants.posGreen)),
+                ],
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('Close', style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontWeight: FontWeight.w600)),
+          ),
+          ElevatedButton.icon(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _printReceiptFor(order);
+            },
+            icon: const Icon(Icons.print_rounded, size: 18, color: Colors.white),
+            style: ElevatedButton.styleFrom(backgroundColor: AppConstants.posGreen),
+            label: Text('Print Receipt', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _summaryRow(String label, double value, {String prefix = ''}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Text(label, style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium)),
+          const Spacer(),
+          Text('$prefix\$${value.toStringAsFixed(2)}',
+              style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextDark)),
+        ],
+      ),
+    );
+  }
+
+  /// Renders a tax percentage the same way the receipt does (`5` not `5.0`).
+  String _trimPct(double pct) =>
+      pct == pct.roundToDouble() ? pct.toInt().toString() : pct.toString();
+
+  void _showSnackBar(String message, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message, style: GoogleFonts.inter(color: Colors.white)),
+        backgroundColor: isError ? AppConstants.posRed : AppConstants.posGreen,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        margin: const EdgeInsets.all(16),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  String _formatDateYMD(DateTime dt) {
+    final y = dt.year.toString().padLeft(4, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  String _formatDateDMY(DateTime dt) {
+    final y = dt.year.toString().padLeft(4, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    return '$d-$m-$y';
+  }
+
+  String _formatDateTime(String? raw) {
+    if (raw == null || raw.isEmpty) return '—';
+    try {
+      final dt = DateTime.parse(raw).toLocal();
+      const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+      final monthStr = months[dt.month - 1];
+      final dayStr   = dt.day.toString().padLeft(2, '0');
+      final yearStr  = dt.year.toString();
+      final hourStr  = dt.hour.toString().padLeft(2, '0');
+      final minStr   = dt.minute.toString().padLeft(2, '0');
+      return '$monthStr $dayStr, $yearStr · $hourStr:$minStr';
+    } catch (_) {
+      return raw.substring(0, raw.length > 16 ? 16 : raw.length);
+    }
+  }
+
+  String _formatNumber(num n) {
+    final str = n.toInt().toString();
+    final reg = RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))');
+    return str.replaceAllMapped(reg, (Match m) => '${m[1]},');
+  }
+
+  // ══════════════════════════════════════════════════
+  //  BUILD
+  // ══════════════════════════════════════════════════
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        _buildTopBar(),
+        Expanded(
+          child: Container(
+            color: AppConstants.posBackground,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // 1. Summary Cards
+                  _buildSummaryCards(),
+                  const SizedBox(height: 20),
+
+                  // 2. Filter Bar Box
+                  _buildFilterBox(),
+                  const SizedBox(height: 20),
+
+                  // 3. Orders Data Table
+                  _buildOrdersTableBox(),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ── TOP BAR ──────────────────────────────────────────────────
+
+  Widget _buildTopBar() {
+    return Container(
+      height: 64,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
+      ),
+      child: Row(
+        children: [
+          GestureDetector(
+            onTap: widget.onMenuToggle,
+            child: Container(
+              width: 36, height: 36,
+              decoration: BoxDecoration(color: const Color(0xFFF5F5F5), borderRadius: BorderRadius.circular(9)),
+              child: const Icon(Icons.menu_rounded, size: 20, color: Color(0xFF6B7280)),
+            ),
+          ),
+          const SizedBox(width: 14),
+
+          Text(
+            'Sales History',
+            style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
+          ),
+          const Spacer(),
+
+          IconButton(
+            onPressed: () => _fetchData(),
+            icon: const Icon(Icons.refresh_rounded, color: Color(0xFF6B7280)),
+            tooltip: 'Refresh',
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  1. SUMMARY CARDS
+  // ══════════════════════════════════════════════════
+
+  Widget _buildSummaryCards() {
+    final allCnt       = AppConstants.parseInt(_stats['all']);
+    final completedCnt = AppConstants.parseInt(_stats['completed']);
+    final pendingCnt   = AppConstants.parseInt(_stats['pending']);
+    final cancelledCnt = AppConstants.parseInt(_stats['cancelled']);
+
+    return Row(
+      children: [
+        Expanded(child: _summaryCard('All Orders', _formatNumber(allCnt), Icons.grid_view_rounded, const Color(0xFFEEF2FF), const Color(0xFF4F46E5), 'All')),
+        const SizedBox(width: 14),
+        Expanded(child: _summaryCard('Completed', _formatNumber(completedCnt), Icons.check_circle_rounded, const Color(0xFFECFDF5), const Color(0xFF10B981), 'Completed', countColor: const Color(0xFF10B981))),
+        const SizedBox(width: 14),
+        Expanded(child: _summaryCard('Pending', _formatNumber(pendingCnt), Icons.pending_actions_rounded, const Color(0xFFEFF6FF), const Color(0xFF3B82F6), 'Pending')),
+        const SizedBox(width: 14),
+        Expanded(child: _summaryCard('Canceled', _formatNumber(cancelledCnt), Icons.cancel_rounded, const Color(0xFFFEF2F2), const Color(0xFFEF4444), 'Canceled')),
+      ],
+    );
+  }
+
+  Widget _summaryCard(String title, String countStr, IconData icon, Color bg, Color iconColor, String statusKey, {Color? countColor}) {
+    final isSelected = _selectedStatusFilter == statusKey;
+
+    return GestureDetector(
+      onTap: () {
+        setState(() => _selectedStatusFilter = statusKey);
+        _fetchData(page: 1);
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: isSelected ? AppConstants.posGreen : const Color(0xFFE5E7EB),
+            width: isSelected ? 2.0 : 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: isSelected ? AppConstants.posGreen.withValues(alpha: 0.12) : Colors.black.withValues(alpha: 0.03),
+              blurRadius: 8,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 44, height: 44,
+              decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(12)),
+              child: Icon(icon, size: 22, color: iconColor),
+            ),
+            const SizedBox(width: 14),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: AppConstants.posTextMedium),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  countStr,
+                  style: GoogleFonts.inter(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    color: countColor ?? AppConstants.posTextDark,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  2. FILTER BOX
+  // ══════════════════════════════════════════════════
+
+  Widget _buildFilterBox() {
+    final showDeleteBtn = _selectedStatusFilter == 'Canceled';
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+        boxShadow: [
+          BoxShadow(color: Colors.black.withValues(alpha: 0.02), blurRadius: 6, offset: const Offset(0, 2)),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Subheader
+          Row(
+            children: [
+              const Icon(Icons.filter_list_rounded, size: 18, color: AppConstants.posTextDark),
+              const SizedBox(width: 8),
+              Text(
+                'FILTER BY DATE & STATUS',
+                style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w800, color: AppConstants.posTextDark, letterSpacing: 0.5),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+
+          // Filters Row
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              // Status Filter Button Popup
+              _buildStatusFilterDropdown(),
+
+              // Start Date
+              _buildDateField('START DATE', _startDate, _pickStartDate),
+
+              // End Date
+              _buildDateField('END DATE', _endDate, _pickEndDate),
+
+              // Apply Filter Button
+              ElevatedButton(
+                onPressed: _applyFilter,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.posGreen,
+                  padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  elevation: 0,
+                ),
+                child: Text('Apply Filter', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+              ),
+
+              // Clear Filter Button
+              OutlinedButton(
+                onPressed: _clearFilter,
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: const Color(0xFFF3F4F6),
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  side: const BorderSide(color: Color(0xFFE5E7EB)),
+                ),
+                child: Text('Clear Filter', style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontWeight: FontWeight.w600, fontSize: 13)),
+              ),
+
+              // Delete Canceled Orders Button (ONLY visible when Canceled filter selected)
+              if (showDeleteBtn)
+                ElevatedButton.icon(
+                  onPressed: _confirmDeleteCanceledOrders,
+                  icon: const Icon(Icons.delete_forever_rounded, size: 16, color: Colors.white),
+                  label: Text('Delete Canceled Orders', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppConstants.posRed,
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    elevation: 0,
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatusFilterDropdown() {
+    final options = ['All', 'Completed', 'Pending', 'Canceled'];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('STATUS', style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: AppConstants.posTextMedium)),
+        const SizedBox(height: 4),
+        PopupMenuButton<String>(
+          onSelected: (val) {
+            setState(() => _selectedStatusFilter = val);
+            _fetchData(page: 1);
+          },
+          itemBuilder: (ctx) => options.map((opt) {
+            return PopupMenuItem<String>(
+              value: opt,
+              child: Text(
+                opt == 'All' ? 'All Orders' : '$opt Orders',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: _selectedStatusFilter == opt ? FontWeight.w700 : FontWeight.w400,
+                  color: _selectedStatusFilter == opt ? AppConstants.posGreen : AppConstants.posTextDark,
+                ),
+              ),
+            );
+          }).toList(),
+          child: Container(
+            height: 42,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF9FAFB),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFE5E7EB)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.tune_rounded, size: 16, color: AppConstants.posTextMedium),
+                const SizedBox(width: 8),
+                Text(
+                  _selectedStatusFilter == 'All' ? 'All Orders' : '$_selectedStatusFilter Orders',
+                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+                ),
+                const SizedBox(width: 8),
+                const Icon(Icons.arrow_drop_down_rounded, size: 20, color: AppConstants.posTextMedium),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDateField(String label, DateTime? dateVal, VoidCallback onTap) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: AppConstants.posTextMedium)),
+        const SizedBox(height: 4),
+        GestureDetector(
+          onTap: onTap,
+          child: Container(
+            width: 150,
+            height: 42,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF9FAFB),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFE5E7EB)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    dateVal != null ? _formatDateDMY(dateVal) : 'dd-mm-yyyy',
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      color: dateVal != null ? AppConstants.posTextDark : AppConstants.posTextLight,
+                    ),
+                  ),
+                ),
+                const Icon(Icons.calendar_today_rounded, size: 16, color: AppConstants.posTextMedium),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  3. ORDERS DATA TABLE
+  // ══════════════════════════════════════════════════
+
+  Widget _buildOrdersTableBox() {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+        boxShadow: [
+          BoxShadow(color: Colors.black.withValues(alpha: 0.02), blurRadius: 6, offset: const Offset(0, 2)),
+        ],
+      ),
+      child: Column(
+        children: [
+          // Table Data or Loading
+          _isLoading
+              ? const Padding(
+                  padding: EdgeInsets.all(40),
+                  child: Center(child: CircularProgressIndicator(color: AppConstants.posGreen)),
+                )
+              : _orders.isEmpty
+                  ? _buildEmptyTableState()
+                  : _buildDataTable(),
+
+          // Pagination Bar (at bottom)
+          if (!_isLoading && _orders.isNotEmpty) ...[
+            const Divider(height: 1, color: Color(0xFFF0F0F0)),
+            _buildPaginationBar(),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyTableState() {
+    return Padding(
+      padding: const EdgeInsets.all(48),
+      child: Center(
+        child: Column(
+          children: [
+            const Icon(Icons.search_off_rounded, size: 44, color: AppConstants.posTextLight),
+            const SizedBox(height: 12),
+            Text('No orders found matching filters', style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w600, color: AppConstants.posTextDark)),
+            const SizedBox(height: 4),
+            Text('Try clearing or adjusting date/status filters', style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextLight)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDataTable() {
+    return Column(
+      children: [
+        // Table Header Row
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+          decoration: const BoxDecoration(
+            color: Color(0xFFF8FAFC),
+            borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
+          ),
+          child: Row(
+            children: [
+              _headerCell('ORDER ID', flex: 2),
+              _headerCell('DATE & TIME', flex: 3),
+              _headerCell('TABLE/CUSTOMER', flex: 3),
+              _headerCell('TYPE', flex: 2),
+              _headerCell('STATUS', flex: 3),
+              _headerCell('TOTAL AMOUNT', flex: 2, alignRight: true),
+            ],
+          ),
+        ),
+        const Divider(height: 1, color: Color(0xFFF0F0F0)),
+
+        // Data Rows
+        ListView.separated(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          itemCount: _orders.length,
+          separatorBuilder: (_, _) => const Divider(height: 1, color: Color(0xFFF8F8F8)),
+          itemBuilder: (_, i) => _buildOrderRow(_orders[i] as Map<String, dynamic>),
+        ),
+      ],
+    );
+  }
+
+  Widget _headerCell(String label, {int flex = 1, bool alignRight = false}) {
+    return Expanded(
+      flex: flex,
+      child: Text(
+        label,
+        textAlign: alignRight ? TextAlign.right : TextAlign.left,
+        style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w800, color: const Color(0xFF64748B), letterSpacing: 0.4),
+      ),
+    );
+  }
+
+  Widget _buildOrderRow(Map<String, dynamic> ord) {
+    final orderNum   = ord['order_number'] as String? ?? 'ORD-0000';
+    final createdAt  = ord['created_at']   as String?;
+    final orderType  = ord['order_type']   as String? ?? 'QuickSale';
+    final tableName  = ord['table_name']   as String?;
+    final status     = ord['order_status'] as String? ?? 'Pending';
+    final grandTotal = AppConstants.parseDouble(ord['grand_total']);
+    final isPending  = (status == 'Pending');
+
+    String tableCustomerText = 'Takeaway';
+    if (orderType == 'DineIn') {
+      tableCustomerText = tableName != null && tableName.isNotEmpty ? tableName : 'Dine-In';
+    } else {
+      tableCustomerText = 'Quick Sale';
+    }
+
+    return InkWell(
+      onTap: () {
+        if (isPending) {
+          _showPendingOrderActionsModal(ord);
+        } else {
+          _showOrderDetailsModal(ord);
+        }
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        child: Row(
+          children: [
+            // Order ID
+            Expanded(
+              flex: 2,
+              child: Text(
+                '#$orderNum',
+                style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: const Color(0xFF14B8A6)),
+              ),
+            ),
+
+            // Date & Time
+            Expanded(
+              flex: 3,
+              child: Text(
+                _formatDateTime(createdAt),
+                style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextDark),
+              ),
+            ),
+
+            // Table / Customer
+            Expanded(
+              flex: 3,
+              child: Text(
+                tableCustomerText,
+                style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+              ),
+            ),
+
+            // Type Badge
+            Expanded(
+              flex: 2,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    orderType == 'DineIn' ? 'DINE-IN' : 'TAKEAWAY',
+                    style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w800, color: const Color(0xFF64748B)),
+                  ),
+                ),
+              ),
+            ),
+
+            // Status Badge
+            Expanded(
+              flex: 3,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: _statusBadge(status),
+              ),
+            ),
+
+            // Total Amount
+            Expanded(
+              flex: 2,
+              child: Text(
+                '\$${grandTotal.toStringAsFixed(2)}',
+                textAlign: TextAlign.right,
+                style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _statusBadge(String status) {
+    Color bg = const Color(0xFFECFDF5);
+    Color fg = const Color(0xFF10B981);
+    String label = 'COMPLETED';
+
+    if (status == 'Pending') {
+      bg = const Color(0xFFEFF6FF);
+      fg = const Color(0xFF3B82F6);
+      label = 'PENDING';
+    } else if (status == 'Cancelled' || status == 'Canceled') {
+      bg = const Color(0xFFFEF2F2);
+      fg = const Color(0xFFEF4444);
+      label = 'CANCELED';
+    } else if (status == 'KitchenIn') {
+      bg = const Color(0xFFFFF7ED);
+      fg = const Color(0xFFF59E0B);
+      label = 'KITCHEN IN';
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(12)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(width: 6, height: 6, decoration: BoxDecoration(shape: BoxShape.circle, color: fg)),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w800, color: fg),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  4. PAGINATION BAR
+  // ══════════════════════════════════════════════════
+
+  Widget _buildPaginationBar() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          // Previous Page Button
+          IconButton(
+            onPressed: _currentPage > 1 ? () => _fetchData(page: _currentPage - 1) : null,
+            icon: Icon(Icons.chevron_left_rounded, color: _currentPage > 1 ? AppConstants.posTextDark : AppConstants.posTextLight),
+          ),
+          const SizedBox(width: 8),
+
+          // Page Number Buttons
+          ..._buildPageNumbers(),
+
+          const SizedBox(width: 8),
+          // Next Page Button
+          IconButton(
+            onPressed: _currentPage < _totalPages ? () => _fetchData(page: _currentPage + 1) : null,
+            icon: Icon(Icons.chevron_right_rounded, color: _currentPage < _totalPages ? AppConstants.posTextDark : AppConstants.posTextLight),
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _buildPageNumbers() {
+    final List<Widget> pages = [];
+    const maxShown = 5;
+
+    int start = (_currentPage - 2).clamp(1, _totalPages);
+    int end   = (start + maxShown - 1).clamp(1, _totalPages);
+    if (end - start < maxShown - 1) {
+      start = (end - maxShown + 1).clamp(1, _totalPages);
+    }
+
+    if (start > 1) {
+      pages.add(_pageChip(1));
+      if (start > 2) pages.add(_ellipsisChip());
+    }
+
+    for (int i = start; i <= end; i++) {
+      pages.add(_pageChip(i));
+    }
+
+    if (end < _totalPages) {
+      if (end < _totalPages - 1) pages.add(_ellipsisChip());
+      pages.add(_pageChip(_totalPages));
+    }
+
+    return pages;
+  }
+
+  Widget _pageChip(int pageNum) {
+    final isSelected = pageNum == _currentPage;
+    return GestureDetector(
+      onTap: () => _fetchData(page: pageNum),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        margin: const EdgeInsets.symmetric(horizontal: 4),
+        width: 34, height: 34,
+        decoration: BoxDecoration(
+          color: isSelected ? AppConstants.posGreen : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Center(
+          child: Text(
+            '$pageNum',
+            style: GoogleFonts.inter(
+              fontSize: 13,
+              fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+              color: isSelected ? Colors.white : AppConstants.posTextDark,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _ellipsisChip() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Text('...', style: GoogleFonts.inter(color: AppConstants.posTextLight, fontSize: 13)),
+    );
+  }
+}

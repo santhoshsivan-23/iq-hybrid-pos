@@ -1,0 +1,448 @@
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+
+import '../constants/app_constants.dart';
+import '../models/printer_settings_model.dart';
+import '../models/receipt_model.dart';
+import '../printing/esc_pos.dart';
+import '../services/printer_service.dart';
+
+/// `formatCurrency` from `src/lib/cart.js`.
+String formatCurrency(num? amount) =>
+    '₹${(amount ?? 0).toDouble().toStringAsFixed(2)}';
+
+enum _PrintState { printing, ok, noPrinter, error }
+
+/// Shows the receipt preview and fires the print job, mirroring
+/// `components/orders/ReceiptPreview.jsx`.
+///
+/// The store logo, address lines and phone number shown on screen come from
+/// the default printer, exactly like the JavaScript caller; the actual print
+/// job re-resolves them per enabled printer inside [PrinterService.printReceipt].
+Future<void> showReceiptPreview({
+  required BuildContext context,
+  required ReceiptOrder order,
+  required List<ReceiptItem> items,
+  String? businessName,
+}) {
+  return showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => ReceiptPreviewDialog(
+      order: order,
+      items: items,
+      businessName: businessName,
+    ),
+  );
+}
+
+class ReceiptPreviewDialog extends StatefulWidget {
+  final ReceiptOrder order;
+  final List<ReceiptItem> items;
+  final String? businessName;
+
+  const ReceiptPreviewDialog({
+    super.key,
+    required this.order,
+    required this.items,
+    this.businessName,
+  });
+
+  @override
+  State<ReceiptPreviewDialog> createState() => _ReceiptPreviewDialogState();
+}
+
+class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
+  _PrintState _state = _PrintState.printing;
+  String? _statusPrinterName;
+  String? _statusMessage;
+
+  PrinterSettings? _defaultPrinter;
+  Uint8List? _logoBytes;
+
+  @override
+  void initState() {
+    super.initState();
+    _run();
+  }
+
+  Future<void> _run() async {
+    // Load the default printer's branding for the on-screen preview.
+    final defaultPrinter = await PrinterService.instance.getDefaultPrinterInfo();
+    final logoBytes =
+        await PrinterService.instance.readLogoBytes(defaultPrinter?.storeLogoPath);
+
+    if (!mounted) return;
+    setState(() {
+      _defaultPrinter = defaultPrinter;
+      _logoBytes = logoBytes;
+    });
+
+    final receipt = ReceiptData(
+      businessName: _businessName,
+      order: widget.order,
+      items: widget.items,
+      paperSize: defaultPrinter?.paperSize ?? PaperSize.mm80,
+    );
+
+    final result = await PrinterService.instance.printReceipt(receipt);
+    if (!mounted) return;
+
+    setState(() {
+      if (result.success) {
+        _state = _PrintState.ok;
+        _statusPrinterName = result.printerName;
+      } else if (result.error != null &&
+          result.error!.startsWith('No active printers')) {
+        _state = _PrintState.noPrinter;
+      } else {
+        _state = _PrintState.error;
+        _statusMessage = result.error;
+      }
+    });
+  }
+
+  String? get _businessName {
+    final fromPrinter = _defaultPrinter?.businessName;
+    if (fromPrinter != null && fromPrinter.isNotEmpty) return fromPrinter;
+    return widget.businessName;
+  }
+
+  String get _statusText {
+    switch (_state) {
+      case _PrintState.printing:
+        return 'Sending to printer…';
+      case _PrintState.ok:
+        return 'Printed to ${_statusPrinterName ?? ''}.';
+      case _PrintState.noPrinter:
+        return 'No printer configured yet — set one up under Printers.';
+      case _PrintState.error:
+        return _statusMessage ?? 'Printing failed.';
+    }
+  }
+
+  Color get _statusColor {
+    switch (_state) {
+      case _PrintState.ok:
+        return AppConstants.posGreen;
+      case _PrintState.error:
+        return AppConstants.posRed;
+      default:
+        return AppConstants.posTextMedium;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final order = widget.order;
+    final dateObj = order.createdAt ?? DateTime.now();
+    final formattedDate = formatReceiptDate(dateObj);
+    final formattedTime = formatReceiptTime(dateObj);
+
+    final addrLines = [
+      _defaultPrinter?.addrLine1,
+      _defaultPrinter?.addrLine2,
+      _defaultPrinter?.addrLine3,
+      _defaultPrinter?.addrLine4,
+      _defaultPrinter?.phoneNumber,
+    ].where((l) => l != null && l.isNotEmpty).cast<String>().toList();
+
+    final taxVal = order.taxAmount ?? 0;
+    final discVal = order.discount ?? 0;
+
+    return Dialog(
+      backgroundColor: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 340),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // ── Header ──
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              decoration: const BoxDecoration(
+                border: Border(
+                    bottom: BorderSide(color: AppConstants.posBorder)),
+              ),
+              child: Column(
+                children: [
+                  Text('Receipt',
+                      style: GoogleFonts.inter(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: AppConstants.posTextDark)),
+                  const SizedBox(height: 2),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (_state == _PrintState.printing)
+                        const Padding(
+                          padding: EdgeInsets.only(right: 6),
+                          child: SizedBox(
+                            width: 10,
+                            height: 10,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 1.6,
+                                color: AppConstants.posTextMedium),
+                          ),
+                        ),
+                      Flexible(
+                        child: Text(
+                          _statusText,
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.inter(
+                              fontSize: 11, color: _statusColor),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+            // ── Receipt body — mirrors the printed layout ──
+            Flexible(
+              child: SingleChildScrollView(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                child: DefaultTextStyle(
+                  style: GoogleFonts.robotoMono(
+                      fontSize: 11.5,
+                      height: 1.5,
+                      color: AppConstants.posTextDark),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Store logo
+                      if (_logoBytes != null) ...[
+                        Center(
+                          child: SizedBox(
+                            width: 76,
+                            height: 76,
+                            child: Image.memory(_logoBytes!,
+                                fit: BoxFit.contain,
+                                errorBuilder: (_, _, _) =>
+                                    const SizedBox.shrink()),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+
+                      // Store name
+                      Text(_businessName ?? '',
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.robotoMono(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.posTextDark)),
+
+                      // Address & phone lines
+                      for (final line in addrLines)
+                        Text(line,
+                            textAlign: TextAlign.center,
+                            style: GoogleFonts.robotoMono(
+                                fontSize: 10,
+                                color: AppConstants.posTextMedium)),
+
+                      _sep(),
+
+                      // Date & time
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text('Date: $formattedDate',
+                              style: GoogleFonts.robotoMono(
+                                  fontSize: 10,
+                                  color: AppConstants.posTextMedium)),
+                          Text('Time: $formattedTime',
+                              style: GoogleFonts.robotoMono(
+                                  fontSize: 10,
+                                  color: AppConstants.posTextMedium)),
+                        ],
+                      ),
+
+                      _sep(),
+
+                      Text(order.orderNumber ?? '',
+                          textAlign: TextAlign.center),
+
+                      _sep(),
+
+                      Text('Order Receipt',
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.robotoMono(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.posTextDark)),
+
+                      _sep(),
+
+                      // Item table
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(width: 32, child: _th('QTY')),
+                          Expanded(child: _th('PRODUCT NAME')),
+                          _th('PRICE', alignRight: true),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      for (final item in widget.items) ...[
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SizedBox(
+                              width: 32,
+                              child: Text('${item.quantity}×',
+                                  style: GoogleFonts.robotoMono(
+                                      fontSize: 11.5,
+                                      color: AppConstants.posTextMedium)),
+                            ),
+                            Expanded(child: Text(item.name)),
+                            Text(formatCurrency(item.lineTotal)),
+                          ],
+                        ),
+                        for (final ci in item.comboItems)
+                          _subLine(ci.name),
+                        for (final m in item.selectedModifiers)
+                          _subLine(m.name),
+                      ],
+
+                      _sep(),
+
+                      _totalRow('Subtotal', formatCurrency(order.subtotal)),
+
+                      if (taxVal > 0)
+                        _totalRow(
+                          order.taxPercentage != null && order.taxPercentage != 0
+                              ? 'Tax (${jsNumberToString(order.taxPercentage!)}%)'
+                              : 'Tax',
+                          '+ ${formatCurrency(taxVal)}',
+                        ),
+
+                      if (discVal > 0)
+                        _totalRow('Discount', '− ${formatCurrency(discVal)}'),
+
+                      _totalRow('Total', formatCurrency(order.total),
+                          bold: true),
+
+                      _sep(),
+
+                      Text('Thank You!',
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.robotoMono(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.posTextDark)),
+                      const SizedBox(height: 4),
+                      Text('Powered by IQ POS',
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.robotoMono(
+                              fontSize: 9, color: AppConstants.posTextLight)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+            // ── Done button ──
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+              decoration: const BoxDecoration(
+                border: Border(top: BorderSide(color: AppConstants.posBorder)),
+              ),
+              child: ElevatedButton(
+                onPressed: () => Navigator.of(context).pop(),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.posGreen,
+                  minimumSize: const Size.fromHeight(42),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                ),
+                child: Text('Done',
+                    style: GoogleFonts.inter(
+                        color: Colors.white, fontWeight: FontWeight.w700)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _sep() => const Padding(
+        padding: EdgeInsets.symmetric(vertical: 6),
+        child: _DashedLine(),
+      );
+
+  Widget _th(String label, {bool alignRight = false}) => Text(
+        label,
+        textAlign: alignRight ? TextAlign.right : TextAlign.left,
+        style: GoogleFonts.robotoMono(
+            fontSize: 9.5,
+            fontWeight: FontWeight.w600,
+            color: AppConstants.posTextMedium),
+      );
+
+  Widget _subLine(String name) => Padding(
+        padding: const EdgeInsets.only(left: 40),
+        child: Text('↳ $name',
+            style: GoogleFonts.robotoMono(
+                fontSize: 10.5, color: AppConstants.posTextMedium)),
+      );
+
+  Widget _totalRow(String label, String value, {bool bold = false}) => Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label,
+              style: GoogleFonts.robotoMono(
+                  fontSize: 11.5,
+                  fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
+                  color: bold
+                      ? AppConstants.posTextDark
+                      : AppConstants.posTextMedium)),
+          Text(value,
+              style: GoogleFonts.robotoMono(
+                  fontSize: 11.5,
+                  fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
+                  color: bold
+                      ? AppConstants.posTextDark
+                      : AppConstants.posTextMedium)),
+        ],
+      );
+}
+
+/// The dashed separator used between receipt sections.
+class _DashedLine extends StatelessWidget {
+  const _DashedLine();
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const dashWidth = 3.0;
+        const dashSpace = 3.0;
+        final count =
+            (constraints.maxWidth / (dashWidth + dashSpace)).floor();
+        return Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: List.generate(
+            count < 0 ? 0 : count,
+            (_) => const SizedBox(
+              width: dashWidth,
+              height: 1,
+              child: DecoratedBox(
+                decoration: BoxDecoration(color: AppConstants.posBorderMedium),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}

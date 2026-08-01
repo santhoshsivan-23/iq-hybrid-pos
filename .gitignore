@@ -1,0 +1,36 @@
+# Root .gitignore for IQ Restaurant POS
+
+# OS files
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Editor & IDE files
+.idea/
+.vscode/
+*.swp
+*.swo
+*.tmp
+
+# Node.js / Backend
+**/node_modules/
+pos_backend/.env
+pos_backend/.env.*
+pos_backend/uploads/*
+!pos_backend/uploads/.gitkeep
+pos_backend/logs/
+*.log
+
+# Flutter / Frontend
+**/build/
+**/.dart_tool/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/.pub-cache/
+**/.pub/
+**/android/local.properties
+**/android/.gradle/
+**/windows/flutter/ephemeral/
+**/macos/Flutter/ephemeral/
+**/linux/flutter/ephemeral/

@@ -1,0 +1,232 @@
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+import '../constants/app_constants.dart';
+
+class OrderService {
+  OrderService._();
+  static final OrderService instance = OrderService._();
+
+  // ── Valid statuses ────────────────────────────────────────────
+  static const String statusPending   = 'Pending';
+  static const String statusKitchenIn = 'KitchenIn';
+  static const String statusCompleted = 'Completed';
+  static const String statusCancelled = 'Cancelled';
+
+  // ── Valid types ───────────────────────────────────────────────
+  static const String typeQuickSale = 'QuickSale';
+  static const String typeDineIn    = 'DineIn';
+
+  /// Create an order in backend MySQL database.
+  ///
+  /// For Quick Sale: orderType = 'QuickSale', orderStatus = 'Pending'.
+  ///                 floor/table params must be null.
+  ///
+  /// For Dine-In Kitchen In: orderType = 'DineIn', orderStatus = 'KitchenIn'.
+  ///                         floor/table params required.
+  ///
+  /// For Dine-In Complete:   orderType = 'DineIn', orderStatus = 'Completed'.
+  ///                         floor/table params required.
+  Future<Map<String, dynamic>> placeOrder({
+    String businessId = '100',
+    required List<Map<String, dynamic>> items,
+    required double subtotal,
+    required String discountType,
+    required double discountValue,
+    required double discountAmount,
+    required double taxPercentage,
+    required double taxAmount,
+    required double grandTotal,
+    String orderStatus = statusPending,
+    int? floorId,
+    String? floorName,
+    int? tableId,
+    String? tableName,
+    String orderType = typeQuickSale,
+  }) async {
+    try {
+      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders');
+      final response = await http
+          .post(
+            uri,
+            headers: AppConstants.jsonHeaders,
+            body: jsonEncode({
+              'business_id':    businessId,
+              'items':          items,
+              'subtotal':       subtotal,
+              'discount_type':  discountType,
+              'discount_value': discountValue,
+              'discount_amount': discountAmount,
+              'tax_percentage': taxPercentage,
+              'tax_amount':     taxAmount,
+              'grand_total':    grandTotal,
+              'order_status':   orderStatus,
+              'floor_id':       floorId,
+              'floor_name':     floorName,
+              'table_id':       tableId,
+              'table_name':     tableName,
+              'order_type':     orderType,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      return body;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+      };
+    }
+  }
+
+  /// Get order list from backend.
+  ///
+  /// [status]    Optional filter: 'Pending', 'KitchenIn', 'Completed', 'Cancelled'.
+  /// [orderType] Optional filter: 'QuickSale' or 'DineIn'.
+  /// [startDate] Optional filter: 'YYYY-MM-DD'.
+  /// [endDate]   Optional filter: 'YYYY-MM-DD'.
+  Future<Map<String, dynamic>> getOrders({
+    int page       = 1,
+    int limit      = 40,
+    String status  = '',
+    int? floorId,
+    int? tableId,
+    String orderType = '',
+    String startDate = '',
+    String endDate   = '',
+  }) async {
+    try {
+      final qParams = <String>[
+        'page=$page',
+        'limit=$limit',
+        if (status.isNotEmpty)    'status=$status',
+        if (floorId != null)      'floor_id=$floorId',
+        if (tableId != null)      'table_id=$tableId',
+        if (orderType.isNotEmpty) 'order_type=$orderType',
+        if (startDate.isNotEmpty) 'start_date=$startDate',
+        if (endDate.isNotEmpty)   'end_date=$endDate',
+      ];
+      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders?${qParams.join("&")}');
+      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final body     = jsonDecode(response.body) as Map<String, dynamic>;
+      return body;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+        'orders': [],
+      };
+    }
+  }
+
+  /// Get one full order (including its items and every money column) by id.
+  ///
+  /// Receipt printing needs `subtotal`, `discount_amount`, `tax_amount`,
+  /// `tax_percentage` and `grand_total` — the list endpoint is not guaranteed
+  /// to carry all of them, so the detail endpoint is preferred and the caller
+  /// falls back to the list row when it is unavailable.
+  Future<Map<String, dynamic>> getOrderById(int orderId) async {
+    try {
+      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId');
+      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final body     = jsonDecode(response.body) as Map<String, dynamic>;
+      return body;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+      };
+    }
+  }
+
+  /// Get summary order counts (All, Completed, Pending, Canceled).
+  Future<Map<String, dynamic>> getOrderStats() async {
+    try {
+      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/stats');
+      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final body     = jsonDecode(response.body) as Map<String, dynamic>;
+      return body;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+        'stats': {'all': 0, 'completed': 0, 'pending': 0, 'cancelled': 0},
+      };
+    }
+  }
+
+  /// Permanently delete all canceled orders from database.
+  Future<Map<String, dynamic>> deleteCancelledOrders() async {
+    try {
+      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/cancelled');
+      final response = await http.delete(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final body     = jsonDecode(response.body) as Map<String, dynamic>;
+      return body;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+      };
+    }
+  }
+
+  /// Convenience: get all orders with status 'KitchenIn' and type 'DineIn'.
+  Future<Map<String, dynamic>> getKitchenInOrders() async {
+    return getOrders(status: statusKitchenIn, orderType: typeDineIn);
+  }
+
+  /// Convenience: get Quick Sale orders by status.
+  Future<Map<String, dynamic>> getQuickSaleOrders({String status = ''}) async {
+    return getOrders(status: status, orderType: typeQuickSale);
+  }
+
+  /// Convenience: get Dine-In completed orders.
+  Future<Map<String, dynamic>> getDineInCompletedOrders() async {
+    return getOrders(status: statusCompleted, orderType: typeDineIn);
+  }
+
+  /// Check if a given table has an active KitchenIn order.
+  /// Returns the order map (with items) or null.
+  Future<Map<String, dynamic>?> getActiveOrderForTable(int tableId) async {
+    try {
+      final res = await getOrders(
+        tableId: tableId,
+        status: statusKitchenIn,
+        orderType: typeDineIn,
+        limit: 1,
+      );
+      if (res['success'] == true) {
+        final orders = res['orders'] as List<dynamic>? ?? [];
+        if (orders.isNotEmpty) {
+          return orders.first as Map<String, dynamic>;
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Update order status.
+  ///
+  /// Valid statuses: 'Pending', 'KitchenIn', 'Completed', 'Cancelled'.
+  Future<Map<String, dynamic>> updateOrderStatus(int orderId, String newStatus) async {
+    try {
+      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/status');
+      final response = await http
+          .put(
+            uri,
+            headers: AppConstants.jsonHeaders,
+            body: jsonEncode({'order_status': newStatus}),
+          )
+          .timeout(const Duration(seconds: 15));
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      return body;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+      };
+    }
+  }
+}

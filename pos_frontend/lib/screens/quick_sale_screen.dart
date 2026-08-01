@@ -1,0 +1,1820 @@
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import '../constants/app_constants.dart';
+import '../models/category_model.dart';
+import '../models/product_model.dart';
+import '../models/product_modifier_model.dart';
+import '../services/category_service.dart';
+import '../services/product_service.dart';
+import '../services/settings_service.dart';
+import '../services/order_service.dart';
+import '../services/receipt_service.dart';
+import '../models/receipt_model.dart';
+import '../widgets/receipt_preview_dialog.dart';
+
+// ══════════════════════════════════════════════════════
+//  CART ITEM MODEL
+// ══════════════════════════════════════════════════════
+
+class _CartItem {
+  final ProductModel product;
+  int quantity;
+  double customPrice;
+  List<ProductModifierModel> selectedModifiers;
+
+  _CartItem({
+    required this.product,
+    int quantity = 1,
+    double? customPrice,
+    List<ProductModifierModel>? selectedModifiers,
+  })  : quantity = quantity,
+        selectedModifiers = selectedModifiers ?? [],
+        customPrice = customPrice ??
+            (product.isCombo
+                ? product.price
+                : (product.price +
+                    (selectedModifiers ?? []).fold(0.0, (sum, m) => sum + m.price)));
+
+  double get unitPrice => customPrice;
+  double get total => unitPrice * quantity;
+}
+
+// ══════════════════════════════════════════════════════
+//  QUICK SALE SCREEN
+// ══════════════════════════════════════════════════════
+
+class QuickSaleScreen extends StatefulWidget {
+  final VoidCallback? onMenuToggle;
+
+  const QuickSaleScreen({super.key, this.onMenuToggle});
+
+  @override
+  State<QuickSaleScreen> createState() => _QuickSaleScreenState();
+}
+
+class _QuickSaleScreenState extends State<QuickSaleScreen> {
+  bool _isLoading = true;
+  List<CategoryModel> _categories = [];
+  List<ProductModel> _allProducts = [];
+  String _selectedCategoryName = 'All';
+  final List<_CartItem> _cart = [];
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _searchQuery = '';
+
+  // Configurable Grid Columns (3, 4, 5, 6, 7 per row)
+  int _gridColumns = 4;
+
+  // Discount
+  String _discountType = 'none'; // 'none' | 'fixed' | 'percentage'
+  double _discountValue = 0.0;
+
+  // Tax from settings
+  double _taxPercentage = 5.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchBackendData();
+  }
+
+  Future<void> _fetchBackendData() async {
+    setState(() => _isLoading = true);
+    final tax = await SettingsService.instance.getTaxPercentage();
+    final cols = await SettingsService.instance.getProductGridColumns();
+    final catRes = await CategoryService.instance.getCategories(all: true);
+    final prodRes = await ProductService.instance.getProducts(limit: 100);
+
+    if (!mounted) return;
+
+    setState(() {
+      _taxPercentage = tax;
+      _gridColumns = cols;
+      _categories = catRes['success'] == true
+          ? catRes['categories'] as List<CategoryModel>
+          : [];
+      _allProducts = prodRes['success'] == true
+          ? prodRes['products'] as List<ProductModel>
+          : [];
+      _isLoading = false;
+    });
+  }
+
+  // ── COMPUTED TOTALS ──────────────────────────────────────────
+
+  List<ProductModel> get _filteredProducts {
+    Iterable<ProductModel> list = _selectedCategoryName == 'All'
+        ? _allProducts
+        : _allProducts.where((p) => p.categoryName == _selectedCategoryName);
+
+    if (_searchQuery.trim().isNotEmpty) {
+      final q = _searchQuery.toLowerCase();
+      list = list.where(
+        (p) => p.name.toLowerCase().contains(q) || (p.sku?.toLowerCase().contains(q) ?? false),
+      );
+    }
+    return list.toList();
+  }
+
+  double get _subtotal => _cart.fold(0.0, (s, i) => s + i.total);
+
+  double get _discountAmount {
+    if (_discountType == 'fixed') {
+      return _discountValue > _subtotal ? _subtotal : _discountValue;
+    } else if (_discountType == 'percentage') {
+      return (_subtotal * _discountValue / 100).clamp(0.0, _subtotal);
+    }
+    return 0.0;
+  }
+
+  double get _subtotalAfterDiscount => (_subtotal - _discountAmount).clamp(0.0, double.infinity);
+  double get _taxAmount => _subtotalAfterDiscount * (_taxPercentage / 100);
+  double get _grandTotal => _subtotalAfterDiscount + _taxAmount;
+
+  // ── CART OPERATIONS ─────────────────────────────────────────
+
+  void _onProductCardTapped(ProductModel product) {
+    if (product.isModifier) {
+      _openModifierCustomizationPopup(product);
+    } else {
+      _addToCart(product);
+    }
+  }
+
+  void _addToCart(ProductModel product, [List<ProductModifierModel>? chosenModifiers]) {
+    setState(() {
+      final idx = _cart.indexWhere((c) => c.product.id == product.id);
+      if (idx >= 0 && product.isNormal) {
+        _cart[idx].quantity++;
+      } else {
+        _cart.add(_CartItem(
+          product: product,
+          selectedModifiers: chosenModifiers ?? (product.isModifier ? List.from(product.modifiers) : []),
+        ));
+      }
+    });
+  }
+
+  void _decrement(ProductModel product) {
+    setState(() {
+      final idx = _cart.indexWhere((i) => i.product.id == product.id);
+      if (idx < 0) return;
+      if (_cart[idx].quantity > 1) {
+        _cart[idx].quantity--;
+      } else {
+        _cart.removeAt(idx);
+      }
+    });
+  }
+
+  void _removeFromCart(int productId) {
+    setState(() => _cart.removeWhere((i) => i.product.id == productId));
+  }
+
+  int _getQty(int id) {
+    final match = _cart.where((i) => i.product.id == id);
+    return match.isEmpty ? 0 : match.first.quantity;
+  }
+
+  // ── MODIFIER CUSTOMIZATION POPUP ──
+  void _openModifierCustomizationPopup(ProductModel product) {
+    // Track quantity per modifier name (default 1 for all modifiers)
+    final Map<String, int> modQuantities = {
+      for (var m in product.modifiers) m.name: 1,
+    };
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setPopupState) {
+          // Compute total price live: Base price + SUM(mod.price * modQuantity)
+          double modTotal = 0.0;
+          for (var mod in product.modifiers) {
+            final qty = modQuantities[mod.name] ?? 0;
+            modTotal += mod.price * qty;
+          }
+          final double totalPrice = product.price + modTotal;
+
+          return AlertDialog(
+            backgroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            contentPadding: const EdgeInsets.all(24),
+            title: Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF3E8FF),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.tune_rounded, color: Color(0xFF8B5CF6), size: 22),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Customize ${product.name}',
+                        style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
+                      ),
+                      Text(
+                        'Adjust modifier quantities below:',
+                        style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'BASE PRICE: \$${product.price.toStringAsFixed(2)}',
+                    style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: AppConstants.posTextMedium),
+                  ),
+                  const SizedBox(height: 10),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 280),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        children: product.modifiers.map((mod) {
+                          final currentQty = modQuantities[mod.name] ?? 0;
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        mod.name,
+                                        style: GoogleFonts.inter(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w600,
+                                          color: currentQty > 0 ? AppConstants.posTextDark : AppConstants.posTextMedium,
+                                        ),
+                                      ),
+                                      Text(
+                                        '+\$${mod.price.toStringAsFixed(2)} each',
+                                        style: GoogleFonts.inter(
+                                          fontSize: 12,
+                                          color: const Color(0xFF8B5CF6),
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Row(
+                                  children: [
+                                    InkWell(
+                                      onTap: () {
+                                        setPopupState(() {
+                                          if (currentQty > 0) {
+                                            modQuantities[mod.name] = currentQty - 1;
+                                          }
+                                        });
+                                      },
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Container(
+                                        width: 32,
+                                        height: 32,
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFF3F4F6),
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(color: const Color(0xFFE5E7EB)),
+                                        ),
+                                        child: const Icon(Icons.remove, size: 16, color: AppConstants.posTextDark),
+                                      ),
+                                    ),
+                                    Container(
+                                      width: 36,
+                                      alignment: Alignment.center,
+                                      child: Text(
+                                        '$currentQty',
+                                        style: GoogleFonts.inter(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w800,
+                                          color: currentQty > 0 ? const Color(0xFF8B5CF6) : AppConstants.posTextMedium,
+                                        ),
+                                      ),
+                                    ),
+                                    InkWell(
+                                      onTap: () {
+                                        setPopupState(() {
+                                          modQuantities[mod.name] = currentQty + 1;
+                                        });
+                                      },
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Container(
+                                        width: 32,
+                                        height: 32,
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFF3E8FF),
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(color: const Color(0xFFC4B5FD)),
+                                        ),
+                                        child: const Icon(Icons.add, size: 16, color: Color(0xFF8B5CF6)),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  ),
+                  const Divider(height: 24, color: Color(0xFFF0F0F0)),
+                  Row(
+                    children: [
+                      Text(
+                        'Total Price:',
+                        style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '\$${totalPrice.toStringAsFixed(2)}',
+                        style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: AppConstants.posGreen),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium)),
+              ),
+              ElevatedButton.icon(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  // Build selected modifiers list based on quantities
+                  final List<ProductModifierModel> finalSelectedMods = [];
+                  for (var mod in product.modifiers) {
+                    final qty = modQuantities[mod.name] ?? 0;
+                    for (int i = 0; i < qty; i++) {
+                      finalSelectedMods.add(mod);
+                    }
+                  }
+                  _addToCart(product, finalSelectedMods);
+                },
+                icon: const Icon(Icons.add_shopping_cart_rounded, size: 18, color: Colors.white),
+                label: Text('Add to Cart', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF8B5CF6),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // ── OPEN ORDERS MANAGER ──────────────────────────────────────
+  void _openOrdersManagerDialog() {
+    showDialog(
+      context: context,
+      builder: (ctx) => const _OrdersManagerModal(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  // ══════════════════════════════════════════════════
+  //  BUILD
+  // ══════════════════════════════════════════════════
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        _buildTopBar(),
+        Expanded(
+          child: _isLoading
+              ? const Center(child: CircularProgressIndicator(color: AppConstants.posGreen))
+              : Row(
+                  children: [
+                    Expanded(
+                      child: Container(
+                        color: AppConstants.posBackground,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _buildCategoryBar(),
+                            Expanded(child: _buildProductGrid()),
+                          ],
+                        ),
+                      ),
+                    ),
+                    _buildCartPanel(),
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  TOP BAR
+  // ══════════════════════════════════════════════════
+
+  Widget _buildTopBar() {
+    return Container(
+      height: 64,
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
+      ),
+      child: Row(
+        children: [
+          if (widget.onMenuToggle != null) ...[
+            IconButton(
+              icon: const Icon(Icons.menu, color: AppConstants.posTextDark),
+              onPressed: widget.onMenuToggle,
+            ),
+            const SizedBox(width: 8),
+          ],
+          Text(
+            'Quick Sale',
+            style: GoogleFonts.inter(
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+              color: AppConstants.posTextDark,
+            ),
+          ),
+          const SizedBox(width: 24),
+          Expanded(
+            child: SizedBox(
+              height: 40,
+              child: TextField(
+                controller: _searchCtrl,
+                style: GoogleFonts.inter(fontSize: 13),
+                decoration: InputDecoration(
+                  hintText: 'Search product or SKU...',
+                  hintStyle: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextLight),
+                  prefixIcon: const Icon(Icons.search, size: 18, color: Color(0xFF9CA3AF)),
+                  filled: true,
+                  fillColor: const Color(0xFFF9FAFB),
+                  contentPadding: const EdgeInsets.symmetric(vertical: 0),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: AppConstants.posGreen),
+                  ),
+                ),
+                onChanged: (val) => setState(() => _searchQuery = val),
+              ),
+            ),
+          ),
+          const SizedBox(width: 16),
+          OutlinedButton.icon(
+            onPressed: _openOrdersManagerDialog,
+            icon: const Icon(Icons.receipt_long_rounded, size: 18, color: AppConstants.posGreen),
+            label: Text(
+              'Orders',
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: AppConstants.posGreen,
+              ),
+            ),
+            style: OutlinedButton.styleFrom(
+              side: const BorderSide(color: AppConstants.posGreen),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  CATEGORY BAR
+  // ══════════════════════════════════════════════════
+
+  Widget _buildCategoryBar() {
+    final catNames = ['All', ..._categories.map((c) => c.name)];
+    return Container(
+      height: 52,
+      color: Colors.white,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: ListView.builder(
+        scrollDirection: Axis.horizontal,
+        itemCount: catNames.length,
+        itemBuilder: (_, i) {
+          final name = catNames[i];
+          final isSelected = _selectedCategoryName == name;
+          return GestureDetector(
+            onTap: () => setState(() => _selectedCategoryName = name),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              margin: const EdgeInsets.only(right: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+              decoration: BoxDecoration(
+                color: isSelected ? AppConstants.posGreen : const Color(0xFFF3F4F6),
+                borderRadius: BorderRadius.circular(20),
+                boxShadow: isSelected
+                    ? [BoxShadow(color: AppConstants.posGreen.withValues(alpha: 0.3), blurRadius: 6, offset: const Offset(0, 2))]
+                    : [],
+              ),
+              child: Center(
+                child: Text(
+                  name,
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                    color: isSelected ? Colors.white : AppConstants.posTextDark,
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  PRODUCT GRID
+  // ══════════════════════════════════════════════════
+
+  double get _childAspectRatio {
+    switch (_gridColumns) {
+      case 3:
+        return 0.85;
+      case 4:
+        return 0.78;
+      case 5:
+        return 0.72;
+      case 6:
+        return 0.68;
+      case 7:
+        return 0.64;
+      default:
+        return 0.78;
+    }
+  }
+
+  Widget _buildProductGrid() {
+    final products = _filteredProducts;
+    if (products.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.search_off_rounded, size: 48, color: Color(0xFF9CA3AF)),
+            const SizedBox(height: 12),
+            Text(
+              'No products found',
+              style: GoogleFonts.inter(fontSize: 15, color: AppConstants.posTextLight),
+            ),
+          ],
+        ),
+      );
+    }
+    return GridView.builder(
+      padding: const EdgeInsets.all(16),
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: _gridColumns,
+        childAspectRatio: _childAspectRatio,
+        crossAxisSpacing: 12,
+        mainAxisSpacing: 12,
+      ),
+      itemCount: products.length,
+      itemBuilder: (_, i) => _buildProductCard(products[i]),
+    );
+  }
+
+  Widget _buildProductCard(ProductModel product) {
+    final qty = _getQty(product.id);
+    final inCart = qty > 0;
+
+    return GestureDetector(
+      onTap: () => _onProductCardTapped(product),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: inCart ? AppConstants.posGreen : const Color(0xFFF0F0F0),
+            width: inCart ? 2.0 : 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: inCart ? AppConstants.posGreen.withValues(alpha: 0.15) : Colors.black.withValues(alpha: 0.05),
+              blurRadius: inCart ? 10 : 6,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 5,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Container(
+                    decoration: const BoxDecoration(
+                      color: Color(0xFFF8F9FA),
+                      borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
+                    ),
+                    child: product.imageUrl != null && product.imageUrl!.isNotEmpty
+                        ? ClipRRect(
+                            borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
+                            child: Image.network(
+                              product.imageUrl!,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => _emojiFallback(product.name),
+                            ),
+                          )
+                        : _emojiFallback(product.name),
+                  ),
+
+                  // Product Type Badge
+                  if (product.isModifier || product.isCombo)
+                    Positioned(
+                      top: 8,
+                      left: 8,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: product.isModifier ? const Color(0xFF8B5CF6) : const Color(0xFFF59E0B),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          product.isModifier ? 'Modifier' : 'Combo',
+                          style: GoogleFonts.inter(fontSize: 9, fontWeight: FontWeight.w800, color: Colors.white),
+                        ),
+                      ),
+                    ),
+
+                  if (inCart)
+                    Positioned(
+                      top: 8, right: 8,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: AppConstants.posGreen, borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          '$qty',
+                          style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.white),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Expanded(
+              flex: 4,
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      product.name,
+                      style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: AppConstants.posTextDark, height: 1.2),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      product.categoryName ?? 'General',
+                      style: GoogleFonts.inter(fontSize: 10, color: AppConstants.posTextMedium),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Text(
+                          '\$${product.price.toStringAsFixed(2)}',
+                          style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w800, color: AppConstants.posGreen),
+                        ),
+                        const Spacer(),
+
+                        // If Product with Modifiers, show "Customize" button!
+                        if (product.isModifier)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF3E8FF),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: const Color(0xFFC4B5FD)),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.tune_rounded, size: 10, color: Color(0xFF8B5CF6)),
+                                const SizedBox(width: 3),
+                                Text(
+                                  'Customize',
+                                  style: GoogleFonts.inter(fontSize: 9, fontWeight: FontWeight.w700, color: const Color(0xFF8B5CF6)),
+                                ),
+                              ],
+                            ),
+                          )
+                        else
+                          Container(
+                            width: 24, height: 24,
+                            decoration: const BoxDecoration(color: AppConstants.posGreenLight, shape: BoxShape.circle),
+                            child: const Icon(Icons.add_rounded, size: 16, color: AppConstants.posGreen),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _emojiFallback(String name) {
+    final n = name.toLowerCase();
+    String emoji = '🍽️';
+    if (n.contains('burger')) emoji = '🍔';
+    if (n.contains('juice') || n.contains('drink') || n.contains('cola')) emoji = '🧃';
+    if (n.contains('fries') || n.contains('fry')) emoji = '🍟';
+    if (n.contains('combo') || n.contains('meal')) emoji = '🍱';
+    if (n.contains('salad')) emoji = '🥗';
+    if (n.contains('soup')) emoji = '🍜';
+    if (n.contains('pasta')) emoji = '🍝';
+    if (n.contains('taco')) emoji = '🌮';
+    if (n.contains('sushi')) emoji = '🍣';
+    return Center(child: Text(emoji, style: const TextStyle(fontSize: 38)));
+  }
+
+  // ══════════════════════════════════════════════════
+  //  CART PANEL
+  // ══════════════════════════════════════════════════
+
+  Widget _buildCartPanel() {
+    return Container(
+      width: 340,
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(left: BorderSide(color: Color(0xFFF0F0F0))),
+      ),
+      child: Column(
+        children: [
+          // Header
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+            child: Row(
+              children: [
+                Container(
+                  width: 36, height: 36,
+                  decoration: BoxDecoration(
+                    color: AppConstants.posGreenLight, borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.point_of_sale_rounded, size: 20, color: AppConstants.posGreen),
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  'Quick Sale Cart',
+                  style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
+                ),
+                const Spacer(),
+                if (_cart.isNotEmpty)
+                  GestureDetector(
+                    onTap: () => setState(() {
+                      _cart.clear();
+                      _discountType = 'none';
+                      _discountValue = 0.0;
+                    }),
+                    child: Text(
+                      'Clear All',
+                      style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w500, color: AppConstants.posRed),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: Color(0xFFF0F0F0)),
+
+          // Cart items list
+          Expanded(
+            child: _cart.isEmpty
+                ? _buildEmptyCart()
+                : ListView.separated(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    itemCount: _cart.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFFF8F8F8)),
+                    itemBuilder: (_, i) => _buildCartItem(_cart[i]),
+                  ),
+          ),
+
+          // Totals + Discount + Place Order
+          if (_cart.isNotEmpty) ...[
+            const Divider(height: 1, color: Color(0xFFF0F0F0)),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  _totalRow('Sub Total', '\$${_subtotal.toStringAsFixed(2)}'),
+                  if (_discountAmount > 0) ...[
+                    const SizedBox(height: 6),
+                    _totalRow(
+                      'Discount (${_discountType == 'fixed' ? '\$' : ''}${_discountValue.toStringAsFixed(1)}${_discountType == 'percentage' ? '%' : ''})',
+                      '-\$${_discountAmount.toStringAsFixed(2)}',
+                      textColor: AppConstants.posRed,
+                    ),
+                  ],
+                  const SizedBox(height: 6),
+                  _totalRow('Tax (${_taxPercentage.toStringAsFixed(1)}%)', '\$${_taxAmount.toStringAsFixed(2)}'),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 10),
+                    child: _DashedDivider(),
+                  ),
+                  _totalRow('Grand Total', '\$${_grandTotal.toStringAsFixed(2)}', isTotal: true),
+                  const SizedBox(height: 14),
+
+                  // Discount button
+                  GestureDetector(
+                    onTap: _openDiscountDialog,
+                    child: Container(
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF3F4F6),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFE5E7EB)),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(Icons.local_offer_outlined, size: 18, color: AppConstants.posGreen),
+                          const SizedBox(width: 8),
+                          Text(
+                            _discountType != 'none'
+                                ? 'Discount: ${_discountType == 'fixed' ? '\$' : ''}${_discountValue.toStringAsFixed(1)}${_discountType == 'percentage' ? '%' : ''}'
+                                : 'Add Discount',
+                            style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  // Place Order button
+                  GestureDetector(
+                    onTap: _handlePlaceOrder,
+                    child: Container(
+                      width: double.infinity,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        color: AppConstants.posGreen,
+                        borderRadius: BorderRadius.circular(12),
+                        boxShadow: [
+                          BoxShadow(
+                            color: AppConstants.posGreen.withValues(alpha: 0.3),
+                            blurRadius: 10,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Center(
+                        child: Text(
+                          'Place Order',
+                          style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w700, color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyCart() {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 64, height: 64,
+            decoration: BoxDecoration(color: const Color(0xFFF5F5F5), borderRadius: BorderRadius.circular(16)),
+            child: const Icon(Icons.shopping_bag_outlined, size: 32, color: Color(0xFF9CA3AF)),
+          ),
+          const SizedBox(height: 12),
+          Text('Your cart is empty', style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w600, color: AppConstants.posTextDark)),
+          const SizedBox(height: 4),
+          Text('Tap any product card to add to order', style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextLight)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCartItem(_CartItem item) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              // Product Name + Price
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.product.name,
+                      style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 3),
+                    _InlinePriceField(
+                      initialPrice: item.unitPrice,
+                      onChanged: (newPrice) {
+                        setState(() => item.customPrice = newPrice);
+                      },
+                    ),
+                  ],
+                ),
+              ),
+
+              // Qty controls
+              Row(
+                children: [
+                  _qtyButton(Icons.remove, () => _decrement(item.product), const Color(0xFFF3F4F6), AppConstants.posTextDark),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Text('${item.quantity}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark)),
+                  ),
+                  _qtyButton(Icons.add, () => _addToCart(item.product), AppConstants.posGreenLight, AppConstants.posGreen),
+                ],
+              ),
+              const SizedBox(width: 10),
+
+              // Line total
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    '\$${item.total.toStringAsFixed(2)}',
+                    style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                  ),
+                  GestureDetector(
+                    onTap: () => _removeFromCart(item.product.id),
+                    child: const Icon(Icons.close_rounded, size: 14, color: AppConstants.posTextLight),
+                  ),
+                ],
+              ),
+            ],
+          ),
+
+          // Render Combo Included Items with '>' symbol
+          if (item.product.isCombo && item.product.comboItems.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4, left: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: item.product.comboItems.map((c) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 2),
+                    child: Text(
+                      '> ${c.name}',
+                      style: GoogleFonts.inter(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: const Color(0xFFD97706),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+
+          // Render Selected Modifiers with '•' symbol (grouped by quantity)
+          if (item.selectedModifiers.isNotEmpty)
+            Builder(
+              builder: (_) {
+                Map<String, int> modCounts = {};
+                for (var m in item.selectedModifiers) {
+                  modCounts[m.name] = (modCounts[m.name] ?? 0) + 1;
+                }
+                return Padding(
+                  padding: const EdgeInsets.only(top: 4, left: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: modCounts.entries.map((entry) {
+                      final label = entry.value > 1 ? '• ${entry.key} (x${entry.value})' : '• ${entry.key}';
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 2),
+                        child: Text(
+                          label,
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: const Color(0xFF8B5CF6),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _qtyButton(IconData icon, VoidCallback onTap, Color bg, Color iconColor) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 26, height: 26,
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(6)),
+        child: Icon(icon, size: 14, color: iconColor),
+      ),
+    );
+  }
+
+  Widget _totalRow(String label, String value, {bool isTotal = false, Color? textColor}) {
+    return Row(
+      children: [
+        Text(
+          label,
+          style: GoogleFonts.inter(
+            fontSize: isTotal ? 15 : 13,
+            fontWeight: isTotal ? FontWeight.w700 : FontWeight.w400,
+            color: textColor ?? (isTotal ? AppConstants.posTextDark : AppConstants.posTextMedium),
+          ),
+        ),
+        const Spacer(),
+        Text(
+          value,
+          style: GoogleFonts.inter(
+            fontSize: isTotal ? 17 : 13,
+            fontWeight: isTotal ? FontWeight.w800 : FontWeight.w600,
+            color: textColor ?? (isTotal ? AppConstants.posTextDark : AppConstants.posTextMedium),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ── DISCOUNT DIALOG ──────────────────────────────────────────
+
+  void _openDiscountDialog() {
+    String type = _discountType == 'none' ? 'fixed' : _discountType;
+    final ctrl = TextEditingController(
+      text: _discountValue > 0 ? _discountValue.toString() : '',
+    );
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) => AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Text(
+            'Apply Discount',
+            style: GoogleFonts.inter(fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: ChoiceChip(
+                      label: Text('Fixed (\$)', style: GoogleFonts.inter(fontSize: 13)),
+                      selected: type == 'fixed',
+                      selectedColor: AppConstants.posGreenLight,
+                      labelStyle: TextStyle(
+                        color: type == 'fixed' ? AppConstants.posGreen : AppConstants.posTextDark,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      onSelected: (_) => setDlgState(() => type = 'fixed'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ChoiceChip(
+                      label: Text('Percentage (%)', style: GoogleFonts.inter(fontSize: 13)),
+                      selected: type == 'percentage',
+                      selectedColor: AppConstants.posGreenLight,
+                      labelStyle: TextStyle(
+                        color: type == 'percentage' ? AppConstants.posGreen : AppConstants.posTextDark,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      onSelected: (_) => setDlgState(() => type = 'percentage'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: ctrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: type == 'fixed' ? 'Amount (\$)' : 'Percentage (%)',
+                  hintText: '0.00',
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: AppConstants.posGreen),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                setState(() {
+                  _discountType = 'none';
+                  _discountValue = 0.0;
+                });
+                Navigator.pop(ctx);
+              },
+              child: Text('Remove Discount', style: GoogleFonts.inter(color: AppConstants.posRed)),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final val = double.tryParse(ctrl.text.trim()) ?? 0.0;
+                setState(() {
+                  _discountType = val > 0 ? type : 'none';
+                  _discountValue = val;
+                });
+                Navigator.pop(ctx);
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppConstants.posGreen,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              child: Text('Apply', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── HANDLE PLACE ORDER (Saves order to backend) ───────────────
+
+  /// Asks whether the order should be parked as Pending or completed now.
+  ///
+  ///  • Pending  → saved only, no receipt is printed.
+  ///  • Complete → saved and the receipt goes to every enabled printer.
+  ///
+  /// Pending orders are printed later, when they are completed from
+  /// Sales History.
+  Future<String?> _askPlaceOrderMode() {
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Row(
+          children: [
+            Container(
+              width: 40, height: 40,
+              decoration: BoxDecoration(color: AppConstants.posGreenLight, borderRadius: BorderRadius.circular(10)),
+              child: const Icon(Icons.receipt_long_rounded, color: AppConstants.posGreen),
+            ),
+            const SizedBox(width: 12),
+            Expanded(child: Text('Place Order', style: GoogleFonts.inter(fontWeight: FontWeight.w700, color: AppConstants.posTextDark))),
+          ],
+        ),
+        content: SizedBox(
+          width: 340,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Grand Total: \$${_grandTotal.toStringAsFixed(2)}',
+                  style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 15, color: AppConstants.posGreen)),
+              const SizedBox(height: 14),
+
+              // Pending Order — save only, no printing
+              GestureDetector(
+                onTap: () => Navigator.pop(ctx, 'pending'),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEFF6FF),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFF3B82F6).withValues(alpha: 0.3)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.pending_actions_rounded, color: Color(0xFF3B82F6), size: 20),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Pending Order',
+                                style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 13.5, color: const Color(0xFF1D4ED8))),
+                            Text('Save only — no receipt printed.',
+                                style: GoogleFonts.inter(fontSize: 11.5, color: AppConstants.posTextMedium)),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+
+              // Complete Order — save and print
+              GestureDetector(
+                onTap: () => Navigator.pop(ctx, 'complete'),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
+                  decoration: BoxDecoration(
+                    color: AppConstants.posGreen,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.check_circle_rounded, color: Colors.white, size: 20),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Complete Order',
+                                style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 13.5, color: Colors.white)),
+                            Text('Complete and print the receipt.',
+                                style: GoogleFonts.inter(fontSize: 11.5, color: Colors.white70)),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Snapshots the cart into printable receipt lines.
+  ///
+  /// Combo components and modifiers are named exactly as they are stored in
+  /// `product_name`, so a receipt reprinted later from Sales History is
+  /// identical to the one printed here.
+  List<ReceiptItem> _buildReceiptItems() {
+    final out = <ReceiptItem>[];
+    for (var idx = 0; idx < _cart.length; idx++) {
+      final i = _cart[idx];
+      final combos = <ReceiptSubItem>[];
+      final mods = <ReceiptSubItem>[];
+
+      if (i.product.isCombo && i.product.comboItems.isNotEmpty) {
+        for (var c = 0; c < i.product.comboItems.length; c++) {
+          combos.add(ReceiptSubItem(id: c, name: i.product.comboItems[c].name));
+        }
+      } else if (i.selectedModifiers.isNotEmpty) {
+        final counts = <String, int>{};
+        for (final m in i.selectedModifiers) {
+          counts[m.name] = (counts[m.name] ?? 0) + 1;
+        }
+        var k = 0;
+        counts.forEach((name, qty) {
+          mods.add(ReceiptSubItem(id: k++, name: qty > 1 ? '$name (x$qty)' : name));
+        });
+      }
+
+      out.add(ReceiptItem(
+        cartItemId: idx,
+        name: i.product.name,
+        quantity: i.quantity,
+        lineTotal: i.total,
+        comboItems: combos,
+        selectedModifiers: mods,
+      ));
+    }
+    return out;
+  }
+
+  Future<void> _handlePlaceOrder() async {
+    if (_cart.isEmpty) return;
+
+    final mode = await _askPlaceOrderMode();
+    if (mode == null || !mounted) return;
+    final isComplete = mode == 'complete';
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const Center(child: CircularProgressIndicator(color: AppConstants.posGreen)),
+    );
+
+    final itemsPayload = _cart.map((i) {
+      String formattedName = i.product.name;
+      if (i.product.isCombo && i.product.comboItems.isNotEmpty) {
+        final comboSubItems = i.product.comboItems.map((c) => '> ${c.name}').join('\n');
+        formattedName += '\n$comboSubItems';
+      } else if (i.selectedModifiers.isNotEmpty) {
+        Map<String, int> modCounts = {};
+        for (var m in i.selectedModifiers) {
+          modCounts[m.name] = (modCounts[m.name] ?? 0) + 1;
+        }
+        final modSubItems = modCounts.entries
+            .map((e) => e.value > 1 ? '• ${e.key} (x${e.value})' : '• ${e.key}')
+            .join('\n');
+        formattedName += '\n$modSubItems';
+      }
+      return {
+        'product_id': i.product.id,
+        'product_name': formattedName,
+        'quantity': i.quantity,
+        'price': i.unitPrice,
+      };
+    }).toList();
+
+    final res = await OrderService.instance.placeOrder(
+      businessId: '100',
+      items: itemsPayload,
+      subtotal: _subtotal,
+      discountType: _discountType,
+      discountValue: _discountValue,
+      discountAmount: _discountAmount,
+      taxPercentage: _taxPercentage,
+      taxAmount: _taxAmount,
+      grandTotal: _grandTotal,
+      orderStatus: isComplete ? OrderService.statusCompleted : OrderService.statusPending,
+      orderType: OrderService.typeQuickSale,
+    );
+
+    if (!mounted) return;
+    Navigator.pop(context);
+
+    if (res['success'] == true) {
+      final orderNum = res['order_number'] as String? ?? 'ORD-0000';
+      final paidTotal = _grandTotal;
+
+      // Snapshot the receipt before the cart is cleared.
+      final receiptOrder = ReceiptOrder(
+        orderNumber: orderNum,
+        status: isComplete ? OrderService.statusCompleted : OrderService.statusPending,
+        subtotal: _subtotal,
+        discount: _discountAmount,
+        taxAmount: _taxAmount,
+        taxPercentage: _taxPercentage,
+        total: _grandTotal,
+        createdAt: DateTime.now(),
+      );
+      final receiptItems = _buildReceiptItems();
+
+      setState(() {
+        _cart.clear();
+        _discountType = 'none';
+        _discountValue = 0.0;
+      });
+
+      // Only a completed order prints. Pending orders are printed later,
+      // when they are completed from Sales History.
+      if (isComplete) {
+        final businessName = await ReceiptService.resolveBusinessName();
+        if (!mounted) return;
+        await showReceiptPreview(
+          context: context,
+          order: receiptOrder,
+          items: receiptItems,
+          businessName: businessName,
+        );
+        if (!mounted) return;
+      }
+
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: Row(
+            children: [
+              Container(
+                width: 40, height: 40,
+                decoration: BoxDecoration(color: AppConstants.posGreenLight, borderRadius: BorderRadius.circular(10)),
+                child: const Icon(Icons.check_circle_rounded, color: AppConstants.posGreen),
+              ),
+              const SizedBox(width: 12),
+              Expanded(child: Text(isComplete ? 'Order Completed!' : 'Order Saved as Pending',
+                  style: GoogleFonts.inter(fontWeight: FontWeight.w700, color: AppConstants.posTextDark))),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Order Number: $orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 15)),
+              const SizedBox(height: 4),
+              Text('Type: Quick Sale  •  Status: ${isComplete ? 'Completed' : 'Pending'}',
+                  style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium)),
+              const SizedBox(height: 8),
+              Text('Grand Total: \$${paidTotal.toStringAsFixed(2)}',
+                  style: GoogleFonts.inter(color: AppConstants.posGreen, fontWeight: FontWeight.w700, fontSize: 16)),
+              const SizedBox(height: 6),
+              Text(
+                  isComplete
+                      ? 'Order saved and receipt sent to the printer.'
+                      : 'Order saved as pending. The receipt prints when you complete it from Sales History.',
+                  style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontSize: 12)),
+            ],
+          ),
+          actions: [
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx),
+              style: ElevatedButton.styleFrom(backgroundColor: AppConstants.posGreen),
+              child: Text('Done', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
+            ),
+          ],
+        ),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(res['message'] ?? 'Failed to place order'),
+          backgroundColor: AppConstants.posRed,
+        ),
+      );
+    }
+  }
+}
+
+// ══════════════════════════════════════════════════════
+//  DASHED DIVIDER WIDGET
+// ══════════════════════════════════════════════════════
+
+class _DashedDivider extends StatelessWidget {
+  const _DashedDivider();
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final boxWidth = constraints.constrainWidth();
+        const dashWidth = 5.0;
+        const dashHeight = 1.0;
+        final dashCount = (boxWidth / (2 * dashWidth)).floor();
+        return Flex(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          direction: Axis.horizontal,
+          children: List.generate(dashCount, (_) {
+            return const SizedBox(
+              width: dashWidth,
+              height: dashHeight,
+              child: DecoratedBox(decoration: BoxDecoration(color: Color(0xFFE5E7EB))),
+            );
+          }),
+        );
+      },
+    );
+  }
+}
+
+// ══════════════════════════════════════════════════════
+//  INLINE EDITABLE PRICE FIELD
+// ══════════════════════════════════════════════════════
+
+class _InlinePriceField extends StatefulWidget {
+  final double initialPrice;
+  final ValueChanged<double> onChanged;
+
+  const _InlinePriceField({required this.initialPrice, required this.onChanged});
+
+  @override
+  State<_InlinePriceField> createState() => _InlinePriceFieldState();
+}
+
+class _InlinePriceFieldState extends State<_InlinePriceField> {
+  late TextEditingController _ctrl;
+  bool _editing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialPrice.toStringAsFixed(2));
+  }
+
+  @override
+  void didUpdateWidget(_InlinePriceField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_editing && oldWidget.initialPrice != widget.initialPrice) {
+      _ctrl.text = widget.initialPrice.toStringAsFixed(2);
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    setState(() => _editing = false);
+    final val = double.tryParse(_ctrl.text.trim());
+    if (val != null && val >= 0) {
+      widget.onChanged(val);
+    } else {
+      _ctrl.text = widget.initialPrice.toStringAsFixed(2);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_editing) {
+      return SizedBox(
+        width: 70,
+        height: 24,
+        child: TextField(
+          controller: _ctrl,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          autofocus: true,
+          style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600),
+          decoration: const InputDecoration(
+            isDense: true,
+            contentPadding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            border: OutlineInputBorder(),
+          ),
+          onSubmitted: (_) => _submit(),
+          onEditingComplete: () => _submit(),
+        ),
+      );
+    }
+
+    return GestureDetector(
+      onTap: () => setState(() => _editing = true),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '\$${widget.initialPrice.toStringAsFixed(2)}',
+            style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+          ),
+          const SizedBox(width: 3),
+          const Icon(Icons.edit, size: 10, color: AppConstants.posTextLight),
+        ],
+      ),
+    );
+  }
+}
+
+// ══════════════════════════════════════════════════════
+//  ORDERS MANAGER MODAL
+// ══════════════════════════════════════════════════════
+
+class _OrdersManagerModal extends StatefulWidget {
+  const _OrdersManagerModal();
+
+  @override
+  State<_OrdersManagerModal> createState() => _OrdersManagerModalState();
+}
+
+class _OrdersManagerModalState extends State<_OrdersManagerModal> {
+  bool _isLoading = true;
+  List<Map<String, dynamic>> _orders = [];
+  String _selectedFilter = 'all';
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchOrders();
+  }
+
+  Future<void> _fetchOrders() async {
+    setState(() => _isLoading = true);
+    final statusParam = _selectedFilter == 'all' ? '' : _selectedFilter;
+    final res = await OrderService.instance.getOrders(status: statusParam);
+    if (!mounted) return;
+    setState(() {
+      _isLoading = false;
+      if (res['success'] == true) {
+        _orders = (res['orders'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      titlePadding: EdgeInsets.zero,
+      contentPadding: EdgeInsets.zero,
+      content: SizedBox(
+        width: 700,
+        height: 520,
+        child: Column(
+          children: [
+            // Modal Header
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+              decoration: const BoxDecoration(
+                border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 36, height: 36,
+                    decoration: BoxDecoration(color: AppConstants.posGreenLight, borderRadius: BorderRadius.circular(10)),
+                    child: const Icon(Icons.receipt_long_rounded, color: AppConstants.posGreen, size: 20),
+                  ),
+                  const SizedBox(width: 12),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Orders Manager', style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w700, color: AppConstants.posTextDark)),
+                      Text('View and manage past sales', style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium)),
+                    ],
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded, color: Color(0xFF9CA3AF)),
+                  ),
+                ],
+              ),
+            ),
+
+            // Filters Bar
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              child: Row(
+                children: [
+                  _filterChip('all', 'All Orders'),
+                  const SizedBox(width: 8),
+                  _filterChip(OrderService.statusCompleted, 'Paid'),
+                  const SizedBox(width: 8),
+                  _filterChip(OrderService.statusPending, 'Pending'),
+                  const SizedBox(width: 8),
+                  _filterChip(OrderService.statusKitchenIn, 'Kitchen In'),
+                ],
+              ),
+            ),
+            const Divider(height: 1, color: Color(0xFFF0F0F0)),
+
+            // Orders Table / List
+            Expanded(
+              child: _isLoading
+                  ? const Center(child: CircularProgressIndicator(color: AppConstants.posGreen))
+                  : _orders.isEmpty
+                      ? Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.inbox_outlined, size: 44, color: Color(0xFF9CA3AF)),
+                              const SizedBox(height: 8),
+                              Text('No orders found', style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextMedium)),
+                            ],
+                          ),
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.all(16),
+                          itemCount: _orders.length,
+                          separatorBuilder: (_, __) => const SizedBox(height: 10),
+                          itemBuilder: (_, i) => _buildOrderRow(_orders[i]),
+                        ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _filterChip(String key, String label) {
+    final sel = _selectedFilter == key;
+    return GestureDetector(
+      onTap: () {
+        setState(() => _selectedFilter = key);
+        _fetchOrders();
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        decoration: BoxDecoration(
+          color: sel ? AppConstants.posGreen : const Color(0xFFF3F4F6),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Text(
+          label,
+          style: GoogleFonts.inter(
+            fontSize: 12,
+            fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
+            color: sel ? Colors.white : AppConstants.posTextDark,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOrderRow(Map<String, dynamic> ord) {
+    final num = ord['order_number'] as String? ?? 'ORD-000';
+    final status = ord['payment_status'] as String? ?? 'Paid';
+    final type = ord['order_type'] as String? ?? 'Quick Sale';
+    final total = ord['grand_total'] != null
+        ? double.tryParse(ord['grand_total'].toString()) ?? 0.0
+        : 0.0;
+    final itemsCount = (ord['items'] as List<dynamic>? ?? []).length;
+    final createdAt = ord['created_at'] as String? ?? '';
+
+    Color statusBg = const Color(0xFFDCFCE7);
+    Color statusColor = const Color(0xFF15803D);
+    if (status == OrderService.statusPending) {
+      statusBg = const Color(0xFFFEF3C7);
+      statusColor = const Color(0xFFB45309);
+    } else if (status == OrderService.statusKitchenIn) {
+      statusBg = const Color(0xFFFFEDD5);
+      statusColor = const Color(0xFFC2410C);
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 38, height: 38,
+            decoration: BoxDecoration(color: const Color(0xFFF9FAFB), borderRadius: BorderRadius.circular(8)),
+            child: const Icon(Icons.shopping_bag_outlined, color: AppConstants.posTextMedium, size: 20),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Text(num, style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: AppConstants.posTextDark)),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(color: statusBg, borderRadius: BorderRadius.circular(6)),
+                      child: Text(status, style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: statusColor)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '$type • $itemsCount items • $createdAt',
+                  style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+                ),
+              ],
+            ),
+          ),
+          Text(
+            '\$${total.toStringAsFixed(2)}',
+            style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w800, color: AppConstants.posGreen),
+          ),
+        ],
+      ),
+    );
+  }
+}

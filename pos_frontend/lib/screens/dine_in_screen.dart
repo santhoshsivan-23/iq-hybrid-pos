@@ -1,0 +1,2105 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:google_fonts/google_fonts.dart';
+import '../constants/app_constants.dart';
+import '../models/category_model.dart';
+import '../models/floor_table_model.dart';
+import '../models/product_model.dart';
+import '../services/category_service.dart';
+import '../services/floor_table_service.dart';
+import '../services/order_service.dart';
+import '../services/product_service.dart';
+import '../services/settings_service.dart';
+import '../services/receipt_service.dart';
+import '../widgets/receipt_preview_dialog.dart';
+
+import '../models/product_modifier_model.dart';
+import '../models/receipt_model.dart';
+
+// ══════════════════════════════════════════════════════
+//  CART ITEM MODEL
+// ══════════════════════════════════════════════════════
+
+class _DineInCartItem {
+  final ProductModel product;
+  int quantity;
+  double customPrice;
+  List<ProductModifierModel> selectedModifiers;
+
+  _DineInCartItem({
+    required this.product,
+    int quantity = 1,
+    double? customPrice,
+    List<ProductModifierModel>? selectedModifiers,
+  })  : quantity = quantity,
+        selectedModifiers = selectedModifiers ?? (product.isModifier ? List.from(product.modifiers) : []),
+        customPrice = customPrice ??
+            (product.price +
+                (selectedModifiers ?? (product.isModifier ? product.modifiers : []))
+                    .fold(0.0, (s, m) => s + m.price));
+
+  double get unitPrice => customPrice;
+  double get total     => unitPrice * quantity;
+}
+
+// ══════════════════════════════════════════════════════
+//  PER-TABLE CART STATE
+// ══════════════════════════════════════════════════════
+
+class _TableCartState {
+  List<_DineInCartItem> items        = [];
+  String discountType                = 'none';
+  double discountValue               = 0.0;
+  int? activeOrderId;   // Existing KitchenIn order id for this table (null if new)
+  String? activeOrderNumber; // Order number of that order — printed on the receipt
+}
+
+// ══════════════════════════════════════════════════════
+//  DINE-IN SCREEN
+// ══════════════════════════════════════════════════════
+
+class DineInScreen extends StatefulWidget {
+  final VoidCallback? onMenuToggle;
+
+  const DineInScreen({super.key, this.onMenuToggle});
+
+  @override
+  State<DineInScreen> createState() => _DineInScreenState();
+}
+
+class _DineInScreenState extends State<DineInScreen> {
+  bool _isLoading = true;
+
+  // Floors & Tables
+  List<FloorModel>  _floors        = [];
+  FloorModel?       _selectedFloor;
+  List<TableModel>  _tables        = [];
+
+  // Currently open cart table (null = showing table grid)
+  TableModel? _cartTable;
+
+  // Per-table cart state, keyed by table_id
+  final Map<int, _TableCartState> _tableCartMap = {};
+
+  // Categories & Products
+  List<CategoryModel> _categories         = [];
+  List<ProductModel>  _allProducts        = [];
+  String _selectedCategoryName            = 'All';
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _searchQuery                     = '';
+
+  // Global tax (same  // Tax from settings
+  double _taxPercentage = 5.0;
+
+  // Configurable Grid Columns (3, 4, 5, 6, 7 per row)
+  int _gridColumns = 4;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchDineInData();
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  // ── HELPERS ──────────────────────────────────────────────────
+
+  _TableCartState _stateFor(int tableId) {
+    _tableCartMap.putIfAbsent(tableId, () => _TableCartState());
+    return _tableCartMap[tableId]!;
+  }
+
+  List<_DineInCartItem> get _currentCart =>
+      _cartTable != null ? _stateFor(_cartTable!.id).items : [];
+
+  String get _currentDiscountType =>
+      _cartTable != null ? _stateFor(_cartTable!.id).discountType : 'none';
+
+  double get _currentDiscountValue =>
+      _cartTable != null ? _stateFor(_cartTable!.id).discountValue : 0.0;
+
+  double get _subtotal => _currentCart.fold(0.0, (s, i) => s + i.total);
+
+  double get _discountAmount {
+    final type  = _currentDiscountType;
+    final value = _currentDiscountValue;
+    if (type == 'fixed') return value > _subtotal ? _subtotal : value;
+    if (type == 'percentage') return (_subtotal * value / 100).clamp(0.0, _subtotal);
+    return 0.0;
+  }
+
+  double get _subtotalAfterDiscount => (_subtotal - _discountAmount).clamp(0.0, double.infinity);
+  double get _taxAmount             => _subtotalAfterDiscount * (_taxPercentage / 100);
+  double get _grandTotal            => _subtotalAfterDiscount + _taxAmount;
+
+  // ── DATA FETCH ───────────────────────────────────────────────
+
+  Future<void> _fetchDineInData() async {
+    setState(() => _isLoading = true);
+
+    final tax = await SettingsService.instance.getTaxPercentage();
+    final cols = await SettingsService.instance.getProductGridColumns();
+    final floorRes = await FloorTableService.instance.getFloors();
+    final catRes  = await CategoryService.instance.getCategories(all: true);
+    final prodRes = await ProductService.instance.getProducts(limit: 100);
+
+    if (!mounted) return;
+
+    setState(() {
+      _taxPercentage = tax;
+      _gridColumns   = cols;
+      _floors        = floorRes['success'] == true ? floorRes['floors'] as List<FloorModel> : [];
+      _categories    = catRes['success'] == true  ? catRes['categories'] as List<CategoryModel> : [];
+      _allProducts   = prodRes['success'] == true ? prodRes['products'] as List<ProductModel> : [];
+      if (_floors.isNotEmpty) _selectedFloor = _floors.first;
+      _isLoading = false;
+    });
+
+    if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
+  }
+
+  Future<void> _loadTablesForFloor(int floorId) async {
+    final res = await FloorTableService.instance.getTables(floorId: floorId);
+    if (!mounted) return;
+    if (res['success'] == true) {
+      setState(() => _tables = res['tables'] as List<TableModel>);
+    }
+  }
+
+  /// When a table is tapped: check for active KitchenIn order and open cart.
+  Future<void> _openTableCart(TableModel table) async {
+    // Load existing KitchenIn order for this table (if any)
+    final existing = await OrderService.instance.getActiveOrderForTable(table.id);
+    if (!mounted) return;
+
+    final state = _stateFor(table.id);
+
+    if (existing != null) {
+      // Restore items from existing order into per-table cart
+      state.activeOrderId = existing['id'] != null ? AppConstants.parseInt(existing['id']) : null;
+      state.activeOrderNumber = existing['order_number'] as String?;
+
+      // Clear in-memory cart to reload fresh items from active order
+      state.items.clear();
+
+      final orderItems = existing['items'] as List<dynamic>? ?? [];
+      for (final oi in orderItems) {
+        final productId   = oi['product_id'] != null ? AppConstants.parseInt(oi['product_id']) : null;
+        final productName = oi['product_name'] as String? ?? 'Product';
+        final price       = AppConstants.parseDouble(oi['price']);
+        final qty         = AppConstants.parseInt(oi['quantity'], 1);
+
+        // Find matching product, or create a stub
+        ProductModel? match;
+        try {
+          match = _allProducts.firstWhere((p) => p.id == productId);
+        } catch (_) {
+          match = null;
+        }
+
+        if (match != null) {
+          state.items.add(_DineInCartItem(product: match, quantity: qty, customPrice: price));
+        } else {
+          // Create a stub product for display
+          state.items.add(_DineInCartItem(
+            product: ProductModel(
+              id: productId ?? 0,
+              name: productName,
+              price: price,
+              categoryName: '',
+            ),
+            quantity: qty,
+            customPrice: price,
+          ));
+        }
+      }
+      // Restore discount
+      state.discountType  = existing['discount_type'] as String? ?? 'none';
+      state.discountValue = AppConstants.parseDouble(existing['discount_value']);
+    }
+
+    setState(() => _cartTable = table);
+  }
+
+  void _closeCart() {
+    setState(() => _cartTable = null);
+  }
+
+  // ── CART OPERATIONS ──────────────────────────────────────────
+
+  void _onProductCardTapped(ProductModel product) {
+    if (product.isModifier) {
+      _openModifierCustomizationPopup(product);
+    } else {
+      _addToCart(product);
+    }
+  }
+
+  void _addToCart(ProductModel product, [List<ProductModifierModel>? chosenModifiers]) {
+    if (_cartTable == null) return;
+    setState(() {
+      final items = _stateFor(_cartTable!.id).items;
+      final idx = items.indexWhere((c) => c.product.id == product.id);
+      if (idx >= 0 && product.isNormal) {
+        items[idx].quantity++;
+      } else {
+        items.add(_DineInCartItem(
+          product: product,
+          selectedModifiers: chosenModifiers ?? (product.isModifier ? List.from(product.modifiers) : []),
+        ));
+      }
+    });
+  }
+
+  void _openModifierCustomizationPopup(ProductModel product) {
+    // Track quantity per modifier name (default 1 for all modifiers)
+    final Map<String, int> modQuantities = {
+      for (var m in product.modifiers) m.name: 1,
+    };
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setPopupState) {
+          // Compute total price live: Base price + SUM(mod.price * modQuantity)
+          double modTotal = 0.0;
+          for (var mod in product.modifiers) {
+            final qty = modQuantities[mod.name] ?? 0;
+            modTotal += mod.price * qty;
+          }
+          final double totalPrice = product.price + modTotal;
+
+          return AlertDialog(
+            backgroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            contentPadding: const EdgeInsets.all(24),
+            title: Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF3E8FF),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.tune_rounded, color: Color(0xFF8B5CF6), size: 22),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Customize ${product.name}',
+                        style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
+                      ),
+                      Text(
+                        'Adjust modifier quantities below:',
+                        style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'BASE PRICE: \$${product.price.toStringAsFixed(2)}',
+                    style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: AppConstants.posTextMedium),
+                  ),
+                  const SizedBox(height: 10),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 280),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        children: product.modifiers.map((mod) {
+                          final currentQty = modQuantities[mod.name] ?? 0;
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        mod.name,
+                                        style: GoogleFonts.inter(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w600,
+                                          color: currentQty > 0 ? AppConstants.posTextDark : AppConstants.posTextMedium,
+                                        ),
+                                      ),
+                                      Text(
+                                        '+\$${mod.price.toStringAsFixed(2)} each',
+                                        style: GoogleFonts.inter(
+                                          fontSize: 12,
+                                          color: const Color(0xFF8B5CF6),
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Row(
+                                  children: [
+                                    InkWell(
+                                      onTap: () {
+                                        setPopupState(() {
+                                          if (currentQty > 0) {
+                                            modQuantities[mod.name] = currentQty - 1;
+                                          }
+                                        });
+                                      },
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Container(
+                                        width: 32,
+                                        height: 32,
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFF3F4F6),
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(color: const Color(0xFFE5E7EB)),
+                                        ),
+                                        child: const Icon(Icons.remove, size: 16, color: AppConstants.posTextDark),
+                                      ),
+                                    ),
+                                    Container(
+                                      width: 36,
+                                      alignment: Alignment.center,
+                                      child: Text(
+                                        '$currentQty',
+                                        style: GoogleFonts.inter(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w800,
+                                          color: currentQty > 0 ? const Color(0xFF8B5CF6) : AppConstants.posTextMedium,
+                                        ),
+                                      ),
+                                    ),
+                                    InkWell(
+                                      onTap: () {
+                                        setPopupState(() {
+                                          modQuantities[mod.name] = currentQty + 1;
+                                        });
+                                      },
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Container(
+                                        width: 32,
+                                        height: 32,
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFF3E8FF),
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(color: const Color(0xFFC4B5FD)),
+                                        ),
+                                        child: const Icon(Icons.add, size: 16, color: Color(0xFF8B5CF6)),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  ),
+                  const Divider(height: 24, color: Color(0xFFF0F0F0)),
+                  Row(
+                    children: [
+                      Text(
+                        'Total Price:',
+                        style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '\$${totalPrice.toStringAsFixed(2)}',
+                        style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: AppConstants.posGreen),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium)),
+              ),
+              ElevatedButton.icon(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  // Build selected modifiers list based on quantities
+                  final List<ProductModifierModel> finalSelectedMods = [];
+                  for (var mod in product.modifiers) {
+                    final qty = modQuantities[mod.name] ?? 0;
+                    for (int i = 0; i < qty; i++) {
+                      finalSelectedMods.add(mod);
+                    }
+                  }
+                  _addToCart(product, finalSelectedMods);
+                },
+                icon: const Icon(Icons.add_shopping_cart_rounded, size: 18, color: Colors.white),
+                label: Text('Add to Cart', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF8B5CF6),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  void _decrement(ProductModel product) {
+    if (_cartTable == null) return;
+    setState(() {
+      final items = _stateFor(_cartTable!.id).items;
+      final idx   = items.indexWhere((i) => i.product.id == product.id);
+      if (idx < 0) return;
+      if (items[idx].quantity > 1) {
+        items[idx].quantity--;
+      } else {
+        items.removeAt(idx);
+      }
+    });
+  }
+
+  void _removeFromCart(int productId) {
+    if (_cartTable == null) return;
+    setState(() => _stateFor(_cartTable!.id).items.removeWhere((i) => i.product.id == productId));
+  }
+
+  int _getQty(int id) {
+    if (_cartTable == null) return 0;
+    final match = _stateFor(_cartTable!.id).items.where((i) => i.product.id == id);
+    return match.isEmpty ? 0 : match.first.quantity;
+  }
+
+  // ── SNACKBAR ─────────────────────────────────────────────────
+
+  void _showSnackBar(String message, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content:         Text(message, style: GoogleFonts.inter(color: Colors.white)),
+        backgroundColor: isError ? AppConstants.posRed : AppConstants.posGreen,
+        behavior:        SnackBarBehavior.floating,
+        shape:           RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        margin:          const EdgeInsets.all(16),
+        duration:        const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  // ── KITCHEN IN ───────────────────────────────────────────────
+
+  Future<void> _handleKitchenIn() async {
+    if (_cartTable == null) return;
+    if (_currentCart.isEmpty) {
+      _showSnackBar('Cart is empty. Add items first.', isError: true);
+      return;
+    }
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const Center(child: CircularProgressIndicator(color: AppConstants.posGreen)),
+    );
+
+    final table     = _cartTable!;
+    final floor     = _selectedFloor;
+    final cartState = _stateFor(table.id);
+
+    final itemsPayload = _currentCart
+        .map((i) {
+          String formattedName = i.product.name;
+          if (i.product.isCombo && i.product.comboItems.isNotEmpty) {
+            final comboSubItems = i.product.comboItems.map((c) => '> ${c.name}').join('\n');
+            formattedName += '\n$comboSubItems';
+          } else if (i.selectedModifiers.isNotEmpty) {
+            Map<String, int> modCounts = {};
+            for (var m in i.selectedModifiers) {
+              modCounts[m.name] = (modCounts[m.name] ?? 0) + 1;
+            }
+            final modSubItems = modCounts.entries
+                .map((e) => e.value > 1 ? '• ${e.key} (x${e.value})' : '• ${e.key}')
+                .join('\n');
+            formattedName += '\n$modSubItems';
+          }
+          return {
+            'product_id':   i.product.id,
+            'product_name': formattedName,
+            'quantity':     i.quantity,
+            'price':        i.unitPrice,
+          };
+        })
+        .toList();
+
+    // Always create a fresh KitchenIn order (captures latest items + prices)
+    final res = await OrderService.instance.placeOrder(
+      businessId:     '100',
+      items:          itemsPayload,
+      subtotal:       _subtotal,
+      discountType:   cartState.discountType,
+      discountValue:  cartState.discountValue,
+      discountAmount: _discountAmount,
+      taxPercentage:  _taxPercentage,
+      taxAmount:      _taxAmount,
+      grandTotal:     _grandTotal,
+      orderStatus:    OrderService.statusKitchenIn,
+      orderType:      OrderService.typeDineIn,
+      floorId:        floor?.id,
+      floorName:      floor?.name,
+      tableId:        table.id,
+      tableName:      table.tableName,
+    );
+
+    if (!mounted) return;
+    Navigator.pop(context);
+
+    if (res['success'] == true) {
+      // Store the new order id for this table
+      cartState.activeOrderId = res['order_id'] as int?;
+      final orderNum = res['order_number'] as String? ?? 'ORD-DINEIN';
+      cartState.activeOrderNumber = res['order_number'] as String?;
+
+      // NOTE: sending an order to the kitchen never prints the customer
+      // receipt — that happens only when the order is completed.
+
+      // Mark table as Reserved (orange)
+      await FloorTableService.instance.updateTableStatus(table.id, 'Reserved');
+      if (!mounted) return;
+
+      // Refresh table grid to show orange Reserved state
+      if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
+
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: Row(
+            children: [
+              Container(
+                width: 40, height: 40,
+                decoration: BoxDecoration(color: const Color(0xFFFFF7ED), borderRadius: BorderRadius.circular(10)),
+                child: const Icon(Icons.kitchen_rounded, color: Color(0xFFF59E0B)),
+              ),
+              const SizedBox(width: 12),
+              Expanded(child: Text('Sent to Kitchen!', style: GoogleFonts.inter(fontWeight: FontWeight.w700, color: AppConstants.posTextDark))),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Order: $orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 15)),
+              const SizedBox(height: 4),
+              Text('Floor: ${floor?.name ?? "—"}  •  Table: ${table.tableName}',
+                  style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium)),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(color: const Color(0xFFFFF7ED), borderRadius: BorderRadius.circular(8)),
+                child: Text('Status: Kitchen In',
+                    style: GoogleFonts.inter(color: const Color(0xFFF59E0B), fontWeight: FontWeight.w700, fontSize: 13)),
+              ),
+              const SizedBox(height: 8),
+              Text('Total: \$${_grandTotal.toStringAsFixed(2)}',
+                  style: GoogleFonts.inter(color: AppConstants.posGreen, fontWeight: FontWeight.w700, fontSize: 15)),
+              const SizedBox(height: 6),
+              Text('Table is now Reserved. View in Kitchen In page.',
+                  style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontSize: 12)),
+            ],
+          ),
+          actions: [
+            ElevatedButton(
+              onPressed: () { Navigator.pop(ctx); _closeCart(); },
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFF59E0B)),
+              child: Text('Done', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
+            ),
+          ],
+        ),
+      );
+    } else {
+      _showSnackBar(res['message'] ?? 'Failed to send to kitchen', isError: true);
+    }
+  }
+
+  // ── COMPLETE ORDER ────────────────────────────────────────────
+
+  /// Snapshots the current table's cart into printable receipt lines.
+  ///
+  /// Combo components and modifiers are named exactly as they are stored in
+  /// `product_name`, so a receipt reprinted later from Sales History matches
+  /// the one printed at completion time.
+  List<ReceiptItem> _buildReceiptItems() {
+    final out = <ReceiptItem>[];
+    final cart = _currentCart;
+    for (var idx = 0; idx < cart.length; idx++) {
+      final i = cart[idx];
+      final combos = <ReceiptSubItem>[];
+      final mods = <ReceiptSubItem>[];
+
+      if (i.product.isCombo && i.product.comboItems.isNotEmpty) {
+        for (var c = 0; c < i.product.comboItems.length; c++) {
+          combos.add(ReceiptSubItem(id: c, name: i.product.comboItems[c].name));
+        }
+      } else if (i.selectedModifiers.isNotEmpty) {
+        final counts = <String, int>{};
+        for (final m in i.selectedModifiers) {
+          counts[m.name] = (counts[m.name] ?? 0) + 1;
+        }
+        var k = 0;
+        counts.forEach((name, qty) {
+          mods.add(ReceiptSubItem(id: k++, name: qty > 1 ? '$name (x$qty)' : name));
+        });
+      }
+
+      out.add(ReceiptItem(
+        cartItemId: idx,
+        name: i.product.name,
+        quantity: i.quantity,
+        lineTotal: i.total,
+        comboItems: combos,
+        selectedModifiers: mods,
+      ));
+    }
+    return out;
+  }
+
+  Future<void> _handleCompleteOrder() async {
+    if (_cartTable == null) return;
+    if (_currentCart.isEmpty) {
+      _showSnackBar('Cart is empty. Add items first.', isError: true);
+      return;
+    }
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const Center(child: CircularProgressIndicator(color: AppConstants.posGreen)),
+    );
+
+    final table     = _cartTable!;
+    final floor     = _selectedFloor;
+    final cartState = _stateFor(table.id);
+
+    String orderNum = 'ORD-DINEIN';
+    Map<String, dynamic> res;
+
+    if (cartState.activeOrderId != null) {
+      // Update the existing KitchenIn order → Completed
+      res = await OrderService.instance.updateOrderStatus(
+          cartState.activeOrderId!, OrderService.statusCompleted);
+      orderNum = cartState.activeOrderNumber ?? 'ORD-#${cartState.activeOrderId}';
+    } else {
+      // No active order — create a new Completed order directly
+      final itemsPayload = _currentCart
+          .map((i) {
+            String formattedName = i.product.name;
+            if (i.product.isCombo && i.product.comboItems.isNotEmpty) {
+              final comboSubItems = i.product.comboItems.map((c) => '> ${c.name}').join('\n');
+              formattedName += '\n$comboSubItems';
+            } else if (i.selectedModifiers.isNotEmpty) {
+              Map<String, int> modCounts = {};
+              for (var m in i.selectedModifiers) {
+                modCounts[m.name] = (modCounts[m.name] ?? 0) + 1;
+              }
+              final modSubItems = modCounts.entries
+                  .map((e) => e.value > 1 ? '• ${e.key} (x${e.value})' : '• ${e.key}')
+                  .join('\n');
+              formattedName += '\n$modSubItems';
+            }
+            return {
+              'product_id':   i.product.id,
+              'product_name': formattedName,
+              'quantity':     i.quantity,
+              'price':        i.unitPrice,
+            };
+          })
+          .toList();
+
+      res = await OrderService.instance.placeOrder(
+        businessId:     '100',
+        items:          itemsPayload,
+        subtotal:       _subtotal,
+        discountType:   cartState.discountType,
+        discountValue:  cartState.discountValue,
+        discountAmount: _discountAmount,
+        taxPercentage:  _taxPercentage,
+        taxAmount:      _taxAmount,
+        grandTotal:     _grandTotal,
+        orderStatus:    OrderService.statusCompleted,
+        orderType:      OrderService.typeDineIn,
+        floorId:        floor?.id,
+        floorName:      floor?.name,
+        tableId:        table.id,
+        tableName:      table.tableName,
+      );
+      orderNum = res['order_number'] as String? ?? orderNum;
+    }
+
+    if (!mounted) return;
+    Navigator.pop(context);
+
+    if (res['success'] == true) {
+      // Snapshot the receipt before the per-table cart is discarded.
+      final receiptOrder = ReceiptOrder(
+        orderNumber: orderNum,
+        status: OrderService.statusCompleted,
+        subtotal: _subtotal,
+        discount: _discountAmount,
+        taxAmount: _taxAmount,
+        taxPercentage: _taxPercentage,
+        total: _grandTotal,
+        createdAt: DateTime.now(),
+      );
+      final receiptItems = _buildReceiptItems();
+
+      // Free the table (green = Available)
+      await FloorTableService.instance.updateTableStatus(table.id, 'Available');
+      if (!mounted) return;
+
+      // Clear cart state for this table
+      _tableCartMap.remove(table.id);
+
+      // Completing a Dine-In order is the only point where the customer
+      // receipt is printed (Kitchen In never prints it).
+      final businessName = await ReceiptService.resolveBusinessName();
+      if (!mounted) return;
+      await showReceiptPreview(
+        context: context,
+        order: receiptOrder,
+        items: receiptItems,
+        businessName: businessName,
+      );
+      if (!mounted) return;
+
+      // Refresh table grid
+      if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
+
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: Row(
+            children: [
+              Container(
+                width: 40, height: 40,
+                decoration: BoxDecoration(color: AppConstants.posGreenLight, borderRadius: BorderRadius.circular(10)),
+                child: const Icon(Icons.check_circle_rounded, color: AppConstants.posGreen),
+              ),
+              const SizedBox(width: 12),
+              Expanded(child: Text('Order Completed!',
+                  style: GoogleFonts.inter(fontWeight: FontWeight.w700, color: AppConstants.posTextDark))),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Order: $orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 15)),
+              const SizedBox(height: 4),
+              Text('Floor: ${floor?.name ?? "—"}  •  Table: ${table.tableName}',
+                  style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium)),
+              const SizedBox(height: 8),
+              Text('Total: \$${_grandTotal.toStringAsFixed(2)}',
+                  style: GoogleFonts.inter(color: AppConstants.posGreen, fontWeight: FontWeight.w700, fontSize: 15)),
+              const SizedBox(height: 6),
+              Text('Table is now Available. Order moved to history.',
+                  style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontSize: 12)),
+            ],
+          ),
+          actions: [
+            ElevatedButton(
+              onPressed: () { Navigator.pop(ctx); _closeCart(); },
+              style: ElevatedButton.styleFrom(backgroundColor: AppConstants.posGreen),
+              child: Text('Done', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
+            ),
+          ],
+        ),
+      );
+    } else {
+      _showSnackBar(res['message'] ?? 'Failed to complete order', isError: true);
+    }
+  }
+
+  // ── FILTERED PRODUCTS ────────────────────────────────────────
+
+  List<ProductModel> get _filteredProducts {
+    Iterable<ProductModel> list = _selectedCategoryName == 'All'
+        ? _allProducts
+        : _allProducts.where((p) => p.categoryName == _selectedCategoryName);
+    if (_searchQuery.trim().isNotEmpty) {
+      final q = _searchQuery.toLowerCase();
+      list = list.where((p) => p.name.toLowerCase().contains(q) || (p.sku?.toLowerCase().contains(q) ?? false));
+    }
+    return list.toList();
+  }
+
+  // ══════════════════════════════════════════════════
+  //  BUILD
+  // ══════════════════════════════════════════════════
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        _buildTopBar(),
+        // The cart view keeps the slim floor bar so a floor can still be
+        // switched from there. The table selection view presents the same
+        // floors as a card instead — see _buildFloorCard().
+        if (_cartTable != null) _buildFloorSelectorBar(),
+        Expanded(
+          child: _isLoading
+              ? const Center(child: CircularProgressIndicator(color: AppConstants.posGreen))
+              : _cartTable != null
+                  ? _buildCartView()     // Table cart opened
+                  : _buildTableGrid(),   // Floor/table selection view
+        ),
+      ],
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  TOP BAR
+  // ══════════════════════════════════════════════════
+
+  Widget _buildTopBar() {
+    return Container(
+      height: 64,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      decoration: const BoxDecoration(
+        color:  Colors.white,
+        border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
+      ),
+      child: Row(
+        children: [
+          if (_cartTable != null) ...[
+            // Back button when inside cart view
+            GestureDetector(
+              onTap: _closeCart,
+              child: Container(
+                width: 36, height: 36,
+                decoration: BoxDecoration(color: const Color(0xFFF5F5F5), borderRadius: BorderRadius.circular(9)),
+                child: const Icon(Icons.arrow_back_rounded, size: 20, color: Color(0xFF6B7280)),
+              ),
+            ),
+          ] else ...[
+            GestureDetector(
+              onTap: widget.onMenuToggle,
+              child: Container(
+                width: 36, height: 36,
+                decoration: BoxDecoration(color: const Color(0xFFF5F5F5), borderRadius: BorderRadius.circular(9)),
+                child: const Icon(Icons.menu_rounded, size: 20, color: Color(0xFF6B7280)),
+              ),
+            ),
+          ],
+          const SizedBox(width: 14),
+
+          Text(
+            _cartTable != null
+                ? 'Dine-In — ${_selectedFloor?.name ?? ""} · ${_cartTable!.tableName}'
+                : 'Dine-In Management',
+            style: GoogleFonts.inter(fontSize: 17, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
+          ),
+          const SizedBox(width: 16),
+
+          if (_cartTable != null) ...[
+            Expanded(
+              child: Container(
+                height: 40,
+                decoration: BoxDecoration(color: const Color(0xFFF5F5F5), borderRadius: BorderRadius.circular(12)),
+                child: TextField(
+                  controller: _searchCtrl,
+                  onChanged:  (v) => setState(() => _searchQuery = v),
+                  style:      GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
+                  decoration: InputDecoration(
+                    hintText:       'Search Product...',
+                    hintStyle:      GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextLight),
+                    prefixIcon:     const Icon(Icons.search_rounded, color: Color(0xFF9CA3AF), size: 20),
+                    border:         InputBorder.none,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 11),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+          ] else
+            const Spacer(),
+
+          IconButton(
+            onPressed: _fetchDineInData,
+            icon:    const Icon(Icons.refresh_rounded, color: Color(0xFF6B7280)),
+            tooltip: 'Refresh',
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  FLOOR SELECTOR — Horizontal Scrollable Chip Bar
+  // ══════════════════════════════════════════════════
+
+  Widget _buildFloorSelectorBar() {
+    if (_floors.isEmpty) return const SizedBox.shrink();
+
+    return Container(
+      height: 56,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
+      ),
+      child: Row(
+
+        children: [
+          const Icon(Icons.domain_rounded, size: 16, color: AppConstants.posTextMedium),
+          const SizedBox(width: 8),
+          Text('Floor:', style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium, fontWeight: FontWeight.w600)),
+          const SizedBox(width: 10),
+          Expanded(child: _buildFloorChips()),
+        ],
+      ),
+    );
+  }
+
+  /// Horizontally scrollable floor chips, shared by the slim bar in the cart
+  /// view and by [_buildFloorCard] in the table selection view.
+  Widget _buildFloorChips() {
+    return ListView.builder(
+      scrollDirection: Axis.horizontal,
+      itemCount:       _floors.length,
+      itemBuilder: (_, i) {
+        final floor      = _floors[i];
+        final isSelected = _selectedFloor?.id == floor.id;
+
+        return GestureDetector(
+          onTap: () {
+            if (_cartTable != null) _closeCart();
+            setState(() => _selectedFloor = floor);
+            _loadTablesForFloor(floor.id);
+          },
+          child: AnimatedContainer(
+            duration:  const Duration(milliseconds: 180),
+            margin:    const EdgeInsets.only(right: 8),
+            padding:   const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color:        isSelected ? AppConstants.posGreen : const Color(0xFFF3F4F6),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: isSelected ? AppConstants.posGreen : AppConstants.posBorderMedium,
+              ),
+              boxShadow: isSelected
+                  ? [BoxShadow(color: AppConstants.posGreen.withValues(alpha: 0.3), blurRadius: 6, offset: const Offset(0, 2))]
+                  : [],
+            ),
+            child: Text(
+              floor.name,
+              style: GoogleFonts.inter(
+                fontSize:   13,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                color:      isSelected ? Colors.white : AppConstants.posTextDark,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// Shared surface styling for the Floor and Tables cards.
+  BoxDecoration get _sectionCardDecoration => BoxDecoration(
+        color:        AppConstants.posSurface,
+        borderRadius: BorderRadius.circular(16),
+        border:       Border.all(color: AppConstants.posBorderMedium),
+        boxShadow: [
+          BoxShadow(
+            color:      Colors.black.withValues(alpha: 0.04),
+            blurRadius: 10,
+            offset:     const Offset(0, 2),
+          ),
+        ],
+      );
+
+  /// Card header: coloured icon tile, title, subtitle and an optional trailing
+  /// widget. Used by both section cards so they line up visually.
+  Widget _cardHeader({
+    required IconData icon,
+    required Color iconColor,
+    required Color iconBackground,
+    required String title,
+    required String subtitle,
+    Widget? trailing,
+  }) {
+    return Row(
+      children: [
+        Container(
+          width: 38, height: 38,
+          decoration: BoxDecoration(color: iconBackground, borderRadius: BorderRadius.circular(10)),
+          child: Icon(icon, size: 20, color: iconColor),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize:       MainAxisSize.min,
+            children: [
+              Text(
+                title,
+                style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
+                maxLines: 1, overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: GoogleFonts.inter(fontSize: 11, color: AppConstants.posTextMedium),
+                maxLines: 1, overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
+        if (trailing != null) ...[const SizedBox(width: 12), trailing],
+      ],
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  TABLE GRID VIEW
+  // ══════════════════════════════════════════════════
+
+  Widget _buildTableGrid() {
+    if (_selectedFloor == null) {
+      return Center(child: Text('No floors available', style: GoogleFonts.inter(color: AppConstants.posTextLight)));
+    }
+
+    return Container(
+      color:   AppConstants.posBackground,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildFloorCard(),
+          const SizedBox(height: 16),
+          Expanded(child: _buildTablesCard()),
+        ],
+      ),
+    );
+  }
+
+  // ── Floor card: title + floor options ────────────────────────
+
+  Widget _buildFloorCard() {
+    return Container(
+      width:     double.infinity,
+      padding:   const EdgeInsets.fromLTRB(18, 16, 18, 16),
+      decoration: _sectionCardDecoration,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _cardHeader(
+            icon:           Icons.domain_rounded,
+            iconColor:      AppConstants.posGreen,
+            iconBackground: AppConstants.posGreenLight,
+            title:          'Floor',
+            subtitle:       'Choose a floor to view its tables',
+            trailing: _floors.isEmpty
+                ? null
+                : Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color:        AppConstants.posGreenLight,
+                      borderRadius: BorderRadius.circular(20),
+                      border:       Border.all(color: AppConstants.posGreenBorder),
+                    ),
+                    child: Text(
+                      '${_floors.length} ${_floors.length == 1 ? 'Floor' : 'Floors'}',
+                      style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: AppConstants.posGreenDark),
+                    ),
+                  ),
+          ),
+          const SizedBox(height: 14),
+          if (_floors.isEmpty)
+            Text('No floors configured', style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextLight))
+          else
+            SizedBox(height: 36, child: _buildFloorChips()),
+        ],
+      ),
+    );
+  }
+
+  // ── Tables card: full-width table layout for the selected floor ──
+
+  Widget _buildTablesCard() {
+    final availableCount = _tables.where((t) => t.isAvailable).length;
+
+    return Container(
+      width:      double.infinity,
+      decoration: _sectionCardDecoration,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Card header + status legend
+          Container(
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+            decoration: const BoxDecoration(
+              border: Border(bottom: BorderSide(color: AppConstants.posBorder)),
+            ),
+            child: _cardHeader(
+              icon:           Icons.table_restaurant_rounded,
+              iconColor:      const Color(0xFFF97316),
+              iconBackground: const Color(0xFFFFF7ED),
+              title:          'Tables — ${_selectedFloor!.name}',
+              subtitle:       '${_tables.length} tables  •  $availableCount available',
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _legendDot(const Color(0xFF10B981), 'Available'),
+                  const SizedBox(width: 14),
+                  _legendDot(const Color(0xFFF97316), 'Reserved'),
+                ],
+              ),
+            ),
+          ),
+
+          // Table cards grid
+          Expanded(
+            child: _tables.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.table_bar_rounded, size: 48, color: Color(0xFF9CA3AF)),
+                        const SizedBox(height: 12),
+                        Text('No tables on this floor', style: GoogleFonts.inter(color: AppConstants.posTextLight, fontSize: 14)),
+                      ],
+                    ),
+                  )
+                : LayoutBuilder(
+                    builder: (_, constraints) {
+                      // Keep the cards readable: fewer columns on narrow
+                      // screens (phones) than on a wide POS terminal.
+                      final width = constraints.maxWidth;
+                      final crossAxisCount = width >= 1100
+                          ? 6
+                          : width >= 880
+                              ? 5
+                              : width >= 640
+                                  ? 4
+                                  : width >= 420
+                                      ? 3
+                                      : 2;
+
+                      return GridView.builder(
+                        padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount:   crossAxisCount,
+                          childAspectRatio: 1.3,
+                          crossAxisSpacing: 14,
+                          mainAxisSpacing:  14,
+                        ),
+                        itemCount:   _tables.length,
+                        itemBuilder: (_, i) => _buildTableCard(_tables[i]),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTableCard(TableModel table) {
+    final isAvail   = table.isAvailable;
+    final hasCart   = _tableCartMap.containsKey(table.id) && _tableCartMap[table.id]!.items.isNotEmpty;
+    final cartCount = hasCart ? _tableCartMap[table.id]!.items.fold<int>(0, (s, i) => s + i.quantity) : 0;
+
+    return GestureDetector(
+      onTap: () => _openTableCart(table),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        decoration: BoxDecoration(
+          color:        Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: isAvail ? const Color(0xFF10B981) : const Color(0xFFF97316),
+            width: 2.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color:      isAvail
+                  ? const Color(0xFF10B981).withValues(alpha: 0.1)
+                  : const Color(0xFFF97316).withValues(alpha: 0.1),
+              blurRadius: 8,
+              offset:     const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Stack(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 10, height: 10,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: isAvail ? const Color(0xFF10B981) : const Color(0xFFF97316),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        isAvail ? 'Available' : 'Reserved',
+                        style: GoogleFonts.inter(
+                          fontSize: 11, fontWeight: FontWeight.w600,
+                          color: isAvail ? const Color(0xFF10B981) : const Color(0xFFF97316),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const Spacer(),
+                  Text(
+                    table.tableName,
+                    style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'ID: #${table.id}',
+                    style: GoogleFonts.inter(fontSize: 11, color: AppConstants.posTextLight),
+                  ),
+                  const Spacer(),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    decoration: BoxDecoration(
+                      color:        isAvail ? AppConstants.posGreenLight : const Color(0xFFFFF7ED),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Center(
+                      child: Text(
+                        isAvail ? 'Open Cart' : 'View Order',
+                        style: GoogleFonts.inter(
+                          fontSize: 12, fontWeight: FontWeight.w700,
+                          color: isAvail ? AppConstants.posGreen : const Color(0xFFF97316),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (hasCart)
+              Positioned(
+                top: 8, right: 8,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                  decoration: BoxDecoration(color: AppConstants.posGreen, borderRadius: BorderRadius.circular(10)),
+                  child: Text(
+                    '$cartCount item${cartCount == 1 ? '' : 's'}',
+                    style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.white),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _legendDot(Color color, String label) {
+    return Row(
+      children: [
+        Container(width: 9, height: 9, decoration: BoxDecoration(shape: BoxShape.circle, color: color)),
+        const SizedBox(width: 5),
+        Text(label, style: GoogleFonts.inter(fontSize: 11, color: AppConstants.posTextMedium)),
+      ],
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  CART VIEW (Products + Cart Panel)
+  // ══════════════════════════════════════════════════
+
+  Widget _buildCartView() {
+    return Row(
+      children: [
+        // Left: Category bar + Product grid
+        Expanded(
+          child: Container(
+            color: AppConstants.posBackground,
+            child: Column(
+              children: [
+                _buildCategoryBar(),
+                Expanded(child: _buildProductGrid()),
+              ],
+            ),
+          ),
+        ),
+        // Right: Cart panel
+        _buildCartPanel(),
+      ],
+    );
+  }
+
+  // ── Category Bar ─────────────────────────────────────────────
+
+  Widget _buildCategoryBar() {
+    final catNames = ['All', ..._categories.map((c) => c.name)];
+    return Container(
+      height: 56,
+      color: Colors.white,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: ListView.builder(
+        scrollDirection: Axis.horizontal,
+        itemCount:       catNames.length,
+        itemBuilder: (_, i) {
+          final name       = catNames[i];
+          final isSelected = _selectedCategoryName == name;
+          return GestureDetector(
+            onTap: () => setState(() => _selectedCategoryName = name),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              margin:   const EdgeInsets.only(right: 10),
+              padding:  const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              decoration: BoxDecoration(
+                color:        isSelected ? AppConstants.posGreen : const Color(0xFFF3F4F6),
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Center(
+                child: Text(
+                  name,
+                  style: GoogleFonts.inter(
+                    fontSize:   12,
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                    color:      isSelected ? Colors.white : AppConstants.posTextDark,
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  // ── Product Grid ─────────────────────────────────────────────
+
+  double get _childAspectRatio {
+    switch (_gridColumns) {
+      case 3: return 0.85;
+      case 4: return 0.78;
+      case 5: return 0.72;
+      case 6: return 0.68;
+      case 7: return 0.64;
+      default: return 0.78;
+    }
+  }
+
+  Widget _buildProductGrid() {
+    final products = _filteredProducts;
+    if (products.isEmpty) {
+      return Center(child: Text('No products found', style: GoogleFonts.inter(color: AppConstants.posTextLight)));
+    }
+    return GridView.builder(
+      padding: const EdgeInsets.all(14),
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount:   _gridColumns,
+        childAspectRatio: _childAspectRatio,
+        crossAxisSpacing: 12,
+        mainAxisSpacing:  12,
+      ),
+      itemCount:   products.length,
+      itemBuilder: (_, i) => _buildProductCard(products[i]),
+    );
+  }
+
+  Widget _buildProductCard(ProductModel product) {
+    final qty    = _getQty(product.id);
+    final inCart = qty > 0;
+
+    return GestureDetector(
+      onTap: () => _onProductCardTapped(product),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        decoration: BoxDecoration(
+          color:        Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: inCart ? AppConstants.posGreen : const Color(0xFFF0F0F0),
+            width: inCart ? 2.0 : 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color:      inCart ? AppConstants.posGreen.withValues(alpha: 0.12) : Colors.black.withValues(alpha: 0.04),
+              blurRadius: inCart ? 8 : 4,
+              offset:     const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 5,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Container(
+                    decoration: const BoxDecoration(
+                      color:        Color(0xFFF8F9FA),
+                      borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
+                    ),
+                    child: product.imageUrl != null && product.imageUrl!.isNotEmpty
+                        ? ClipRRect(
+                            borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
+                            child: Image.network(product.imageUrl!, fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) => _emojiFallback(product.name)),
+                          )
+                        : _emojiFallback(product.name),
+                  ),
+                  if (product.isModifier || product.isCombo)
+                    Positioned(
+                      top: 6, left: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: product.isModifier ? const Color(0xFF8B5CF6) : const Color(0xFFF59E0B),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          product.isModifier ? 'Modifier' : 'Combo',
+                          style: GoogleFonts.inter(fontSize: 8, fontWeight: FontWeight.w800, color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  if (inCart)
+                    Positioned(
+                      top: 6, right: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                        decoration: BoxDecoration(color: AppConstants.posGreen, borderRadius: BorderRadius.circular(8)),
+                        child: Text('$qty', style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.white)),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Expanded(
+              flex: 4,
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      product.name,
+                      style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                      maxLines: 2, overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Text('\$${product.price.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w800, color: AppConstants.posGreen)),
+                        const Spacer(),
+                        if (product.isModifier)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF3E8FF),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: const Color(0xFFC4B5FD)),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.tune_rounded, size: 10, color: Color(0xFF8B5CF6)),
+                                const SizedBox(width: 3),
+                                Text(
+                                  'Customize',
+                                  style: GoogleFonts.inter(fontSize: 9, fontWeight: FontWeight.w700, color: const Color(0xFF8B5CF6)),
+                                ),
+                              ],
+                            ),
+                          )
+                        else
+                          Container(
+                            width: 24, height: 24,
+                            decoration: const BoxDecoration(color: AppConstants.posGreenLight, shape: BoxShape.circle),
+                            child: const Icon(Icons.add, size: 16, color: AppConstants.posGreen),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _emojiFallback(String name) {
+    final n = name.toLowerCase();
+    String emoji = '🍽️';
+    if (n.contains('burger')) emoji = '🍔';
+    if (n.contains('juice') || n.contains('drink')) emoji = '🧃';
+    if (n.contains('salad')) emoji = '🥗';
+    if (n.contains('soup'))  emoji = '🍜';
+    if (n.contains('pasta')) emoji = '🍝';
+    if (n.contains('taco'))  emoji = '🌮';
+    if (n.contains('sushi')) emoji = '🍱';
+    return Center(child: Text(emoji, style: const TextStyle(fontSize: 34)));
+  }
+
+  // ══════════════════════════════════════════════════
+  //  CART PANEL (matches Quick Sale cart design)
+  // ══════════════════════════════════════════════════
+
+  Widget _buildCartPanel() {
+    if (_cartTable == null) return const SizedBox.shrink();
+
+    final table     = _cartTable!;
+    final cartState = _stateFor(table.id);
+
+    return Container(
+      width: 340,
+      decoration: const BoxDecoration(
+        color:  Colors.white,
+        border: Border(left: BorderSide(color: Color(0xFFF0F0F0))),
+      ),
+      child: Column(
+        children: [
+          // Table info header
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: const BoxDecoration(
+              color:  Color(0xFFECFDF5),
+              border: Border(bottom: BorderSide(color: Color(0xFFD1FAE5))),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 36, height: 36,
+                  decoration: BoxDecoration(color: AppConstants.posGreenLight, borderRadius: BorderRadius.circular(10)),
+                  child: const Icon(Icons.table_restaurant_rounded, size: 20, color: AppConstants.posGreen),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        table.tableName,
+                        style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w800, color: AppConstants.posGreen),
+                      ),
+                      Text(
+                        '${_selectedFloor?.name ?? ""}  •  ID: #${table.id}',
+                        style: GoogleFonts.inter(fontSize: 11, color: AppConstants.posTextMedium),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_currentCart.isNotEmpty)
+                  GestureDetector(
+                    onTap: () => setState(() {
+                      cartState.items.clear();
+                      cartState.discountType  = 'none';
+                      cartState.discountValue = 0.0;
+                    }),
+                    child: Text('Clear', style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posRed, fontWeight: FontWeight.w500)),
+                  ),
+              ],
+            ),
+          ),
+
+          // Cart items
+          Expanded(
+            child: _currentCart.isEmpty
+                ? _buildEmptyCart()
+                : ListView.separated(
+                    padding:          const EdgeInsets.symmetric(vertical: 6),
+                    itemCount:        _currentCart.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFFF8F8F8)),
+                    itemBuilder:      (_, i) => _buildCartItem(_currentCart[i]),
+                  ),
+          ),
+
+          // Totals + Buttons
+          if (_currentCart.isNotEmpty) ...[
+            const Divider(height: 1, color: Color(0xFFF0F0F0)),
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                children: [
+                  _totalRow('Sub Total', '\$${_subtotal.toStringAsFixed(2)}'),
+                  if (_discountAmount > 0) ...[
+                    const SizedBox(height: 5),
+                    _totalRow(
+                      'Discount (${cartState.discountType == 'fixed' ? '\$' : ''}${cartState.discountValue.toStringAsFixed(1)}${cartState.discountType == 'percentage' ? '%' : ''})',
+                      '-\$${_discountAmount.toStringAsFixed(2)}',
+                      textColor: AppConstants.posRed,
+                    ),
+                  ],
+                  const SizedBox(height: 5),
+                  _totalRow('Tax (${_taxPercentage.toStringAsFixed(1)}%)', '\$${_taxAmount.toStringAsFixed(2)}'),
+                  const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: _DashedDivider()),
+                  _totalRow('Grand Total', '\$${_grandTotal.toStringAsFixed(2)}', isTotal: true),
+                  const SizedBox(height: 12),
+
+                  // Discount button
+                  GestureDetector(
+                    onTap: () => _openDiscountDialog(cartState),
+                    child: Container(
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color:        const Color(0xFFF3F4F6),
+                        borderRadius: BorderRadius.circular(10),
+                        border:       Border.all(color: const Color(0xFFE5E7EB)),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(Icons.local_offer_outlined, size: 16, color: AppConstants.posGreen),
+                          const SizedBox(width: 6),
+                          Text(
+                            cartState.discountType != 'none'
+                                ? 'Discount: ${cartState.discountType == 'fixed' ? '\$' : ''}${cartState.discountValue.toStringAsFixed(1)}${cartState.discountType == 'percentage' ? '%' : ''}'
+                                : 'Add Discount',
+                            style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+
+                  // Kitchen In + Complete Order buttons
+                  Row(
+                    children: [
+                      // Kitchen In
+                      Expanded(
+                        child: GestureDetector(
+                          onTap: _handleKitchenIn,
+                          child: Container(
+                            height: 46,
+                            decoration: BoxDecoration(
+                              color:        const Color(0xFFF59E0B),
+                              borderRadius: BorderRadius.circular(12),
+                              boxShadow: [BoxShadow(color: const Color(0xFFF59E0B).withValues(alpha: 0.3), blurRadius: 8, offset: const Offset(0, 3))],
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(Icons.kitchen_rounded, size: 18, color: Colors.white),
+                                const SizedBox(width: 6),
+                                Text('Kitchen In', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white)),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      // Complete Order
+                      Expanded(
+                        child: GestureDetector(
+                          onTap: _handleCompleteOrder,
+                          child: Container(
+                            height: 46,
+                            decoration: BoxDecoration(
+                              color:        AppConstants.posGreen,
+                              borderRadius: BorderRadius.circular(12),
+                              boxShadow: [BoxShadow(color: AppConstants.posGreen.withValues(alpha: 0.3), blurRadius: 8, offset: const Offset(0, 3))],
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(Icons.check_circle_rounded, size: 18, color: Colors.white),
+                                const SizedBox(width: 6),
+                                Text('Complete', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white)),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyCart() {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 64, height: 64,
+            decoration: BoxDecoration(color: const Color(0xFFF5F5F5), borderRadius: BorderRadius.circular(16)),
+            child: const Icon(Icons.restaurant_menu_rounded, size: 32, color: Color(0xFF9CA3AF)),
+          ),
+          const SizedBox(height: 12),
+          Text('Cart is empty', style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w600, color: AppConstants.posTextDark)),
+          const SizedBox(height: 4),
+          Text('Tap a product to add it', style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextLight)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCartItem(_DineInCartItem item) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.product.name,
+                      style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+                      maxLines: 1, overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 3),
+                    _DineInInlinePriceField(
+                      initialPrice: item.unitPrice,
+                      onChanged: (p) => setState(() => item.customPrice = p),
+                    ),
+                  ],
+                ),
+              ),
+              Row(
+                children: [
+                  _qtyBtn(Icons.remove, () => _decrement(item.product), const Color(0xFFF3F4F6), AppConstants.posTextDark),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Text('${item.quantity}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark)),
+                  ),
+                  _qtyBtn(Icons.add, () => _addToCart(item.product), AppConstants.posGreenLight, AppConstants.posGreen),
+                ],
+              ),
+              const SizedBox(width: 10),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text('\$${item.total.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark)),
+                  GestureDetector(
+                    onTap: () => _removeFromCart(item.product.id),
+                    child: const Icon(Icons.close_rounded, size: 14, color: AppConstants.posTextLight),
+                  ),
+                ],
+              ),
+            ],
+          ),
+
+          // Render Combo Included Items with '>' symbol
+          if (item.product.isCombo && item.product.comboItems.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4, left: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: item.product.comboItems.map((c) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 2),
+                    child: Text(
+                      '> ${c.name}',
+                      style: GoogleFonts.inter(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: const Color(0xFFD97706),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+
+          // Render Selected Modifiers with '•' symbol (grouped by quantity)
+          if (item.selectedModifiers.isNotEmpty)
+            Builder(
+              builder: (_) {
+                Map<String, int> modCounts = {};
+                for (var m in item.selectedModifiers) {
+                  modCounts[m.name] = (modCounts[m.name] ?? 0) + 1;
+                }
+                return Padding(
+                  padding: const EdgeInsets.only(top: 4, left: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: modCounts.entries.map((entry) {
+                      final label = entry.value > 1 ? '• ${entry.key} (x${entry.value})' : '• ${entry.key}';
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 2),
+                        child: Text(
+                          label,
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: const Color(0xFF8B5CF6),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _qtyBtn(IconData icon, VoidCallback onTap, Color bg, Color iconColor) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 26, height: 26,
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(6)),
+        child: Icon(icon, size: 14, color: iconColor),
+      ),
+    );
+  }
+
+  Widget _totalRow(String label, String value, {bool isTotal = false, Color? textColor}) {
+    return Row(
+      children: [
+        Text(label, style: GoogleFonts.inter(fontSize: isTotal ? 15 : 13, fontWeight: isTotal ? FontWeight.w700 : FontWeight.w400, color: textColor ?? (isTotal ? AppConstants.posTextDark : AppConstants.posTextMedium))),
+        const Spacer(),
+        Text(value, style: GoogleFonts.inter(fontSize: isTotal ? 17 : 13, fontWeight: isTotal ? FontWeight.w800 : FontWeight.w600, color: textColor ?? (isTotal ? AppConstants.posTextDark : AppConstants.posTextMedium))),
+      ],
+    );
+  }
+
+  // ── DISCOUNT DIALOG ──────────────────────────────────────────
+
+  void _openDiscountDialog(_TableCartState cartState) {
+    String type   = cartState.discountType == 'none' ? 'fixed' : cartState.discountType;
+    final valCtrl = TextEditingController(text: cartState.discountValue > 0 ? cartState.discountValue.toString() : '');
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setModal) => AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              const Icon(Icons.local_offer_rounded, color: AppConstants.posGreen, size: 22),
+              const SizedBox(width: 10),
+              Text('Apply Discount', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16)),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(child: _discountBtn('fixed',      'Fixed (\$)',     type, setModal, () => type = 'fixed')),
+                  const SizedBox(width: 10),
+                  Expanded(child: _discountBtn('percentage', 'Percentage (%)', type, setModal, () => type = 'percentage')),
+                ],
+              ),
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: valCtrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                autofocus: true,
+                style: GoogleFonts.inter(fontSize: 14),
+                decoration: InputDecoration(
+                  hintText:  type == 'fixed' ? 'e.g. 5.00' : 'e.g. 10',
+                  suffixText: type == 'fixed' ? '\$' : '%',
+                  filled:    true,
+                  fillColor: const Color(0xFFF9FAFB),
+                  border:    OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: Color(0xFFE5E7EB))),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                setState(() { cartState.discountType = 'none'; cartState.discountValue = 0.0; });
+                Navigator.pop(ctx);
+              },
+              child: Text('Remove', style: GoogleFonts.inter(color: AppConstants.posRed)),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final v = double.tryParse(valCtrl.text.trim()) ?? 0.0;
+                setState(() { cartState.discountType = type; cartState.discountValue = v; });
+                Navigator.pop(ctx);
+              },
+              style: ElevatedButton.styleFrom(backgroundColor: AppConstants.posGreen, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
+              child: Text('Apply', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _discountBtn(String value, String label, String current, void Function(void Function()) setModal, VoidCallback onSelect) {
+    final isSel = current == value;
+    return GestureDetector(
+      onTap: () => setModal(onSelect),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        decoration: BoxDecoration(
+          color:        isSel ? AppConstants.posGreen : const Color(0xFFF3F4F6),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Center(child: Text(label, style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: isSel ? Colors.white : AppConstants.posTextDark))),
+      ),
+    );
+  }
+}
+
+// ══════════════════════════════════════════════════════
+//  INLINE PRICE FIELD (shared widget for Dine-In cart)
+// ══════════════════════════════════════════════════════
+
+class _DineInInlinePriceField extends StatefulWidget {
+  final double initialPrice;
+  final ValueChanged<double> onChanged;
+
+  const _DineInInlinePriceField({required this.initialPrice, required this.onChanged});
+
+  @override
+  State<_DineInInlinePriceField> createState() => _DineInInlinePriceFieldState();
+}
+
+class _DineInInlinePriceFieldState extends State<_DineInInlinePriceField> {
+  bool _editing = false;
+  late TextEditingController _ctrl;
+  late FocusNode _focus;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl  = TextEditingController(text: widget.initialPrice.toStringAsFixed(2));
+    _focus = FocusNode();
+    _focus.addListener(() { if (!_focus.hasFocus && _editing) _confirm(); });
+  }
+
+  @override
+  void didUpdateWidget(_DineInInlinePriceField old) {
+    super.didUpdateWidget(old);
+    if (!_editing && old.initialPrice != widget.initialPrice) {
+      _ctrl.text = widget.initialPrice.toStringAsFixed(2);
+    }
+  }
+
+  void _confirm() {
+    final parsed = double.tryParse(_ctrl.text.trim());
+    if (parsed != null && parsed >= 0) {
+      widget.onChanged(parsed);
+    } else {
+      _ctrl.text = widget.initialPrice.toStringAsFixed(2);
+    }
+    setState(() => _editing = false);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_editing) {
+      return SizedBox(
+        width: 80, height: 24,
+        child: TextField(
+          controller:   _ctrl,
+          focusNode:    _focus,
+          autofocus:    true,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}'))],
+          onSubmitted:  (_) => _confirm(),
+          style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: AppConstants.posGreen),
+          decoration: InputDecoration(
+            isDense:        true,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            prefixText:     '\$ ',
+            prefixStyle:    GoogleFonts.inter(fontSize: 11, color: AppConstants.posGreen),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(4), borderSide: const BorderSide(color: AppConstants.posGreen)),
+            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(4), borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.5)),
+          ),
+        ),
+      );
+    }
+
+    return GestureDetector(
+      onTap: () => setState(() {
+        _editing   = true;
+        _ctrl.text = widget.initialPrice.toStringAsFixed(2);
+      }),
+      child: Tooltip(
+        message: 'Tap to edit price',
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('\$${widget.initialPrice.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: AppConstants.posGreen)),
+            const SizedBox(width: 3),
+            const Icon(Icons.edit, size: 10, color: AppConstants.posGreen),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ══════════════════════════════════════════════════════
+//  DASHED DIVIDER
+// ══════════════════════════════════════════════════════
+
+class _DashedDivider extends StatelessWidget {
+  const _DashedDivider();
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (_, c) {
+        const dashW = 5.0;
+        const gap   = 4.0;
+        final count = (c.maxWidth / (dashW + gap)).floor();
+        return Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: List.generate(count, (_) => Container(width: dashW, height: 1, color: const Color(0xFFE0E0E0))),
+        );
+      },
+    );
+  }
+}
