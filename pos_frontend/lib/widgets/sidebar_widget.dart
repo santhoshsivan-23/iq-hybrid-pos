@@ -1,34 +1,36 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
-import '../services/auth_service.dart';
-
-/// A nav item descriptor used by [SidebarWidget].
-class SidebarNavItem {
-  final String title;
-  final IconData icon;
-  const SidebarNavItem(this.title, this.icon);
-}
+import '../constants/pos_sections.dart';
 
 /// Persistent left-side navigation sidebar for the POS app.
+///
+/// Carries only the primary sections plus a pinned secondary group at the
+/// bottom — Sales History, Inventory, Category, Analysis, Settings and Logout
+/// live in the fixed header instead.
 class SidebarWidget extends StatelessWidget {
-  final int selectedIndex;
+  final PosSection selectedSection;
   final bool isListView;
-  final List<SidebarNavItem> navItems;
-  final ValueChanged<int> onItemSelected;
+
+  /// Main scrolling column of sections.
+  final List<PosSection> primarySections;
+
+  /// Pinned group at the bottom, rendered on its own tinted surface.
+  final List<PosSection> bottomSections;
+
+  final ValueChanged<PosSection> onSectionSelected;
   final VoidCallback onToggleToList;
   final VoidCallback onToggleToGrid;
-  final VoidCallback? onSettingsSelected;
 
   const SidebarWidget({
     super.key,
-    required this.selectedIndex,
+    required this.selectedSection,
     required this.isListView,
-    required this.navItems,
-    required this.onItemSelected,
+    required this.primarySections,
+    required this.bottomSections,
+    required this.onSectionSelected,
     required this.onToggleToList,
     required this.onToggleToGrid,
-    this.onSettingsSelected,
   });
 
   @override
@@ -52,16 +54,15 @@ class SidebarWidget extends StatelessWidget {
           _buildHeader(),
           const SizedBox(height: 10),
           Expanded(
-            child: ListView.builder(
+            child: ListView(
               padding: const EdgeInsets.symmetric(horizontal: 10),
-              itemCount: navItems.length,
-              itemBuilder: (ctx, i) => _buildNavItem(i),
+              children: [
+                for (final section in primarySections) _buildNavItem(section),
+              ],
             ),
           ),
-          _buildSettingsButton(context),
-          const SizedBox(height: 8),
-          _buildLogout(context),
-          const SizedBox(height: 20),
+          if (bottomSections.isNotEmpty) _buildBottomGroup(),
+          const SizedBox(height: 16),
         ],
       ),
     );
@@ -132,7 +133,7 @@ class SidebarWidget extends StatelessWidget {
                 color: AppConstants.posGreenLight,
                 borderRadius: BorderRadius.circular(5),
               ),
-              child: Icon(
+              child: const Icon(
                 Icons.view_list_rounded,
                 size: 14,
                 color: AppConstants.posGreen,
@@ -188,15 +189,14 @@ class SidebarWidget extends StatelessWidget {
 
   // ── Nav items ──────────────────────────────────────
 
-  Widget _buildNavItem(int index) {
-    final item = navItems[index];
-    final isSelected = selectedIndex == index;
+  Widget _buildNavItem(PosSection section) {
+    final isSelected = selectedSection == section;
 
     return Tooltip(
-      message: isListView ? '' : item.title,
+      message: isListView ? '' : section.title,
       waitDuration: const Duration(milliseconds: 400),
       child: GestureDetector(
-        onTap: () => onItemSelected(index),
+        onTap: () => onSectionSelected(section),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
           margin: const EdgeInsets.symmetric(vertical: 3),
@@ -213,7 +213,7 @@ class SidebarWidget extends StatelessWidget {
                 isListView ? MainAxisAlignment.start : MainAxisAlignment.center,
             children: [
               Icon(
-                item.icon,
+                section.icon,
                 size: 22,
                 color: isSelected ? Colors.white : const Color(0xFF9E9E9E),
               ),
@@ -221,7 +221,7 @@ class SidebarWidget extends StatelessWidget {
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    item.title,
+                    section.title,
                     style: GoogleFonts.inter(
                       fontSize: 14,
                       fontWeight:
@@ -241,103 +241,73 @@ class SidebarWidget extends StatelessWidget {
     );
   }
 
-  // ── Settings Button Above Logout ─────────────────
+  // ── Pinned bottom group ────────────────────────────
 
-  Widget _buildSettingsButton(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      child: Tooltip(
-        message: isListView ? '' : 'Settings',
-        child: GestureDetector(
-          onTap: onSettingsSelected,
-          child: Container(
-            padding: EdgeInsets.symmetric(
-              horizontal: isListView ? 14 : 0,
-              vertical: 12,
-            ),
-            decoration: BoxDecoration(
-              color: const Color(0xFFF3F4F6),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              mainAxisAlignment: isListView
-                  ? MainAxisAlignment.start
-                  : MainAxisAlignment.center,
-              children: [
-                const Icon(
-                  Icons.settings_outlined,
-                  size: 20,
-                  color: AppConstants.posTextDark,
-                ),
-                if (isListView) ...[
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      'Settings',
-                      style: GoogleFonts.inter(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: AppConstants.posTextDark,
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
+  /// Printers and Account, set apart from the primary sections by their own
+  /// tinted surface and border.
+  Widget _buildBottomGroup() {
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 10),
+      padding: EdgeInsets.symmetric(horizontal: isListView ? 6 : 4, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppConstants.posBorderMedium),
+      ),
+      child: Column(
+        children: [
+          for (final section in bottomSections) _buildBottomItem(section),
+        ],
       ),
     );
   }
 
-  // ── Logout ─────────────────────────────────────────
+  Widget _buildBottomItem(PosSection section) {
+    final isSelected = selectedSection == section;
 
-  Widget _buildLogout(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      child: Tooltip(
-        message: isListView ? '' : 'Logout',
-        child: GestureDetector(
-          onTap: () async {
-            await AuthService.instance.logout();
-            if (context.mounted) {
-              Navigator.of(context).pushReplacementNamed('/login');
-            }
-          },
-          child: Container(
-            padding: EdgeInsets.symmetric(
-              horizontal: isListView ? 14 : 0,
-              vertical: 12,
-            ),
-            decoration: BoxDecoration(
-              color: AppConstants.posRedLight,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              mainAxisAlignment: isListView
-                  ? MainAxisAlignment.start
-                  : MainAxisAlignment.center,
-              children: [
-                const Icon(
-                  Icons.logout_rounded,
-                  size: 20,
-                  color: AppConstants.posRed,
-                ),
-                if (isListView) ...[
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      'Logout',
-                      style: GoogleFonts.inter(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                        color: AppConstants.posRed,
-                      ),
+    return Tooltip(
+      message: isListView ? '' : section.title,
+      waitDuration: const Duration(milliseconds: 400),
+      child: GestureDetector(
+        onTap: () => onSectionSelected(section),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          margin: const EdgeInsets.symmetric(vertical: 2),
+          padding: EdgeInsets.symmetric(
+            horizontal: isListView ? 10 : 0,
+            vertical: 10,
+          ),
+          decoration: BoxDecoration(
+            color: isSelected ? AppConstants.posGreen : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            mainAxisAlignment:
+                isListView ? MainAxisAlignment.start : MainAxisAlignment.center,
+            children: [
+              Icon(
+                section.icon,
+                size: 20,
+                color: isSelected ? Colors.white : AppConstants.posTextMedium,
+              ),
+              if (isListView) ...[
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    section.title,
+                    style: GoogleFonts.inter(
+                      fontSize: 13.5,
+                      fontWeight:
+                          isSelected ? FontWeight.w700 : FontWeight.w600,
+                      color: isSelected
+                          ? Colors.white
+                          : AppConstants.posTextDark,
                     ),
+                    overflow: TextOverflow.ellipsis,
                   ),
-                ],
+                ),
               ],
-            ),
+            ],
           ),
         ),
       ),

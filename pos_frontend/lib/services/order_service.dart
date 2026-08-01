@@ -16,6 +16,17 @@ class OrderService {
   static const String typeQuickSale = 'QuickSale';
   static const String typeDineIn    = 'DineIn';
 
+  // ── Valid payment methods ─────────────────────────────────────
+  /// Shown in the dashboard's Recent Orders table.
+  static const List<String> paymentMethods = [
+    'Cash',
+    'Credit Card',
+    'Debit Card',
+    'UPI',
+    'Wallet',
+    'Other',
+  ];
+
   /// Create an order in backend MySQL database.
   ///
   /// For Quick Sale: orderType = 'QuickSale', orderStatus = 'Pending'.
@@ -42,6 +53,8 @@ class OrderService {
     int? tableId,
     String? tableName,
     String orderType = typeQuickSale,
+    String? customerName,
+    String paymentMethod = 'Cash',
   }) async {
     try {
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders');
@@ -65,6 +78,8 @@ class OrderService {
               'table_id':       tableId,
               'table_name':     tableName,
               'order_type':     orderType,
+              'customer_name':  customerName,
+              'payment_method': paymentMethod,
             }),
           )
           .timeout(const Duration(seconds: 15));

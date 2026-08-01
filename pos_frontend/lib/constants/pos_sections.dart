@@ -1,0 +1,100 @@
+import 'package:flutter/material.dart';
+
+/// Every navigable area of the POS shell.
+///
+/// Navigation is keyed on this enum rather than list indices so the sidebar and
+/// the header's Settings dropdown can offer different subsets of the same
+/// sections without either side having to know the other's ordering.
+enum PosSection {
+  dashboard,
+  dineIn,
+  quickSale,
+  kitchenIn,
+  salesHistory,
+  inventory,
+  categories,
+  analysis,
+  printers,
+  account,
+  settings,
+}
+
+extension PosSectionInfo on PosSection {
+  /// Label shown in the sidebar, the Settings dropdown and tooltips.
+  String get title {
+    switch (this) {
+      case PosSection.dashboard:
+        return 'Dashboard';
+      case PosSection.dineIn:
+        return 'Dine In';
+      case PosSection.quickSale:
+        return 'Quick Sale';
+      case PosSection.kitchenIn:
+        return 'Kitchen In';
+      case PosSection.salesHistory:
+        return 'Sales History';
+      case PosSection.inventory:
+        return 'Inventory';
+      case PosSection.categories:
+        return 'Category';
+      case PosSection.analysis:
+        return 'Analysis';
+      case PosSection.printers:
+        return 'Printers';
+      case PosSection.account:
+        return 'Account';
+      case PosSection.settings:
+        return 'Settings and POS Configuration';
+    }
+  }
+
+  IconData get icon {
+    switch (this) {
+      case PosSection.dashboard:
+        return Icons.dashboard_rounded;
+      case PosSection.dineIn:
+        return Icons.table_restaurant_rounded;
+      case PosSection.quickSale:
+        return Icons.point_of_sale_rounded;
+      case PosSection.kitchenIn:
+        return Icons.kitchen_rounded;
+      case PosSection.salesHistory:
+        return Icons.history_rounded;
+      case PosSection.inventory:
+        return Icons.inventory_2_rounded;
+      case PosSection.categories:
+        return Icons.category_rounded;
+      case PosSection.analysis:
+        return Icons.analytics_rounded;
+      case PosSection.printers:
+        return Icons.print_rounded;
+      case PosSection.account:
+        return Icons.manage_accounts_rounded;
+      case PosSection.settings:
+        return Icons.settings_rounded;
+    }
+  }
+}
+
+/// Primary sections, listed in the sidebar's main column.
+const List<PosSection> kSidebarPrimarySections = [
+  PosSection.dashboard,
+  PosSection.dineIn,
+  PosSection.quickSale,
+  PosSection.kitchenIn,
+];
+
+/// Secondary sections, pinned to the bottom of the sidebar in a tinted group.
+const List<PosSection> kSidebarBottomSections = [
+  PosSection.printers,
+  PosSection.account,
+];
+
+/// Sections reachable only through the header's Settings dropdown.
+const List<PosSection> kHeaderSettingsSections = [
+  PosSection.salesHistory,
+  PosSection.inventory,
+  PosSection.categories,
+  PosSection.analysis,
+  PosSection.settings,
+];

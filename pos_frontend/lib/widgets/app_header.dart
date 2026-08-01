@@ -1,0 +1,564 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import '../constants/app_constants.dart';
+import '../constants/pos_sections.dart';
+import '../models/user_model.dart';
+import '../services/auth_service.dart';
+
+// ══════════════════════════════════════════════════════
+//  FIXED APP HEADER
+//  Live clock, a Settings dropdown holding the sections the
+//  sidebar no longer carries, a Logout action, and a profile
+//  dropdown for the signed-in user.
+// ══════════════════════════════════════════════════════
+
+class AppHeader extends StatefulWidget {
+  /// Section currently rendered in the body, for the dropdown's active state.
+  final PosSection activeSection;
+
+  final ValueChanged<PosSection> onSectionSelected;
+
+  const AppHeader({
+    super.key,
+    required this.activeSection,
+    required this.onSectionSelected,
+  });
+
+  /// Fixed height of the bar, so callers can reserve space for it.
+  static const double height = 68;
+
+  @override
+  State<AppHeader> createState() => _AppHeaderState();
+}
+
+class _AppHeaderState extends State<AppHeader> {
+  UserModel? _user;
+  DateTime _now = DateTime.now();
+  Timer? _clock;
+
+  static const List<String> _weekdays = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadUser();
+    // Ticks the clock display once a second.
+    _clock = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() => _now = DateTime.now());
+    });
+  }
+
+  @override
+  void dispose() {
+    _clock?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadUser() async {
+    final user = await AuthService.instance.getStoredUser();
+    if (mounted) setState(() => _user = user);
+  }
+
+  String get _timeText {
+    final h = _now.hour.toString().padLeft(2, '0');
+    final m = _now.minute.toString().padLeft(2, '0');
+    final s = _now.second.toString().padLeft(2, '0');
+    return '${_weekdays[_now.weekday - 1]} $h:$m:$s';
+  }
+
+  String get _dateText {
+    final d = _now.day.toString().padLeft(2, '0');
+    final m = _now.month.toString().padLeft(2, '0');
+    return '$d/$m/${_now.year}';
+  }
+
+  String get _displayName {
+    final user = _user;
+    if (user == null) return 'Signed in user';
+    return user.username;
+  }
+
+  String get _initial {
+    final name = _displayName.trim();
+    return name.isEmpty ? 'U' : name.substring(0, 1).toUpperCase();
+  }
+
+  // ── Logout ────────────────────────────────────────────────
+
+  Future<void> _confirmLogout() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      barrierColor: Colors.black.withValues(alpha: 0.45),
+      builder: (ctx) => const _LogoutConfirmDialog(),
+    );
+
+    if (confirmed != true) return;
+
+    await AuthService.instance.logout();
+    if (!mounted) return;
+    Navigator.of(context).pushNamedAndRemoveUntil('/login', (route) => false);
+  }
+
+  // ── Build ─────────────────────────────────────────────────
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: AppHeader.height,
+      padding: const EdgeInsets.symmetric(horizontal: 18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: const Border(bottom: BorderSide(color: AppConstants.posBorder)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.03),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // Below ~640px the clock and the button labels are dropped in turn,
+          // so the cluster keeps working down to phone widths.
+          final showClock = constraints.maxWidth >= 640;
+          final showLabels = constraints.maxWidth >= 460;
+
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              if (showClock) ...[
+                _buildClock(),
+                const SizedBox(width: 12),
+              ],
+              _buildSettingsMenu(showLabel: showLabels),
+              const SizedBox(width: 10),
+              _buildLogoutButton(showLabel: showLabels),
+              const SizedBox(width: 10),
+              _buildProfileMenu(),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // ── Date & time ───────────────────────────────────────────
+
+  Widget _buildClock() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      decoration: BoxDecoration(
+        color: AppConstants.posGreenLight,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppConstants.posGreenBorder),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text(
+            _timeText,
+            style: GoogleFonts.inter(
+              fontSize: 14,
+              fontWeight: FontWeight.w800,
+              color: AppConstants.posGreenDark,
+              letterSpacing: 0.4,
+              // Equal-width digits stop the seconds from jittering the row.
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          const SizedBox(height: 1),
+          Text(
+            _dateText,
+            style: GoogleFonts.inter(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: AppConstants.posTextMedium,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── Settings dropdown ─────────────────────────────────────
+
+  Widget _buildSettingsMenu({required bool showLabel}) {
+    final isActive = kHeaderSettingsSections.contains(widget.activeSection);
+
+    return PopupMenuButton<PosSection>(
+      tooltip: 'Settings menu',
+      offset: const Offset(0, 54),
+      color: Colors.white,
+      elevation: 8,
+      shadowColor: Colors.black.withValues(alpha: 0.16),
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 268, maxWidth: 308),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: const BorderSide(color: AppConstants.posBorderMedium),
+      ),
+      onSelected: widget.onSectionSelected,
+      itemBuilder: (context) => [
+        for (final section in kHeaderSettingsSections)
+          PopupMenuItem<PosSection>(
+            value: section,
+            padding: EdgeInsets.zero,
+            height: 46,
+            child: _buildMenuRow(section),
+          ),
+      ],
+      child: _headerPill(
+        icon: Icons.settings_outlined,
+        label: 'Settings',
+        showLabel: showLabel,
+        background: isActive ? AppConstants.posGreen : AppConstants.posGreenLight,
+        border: isActive ? AppConstants.posGreen : AppConstants.posGreenBorder,
+        iconColor: isActive ? Colors.white : AppConstants.posGreenDark,
+        textColor: isActive ? Colors.white : AppConstants.posTextDark,
+        trailing: Icons.keyboard_arrow_down_rounded,
+      ),
+    );
+  }
+
+  Widget _buildMenuRow(PosSection section) {
+    final isActive = widget.activeSection == section;
+
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      decoration: BoxDecoration(
+        color: isActive ? AppConstants.posGreenLight : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: isActive ? AppConstants.posGreenBorder : Colors.transparent,
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            section.icon,
+            size: 18,
+            color: isActive ? AppConstants.posGreenDark : AppConstants.posTextMedium,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              section.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.inter(
+                fontSize: 13.5,
+                fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
+                color: isActive ? AppConstants.posGreenDark : AppConstants.posTextDark,
+              ),
+            ),
+          ),
+          if (isActive)
+            const Icon(Icons.check_rounded, size: 16, color: AppConstants.posGreen),
+        ],
+      ),
+    );
+  }
+
+  // ── Logout button ─────────────────────────────────────────
+
+  Widget _buildLogoutButton({required bool showLabel}) {
+    return InkWell(
+      onTap: _confirmLogout,
+      borderRadius: BorderRadius.circular(12),
+      child: _headerPill(
+        icon: Icons.logout_rounded,
+        label: 'Logout',
+        showLabel: showLabel,
+        background: AppConstants.posRedLight,
+        border: const Color(0xFFFBD5D5),
+        iconColor: AppConstants.posRed,
+        textColor: AppConstants.posRed,
+      ),
+    );
+  }
+
+  Widget _headerPill({
+    required IconData icon,
+    required String label,
+    required bool showLabel,
+    required Color background,
+    required Color border,
+    required Color iconColor,
+    required Color textColor,
+    IconData? trailing,
+  }) {
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      height: 44,
+      padding: EdgeInsets.symmetric(horizontal: showLabel ? 16 : 12),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 19, color: iconColor),
+          if (showLabel) ...[
+            const SizedBox(width: 9),
+            Text(
+              label,
+              style: GoogleFonts.inter(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: textColor,
+              ),
+            ),
+          ],
+          if (trailing != null) ...[
+            const SizedBox(width: 4),
+            Icon(trailing, size: 18, color: iconColor),
+          ],
+        ],
+      ),
+    );
+  }
+
+  // ── Profile dropdown ──────────────────────────────────────
+
+  Widget _buildProfileMenu() {
+    return PopupMenuButton<void>(
+      tooltip: 'Profile',
+      offset: const Offset(0, 54),
+      color: Colors.white,
+      elevation: 8,
+      shadowColor: Colors.black.withValues(alpha: 0.16),
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 272, maxWidth: 320),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: const BorderSide(color: AppConstants.posBorderMedium),
+      ),
+      itemBuilder: (context) => [
+        PopupMenuItem<void>(
+          enabled: false,
+          padding: EdgeInsets.zero,
+          child: _buildProfileCard(),
+        ),
+      ],
+      child: Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          color: AppConstants.posGreenLight,
+          shape: BoxShape.circle,
+          border: Border.all(color: AppConstants.posGreenBorder),
+        ),
+        child: const Icon(
+          Icons.account_circle_outlined,
+          size: 24,
+          color: AppConstants.posTextDark,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildProfileCard() {
+    final user = _user;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: AppConstants.posGreen,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Center(
+                  child: Text(
+                    _initial,
+                    style: GoogleFonts.inter(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      _displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: AppConstants.posTextDark,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: AppConstants.posGreenLight,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: AppConstants.posGreenBorder),
+                      ),
+                      child: Text(
+                        user?.role ?? 'Staff',
+                        style: GoogleFonts.inter(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posGreenDark,
+                          letterSpacing: 0.3,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (user != null) ...[
+            const SizedBox(height: 14),
+            const Divider(height: 1, color: AppConstants.posBorder),
+            const SizedBox(height: 12),
+            _profileRow(Icons.business_rounded, user.companyName),
+            _profileRow(Icons.badge_outlined, 'Business ID: ${user.businessId}'),
+            _profileRow(Icons.email_outlined, user.email),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _profileRow(IconData icon, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          Icon(icon, size: 15, color: AppConstants.posTextLight),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text(
+              value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.inter(fontSize: 12.5, color: AppConstants.posTextMedium),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ══════════════════════════════════════════════════════
+//  LOGOUT CONFIRMATION
+// ══════════════════════════════════════════════════════
+
+class _LogoutConfirmDialog extends StatelessWidget {
+  const _LogoutConfirmDialog();
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: Colors.white,
+      elevation: 18,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 380),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(28, 28, 28, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 72,
+                height: 72,
+                decoration: BoxDecoration(
+                  color: AppConstants.posRedLight,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: const Color(0xFFFBD5D5), width: 1.5),
+                ),
+                child: const Icon(Icons.logout_rounded, size: 32, color: AppConstants.posRed),
+              ),
+              const SizedBox(height: 18),
+              Text(
+                'Log out of your account?',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.inter(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  color: AppConstants.posTextDark,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Your current session will end and you will need to sign in again to use the POS.',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.inter(
+                  fontSize: 13.5,
+                  height: 1.5,
+                  color: AppConstants.posTextMedium,
+                ),
+              ),
+              const SizedBox(height: 24),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppConstants.posTextDark,
+                        side: const BorderSide(color: AppConstants.posBorderMedium),
+                        padding: const EdgeInsets.symmetric(vertical: 15),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                      ),
+                      child: Text(
+                        'Cancel',
+                        style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: ElevatedButton(
+                      onPressed: () => Navigator.pop(context, true),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppConstants.posRed,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(vertical: 15),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                      ),
+                      child: Text(
+                        'Logout',
+                        style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

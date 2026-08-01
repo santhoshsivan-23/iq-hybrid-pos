@@ -1,0 +1,218 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:flutter_frontend/constants/app_constants.dart';
+import 'package:flutter_frontend/constants/pos_sections.dart';
+import 'package:flutter_frontend/models/user_model.dart';
+import 'package:flutter_frontend/widgets/app_header.dart';
+import 'package:flutter_frontend/widgets/sidebar_widget.dart';
+
+const _user = UserModel(
+  id: 1,
+  businessId: '100',
+  companyName: 'Chili Restaurant',
+  username: 'Sarah Jenkins',
+  email: 'sarah@chili.test',
+  phone: '9876543210',
+  industry: 'Restaurant',
+  role: 'Admin',
+);
+
+Future<void> _pumpHeader(
+  WidgetTester tester, {
+  PosSection active = PosSection.quickSale,
+  ValueChanged<PosSection>? onSelected,
+  Size size = const Size(1400, 800),
+}) async {
+  tester.view.devicePixelRatio = 1.0;
+  tester.view.physicalSize = size;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+
+  await tester.pumpWidget(
+    MaterialApp(
+      routes: {
+        '/login': (_) => const Scaffold(body: Text('LOGIN SCREEN')),
+      },
+      home: Scaffold(
+        body: Column(
+          children: [
+            AppHeader(
+              activeSection: active,
+              onSectionSelected: onSelected ?? (_) {},
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({
+      AppConstants.prefToken: 'test-token',
+      AppConstants.prefUser: _user.toJsonString(),
+    });
+  });
+
+  group('AppHeader', () {
+    testWidgets('renders the clock, Settings, Logout and profile', (tester) async {
+      await _pumpHeader(tester);
+
+      expect(find.text('Settings'), findsOneWidget);
+      expect(find.text('Logout'), findsOneWidget);
+      expect(find.byIcon(Icons.account_circle_outlined), findsOneWidget);
+
+      // Clock: "TUE 11:34:32" over "21/07/2026".
+      expect(find.textContaining(RegExp(r'^[A-Z]{3} \d{2}:\d{2}:\d{2}$')), findsOneWidget);
+      expect(find.textContaining(RegExp(r'^\d{2}/\d{2}/\d{4}$')), findsOneWidget);
+    });
+
+    testWidgets('Settings dropdown lists exactly the header-only sections',
+        (tester) async {
+      await _pumpHeader(tester);
+
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Sales History'), findsOneWidget);
+      expect(find.text('Inventory'), findsOneWidget);
+      expect(find.text('Category'), findsOneWidget);
+      expect(find.text('Analysis'), findsOneWidget);
+      expect(find.text('Settings and POS Configuration'), findsOneWidget);
+    });
+
+    testWidgets('selecting a dropdown entry reports the section', (tester) async {
+      PosSection? selected;
+      await _pumpHeader(tester, onSelected: (s) => selected = s);
+
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Inventory'));
+      await tester.pumpAndSettle();
+
+      expect(selected, PosSection.inventory);
+    });
+
+    testWidgets('the active section is check-marked in the dropdown', (tester) async {
+      await _pumpHeader(tester, active: PosSection.analysis);
+
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+
+      expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    });
+
+    testWidgets('drops the clock and labels on narrow screens without overflow',
+        (tester) async {
+      await _pumpHeader(tester, size: const Size(400, 800));
+
+      expect(tester.takeException(), isNull);
+      // Labels and clock give way; the actions stay reachable as icons.
+      expect(find.text('Settings'), findsNothing);
+      expect(find.text('Logout'), findsNothing);
+      expect(find.byIcon(Icons.settings_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.logout_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.account_circle_outlined), findsOneWidget);
+    });
+
+    testWidgets('profile dropdown shows the signed-in user', (tester) async {
+      await _pumpHeader(tester);
+
+      await tester.tap(find.byIcon(Icons.account_circle_outlined));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Sarah Jenkins'), findsOneWidget);
+      expect(find.text('Admin'), findsOneWidget);
+      expect(find.text('Chili Restaurant'), findsOneWidget);
+      expect(find.text('sarah@chili.test'), findsOneWidget);
+    });
+  });
+
+  group('Logout', () {
+    testWidgets('asks for confirmation and cancel keeps the session', (tester) async {
+      await _pumpHeader(tester);
+
+      await tester.tap(find.text('Logout'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Log out of your account?'), findsOneWidget);
+      expect(find.byIcon(Icons.logout_rounded), findsWidgets);
+
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Log out of your account?'), findsNothing);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(AppConstants.prefToken), 'test-token');
+    });
+
+    testWidgets('confirming clears the session and lands on login', (tester) async {
+      await _pumpHeader(tester);
+
+      await tester.tap(find.text('Logout'));
+      await tester.pumpAndSettle();
+
+      // The dialog's confirm button, not the header pill.
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Logout'));
+      await tester.pumpAndSettle();
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(AppConstants.prefToken), isNull);
+      expect(prefs.getString(AppConstants.prefUser), isNull);
+      expect(find.text('LOGIN SCREEN'), findsOneWidget);
+    });
+  });
+
+  group('SidebarWidget', () {
+    Future<void> pumpSidebar(WidgetTester tester, {PosSection? tapped}) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Row(
+              children: [
+                SidebarWidget(
+                  selectedSection: PosSection.quickSale,
+                  isListView: true,
+                  primarySections: kSidebarPrimarySections,
+                  bottomSections: kSidebarBottomSections,
+                  onSectionSelected: (_) {},
+                  onToggleToList: () {},
+                  onToggleToGrid: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('carries only the primary sections plus the pinned group',
+        (tester) async {
+      await pumpSidebar(tester);
+
+      expect(find.text('Dashboard'), findsOneWidget);
+      expect(find.text('Dine In'), findsOneWidget);
+      expect(find.text('Quick Sale'), findsOneWidget);
+      expect(find.text('Kitchen In'), findsOneWidget);
+      expect(find.text('Printers'), findsOneWidget);
+      expect(find.text('Account'), findsOneWidget);
+    });
+
+    testWidgets('no longer carries the sections moved into the header',
+        (tester) async {
+      await pumpSidebar(tester);
+
+      expect(find.text('Sales History'), findsNothing);
+      expect(find.text('Inventory'), findsNothing);
+      expect(find.text('Category'), findsNothing);
+      expect(find.text('Analysis'), findsNothing);
+      expect(find.text('Settings'), findsNothing);
+      expect(find.text('Logout'), findsNothing);
+    });
+  });
+}
