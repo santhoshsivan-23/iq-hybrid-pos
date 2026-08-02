@@ -30,9 +30,15 @@ class AppConstants {
     'ngrok-skip-browser-warning': 'true',
   };
 
+  static const String terminalsEndpoint = '/api/terminals';
+
   // ── SharedPreferences Keys ───────────────────────
   static const String prefToken = 'auth_token';
   static const String prefUser = 'auth_user';
+
+  /// The terminal this device is acting as. Stored per device, not per user:
+  /// the same login on the counter till and on a tablet is two terminals.
+  static const String prefTerminal = 'selected_terminal';
 
   // ── Color Palette ────────────────────────────────
   static const Color backgroundDark = Color(0xFF0D1B2A);

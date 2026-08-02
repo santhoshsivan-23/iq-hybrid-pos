@@ -1,0 +1,260 @@
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+import '../constants/app_constants.dart';
+import '../models/models.dart';
+import 'auth_service.dart';
+
+/// Everything the Mobile POS reads and writes, in one service.
+///
+/// The handset touches a small, fixed slice of the API — terminals, the
+/// catalogue, the floor plan and order creation — so splitting it across five
+/// classes would be more files than behaviour.
+class PosService {
+  PosService._();
+  static final PosService instance = PosService._();
+
+  static const String typeQuickSale = 'QuickSale';
+  static const String typeDineIn = 'DineIn';
+  static const String statusPending = 'Pending';
+  static const String statusKitchenIn = 'KitchenIn';
+
+  // ── Selected terminal ─────────────────────────────
+
+  TerminalModel? _terminal;
+  TerminalModel? get terminal => _terminal;
+
+  Future<TerminalModel?> loadStoredTerminal() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(AppConstants.prefTerminal);
+    if (raw == null || raw.isEmpty) return _terminal = null;
+
+    try {
+      return _terminal = TerminalModel.fromJsonString(raw);
+    } catch (_) {
+      await prefs.remove(AppConstants.prefTerminal);
+      return _terminal = null;
+    }
+  }
+
+  Future<void> selectTerminal(TerminalModel terminal) async {
+    _terminal = terminal;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(AppConstants.prefTerminal, terminal.toJsonString());
+  }
+
+  Future<void> clearTerminal() async {
+    _terminal = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(AppConstants.prefTerminal);
+  }
+
+  /// Active Sub terminals only.
+  ///
+  /// The filter is applied by the server (`type=Sub`) and asserted again below.
+  /// A phone must never operate as the Primary till: Primary owns the receipt
+  /// and kitchen printers, which this app has no way to drive.
+  Future<Map<String, dynamic>> fetchSubTerminals() async {
+    try {
+      final uri = Uri.parse(
+          '${AppConstants.baseUrl}${AppConstants.terminalsEndpoint}?status=Active&type=Sub');
+      final response = await http
+          .get(uri, headers: await AuthService.instance.authHeaders())
+          .timeout(const Duration(seconds: 15));
+
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+
+      if (body['success'] == true) {
+        final raw = body['terminals'] as List<dynamic>? ?? [];
+        final terminals = raw
+            .map((e) => TerminalModel.fromJson(e as Map<String, dynamic>))
+            .where((t) => t.isSub)
+            .toList();
+        return {'success': true, 'terminals': terminals};
+      }
+
+      return {
+        'success': false,
+        'message': body['message'] ?? 'Could not load terminals.',
+        'terminals': <TerminalModel>[],
+      };
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Unable to reach the server. Check your connection.',
+        'terminals': <TerminalModel>[],
+      };
+    }
+  }
+
+  // ── Catalogue ─────────────────────────────────────
+
+  Future<List<CategoryModel>> fetchCategories() async {
+    try {
+      final uri =
+          Uri.parse('${AppConstants.baseUrl}/api/categories?all=true&limit=200');
+      final response = await http
+          .get(uri, headers: AppConstants.apiHeaders)
+          .timeout(const Duration(seconds: 15));
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] != true) return [];
+
+      return (body['categories'] as List<dynamic>? ?? [])
+          .map((e) => CategoryModel.fromJson(e as Map<String, dynamic>))
+          .where((c) => c.isActive)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /// Products for the ordering grid, active ones only — a waiter must not be
+  /// able to add a discontinued item to a ticket.
+  Future<List<ProductModel>> fetchProducts({
+    String search = '',
+    int? categoryId,
+  }) async {
+    try {
+      final uri = Uri.parse(
+        '${AppConstants.baseUrl}/api/products'
+        '?page=1&limit=200&status=Active'
+        '&search=${Uri.encodeComponent(search)}'
+        '&category_id=${categoryId ?? ''}',
+      );
+      final response = await http
+          .get(uri, headers: AppConstants.apiHeaders)
+          .timeout(const Duration(seconds: 15));
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] != true) return [];
+
+      return (body['products'] as List<dynamic>? ?? [])
+          .map((e) => ProductModel.fromJson(e as Map<String, dynamic>))
+          .where((p) => p.isActive)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  // ── Floor plan ────────────────────────────────────
+
+  Future<List<FloorModel>> fetchFloors() async {
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors');
+      final response = await http
+          .get(uri, headers: AppConstants.apiHeaders)
+          .timeout(const Duration(seconds: 15));
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] != true) return [];
+
+      return (body['floors'] as List<dynamic>? ?? [])
+          .map((e) => FloorModel.fromJson(e as Map<String, dynamic>))
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<List<TableModel>> fetchTables({int? floorId}) async {
+    try {
+      final query = floorId == null ? '' : '?floor_id=$floorId';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables$query');
+      final response = await http
+          .get(uri, headers: AppConstants.apiHeaders)
+          .timeout(const Duration(seconds: 15));
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] != true) return [];
+
+      return (body['tables'] as List<dynamic>? ?? [])
+          .map((e) => TableModel.fromJson(e as Map<String, dynamic>))
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<bool> setTableStatus(int tableId, String status) async {
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$tableId/status');
+      final response = await http
+          .put(
+            uri,
+            headers: AppConstants.jsonHeaders,
+            body: jsonEncode({'status': status}),
+          )
+          .timeout(const Duration(seconds: 15));
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      return body['success'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // ── Orders ────────────────────────────────────────
+
+  /// Sends an order to the backend.
+  ///
+  /// Only `terminal_id` is sent for the terminal — the server resolves its name
+  /// and type from the terminals table, so the handset cannot claim to be a
+  /// station it is not. The bearer token is what records which waiter rang it.
+  /// Once the row is committed the backend broadcasts `order.created`, which is
+  /// how the Primary terminal learns to print the ticket.
+  Future<Map<String, dynamic>> placeOrder({
+    required List<CartItem> items,
+    required String orderType,
+    required String orderStatus,
+    String businessId = '100',
+    double taxPercentage = 5.0,
+    int? floorId,
+    String? floorName,
+    int? tableId,
+    String? tableName,
+    String? customerName,
+    String paymentMethod = 'Cash',
+  }) async {
+    if (items.isEmpty) {
+      return {'success': false, 'message': 'Add at least one item first.'};
+    }
+
+    final subtotal = items.fold<double>(0, (sum, i) => sum + i.lineTotal);
+    final taxAmount = subtotal * taxPercentage / 100;
+    final grandTotal = subtotal + taxAmount;
+
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/orders');
+      final response = await http
+          .post(
+            uri,
+            headers: await AuthService.instance.authHeaders(json: true),
+            body: jsonEncode({
+              'business_id': businessId,
+              'terminal_id': _terminal?.id,
+              'items': items.map((i) => i.toOrderItem()).toList(),
+              'subtotal': subtotal,
+              'discount_type': 'none',
+              'discount_value': 0,
+              'discount_amount': 0,
+              'tax_percentage': taxPercentage,
+              'tax_amount': taxAmount,
+              'grand_total': grandTotal,
+              'order_status': orderStatus,
+              'order_type': orderType,
+              'floor_id': floorId,
+              'floor_name': floorName,
+              'table_id': tableId,
+              'table_name': tableName,
+              'customer_name': customerName,
+              'payment_method': paymentMethod,
+            }),
+          )
+          .timeout(const Duration(seconds: 20));
+
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Could not send the order. Check your connection.',
+      };
+    }
+  }
+}

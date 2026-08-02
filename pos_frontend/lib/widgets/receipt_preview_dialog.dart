@@ -7,6 +7,7 @@ import '../constants/app_constants.dart';
 import '../models/printer_settings_model.dart';
 import '../models/receipt_model.dart';
 import '../printing/esc_pos.dart';
+import '../services/print_gate.dart';
 import '../services/printer_service.dart';
 
 /// `formatCurrency` from `src/lib/cart.js`.
@@ -21,12 +22,22 @@ enum _PrintState { printing, ok, noPrinter, error }
 /// The store logo, address lines and phone number shown on screen come from
 /// the default printer, exactly like the JavaScript caller; the actual print
 /// job re-resolves them per enabled printer inside [PrinterService.printReceipt].
+///
+/// On a Sub terminal this shows nothing and prints nothing. Every path that
+/// reaches a printer goes through this function, so enforcing the rule here
+/// covers the screens that assemble a receipt from their own cart state as
+/// well as those that go through [ReceiptService].
 Future<void> showReceiptPreview({
   required BuildContext context,
   required ReceiptOrder order,
   required List<ReceiptItem> items,
   String? businessName,
 }) {
+  if (!PrintGate.allowed) {
+    PrintGate.explain(context);
+    return Future<void>.value();
+  }
+
   return showDialog<void>(
     context: context,
     barrierDismissible: false,

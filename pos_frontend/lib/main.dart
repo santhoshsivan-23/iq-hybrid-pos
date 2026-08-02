@@ -4,12 +4,33 @@ import 'constants/app_constants.dart';
 import 'screens/login_screen.dart';
 import 'screens/register_screen.dart';
 import 'screens/main_screen.dart';
+import 'screens/terminal_selection_screen.dart';
 import 'services/auth_service.dart';
+import 'services/socket_service.dart';
+import 'services/terminal_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
   final isLoggedIn = await AuthService.instance.isLoggedIn();
-  runApp(POSApp(initialRoute: isLoggedIn ? '/main' : '/login'));
+  // Restore the terminal before the first frame: printing and the live order
+  // feed both read it, and a screen that renders before it is loaded would
+  // briefly behave like an unidentified device.
+  final terminal = await TerminalService.instance.loadStoredTerminal();
+
+  // A signed-in session that has not picked a terminal resumes at the picker,
+  // not the dashboard — the POS is unusable until the device knows what it is.
+  final String initialRoute;
+  if (!isLoggedIn) {
+    initialRoute = '/login';
+  } else if (terminal == null) {
+    initialRoute = '/terminal';
+  } else {
+    initialRoute = '/main';
+    await SocketService.instance.connect();
+  }
+
+  runApp(POSApp(initialRoute: initialRoute));
 }
 
 class POSApp extends StatelessWidget {
@@ -26,6 +47,7 @@ class POSApp extends StatelessWidget {
       routes: {
         '/login': (_) => const LoginScreen(),
         '/register': (_) => const RegisterScreen(),
+        '/terminal': (_) => const TerminalSelectionScreen(),
         '/main': (_) => const MainScreen(),
       },
     );

@@ -1,10 +1,25 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
+import 'auth_service.dart';
+import 'terminal_service.dart';
 
 class OrderService {
   OrderService._();
   static final OrderService instance = OrderService._();
+
+  /// Headers that identify who is placing the order.
+  ///
+  /// The backend reads the user from this token rather than from the body, so
+  /// an order cannot claim to have been rung up by someone else. It stays
+  /// optional: the order still saves without a token, just unattributed.
+  Future<Map<String, String>> _authedJsonHeaders() async {
+    final token = await AuthService.instance.getToken();
+    return {
+      ...AppConstants.jsonHeaders,
+      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+    };
+  }
 
   // ── Valid statuses ────────────────────────────────────────────
   static const String statusPending   = 'Pending';
@@ -58,12 +73,16 @@ class OrderService {
   }) async {
     try {
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders');
+      // Only the id is sent; the backend looks the name and type up in the
+      // terminals table so an order cannot mislabel which station rang it.
+      final terminalId = TerminalService.instance.current?.id;
       final response = await http
           .post(
             uri,
-            headers: AppConstants.jsonHeaders,
+            headers: await _authedJsonHeaders(),
             body: jsonEncode({
               'business_id':    businessId,
+              'terminal_id':    terminalId,
               'items':          items,
               'subtotal':       subtotal,
               'discount_type':  discountType,

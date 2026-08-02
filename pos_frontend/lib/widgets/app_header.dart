@@ -6,6 +6,8 @@ import '../constants/app_constants.dart';
 import '../constants/pos_sections.dart';
 import '../models/user_model.dart';
 import '../services/auth_service.dart';
+import '../services/session.dart';
+import '../services/terminal_service.dart';
 
 // ══════════════════════════════════════════════════════
 //  FIXED APP HEADER
@@ -97,7 +99,7 @@ class _AppHeaderState extends State<AppHeader> {
 
     if (confirmed != true) return;
 
-    await AuthService.instance.logout();
+    await signOut();
     if (!mounted) return;
     Navigator.of(context).pushNamedAndRemoveUntil('/login', (route) => false);
   }
@@ -130,6 +132,10 @@ class _AppHeaderState extends State<AppHeader> {
           return Row(
             children: [
               _buildBranding(showWordmark: showLabels),
+              if (showLabels) ...[
+                const SizedBox(width: 14),
+                _buildTerminalBadge(),
+              ],
               const Spacer(),
               if (showClock) ...[
                 _buildClock(),
@@ -143,6 +149,67 @@ class _AppHeaderState extends State<AppHeader> {
             ],
           );
         },
+      ),
+    );
+  }
+
+  // ── Terminal badge ────────────────────────────────────────
+
+  /// Which station this device is acting as.
+  ///
+  /// Worth permanent space in the header: whether receipts print here and
+  /// whether kitchen tickets are this device's job both follow from it, and a
+  /// cashier who has picked the wrong terminal otherwise finds out only when a
+  /// receipt fails to appear.
+  Widget _buildTerminalBadge() {
+    final terminal = TerminalService.instance.current;
+    if (terminal == null) return const SizedBox.shrink();
+
+    final isPrimary = terminal.isPrimary;
+    final accent = isPrimary ? AppConstants.posGreen : const Color(0xFF6366F1);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.09),
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: accent.withValues(alpha: 0.25)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isPrimary ? Icons.point_of_sale_rounded : Icons.tablet_mac_rounded,
+            size: 14,
+            color: accent,
+          ),
+          const SizedBox(width: 7),
+          Text(
+            terminal.terminalName,
+            style: GoogleFonts.inter(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: accent,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              isPrimary ? 'PRIMARY' : 'SUB',
+              style: GoogleFonts.inter(
+                fontSize: 9,
+                fontWeight: FontWeight.w800,
+                color: accent,
+                letterSpacing: 0.5,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

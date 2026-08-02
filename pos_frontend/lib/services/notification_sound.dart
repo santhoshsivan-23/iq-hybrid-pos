@@ -1,0 +1,45 @@
+import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+/// Plays the "new order" chime on the Primary terminal.
+///
+/// The counter is a noisy place and nobody watches the screen continuously, so
+/// the sound — not the popup — is what actually gets an order noticed.
+class NotificationSound {
+  NotificationSound._();
+  static final NotificationSound instance = NotificationSound._();
+
+  final AudioPlayer _player = AudioPlayer();
+  bool _muted = false;
+
+  bool get isMuted => _muted;
+  void setMuted(bool value) => _muted = value;
+
+  /// Plays the chime, falling back to the platform alert sound.
+  ///
+  /// A missing audio backend must never take down the order that triggered it,
+  /// so every failure here is swallowed: a silent alert still leaves the popup
+  /// and the refreshed order list.
+  Future<void> playNewOrder() async {
+    if (_muted) return;
+
+    try {
+      // Restarts cleanly when two orders land within the chime's length,
+      // instead of the second one being dropped while the first still plays.
+      await _player.stop();
+      await _player.play(AssetSource('sounds/new_order.wav'));
+    } catch (error) {
+      debugPrint('Chime unavailable, falling back to system alert: $error');
+      try {
+        await SystemSound.play(SystemSoundType.alert);
+      } catch (_) {
+        // Nothing further to try — stay silent rather than throw.
+      }
+    }
+  }
+
+  Future<void> dispose() async {
+    await _player.dispose();
+  }
+}

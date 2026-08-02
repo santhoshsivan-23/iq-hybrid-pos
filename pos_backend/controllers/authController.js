@@ -164,7 +164,17 @@ async function login(req, res) {
       });
     }
 
-    // 3. Sign JWT
+    // 3. Deactivated accounts keep their credentials but lose access. Checked
+    //    only after the password matched, so the specific message is never a
+    //    way for a stranger to learn which usernames exist.
+    if (user.status === 'Inactive') {
+      return res.status(403).json({
+        success: false,
+        message: 'This account is deactivated. Please contact your administrator.',
+      });
+    }
+
+    // 4. Sign JWT
     const token = jwt.sign(
       {
         id: user.id,
@@ -176,7 +186,7 @@ async function login(req, res) {
       { expiresIn: process.env.JWT_EXPIRES_IN }
     );
 
-    // 4. Return user info + token (no password)
+    // 5. Return user info + token (no password)
     return res.status(200).json({
       success: true,
       message: 'Login successful.',
@@ -190,6 +200,7 @@ async function login(req, res) {
         phone: user.phone,
         industry: user.industry,
         role: user.role,
+        status: user.status,
         created_at: user.created_at,
       },
     });

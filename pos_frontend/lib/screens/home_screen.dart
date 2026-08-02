@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/user_model.dart';
 import '../services/auth_service.dart';
+import '../services/session.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -74,7 +75,7 @@ class _HomeScreenState extends State<HomeScreen>
     );
 
     if (confirmed == true) {
-      await AuthService.instance.logout();
+      await signOut();
       if (!mounted) return;
       Navigator.of(context).pushReplacementNamed('/login');
     }
