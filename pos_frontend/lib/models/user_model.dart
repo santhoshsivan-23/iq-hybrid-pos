@@ -1,6 +1,12 @@
 import 'dart:convert';
 
 /// Represents an authenticated user returned from the backend.
+///
+/// Two kinds of account arrive through this model. The business owner is
+/// created at registration and has the full company profile. Staff accounts are
+/// created from the Terminal Management portal and carry only a username,
+/// email and password — their `company_name`, `phone` and `industry` are null,
+/// so those fields are optional here and read back as empty strings.
 class UserModel {
   final int id;
   final String businessId;
@@ -10,31 +16,37 @@ class UserModel {
   final String phone;
   final String industry;
   final String role;
+  final String status;
   final String? createdAt;
 
   const UserModel({
     required this.id,
     required this.businessId,
-    required this.companyName,
+    this.companyName = '',
     required this.username,
     required this.email,
-    required this.phone,
-    required this.industry,
+    this.phone = '',
+    this.industry = '',
     required this.role,
+    this.status = 'Active',
     this.createdAt,
   });
+
+  /// True for the business owner, who may reach the admin-only screens.
+  bool get isAdmin => role == 'Admin';
 
   factory UserModel.fromJson(Map<String, dynamic> json) {
     return UserModel(
       id: json['id'] as int,
-      businessId: json['business_id'] as String,
-      companyName: json['company_name'] as String,
-      username: json['username'] as String,
-      email: json['email'] as String,
-      phone: json['phone'] as String,
-      industry: json['industry'] as String,
-      role: json['role'] as String,
-      createdAt: json['created_at'] as String?,
+      businessId: json['business_id']?.toString() ?? '',
+      companyName: json['company_name']?.toString() ?? '',
+      username: json['username']?.toString() ?? '',
+      email: json['email']?.toString() ?? '',
+      phone: json['phone']?.toString() ?? '',
+      industry: json['industry']?.toString() ?? '',
+      role: json['role']?.toString() ?? 'Staff',
+      status: json['status']?.toString() ?? 'Active',
+      createdAt: json['created_at']?.toString(),
     );
   }
 
@@ -47,6 +59,7 @@ class UserModel {
         'phone': phone,
         'industry': industry,
         'role': role,
+        'status': status,
         'created_at': createdAt,
       };
 

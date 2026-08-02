@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Users · POS Portal</title>
+  <link rel="stylesheet" href="css/portal.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside id="sidebar-root"></aside>
+
+    <main class="main">
+      <div class="page-head">
+        <div>
+          <h2>Users</h2>
+          <p>Accounts that can sign in to the Desktop POS and the Mobile POS.</p>
+        </div>
+        <button class="btn btn-primary" id="add-btn">
+          <span>+</span><span>Add User</span>
+        </button>
+      </div>
+
+      <div class="stat-row">
+        <div class="stat">
+          <div class="label">Total</div>
+          <div class="value" id="stat-total">—</div>
+        </div>
+        <div class="stat">
+          <div class="label">Active</div>
+          <div class="value" id="stat-active">—</div>
+        </div>
+        <div class="stat">
+          <div class="label">Inactive</div>
+          <div class="value" id="stat-inactive">—</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>All Users</h3>
+          <div class="search-box">
+            <span class="icon">🔍</span>
+            <input type="text" id="search" placeholder="Search username or email…" />
+          </div>
+        </div>
+        <div id="table-host"></div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Add / Edit user -->
+  <div class="modal-backdrop" id="user-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="modal-title">Add User</h3>
+        <button class="modal-close" id="modal-close">&times;</button>
+      </div>
+
+      <form id="user-form">
+        <div class="modal-body">
+          <div class="alert alert-error" id="modal-alert"></div>
+
+          <div class="field">
+            <label for="username">Username</label>
+            <input type="text" id="username" placeholder="waiter01" autocomplete="off" required />
+          </div>
+
+          <div class="field">
+            <label for="email">Email address</label>
+            <input type="email" id="email" placeholder="waiter01@business.com" autocomplete="off" required />
+          </div>
+
+          <div class="field">
+            <label for="password">Password</label>
+            <input type="password" id="password" placeholder="At least 8 characters" autocomplete="new-password" />
+            <span class="hint" id="password-hint">
+              Minimum 8 characters, with at least one letter and one number.
+            </span>
+          </div>
+
+          <div class="field">
+            <label for="status">Status</label>
+            <select id="status">
+              <option value="Active">Active — can sign in</option>
+              <option value="Inactive">Inactive — sign-in blocked</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" id="modal-cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="modal-save">Save User</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="js/api.js"></script>
+  <script src="js/layout.js"></script>
+  <script src="js/users.js"></script>
+</body>
+</html>

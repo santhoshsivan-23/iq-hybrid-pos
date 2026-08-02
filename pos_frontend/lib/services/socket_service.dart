@@ -1,0 +1,177 @@
+import 'dart:async';
+import 'package:socket_io_client/socket_io_client.dart' as io;
+import '../constants/app_constants.dart';
+import 'auth_service.dart';
+import 'terminal_service.dart';
+
+/// A live order pushed from the backend when another terminal rings one up.
+class OrderEvent {
+  final int orderId;
+  final String orderNumber;
+  final int? terminalId;
+  final String terminalName;
+  final String orderType;
+  final String? tableName;
+  final String? customerName;
+  final String? username;
+  final int itemCount;
+  final double grandTotal;
+  final DateTime receivedAt;
+
+  const OrderEvent({
+    required this.orderId,
+    required this.orderNumber,
+    required this.terminalId,
+    required this.terminalName,
+    required this.orderType,
+    required this.tableName,
+    required this.customerName,
+    required this.username,
+    required this.itemCount,
+    required this.grandTotal,
+    required this.receivedAt,
+  });
+
+  bool get isDineIn => orderType == 'DineIn';
+
+  /// "Table 4" for dine-in, the customer's name for a quick sale, and the
+  /// order number when neither is known — always something to show.
+  String get subjectLabel {
+    if (isDineIn && (tableName?.isNotEmpty ?? false)) return tableName!;
+    if (customerName?.isNotEmpty ?? false) return customerName!;
+    return orderNumber;
+  }
+
+  factory OrderEvent.fromJson(Map<String, dynamic> json) {
+    return OrderEvent(
+      orderId: AppConstants.parseInt(json['order_id']),
+      orderNumber: json['order_number']?.toString() ?? '',
+      terminalId: json['terminal_id'] == null
+          ? null
+          : AppConstants.parseInt(json['terminal_id']),
+      terminalName: json['terminal_name']?.toString() ?? 'Unknown terminal',
+      orderType: json['order_type']?.toString() ?? 'QuickSale',
+      tableName: json['table_name']?.toString(),
+      customerName: json['customer_name']?.toString(),
+      username: json['username']?.toString(),
+      itemCount: AppConstants.parseInt(json['item_count']),
+      grandTotal: AppConstants.parseDouble(json['grand_total']),
+      receivedAt: DateTime.now(),
+    );
+  }
+}
+
+/// Keeps one authenticated Socket.IO connection open for the whole app.
+///
+/// Only the Primary terminal acts on the order stream, but every terminal
+/// connects: the connection is also how a Sub terminal will receive future
+/// broadcasts, and joining is cheap. Filtering happens where the events are
+/// consumed rather than here, so the stream stays a faithful mirror of what
+/// the business is doing.
+class SocketService {
+  SocketService._();
+  static final SocketService instance = SocketService._();
+
+  io.Socket? _socket;
+
+  final _orderCreatedCtrl = StreamController<OrderEvent>.broadcast();
+  final _connectionCtrl = StreamController<bool>.broadcast();
+
+  /// Orders rung up elsewhere in the business. Events from this device's own
+  /// terminal are filtered out — the screen that placed the order already knows.
+  Stream<OrderEvent> get onOrderCreated => _orderCreatedCtrl.stream;
+
+  /// Connection state, for the header's live/offline indicator.
+  Stream<bool> get onConnectionChange => _connectionCtrl.stream;
+
+  bool _connected = false;
+  bool get isConnected => _connected;
+
+  /// Opens the connection using the stored session. Safe to call more than
+  /// once; a second call while already connected is a no-op.
+  Future<void> connect() async {
+    if (_socket != null && _socket!.connected) return;
+
+    final token = await AuthService.instance.getToken();
+    if (token == null || token.isEmpty) return;
+
+    final terminal = TerminalService.instance.current;
+
+    // Disposing any half-open socket first — reconnect() on a stale instance
+    // leaves the old listeners attached and events arrive twice.
+    await disconnect();
+
+    final socket = io.io(
+      AppConstants.baseUrl,
+      io.OptionBuilder()
+          .setTransports(['websocket'])
+          .enableReconnection()
+          .setReconnectionDelay(2000)
+          .setReconnectionDelayMax(10000)
+          .setAuth({
+            'token': token,
+            if (terminal != null)
+              'terminal': {
+                'id': terminal.id,
+                'name': terminal.terminalName,
+                'type': terminal.terminalType,
+              },
+          })
+          .build(),
+    );
+
+    socket.onConnect((_) {
+      _connected = true;
+      _connectionCtrl.add(true);
+      // Re-announce on every connect, not just the first. After a dropout the
+      // server has forgotten this socket, and the terminal it was acting as.
+      final current = TerminalService.instance.current;
+      if (current != null) {
+        socket.emit('terminal.register', {
+          'id': current.id,
+          'name': current.terminalName,
+          'type': current.terminalType,
+        });
+      }
+    });
+
+    socket.onDisconnect((_) {
+      _connected = false;
+      _connectionCtrl.add(false);
+    });
+
+    socket.onConnectError((_) {
+      _connected = false;
+      _connectionCtrl.add(false);
+    });
+
+    socket.on('order.created', (data) {
+      if (data is! Map) return;
+      final event = OrderEvent.fromJson(Map<String, dynamic>.from(data));
+
+      // An order this very terminal just placed comes back through the room
+      // broadcast too. Announcing it would tell the cashier about their own
+      // keystroke, so it stops here.
+      final mine = TerminalService.instance.current?.id;
+      if (mine != null && event.terminalId == mine) return;
+
+      _orderCreatedCtrl.add(event);
+    });
+
+    _socket = socket;
+  }
+
+  Future<void> disconnect() async {
+    final socket = _socket;
+    if (socket == null) return;
+
+    socket.clearListeners();
+    socket.dispose();
+    _socket = null;
+
+    if (_connected) {
+      _connected = false;
+      _connectionCtrl.add(false);
+    }
+  }
+}

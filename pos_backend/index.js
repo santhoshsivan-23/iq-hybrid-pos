@@ -1,7 +1,9 @@
 require('dotenv').config();
 const express = require('express');
+const http = require('http');
 const cors = require('cors');
 const path = require('path');
+const socket = require('./socket');
 const authRoutes = require('./routes/auth');
 const categoryRoutes = require('./routes/categoryRoutes');
 const productRoutes = require('./routes/productRoutes');
@@ -13,7 +15,12 @@ const tableRoutes = require('./routes/tableRoutes');
 const analyticsRoutes = require('./routes/analyticsRoutes');
 const dashboardRoutes = require('./routes/dashboardRoutes');
 const accountRoutes = require('./routes/accountRoutes');
-const { ensureDashboardSchema } = require('./config/ensureSchema');
+const terminalRoutes = require('./routes/terminalRoutes');
+const userRoutes = require('./routes/userRoutes');
+const {
+  ensureDashboardSchema,
+  ensureTerminalPortalSchema,
+} = require('./config/ensureSchema');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -23,6 +30,11 @@ app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+
+// Terminal Management Portal — plain HTML/CSS/JS served straight from Express.
+// It talks to the same /api endpoints as the POS clients, so there is no
+// server-side rendering or session state here, only static assets.
+app.use('/portal', express.static(path.join(__dirname, 'public', 'portal')));
 
 // ── Routes ───────────────────────────────────────────
 app.use('/api/auth', authRoutes);
@@ -36,6 +48,8 @@ app.use('/api/tables', tableRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/account', accountRoutes);
+app.use('/api/terminals', terminalRoutes);
+app.use('/api/users', userRoutes);
 
 // ── Health check ─────────────────────────────────────
 app.get('/', (req, res) => {
@@ -54,7 +68,14 @@ app.use((err, req, res, next) => {
 });
 
 // ── Start server ─────────────────────────────────────
-app.listen(PORT, async () => {
+// Express is mounted on an explicit http.Server so Socket.IO can share the
+// same port — the POS clients then need only one host and one firewall rule.
+const server = http.createServer(app);
+socket.init(server);
+
+server.listen(PORT, async () => {
   console.log(`✅ Server running on http://localhost:${PORT}`);
+  console.log(`🖥️  Terminal portal on http://localhost:${PORT}/portal`);
   await ensureDashboardSchema();
+  await ensureTerminalPortalSchema();
 });

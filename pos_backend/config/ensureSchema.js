@@ -41,6 +41,144 @@ async function ensureIndex(table, indexName, columns) {
   return true;
 }
 
+/** True when the table already exists in the current database. */
+async function tableExists(table) {
+  const [rows] = await db.execute(
+    `SELECT COUNT(*) AS cnt
+       FROM information_schema.TABLES
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME   = ?`,
+    [table]
+  );
+  return (rows[0] && rows[0].cnt) > 0;
+}
+
+/**
+ * Drop a single-column UNIQUE index, whatever MySQL happened to name it.
+ *
+ * A column declared `... UNIQUE` inline gets an index named after the column,
+ * but that is a convention rather than a guarantee, so the name is looked up.
+ * Multi-column indexes that merely include the column are left alone — only an
+ * index whose entire definition is this one column is dropped.
+ */
+async function dropUniqueIndexOn(table, column) {
+  const [rows] = await db.execute(
+    `SELECT INDEX_NAME
+       FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME   = ?
+        AND NON_UNIQUE   = 0
+        AND INDEX_NAME  <> 'PRIMARY'
+      GROUP BY INDEX_NAME
+     HAVING COUNT(*) = 1 AND MAX(COLUMN_NAME) = ?`,
+    [table, column]
+  );
+
+  for (const row of rows) {
+    await db.query(`ALTER TABLE \`${table}\` DROP INDEX \`${row.INDEX_NAME}\``);
+    console.log(`🛠️  Dropped unique index ${table}.${row.INDEX_NAME}`);
+  }
+
+  return rows.length > 0;
+}
+
+/** Make a NOT NULL column nullable, skipping the ALTER when it already is. */
+async function ensureNullable(table, column, definition) {
+  const [rows] = await db.execute(
+    `SELECT IS_NULLABLE
+       FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME   = ?
+        AND COLUMN_NAME  = ?`,
+    [table, column]
+  );
+
+  if (rows.length === 0 || rows[0].IS_NULLABLE === 'YES') return false;
+
+  await db.query(
+    `ALTER TABLE \`${table}\` MODIFY COLUMN \`${column}\` ${definition} NULL`
+  );
+  console.log(`🛠️  Made ${table}.${column} nullable`);
+  return true;
+}
+
+/**
+ * Everything the Terminal Management Portal needs.
+ *
+ * Two separate jobs: create the `terminals` table, and widen `users` from the
+ * one-row-per-business shape that registration alone required into something
+ * that can hold the extra POS users the portal creates.
+ */
+async function ensureTerminalPortalSchema() {
+  try {
+    if (!(await tableExists('terminals'))) {
+      // `primary_guard` is business_id for Primary rows and NULL for Sub rows,
+      // so a UNIQUE index over it permits many Sub terminals but only one
+      // Primary per business. The controller checks this too, for the error
+      // message; the index is what holds under concurrent writes.
+      await db.query(`
+        CREATE TABLE terminals (
+          id            INT AUTO_INCREMENT PRIMARY KEY,
+          business_id   CHAR(3)      NOT NULL,
+          terminal_name VARCHAR(100) NOT NULL,
+          terminal_code VARCHAR(50)  NOT NULL,
+          terminal_type ENUM('Primary','Sub')     NOT NULL DEFAULT 'Sub',
+          status        ENUM('Active','Inactive') NOT NULL DEFAULT 'Active',
+          created_by    INT NULL,
+          created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                          ON UPDATE CURRENT_TIMESTAMP,
+          primary_guard CHAR(3) GENERATED ALWAYS AS
+                          (IF(terminal_type = 'Primary', business_id, NULL)) VIRTUAL,
+          UNIQUE KEY uq_terminals_business_code (business_id, terminal_code),
+          UNIQUE KEY uq_terminals_single_primary (primary_guard),
+          KEY idx_terminals_business (business_id)
+        )
+      `);
+      console.log('🛠️  Created table terminals');
+    }
+
+    // A business owns many users now, so business_id can no longer be UNIQUE.
+    // The lookup index that replaces it keeps the per-business queries cheap.
+    if (await dropUniqueIndexOn('users', 'business_id')) {
+      await ensureIndex('users', 'idx_users_business', 'business_id');
+    }
+
+    // Portal-created users have no company profile of their own — they inherit
+    // the business they were created under. phone keeps its UNIQUE index; MySQL
+    // allows any number of NULLs in one, so blank phones do not collide.
+    await ensureNullable('users', 'company_name', 'VARCHAR(150)');
+    await ensureNullable('users', 'phone', 'VARCHAR(20)');
+    await ensureNullable('users', 'industry', 'VARCHAR(100)');
+
+    await ensureColumn(
+      'users',
+      'status',
+      "ENUM('Active','Inactive') NOT NULL DEFAULT 'Active'"
+    );
+    await ensureColumn(
+      'users',
+      'updated_at',
+      'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'
+    );
+
+    // Which terminal and which person rang up each order. Denormalised on
+    // purpose: the name and type are copied onto the order rather than joined
+    // from `terminals`, so a rename or deletion later cannot rewrite history.
+    // Nullable throughout, because orders placed before terminals existed have
+    // no answer and reports must still be able to count them.
+    await ensureColumn('orders', 'terminal_id', 'INT NULL');
+    await ensureColumn('orders', 'terminal_name', 'VARCHAR(100) NULL');
+    await ensureColumn('orders', 'terminal_type', "VARCHAR(20) NULL");
+    await ensureColumn('orders', 'user_id', 'INT NULL');
+    await ensureColumn('orders', 'username', 'VARCHAR(100) NULL');
+    await ensureIndex('orders', 'idx_orders_terminal', 'terminal_id');
+    await ensureIndex('orders', 'idx_orders_user', 'user_id');
+  } catch (error) {
+    console.error('⚠️  ensureTerminalPortalSchema failed:', error.message);
+  }
+}
+
 /**
  * Columns the dashboard depends on but that predate it.
  *
@@ -59,4 +197,9 @@ async function ensureDashboardSchema() {
   }
 }
 
-module.exports = { ensureColumn, ensureIndex, ensureDashboardSchema };
+module.exports = {
+  ensureColumn,
+  ensureIndex,
+  ensureDashboardSchema,
+  ensureTerminalPortalSchema,
+};

@@ -64,7 +64,9 @@ class _LoginScreenState extends State<LoginScreen>
     setState(() => _isLoading = false);
 
     if (result['success'] == true) {
-      Navigator.of(context).pushReplacementNamed('/main');
+      // Terminal selection, not the dashboard: the device has to say which
+      // station it is before it can print or place an attributable order.
+      Navigator.of(context).pushReplacementNamed('/terminal');
     } else {
       setState(() => _errorMessage = result['message'] as String?);
     }

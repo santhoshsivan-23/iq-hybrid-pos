@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { emitToBusiness } = require('../socket');
 
 // Helper to generate unique order number (e.g. ORD-839201)
 async function generateOrderNumber() {
@@ -22,6 +23,25 @@ const VALID_STATUSES = ['Pending', 'KitchenIn', 'Completed', 'Cancelled', 'Cance
 const VALID_TYPES    = ['QuickSale', 'DineIn'];
 const VALID_PAYMENTS = ['Cash', 'Credit Card', 'Debit Card', 'UPI', 'Wallet', 'Other'];
 
+/**
+ * Resolve the terminal an order claims to come from.
+ *
+ * The name and type are read from the `terminals` table rather than trusted
+ * from the request, so a client cannot label its order as coming from some
+ * other station. A terminal belonging to another business resolves to null —
+ * the order still saves, it just carries no terminal attribution.
+ */
+async function resolveTerminal(terminalId, businessId) {
+  if (!terminalId) return null;
+
+  const [rows] = await db.execute(
+    'SELECT id, terminal_name, terminal_type FROM terminals WHERE id = ? AND business_id = ?',
+    [parseInt(terminalId, 10), String(businessId).trim()]
+  );
+
+  return rows[0] || null;
+}
+
 // POST /api/orders - Create Order (QuickSale or DineIn)
 async function createOrder(req, res) {
   try {
@@ -43,6 +63,7 @@ async function createOrder(req, res) {
       order_type      = 'QuickSale',
       customer_name   = null,
       payment_method  = 'Cash',
+      terminal_id     = null,
     } = req.body;
 
     if (!Array.isArray(items) || items.length === 0) {
@@ -78,9 +99,21 @@ async function createOrder(req, res) {
     const tId   = typeVal === 'DineIn' && table_id  ? parseInt(table_id, 10)    : null;
     const tName = typeVal === 'DineIn' && table_name ? String(table_name).trim() : null;
 
+    // Who placed this, and from where. `req.user` is set by attachUser when the
+    // client sent a token; both stay null for the older unauthenticated callers.
+    const terminal = await resolveTerminal(terminal_id, business_id);
+    const termId   = terminal ? terminal.id : null;
+    const termName = terminal ? terminal.terminal_name : null;
+    const termType = terminal ? terminal.terminal_type : null;
+    const userId   = req.user ? req.user.id : null;
+    const userName = req.user ? req.user.username : null;
+
     // Check if an active KitchenIn order already exists for this DineIn table
     let orderId = null;
     let finalOrderNum = '';
+    // Set when this call folds into a table's already-open order, which decides
+    // whether the broadcast below is order.created or order.updated.
+    let existingOrderId = null;
 
     if (typeVal === 'DineIn' && tId && statusVal === 'KitchenIn') {
       const [existingOrders] = await db.execute(
@@ -89,16 +122,26 @@ async function createOrder(req, res) {
       );
       if (existingOrders.length > 0) {
         orderId = existingOrders[0].id;
+        existingOrderId = orderId;
         finalOrderNum = existingOrders[0].order_number;
 
+        // A dine-in table's running order can be added to from any terminal, so
+        // the attribution columns use COALESCE: whichever terminal opened the
+        // order keeps the credit, and a later write only fills them in when
+        // they were never set (an order from before terminals existed).
         await db.execute(
           `UPDATE orders SET
             subtotal = ?, discount_type = ?, discount_value = ?, discount_amount = ?,
             tax_percentage = ?, tax_amount = ?, grand_total = ?,
-            customer_name = COALESCE(?, customer_name), payment_method = ?
+            customer_name = COALESCE(?, customer_name), payment_method = ?,
+            terminal_id = COALESCE(terminal_id, ?), terminal_name = COALESCE(terminal_name, ?),
+            terminal_type = COALESCE(terminal_type, ?),
+            user_id = COALESCE(user_id, ?), username = COALESCE(username, ?)
            WHERE id = ?`,
           [subtotalVal, discount_type, discountVal, discountAmt, taxPct, taxAmt, totalVal,
-           customerVal, paymentVal, orderId]
+           customerVal, paymentVal,
+           termId, termName, termType, userId, userName,
+           orderId]
         );
 
         // Clear existing items to insert updated list
@@ -109,12 +152,13 @@ async function createOrder(req, res) {
     if (!orderId) {
       finalOrderNum = await generateOrderNumber();
       const [result] = await db.execute(
-        `INSERT INTO orders 
+        `INSERT INTO orders
           (order_number, business_id, subtotal, discount_type, discount_value, discount_amount,
            tax_percentage, tax_amount, grand_total, payment_status, order_status,
            floor_id, floor_name, table_id, table_name, order_type,
-           customer_name, payment_method)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?)`,
+           customer_name, payment_method,
+           terminal_id, terminal_name, terminal_type, user_id, username)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           finalOrderNum,
           String(business_id).trim(),
@@ -133,6 +177,11 @@ async function createOrder(req, res) {
           typeVal,
           customerVal,
           paymentVal,
+          termId,
+          termName,
+          termType,
+          userId,
+          userName,
         ]
       );
       orderId = result.insertId;
@@ -153,6 +202,34 @@ async function createOrder(req, res) {
       );
     }
 
+    // Broadcast only after the order and all its items are committed, so a
+    // Primary terminal that reacts by refetching cannot arrive before the row
+    // it is coming to read. Delivery is best-effort: a failure here must not
+    // turn a saved order into an error for the terminal that placed it.
+    const isUpdate = !!existingOrderId;
+    try {
+      emitToBusiness(business_id, isUpdate ? 'order.updated' : 'order.created', {
+        order_id:      orderId,
+        order_number:  finalOrderNum,
+        business_id:   String(business_id).trim(),
+        terminal_id:   termId,
+        terminal_name: termName,
+        terminal_type: termType,
+        user_id:       userId,
+        username:      userName,
+        order_type:    typeVal,
+        order_status:  statusVal,
+        table_id:      tId,
+        table_name:    tName,
+        customer_name: customerVal,
+        item_count:    items.length,
+        grand_total:   totalVal,
+        timestamp:     new Date().toISOString(),
+      });
+    } catch (emitError) {
+      console.error('order broadcast failed:', emitError.message);
+    }
+
     return res.status(201).json({
       success:      true,
       message:      'Order placed successfully.',
@@ -162,6 +239,9 @@ async function createOrder(req, res) {
       order_status: statusVal,
       order_type:   typeVal,
       table_name:   tName,
+      terminal_id:   termId,
+      terminal_name: termName,
+      terminal_type: termType,
     });
   } catch (error) {
     console.error('createOrder error:', error);

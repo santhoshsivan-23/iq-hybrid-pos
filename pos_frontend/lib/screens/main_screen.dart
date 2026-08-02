@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import '../constants/app_constants.dart';
 import '../constants/pos_sections.dart';
+import '../services/socket_service.dart';
 import '../widgets/app_header.dart';
+import '../widgets/incoming_order_alerts.dart';
 import '../widgets/sidebar_widget.dart';
 import '../screens/quick_sale_screen.dart';
 import '../screens/inventory_screen.dart';
@@ -33,6 +35,16 @@ class _MainScreenState extends State<MainScreen> {
   /// False → grid view  (icon only,    72 px wide)
   bool _isListView = true;
 
+  /// Bumped whenever a live order arrives. Order-list screens take it as their
+  /// [Key], so Flutter rebuilds them from scratch and they refetch — that keeps
+  /// the refresh here instead of every screen needing its own socket listener.
+  int _liveOrderRevision = 0;
+
+  void _onLiveOrder(OrderEvent event) {
+    if (!mounted) return;
+    setState(() => _liveOrderRevision++);
+  }
+
   void _toggleSidebar() {
     setState(() => _isListView = !_isListView);
   }
@@ -54,9 +66,17 @@ class _MainScreenState extends State<MainScreen> {
       case PosSection.quickSale:
         return const QuickSaleScreen();
       case PosSection.kitchenIn:
-        return KitchenInScreen(onMenuToggle: _toggleSidebar);
+        // Keyed on the live-order counter so an incoming order rebuilds the
+        // kitchen queue — that is the screen a Primary terminal is watching.
+        return KitchenInScreen(
+          key: ValueKey('kitchen-$_liveOrderRevision'),
+          onMenuToggle: _toggleSidebar,
+        );
       case PosSection.salesHistory:
-        return SalesHistoryScreen(onMenuToggle: _toggleSidebar);
+        return SalesHistoryScreen(
+          key: ValueKey('history-$_liveOrderRevision'),
+          onMenuToggle: _toggleSidebar,
+        );
       case PosSection.inventory:
         return const InventoryScreen();
       case PosSection.categories:
@@ -76,30 +96,36 @@ class _MainScreenState extends State<MainScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppConstants.posBackground,
-      body: Column(
-        children: [
-          // Fixed across every section — the body below is what swaps.
-          AppHeader(
-            activeSection: _selectedSection,
-            onSectionSelected: _selectSection,
-          ),
-          Expanded(
-            child: Row(
-              children: [
-                SidebarWidget(
-                  selectedSection: _selectedSection,
-                  isListView: _isListView,
-                  primarySections: kSidebarPrimarySections,
-                  bottomSections: kSidebarBottomSections,
-                  onSectionSelected: _selectSection,
-                  onToggleToList: () => setState(() => _isListView = true),
-                  onToggleToGrid: () => setState(() => _isListView = false),
-                ),
-                Expanded(child: _buildContent()),
-              ],
+      // Wraps the whole shell so an incoming-order card floats above whichever
+      // section is open. On a Sub terminal this subscribes to nothing and adds
+      // only an inert Stack.
+      body: IncomingOrderAlerts(
+        onOrderReceived: _onLiveOrder,
+        child: Column(
+          children: [
+            // Fixed across every section — the body below is what swaps.
+            AppHeader(
+              activeSection: _selectedSection,
+              onSectionSelected: _selectSection,
             ),
-          ),
-        ],
+            Expanded(
+              child: Row(
+                children: [
+                  SidebarWidget(
+                    selectedSection: _selectedSection,
+                    isListView: _isListView,
+                    primarySections: kSidebarPrimarySections,
+                    bottomSections: kSidebarBottomSections,
+                    onSectionSelected: _selectSection,
+                    onToggleToList: () => setState(() => _isListView = true),
+                    onToggleToGrid: () => setState(() => _isListView = false),
+                  ),
+                  Expanded(child: _buildContent()),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
