@@ -154,6 +154,12 @@ class ProductModel {
   final String? categoryName;
   final double price;
   final String status;
+
+  /// 'InStock' | 'OutOfStock' — availability, toggled from Inventory on the
+  /// main POS. Distinct from any quantity: a dish sells out mid-service
+  /// without anyone counting units.
+  final String stockStatus;
+
   final String? imageUrl;
   final String productType;
 
@@ -171,6 +177,7 @@ class ProductModel {
     this.categoryName,
     required this.price,
     this.status = 'Active',
+    this.stockStatus = 'InStock',
     this.imageUrl,
     this.productType = 'normal',
     this.modifiers = const [],
@@ -187,6 +194,9 @@ class ProductModel {
         categoryName: json['category_name']?.toString(),
         price: AppConstants.parseDouble(json['price']),
         status: json['status']?.toString() ?? 'Active',
+        // Products predating availability come back null; "unknown" reads as
+        // sellable rather than silently off the menu.
+        stockStatus: json['stock_status']?.toString() ?? 'InStock',
         imageUrl: json['image_url']?.toString(),
         productType: json['product_type']?.toString() ?? 'normal',
         modifiers: json['modifiers'] is List
@@ -203,6 +213,13 @@ class ProductModel {
       );
 
   bool get isActive => status == 'Active';
+  bool get isOutOfStock => stockStatus == 'OutOfStock';
+  bool get isInStock => !isOutOfStock;
+
+  /// Whether this product may be added to a cart — both conditions in one
+  /// place so no screen can check availability and forget the Inactive case.
+  bool get isSellable => isActive && isInStock;
+
   bool get isNormal => productType == 'normal';
   bool get isModifier => productType == 'modifier';
   bool get isCombo => productType == 'combo';

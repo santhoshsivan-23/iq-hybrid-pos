@@ -3,6 +3,8 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/order_service.dart';
 import '../services/receipt_service.dart';
+import '../widgets/app_dropdown.dart';
+import '../widgets/date_range_picker_popup.dart';
 
 // ══════════════════════════════════════════════════════
 //  SALES HISTORY SCREEN
@@ -100,42 +102,38 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     _fetchData(page: 1);
   }
 
-  // ── DATE PICKERS ──────────────────────────────────────────────
+  // ── DATE RANGE ────────────────────────────────────────────────
 
-  Future<void> _pickStartDate() async {
-    final picked = await showDatePicker(
+  /// Opens the same range calendar the Analytics dashboard uses.
+  ///
+  /// Replaces the two separate Material date dialogs this screen had: picking
+  /// a start and an end in one pass is both fewer taps and impossible to leave
+  /// half-set, which the old pair allowed.
+  Future<void> _pickDateRange() async {
+    final now = DateTime.now();
+    final picked = await showDialog<DateTimeRange>(
       context: context,
-      initialDate: _startDate ?? DateTime.now(),
-      firstDate: DateTime(2020),
-      lastDate: DateTime(2030),
-      builder: (context, child) => Theme(
-        data: Theme.of(context).copyWith(
-          colorScheme: const ColorScheme.light(primary: AppConstants.posGreen),
+      barrierDismissible: true,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+        child: CompactDateRangePickerPopup(
+          // With no filter set yet, open on the last week rather than an
+          // arbitrary date — it is the range people pick most.
+          initialStartDate:
+              _startDate ?? now.subtract(const Duration(days: 7)),
+          initialEndDate: _endDate ?? now,
         ),
-        child: child!,
       ),
     );
-    if (picked != null) {
-      setState(() => _startDate = picked);
-    }
-  }
 
-  Future<void> _pickEndDate() async {
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: _endDate ?? DateTime.now(),
-      firstDate: DateTime(2020),
-      lastDate: DateTime(2030),
-      builder: (context, child) => Theme(
-        data: Theme.of(context).copyWith(
-          colorScheme: const ColorScheme.light(primary: AppConstants.posGreen),
-        ),
-        child: child!,
-      ),
-    );
-    if (picked != null) {
-      setState(() => _endDate = picked);
-    }
+    if (picked == null) return;
+    setState(() {
+      _startDate = picked.start;
+      _endDate = picked.end;
+    });
+    _fetchData(page: 1);
   }
 
   // ── DELETE CANCELED ORDERS ────────────────────────────────────
@@ -726,11 +724,8 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               // Status Filter Button Popup
               _buildStatusFilterDropdown(),
 
-              // Start Date
-              _buildDateField('START DATE', _startDate, _pickStartDate),
-
-              // End Date
-              _buildDateField('END DATE', _endDate, _pickEndDate),
+              // One range field, opening the shared calendar.
+              _buildDateRangeField(),
 
               // Apply Filter Button
               ElevatedButton(
@@ -777,88 +772,75 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   }
 
   Widget _buildStatusFilterDropdown() {
-    final options = ['All', 'Completed', 'Pending', 'Canceled'];
-
+    // Four fixed options, so no search box — the same control as everywhere
+    // else, just without the filter field.
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text('STATUS', style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: AppConstants.posTextMedium)),
         const SizedBox(height: 4),
-        PopupMenuButton<String>(
-          onSelected: (val) {
+        AppDropdown<String>(
+          value: _selectedStatusFilter,
+          width: 190,
+          hint: 'All Orders',
+          icon: Icons.tune_rounded,
+          items: const [
+            AppDropdownItem(value: 'All', label: 'All Orders'),
+            AppDropdownItem(value: 'Completed', label: 'Completed Orders'),
+            AppDropdownItem(value: 'Pending', label: 'Pending Orders'),
+            AppDropdownItem(value: 'Canceled', label: 'Canceled Orders'),
+          ],
+          onChanged: (val) {
             setState(() => _selectedStatusFilter = val);
             _fetchData(page: 1);
           },
-          itemBuilder: (ctx) => options.map((opt) {
-            return PopupMenuItem<String>(
-              value: opt,
-              child: Text(
-                opt == 'All' ? 'All Orders' : '$opt Orders',
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  fontWeight: _selectedStatusFilter == opt ? FontWeight.w700 : FontWeight.w400,
-                  color: _selectedStatusFilter == opt ? AppConstants.posGreen : AppConstants.posTextDark,
-                ),
-              ),
-            );
-          }).toList(),
-          child: Container(
-            height: 42,
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            decoration: BoxDecoration(
-              color: const Color(0xFFF9FAFB),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: const Color(0xFFE5E7EB)),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.tune_rounded, size: 16, color: AppConstants.posTextMedium),
-                const SizedBox(width: 8),
-                Text(
-                  _selectedStatusFilter == 'All' ? 'All Orders' : '$_selectedStatusFilter Orders',
-                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
-                ),
-                const SizedBox(width: 8),
-                const Icon(Icons.arrow_drop_down_rounded, size: 20, color: AppConstants.posTextMedium),
-              ],
-            ),
-          ),
         ),
       ],
     );
   }
 
-  Widget _buildDateField(String label, DateTime? dateVal, VoidCallback onTap) {
+  Widget _buildDateRangeField() {
+    final hasRange = _startDate != null && _endDate != null;
+    final label = hasRange
+        ? '${_formatDateDMY(_startDate!)}  →  ${_formatDateDMY(_endDate!)}'
+        : 'All dates';
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: AppConstants.posTextMedium)),
+        Text('DATE RANGE', style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: AppConstants.posTextMedium)),
         const SizedBox(height: 4),
-        GestureDetector(
-          onTap: onTap,
-          child: Container(
-            width: 150,
-            height: 42,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            decoration: BoxDecoration(
-              color: const Color(0xFFF9FAFB),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: const Color(0xFFE5E7EB)),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    dateVal != null ? _formatDateDMY(dateVal) : 'dd-mm-yyyy',
+        MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            onTap: _pickDateRange,
+            child: Container(
+              height: 46,
+              padding: const EdgeInsets.symmetric(horizontal: 13),
+              decoration: BoxDecoration(
+                // Matches AppDropdown's closed field, so the filter bar reads
+                // as one row of controls rather than three unrelated boxes.
+                color: hasRange ? AppConstants.posGreenLight : AppConstants.posSurface,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppConstants.posGreenBorder),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.date_range_rounded, size: 17, color: AppConstants.posGreenDark),
+                  const SizedBox(width: 9),
+                  Text(
+                    label,
                     style: GoogleFonts.inter(
-                      fontSize: 13,
-                      color: dateVal != null ? AppConstants.posTextDark : AppConstants.posTextLight,
+                      fontSize: 13.5,
+                      fontWeight: hasRange ? FontWeight.w600 : FontWeight.w400,
+                      color: hasRange ? AppConstants.posTextDark : AppConstants.posTextLight,
                     ),
                   ),
-                ),
-                const Icon(Icons.calendar_today_rounded, size: 16, color: AppConstants.posTextMedium),
-              ],
+                  const SizedBox(width: 9),
+                  const Icon(Icons.keyboard_arrow_down_rounded, size: 21, color: AppConstants.posGreenDark),
+                ],
+              ),
             ),
           ),
         ),

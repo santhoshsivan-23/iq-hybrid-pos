@@ -21,7 +21,80 @@ http.Client _client(http.Response Function(http.BaseRequest) respond) {
   });
 }
 
+/// Real headers, because the service now reads the format from the bytes and
+/// refuses anything it cannot identify — arbitrary filler never reaches the
+/// network.
+const _png = <int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D];
+const _jpeg = <int>[0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, 0x4A, 0x46];
+const _gif = <int>[0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0];
+const _webp = <int>[
+  0x52, 0x49, 0x46, 0x46, 0x1A, 0, 0, 0, 0x57, 0x45, 0x42, 0x50,
+];
+
 void main() {
+  group('UploadService.sniffImageType', () {
+    // Regression: the multipart part used to go out untyped, which http labels
+    // application/octet-stream. The backend's image filter rejected that, so
+    // every product and printer image upload failed with a 400.
+    test('identifies each format the backend accepts', () {
+      expect(UploadService.sniffImageType(_png)?.mimeType, 'image/png');
+      expect(UploadService.sniffImageType(_jpeg)?.mimeType, 'image/jpeg');
+      expect(UploadService.sniffImageType(_gif)?.mimeType, 'image/gif');
+      expect(UploadService.sniffImageType(_webp)?.mimeType, 'image/webp');
+    });
+
+    test('refuses bytes that are not one of those formats', () {
+      expect(UploadService.sniffImageType(<int>[0x25, 0x50, 0x44, 0x46]), isNull);
+      expect(UploadService.sniffImageType(<int>[]), isNull);
+      // A truncated signature must not count as a match.
+      expect(UploadService.sniffImageType(<int>[0x89, 0x50]), isNull);
+      // RIFF alone is not WEBP — it is also WAV and AVI.
+      expect(
+        UploadService.sniffImageType(<int>[0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0]),
+        isNull,
+      );
+    });
+
+    test('reads the real format, not the file extension', () async {
+      late http.BaseRequest seen;
+      UploadService.instance.client = _client((request) {
+        seen = request;
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'imageUrl': 'http://localhost:5000/uploads/product-9.png',
+            'filename': 'product-9.png',
+          }),
+          200,
+        );
+      });
+
+      // PNG bytes carrying a .jpg name still have to be declared image/png.
+      final result = await UploadService.instance.uploadBytes(_png, 'photo.jpg');
+
+      expect(result.isSuccess, isTrue);
+      expect(
+        (seen as http.MultipartRequest).files.single.contentType.mimeType,
+        'image/png',
+      );
+    });
+
+    test('a non-image never reaches the network', () async {
+      var called = false;
+      UploadService.instance.client = _client((_) {
+        called = true;
+        return http.Response('{}', 200);
+      });
+
+      final result = await UploadService.instance
+          .uploadBytes(<int>[0x25, 0x50, 0x44, 0x46], 'invoice.pdf');
+
+      expect(result.isSuccess, isFalse);
+      expect(result.error, contains('not a PNG'));
+      expect(called, isFalse);
+    });
+  });
+
   group('UploadService.uploadBytes', () {
     test('returns the stored URL the backend generated', () async {
       late Uri seenUri;
@@ -38,7 +111,7 @@ void main() {
         );
       });
 
-      final result = await UploadService.instance.uploadBytes([1, 2, 3], 'burger.png');
+      final result = await UploadService.instance.uploadBytes(_png, 'burger.png');
 
       expect(result.isSuccess, isTrue);
       expect(result.imageUrl, 'http://localhost:5000/uploads/product-123-456.png');
@@ -59,7 +132,7 @@ void main() {
         ),
       );
 
-      final result = await UploadService.instance.uploadBytes([1, 2, 3], 'notes.txt');
+      final result = await UploadService.instance.uploadBytes(_gif, 'notes.gif');
 
       expect(result.isSuccess, isFalse);
       expect(result.error, contains('Only PNG'));
@@ -68,7 +141,7 @@ void main() {
     test('reports a non-200 as a failure rather than throwing', () async {
       UploadService.instance.client = _client((_) => http.Response('boom', 500));
 
-      final result = await UploadService.instance.uploadBytes([1, 2, 3], 'x.png');
+      final result = await UploadService.instance.uploadBytes(_jpeg, 'x.jpg');
 
       expect(result.isSuccess, isFalse);
       expect(result.error, contains('500'));

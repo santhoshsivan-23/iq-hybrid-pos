@@ -5,6 +5,7 @@ import '../models/category_model.dart';
 import '../models/product_model.dart';
 import '../services/category_service.dart';
 import '../services/product_service.dart';
+import '../widgets/app_dropdown.dart';
 import '../widgets/image_upload_field.dart';
 
 class InventoryScreen extends StatefulWidget {
@@ -14,7 +15,8 @@ class InventoryScreen extends StatefulWidget {
   State<InventoryScreen> createState() => _InventoryScreenState();
 }
 
-class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProviderStateMixin {
+class _InventoryScreenState extends State<InventoryScreen>
+    with SingleTickerProviderStateMixin {
   bool _isLoading = true;
   List<ProductModel> _products = [];
   List<ProductModel> _allAvailableProducts = [];
@@ -52,6 +54,10 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
   String _productStatus = 'Active';
   bool _isSavingProduct = false;
 
+  /// Products whose availability toggle is mid-flight, so the row can show a
+  /// spinner and refuse a second tap before the first has landed.
+  final Set<int> _togglingStockIds = {};
+
   // Modifier Controllers (for 'modifier' product type)
   final List<TextEditingController> _modNameCtrls = [];
   final List<TextEditingController> _modPriceCtrls = [];
@@ -66,10 +72,10 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
       vsync: this,
       duration: const Duration(milliseconds: 300),
     );
-    _drawerSlideAnim = Tween<Offset>(
-      begin: const Offset(1.0, 0.0),
-      end: Offset.zero,
-    ).animate(CurvedAnimation(parent: _drawerAnimCtrl, curve: Curves.easeInOut));
+    _drawerSlideAnim =
+        Tween<Offset>(begin: const Offset(1.0, 0.0), end: Offset.zero).animate(
+          CurvedAnimation(parent: _drawerAnimCtrl, curve: Curves.easeInOut),
+        );
 
     _fetchData();
   }
@@ -208,7 +214,8 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
               // Option 1: Normal Product
               _productTypeOptionCard(
                 title: 'Normal Product',
-                description: 'Existing product flow for standard inventory items.',
+                description:
+                    'Existing product flow for standard inventory items.',
                 icon: Icons.inventory_2_outlined,
                 color: AppConstants.posGreen,
                 onTap: () {
@@ -221,7 +228,8 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
               // Option 2: Product with Modifiers
               _productTypeOptionCard(
                 title: 'Product with Modifiers',
-                description: 'Allows adding customizable options/modifiers with individual prices.',
+                description:
+                    'Allows adding customizable options/modifiers with individual prices.',
                 icon: Icons.tune_rounded,
                 color: const Color(0xFF8B5CF6),
                 onTap: () {
@@ -234,7 +242,8 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
               // Option 3: Combo Product
               _productTypeOptionCard(
                 title: 'Combo Product',
-                description: 'Create a combo bundle by selecting Normal Products and Modifier Products.',
+                description:
+                    'Create a combo bundle by selecting Normal Products and Modifier Products.',
                 icon: Icons.fastfood_rounded,
                 color: const Color(0xFFF59E0B),
                 onTap: () {
@@ -312,7 +321,10 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
   }
 
   // ── RIGHT SIDE SLIDE-OUT DRAWER CONTROLS ──
-  void _openProductDrawer({ProductModel? product, String productType = 'normal'}) {
+  void _openProductDrawer({
+    ProductModel? product,
+    String productType = 'normal',
+  }) {
     _clearModifierControllers();
     setState(() {
       _editingProduct = product;
@@ -331,7 +343,9 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
         if (product != null && product.modifiers.isNotEmpty) {
           for (var mod in product.modifiers) {
             _modNameCtrls.add(TextEditingController(text: mod.name));
-            _modPriceCtrls.add(TextEditingController(text: mod.price.toString()));
+            _modPriceCtrls.add(
+              TextEditingController(text: mod.price.toString()),
+            );
           }
         } else {
           _modNameCtrls.add(TextEditingController());
@@ -380,14 +394,20 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
         }
       }
       if (modifiersPayload.isEmpty) {
-        _showSnackBar('Please add at least one modifier with a valid name.', isError: true);
+        _showSnackBar(
+          'Please add at least one modifier with a valid name.',
+          isError: true,
+        );
         return;
       }
     }
 
     // Validate Combo Selection if Combo Product
     if (_currentProductType == 'combo' && _selectedComboItemIds.isEmpty) {
-      _showSnackBar('Please select at least one product for the combo.', isError: true);
+      _showSnackBar(
+        'Please select at least one product for the combo.',
+        isError: true,
+      );
       return;
     }
 
@@ -395,7 +415,9 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
 
     final double price = double.tryParse(_priceCtrl.text.trim()) ?? 0.0;
     final String? imgUrl =
-        (_productImageUrl != null && _productImageUrl!.isNotEmpty) ? _productImageUrl : null;
+        (_productImageUrl != null && _productImageUrl!.isNotEmpty)
+        ? _productImageUrl
+        : null;
 
     final Map<String, dynamic> res;
     if (_editingProduct != null) {
@@ -411,7 +433,9 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
         imageUrl: imgUrl,
         productType: _currentProductType,
         modifiers: modifiersPayload,
-        comboItemIds: _currentProductType == 'combo' ? _selectedComboItemIds : null,
+        comboItemIds: _currentProductType == 'combo'
+            ? _selectedComboItemIds
+            : null,
       );
     } else {
       res = await ProductService.instance.addProduct(
@@ -425,7 +449,9 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
         imageUrl: imgUrl,
         productType: _currentProductType,
         modifiers: modifiersPayload,
-        comboItemIds: _currentProductType == 'combo' ? _selectedComboItemIds : null,
+        comboItemIds: _currentProductType == 'combo'
+            ? _selectedComboItemIds
+            : null,
       );
     }
 
@@ -436,7 +462,9 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
       _closeProductDrawer();
       _showSnackBar(
         res['message'] ??
-            (_editingProduct != null ? 'Product updated successfully!' : 'Product added successfully!'),
+            (_editingProduct != null
+                ? 'Product updated successfully!'
+                : 'Product added successfully!'),
       );
       _fetchData(page: _currentPage);
     } else {
@@ -445,6 +473,172 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
   }
 
   // ── CONFIRM DELETE DIALOG ──
+  // ── AVAILABILITY TOGGLE ───────────────────────────────────────
+
+  /// Flips one product between In Stock and Out of Stock.
+  ///
+  /// The row is updated from the product the server returns rather than from
+  /// the value that was sent, so the list always shows what was actually
+  /// stored — a rejected write leaves the old state visible instead of a lie.
+  Future<void> _toggleStockStatus(ProductModel product) async {
+    if (_togglingStockIds.contains(product.id)) return;
+
+    setState(() => _togglingStockIds.add(product.id));
+
+    final res = await ProductService.instance.updateStockStatus(
+      id: product.id,
+      outOfStock: product.isInStock,
+    );
+
+    if (!mounted) return;
+
+    if (res['success'] == true) {
+      final updated = res['product'] is Map<String, dynamic>
+          ? ProductModel.fromJson(res['product'] as Map<String, dynamic>)
+          : null;
+
+      setState(() {
+        _togglingStockIds.remove(product.id);
+        if (updated != null) {
+          final index = _products.indexWhere((p) => p.id == product.id);
+          if (index >= 0) _products[index] = updated;
+        }
+      });
+
+      _showSnackBar(
+        updated != null && updated.isOutOfStock
+            ? '${product.name} is now out of stock'
+            : '${product.name} is back in stock',
+      );
+    } else {
+      setState(() => _togglingStockIds.remove(product.id));
+      _showSnackBar(
+        res['message'] as String? ?? 'Could not update availability',
+        isError: true,
+      );
+    }
+  }
+
+  /// Narrowest the table stays readable at. Below this the columns would be
+  /// squeezed until badges and buttons clipped, so the row scrolls instead.
+  static const double _minTableWidth = 900;
+
+  /// Lets [table] scroll sideways when the card is narrower than
+  /// [_minTableWidth], and fill the width normally when it is wider.
+  ///
+  /// Without this the Actions column's fixed 200px eats an ever larger share of
+  /// a shrinking card until the flexible columns collapse and clip.
+  Widget _horizontallyScrollable(Widget table) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth < _minTableWidth
+            ? _minTableWidth
+            : constraints.maxWidth;
+
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: SizedBox(width: width, child: table),
+        );
+      },
+    );
+  }
+
+  /// A compact icon button for the Actions column.
+  ///
+  /// IconButton's default 48px tap target is what overran the cell once the
+  /// availability pill joined the row; this keeps a comfortable 34px target
+  /// with no surrounding slack.
+  Widget _iconAction({
+    required IconData icon,
+    required Color color,
+    required String tooltip,
+    required VoidCallback onPressed,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(8),
+        child: SizedBox(
+          width: 34,
+          height: 34,
+          child: Icon(icon, size: 18, color: color),
+        ),
+      ),
+    );
+  }
+
+  /// Green/red availability pill in the Actions column.
+  ///
+  /// A tappable indicator rather than a plain dot: the status and the control
+  /// that changes it are the same thing, so there is nothing to hunt for when
+  /// a dish sells out mid-service.
+  Widget _buildStockToggle(ProductModel product) {
+    final isBusy = _togglingStockIds.contains(product.id);
+    final inStock = product.isInStock;
+    final color = inStock ? AppConstants.posGreen : AppConstants.posRed;
+
+    return Tooltip(
+      message: inStock
+          ? 'In stock — tap to mark out of stock'
+          : 'Out of stock — tap to restore',
+      child: MouseRegion(
+        cursor: isBusy ? SystemMouseCursors.wait : SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: isBusy ? null : () => _toggleStockStatus(product),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: color.withValues(alpha: 0.45)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isBusy)
+                  SizedBox(
+                    width: 9,
+                    height: 9,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.6,
+                      color: color,
+                    ),
+                  )
+                else
+                  Container(
+                    width: 9,
+                    height: 9,
+                    decoration: BoxDecoration(
+                      color: color,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                const SizedBox(width: 6),
+                // Flexible so the label gives way on a narrow window instead
+                // of forcing the row wider than the cell.
+                Flexible(
+                  child: Text(
+                    inStock ? 'In Stock' : 'Out of Stock',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    softWrap: false,
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: color,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   void _confirmDeleteProduct(ProductModel product) {
     showDialog(
       context: context,
@@ -453,7 +647,10 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Text(
           'Delete Product',
-          style: GoogleFonts.inter(fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+          style: GoogleFonts.inter(
+            fontWeight: FontWeight.w700,
+            color: AppConstants.posTextDark,
+          ),
         ),
         content: Text(
           'Are you sure you want to delete "${product.name}"? This product will be permanently removed from the database.',
@@ -462,27 +659,43 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium)),
+            child: Text(
+              'Cancel',
+              style: GoogleFonts.inter(color: AppConstants.posTextMedium),
+            ),
           ),
           ElevatedButton(
             onPressed: () async {
               Navigator.pop(ctx);
               setState(() => _isLoading = true);
 
-              final res = await ProductService.instance.deleteProduct(product.id);
+              final res = await ProductService.instance.deleteProduct(
+                product.id,
+              );
               if (res['success'] == true) {
                 _showSnackBar('Product deleted successfully');
                 _fetchData(page: _currentPage);
               } else {
                 setState(() => _isLoading = false);
-                _showSnackBar(res['message'] ?? 'Failed to delete product', isError: true);
+                _showSnackBar(
+                  res['message'] ?? 'Failed to delete product',
+                  isError: true,
+                );
               }
             },
             style: ElevatedButton.styleFrom(
               backgroundColor: AppConstants.posRed,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
             ),
-            child: Text('Delete', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
+            child: Text(
+              'Delete',
+              style: GoogleFonts.inter(
+                color: Colors.white,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
         ],
       ),
@@ -501,7 +714,11 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
               _buildHeader(),
               Expanded(
                 child: _isLoading
-                    ? const Center(child: CircularProgressIndicator(color: AppConstants.posGreen))
+                    ? const Center(
+                        child: CircularProgressIndicator(
+                          color: AppConstants.posGreen,
+                        ),
+                      )
                     : SingleChildScrollView(
                         padding: const EdgeInsets.all(24),
                         child: Column(
@@ -550,28 +767,37 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
       ),
       child: Row(
         children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Product Management',
-                style: GoogleFonts.inter(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w800,
-                  color: AppConstants.posTextDark,
+          // Flexible: the title block had no flex, so on a narrower window the
+          // long subtitle pushed the filter and Add button off the page.
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Product Management',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    color: AppConstants.posTextDark,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Manage your menu items, modifiers, combos, categories, and pricing.',
-                style: GoogleFonts.inter(
-                  fontSize: 14,
-                  color: AppConstants.posTextMedium,
+                const SizedBox(height: 4),
+                Text(
+                  'Manage your menu items, modifiers, combos, categories, and pricing.',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    fontSize: 14,
+                    color: AppConstants.posTextMedium,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-          const Spacer(),
+          const SizedBox(width: 16),
 
           // Status Filter Dropdown
           Container(
@@ -585,11 +811,16 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
               children: [
                 Text(
                   'Show: ',
-                  style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    color: AppConstants.posTextMedium,
+                  ),
                 ),
                 DropdownButtonHideUnderline(
                   child: DropdownButton<String>(
-                    value: _selectedStatusFilter.isEmpty ? 'All' : _selectedStatusFilter,
+                    value: _selectedStatusFilter.isEmpty
+                        ? 'All'
+                        : _selectedStatusFilter,
                     style: GoogleFonts.inter(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
@@ -597,12 +828,20 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                     ),
                     items: const [
                       DropdownMenuItem(value: 'All', child: Text('All Items')),
-                      DropdownMenuItem(value: 'Active', child: Text('Active Items')),
-                      DropdownMenuItem(value: 'Inactive', child: Text('Inactive Items')),
+                      DropdownMenuItem(
+                        value: 'Active',
+                        child: Text('Active Items'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'Inactive',
+                        child: Text('Inactive Items'),
+                      ),
                     ],
                     onChanged: (val) {
                       setState(() {
-                        _selectedStatusFilter = (val == 'All' || val == null) ? '' : val;
+                        _selectedStatusFilter = (val == 'All' || val == null)
+                            ? ''
+                            : val;
                       });
                       _fetchData(page: 1);
                     },
@@ -628,7 +867,9 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
             style: ElevatedButton.styleFrom(
               backgroundColor: AppConstants.posGreen,
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
               elevation: 0,
             ),
           ),
@@ -707,11 +948,17 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
             child: Icon(icon, color: iconColor, size: 24),
           ),
           const SizedBox(width: 16),
-          Column(
+          // Flexible so a narrow card ellipsises its label instead of
+          // overflowing the tile.
+          Flexible(
+            child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
               Text(
                 title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: GoogleFonts.inter(
                   fontSize: 11,
                   fontWeight: FontWeight.w700,
@@ -722,6 +969,8 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
               const SizedBox(height: 4),
               Text(
                 value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: GoogleFonts.inter(
                   fontSize: 22,
                   fontWeight: FontWeight.w800,
@@ -729,6 +978,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                 ),
               ),
             ],
+          ),
           ),
         ],
       ),
@@ -738,7 +988,9 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
   // ── INVENTORY TABLE CARD ──
   Widget _buildTableCard() {
     final startItem = _products.isEmpty ? 0 : (_currentPage - 1) * _limit + 1;
-    final endItem = (_currentPage * _limit) > _totalCount ? _totalCount : (_currentPage * _limit);
+    final endItem = (_currentPage * _limit) > _totalCount
+        ? _totalCount
+        : (_currentPage * _limit);
 
     return Container(
       decoration: BoxDecoration(
@@ -770,7 +1022,10 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                 ),
                 const SizedBox(width: 10),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 2,
+                  ),
                   decoration: BoxDecoration(
                     color: AppConstants.posGreenLight,
                     borderRadius: BorderRadius.circular(12),
@@ -794,8 +1049,15 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                     style: GoogleFonts.inter(fontSize: 13),
                     decoration: InputDecoration(
                       hintText: 'Search product or SKU...',
-                      hintStyle: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextLight),
-                      prefixIcon: const Icon(Icons.search_rounded, size: 18, color: Color(0xFF9CA3AF)),
+                      hintStyle: GoogleFonts.inter(
+                        fontSize: 13,
+                        color: AppConstants.posTextLight,
+                      ),
+                      prefixIcon: const Icon(
+                        Icons.search_rounded,
+                        size: 18,
+                        color: Color(0xFF9CA3AF),
+                      ),
                       filled: true,
                       fillColor: const Color(0xFFF9FAFB),
                       contentPadding: const EdgeInsets.symmetric(vertical: 0),
@@ -825,197 +1087,294 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                   padding: const EdgeInsets.all(40),
                   child: Column(
                     children: [
-                      const Icon(Icons.search_off_rounded, size: 48, color: AppConstants.posTextLight),
+                      const Icon(
+                        Icons.search_off_rounded,
+                        size: 48,
+                        color: AppConstants.posTextLight,
+                      ),
                       const SizedBox(height: 12),
-                      Text('No products found', style: GoogleFonts.inter(fontWeight: FontWeight.w600)),
+                      Text(
+                        'No products found',
+                        style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                      ),
                     ],
                   ),
                 )
-              : Table(
-                  columnWidths: const {
-                    0: FlexColumnWidth(2.5), // Product Name
-                    1: FlexColumnWidth(1.2), // Type
-                    2: FlexColumnWidth(1.2), // Category
-                    3: FlexColumnWidth(1.0), // SKU
-                    4: FlexColumnWidth(1.0), // Price
-                    5: FlexColumnWidth(1.0), // Status
-                    6: FixedColumnWidth(100), // Actions
-                  },
-                  children: [
-                    TableRow(
-                      decoration: const BoxDecoration(color: Color(0xFFFAFAFA)),
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                          child: _tableHeader('PRODUCT'),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
-                          child: _tableHeader('TYPE'),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
-                          child: _tableHeader('CATEGORY'),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
-                          child: _tableHeader('SKU'),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
-                          child: _tableHeader('PRICE'),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
-                          child: _tableHeader('STATUS'),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
-                          child: _tableHeader('ACTIONS', textAlign: TextAlign.center),
-                        ),
-                      ],
-                    ),
-                    for (var product in _products)
+              : _horizontallyScrollable(
+                  Table(
+                    // SKU column is hidden for now. Its width entry and both of
+                    // its cells are commented out below rather than deleted;
+                    // restoring it means uncommenting the three blocks and
+                    // shifting these indices back up by one.
+                    // Actions is fixed because its contents cannot shrink: the
+                    // availability pill plus two icon buttons need ~200px, and
+                    // anything less pushed the Delete button off the right edge.
+                    // The product name column gives up the space instead — a long
+                    // name wraps onto a second line rather than shoving the row.
+                    //
+                    // Below _minTableWidth the row scrolls sideways rather than
+                    // squeezing cells until their contents clip.
+                    columnWidths: const {
+                      0: FlexColumnWidth(1.8), // Product Name
+                      1: FlexColumnWidth(1.1), // Type
+                      2: FlexColumnWidth(1.1), // Category
+                      // 3: FlexColumnWidth(1.0), // SKU
+                      3: FlexColumnWidth(0.9), // Price
+                      4: FlexColumnWidth(0.9), // Status
+                      5: FixedColumnWidth(200), // Actions
+                    },
+                    defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+                    children: [
                       TableRow(
                         decoration: const BoxDecoration(
-                          border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
+                          color: Color(0xFFFAFAFA),
                         ),
                         children: [
-                          // Product Info
                           Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                            child: Row(
-                              children: [
-                                Container(
-                                  width: 42,
-                                  height: 42,
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFF3F4F6),
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  alignment: Alignment.center,
-                                  child: Text(
-                                    _getEmojiForProduct(product.name),
-                                    style: const TextStyle(fontSize: 20),
-                                  ),
-                                ),
-                                const SizedBox(width: 14),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        product.name,
-                                        style: GoogleFonts.inter(
-                                          fontWeight: FontWeight.w700,
-                                          fontSize: 14,
-                                          color: AppConstants.posTextDark,
-                                        ),
-                                      ),
-                                      if (product.subtitle != null && product.subtitle!.isNotEmpty)
-                                        Text(
-                                          product.subtitle!,
-                                          style: GoogleFonts.inter(
-                                            fontSize: 12,
-                                            color: AppConstants.posTextMedium,
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              ],
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 20,
+                              vertical: 14,
                             ),
+                            child: _tableHeader('PRODUCT'),
                           ),
-
-                          // Product Type Badge
                           Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 18),
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: _buildProductTypeBadge(product),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 14,
                             ),
+                            child: _tableHeader('TYPE'),
                           ),
-
-                          // Category
                           Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 18),
-                            child: Text(
-                              product.categoryName ?? 'Uncategorized',
-                              style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 14,
                             ),
+                            child: _tableHeader('CATEGORY'),
                           ),
-
-                          // SKU
+                          // SKU column hidden for now — restore with the matching
+                          // data cell and the width entry above.
+                          // Padding(
+                          //   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+                          //   child: _tableHeader('SKU'),
+                          // ),
                           Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 18),
-                            child: Text(
-                              product.sku ?? '—',
-                              style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 14,
                             ),
+                            child: _tableHeader('PRICE'),
                           ),
-
-                          // Price
                           Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 18),
-                            child: Text(
-                              '\$${product.price.toStringAsFixed(2)}',
-                              style: GoogleFonts.inter(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w700,
-                                color: AppConstants.posTextDark,
-                              ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 14,
                             ),
+                            child: _tableHeader('STATUS'),
                           ),
-
-                          // Status Tag
                           Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 18),
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: product.isActive
-                                      ? AppConstants.posGreenLight
-                                      : const Color(0xFFF3F4F6),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text(
-                                  product.status,
-                                  style: GoogleFonts.inter(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: product.isActive
-                                        ? AppConstants.posGreen
-                                        : const Color(0xFF6B7280),
-                                  ),
-                                ),
-                              ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 14,
                             ),
-                          ),
-
-                          // Actions (Edit & Delete)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                IconButton(
-                                  onPressed: () => _openProductDrawer(product: product),
-                                  icon: const Icon(Icons.edit_outlined, size: 18, color: Color(0xFF3B82F6)),
-                                  tooltip: 'Edit',
-                                ),
-                                IconButton(
-                                  onPressed: () => _confirmDeleteProduct(product),
-                                  icon: const Icon(Icons.delete_outline_rounded, size: 18, color: AppConstants.posRed),
-                                  tooltip: 'Delete',
-                                ),
-                              ],
+                            child: _tableHeader(
+                              'ACTIONS',
+                              textAlign: TextAlign.center,
                             ),
                           ),
                         ],
                       ),
-                  ],
+                      for (var product in _products)
+                        TableRow(
+                          decoration: const BoxDecoration(
+                            border: Border(
+                              bottom: BorderSide(color: Color(0xFFF0F0F0)),
+                            ),
+                          ),
+                          children: [
+                            // Product Info
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 20,
+                                vertical: 14,
+                              ),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 42,
+                                    height: 42,
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFF3F4F6),
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: Text(
+                                      _getEmojiForProduct(product.name),
+                                      style: const TextStyle(fontSize: 20),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 14),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          product.name,
+                                          // Wraps onto a second line and only
+                                          // then ellipsises. Left unbounded, a
+                                          // long name widened the whole row and
+                                          // clipped the Actions column.
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          softWrap: true,
+                                          style: GoogleFonts.inter(
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 14,
+                                            height: 1.25,
+                                            color: AppConstants.posTextDark,
+                                          ),
+                                        ),
+                                        if (product.subtitle != null &&
+                                            product.subtitle!.isNotEmpty)
+                                          Text(
+                                            product.subtitle!,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: GoogleFonts.inter(
+                                              fontSize: 12,
+                                              color: AppConstants.posTextMedium,
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+
+                            // Product Type Badge
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 18,
+                              ),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: _buildProductTypeBadge(product),
+                              ),
+                            ),
+
+                            // Category
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 18,
+                              ),
+                              child: Text(
+                                product.categoryName ?? 'Uncategorized',
+                                style: GoogleFonts.inter(
+                                  fontSize: 13,
+                                  color: AppConstants.posTextMedium,
+                                ),
+                              ),
+                            ),
+
+                            // SKU column hidden for now — restore with the
+                            // matching header cell and the width entry above.
+                            // Padding(
+                            //   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 18),
+                            //   child: Text(
+                            //     product.sku ?? '—',
+                            //     style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
+                            //   ),
+                            // ),
+
+                            // Price
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 18,
+                              ),
+                              child: Text(
+                                '\$${product.price.toStringAsFixed(2)}',
+                                style: GoogleFonts.inter(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppConstants.posTextDark,
+                                ),
+                              ),
+                            ),
+
+                            // Status Tag
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 18,
+                              ),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: product.isActive
+                                        ? AppConstants.posGreenLight
+                                        : const Color(0xFFF3F4F6),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    product.status,
+                                    style: GoogleFonts.inter(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: product.isActive
+                                          ? AppConstants.posGreen
+                                          : const Color(0xFF6B7280),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+
+                            // Actions (Availability, Edit & Delete)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 10,
+                              ),
+                              child: Row(
+                                // Right-aligned and tight: the icon buttons keep
+                                // their fixed footprint and the pill takes the
+                                // slack, so Delete always sits inside the cell.
+                                mainAxisAlignment: MainAxisAlignment.end,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(child: _buildStockToggle(product)),
+                                  const SizedBox(width: 2),
+                                  _iconAction(
+                                    icon: Icons.edit_outlined,
+                                    color: const Color(0xFF3B82F6),
+                                    tooltip: 'Edit',
+                                    onPressed: () =>
+                                        _openProductDrawer(product: product),
+                                  ),
+                                  _iconAction(
+                                    icon: Icons.delete_outline_rounded,
+                                    color: AppConstants.posRed,
+                                    tooltip: 'Delete',
+                                    onPressed: () =>
+                                        _confirmDeleteProduct(product),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
                 ),
 
           // Pagination Footer
@@ -1026,7 +1385,10 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
               children: [
                 Text(
                   'Showing $startItem-$endItem of $_totalCount products',
-                  style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    color: AppConstants.posTextMedium,
+                  ),
                 ),
                 const Spacer(),
                 _buildPaginationControls(),
@@ -1072,7 +1434,11 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.fastfood_rounded, size: 12, color: Color(0xFFD97706)),
+            const Icon(
+              Icons.fastfood_rounded,
+              size: 12,
+              color: Color(0xFFD97706),
+            ),
             const SizedBox(width: 4),
             Text(
               'Combo (${product.comboItems.length})',
@@ -1121,38 +1487,54 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
     return Row(
       children: [
         IconButton(
-          onPressed: _currentPage > 1 ? () => _fetchData(page: _currentPage - 1) : null,
+          onPressed: _currentPage > 1
+              ? () => _fetchData(page: _currentPage - 1)
+              : null,
           icon: const Icon(Icons.chevron_left_rounded),
           iconSize: 20,
         ),
         for (int p = 1; p <= _totalPages; p++) ...[
-          if (p == 1 || p == _totalPages || (p >= _currentPage - 1 && p <= _currentPage + 1))
+          if (p == 1 ||
+              p == _totalPages ||
+              (p >= _currentPage - 1 && p <= _currentPage + 1))
             GestureDetector(
               onTap: () => _fetchData(page: p),
               child: Container(
                 margin: const EdgeInsets.symmetric(horizontal: 3),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
                 decoration: BoxDecoration(
-                  color: p == _currentPage ? AppConstants.posGreen : Colors.transparent,
+                  color: p == _currentPage
+                      ? AppConstants.posGreen
+                      : Colors.transparent,
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(
-                    color: p == _currentPage ? AppConstants.posGreen : const Color(0xFFE5E7EB),
+                    color: p == _currentPage
+                        ? AppConstants.posGreen
+                        : const Color(0xFFE5E7EB),
                   ),
                 ),
                 child: Text(
                   '$p',
                   style: GoogleFonts.inter(
                     fontSize: 13,
-                    fontWeight: p == _currentPage ? FontWeight.w700 : FontWeight.w500,
-                    color: p == _currentPage ? Colors.white : AppConstants.posTextDark,
+                    fontWeight: p == _currentPage
+                        ? FontWeight.w700
+                        : FontWeight.w500,
+                    color: p == _currentPage
+                        ? Colors.white
+                        : AppConstants.posTextDark,
                   ),
                 ),
               ),
             ),
         ],
         IconButton(
-          onPressed:
-              _currentPage < _totalPages ? () => _fetchData(page: _currentPage + 1) : null,
+          onPressed: _currentPage < _totalPages
+              ? () => _fetchData(page: _currentPage + 1)
+              : null,
           icon: const Icon(Icons.chevron_right_rounded),
           iconSize: 20,
         ),
@@ -1215,7 +1597,10 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                     ),
                     const SizedBox(height: 2),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
                       decoration: BoxDecoration(
                         color: typeColor.withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(6),
@@ -1234,7 +1619,10 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                 const Spacer(),
                 IconButton(
                   onPressed: _closeProductDrawer,
-                  icon: const Icon(Icons.close_rounded, color: Color(0xFF6B7280)),
+                  icon: const Icon(
+                    Icons.close_rounded,
+                    color: Color(0xFF6B7280),
+                  ),
                 ),
               ],
             ),
@@ -1252,7 +1640,8 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                     // Product image — uploaded from device storage
                     ImageUploadField(
                       imageUrl: _productImageUrl,
-                      onChanged: (url) => setState(() => _productImageUrl = url),
+                      onChanged: (url) =>
+                          setState(() => _productImageUrl = url),
                     ),
                     const SizedBox(height: 18),
 
@@ -1260,10 +1649,15 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                     _drawerLabel('Product Name *'),
                     TextFormField(
                       controller: _nameCtrl,
-                      style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
+                      style: GoogleFonts.inter(
+                        fontSize: 14,
+                        color: AppConstants.posTextDark,
+                      ),
                       decoration: _drawerInputDeco('e.g. Deluxe Burger Combo'),
                       validator: (v) {
-                        if (v == null || v.trim().isEmpty) return 'Product name is required';
+                        if (v == null || v.trim().isEmpty) {
+                          return 'Product name is required';
+                        }
                         return null;
                       },
                     ),
@@ -1273,26 +1667,36 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                     _drawerLabel('Subtitle / Collection Name'),
                     TextFormField(
                       controller: _subtitleCtrl,
-                      style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
-                      decoration: _drawerInputDeco('e.g. Premium Artisan Collection'),
+                      style: GoogleFonts.inter(
+                        fontSize: 14,
+                        color: AppConstants.posTextDark,
+                      ),
+                      decoration: _drawerInputDeco(
+                        'e.g. Premium Artisan Collection',
+                      ),
                     ),
                     const SizedBox(height: 18),
 
-                    // Category (Select Dropdown)
+                    // Category (searchable — a shop can carry dozens, and
+                    // scrolling to one by eye is slower than typing it)
                     _drawerLabel('Category *'),
-                    DropdownButtonFormField<int>(
+                    AppDropdown<int>(
                       value: _selectedCategoryId,
-                      style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
-                      decoration: _drawerInputDeco('Select category'),
+                      hint: 'Select category',
+                      icon: Icons.category_rounded,
+                      searchable: true,
+                      searchHint: 'Search categories…',
+                      emptyText: 'No category matches',
                       items: _allCategories
                           .map(
-                            (cat) => DropdownMenuItem<int>(
+                            (cat) => AppDropdownItem<int>(
                               value: cat.id,
-                              child: Text(cat.name),
+                              label: cat.name,
                             ),
                           )
                           .toList(),
-                      onChanged: (val) => setState(() => _selectedCategoryId = val),
+                      onChanged: (val) =>
+                          setState(() => _selectedCategoryId = val),
                     ),
                     const SizedBox(height: 18),
 
@@ -1300,12 +1704,21 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                     _drawerLabel('Base Price (\$) *'),
                     TextFormField(
                       controller: _priceCtrl,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      style: GoogleFonts.inter(
+                        fontSize: 14,
+                        color: AppConstants.posTextDark,
+                      ),
                       decoration: _drawerInputDeco('0.00'),
                       validator: (v) {
-                        if (v == null || v.trim().isEmpty) return 'Price required';
-                        if (double.tryParse(v.trim()) == null) return 'Invalid price';
+                        if (v == null || v.trim().isEmpty) {
+                          return 'Price required';
+                        }
+                        if (double.tryParse(v.trim()) == null) {
+                          return 'Invalid price';
+                        }
                         return null;
                       },
                     ),
@@ -1329,7 +1742,11 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                           const Spacer(),
                           TextButton.icon(
                             onPressed: () => _addModifierRow(),
-                            icon: const Icon(Icons.add_rounded, size: 16, color: Color(0xFF8B5CF6)),
+                            icon: const Icon(
+                              Icons.add_rounded,
+                              size: 16,
+                              color: Color(0xFF8B5CF6),
+                            ),
                             label: Text(
                               'Add Modifier',
                               style: GoogleFonts.inter(
@@ -1344,7 +1761,10 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                       const SizedBox(height: 8),
                       Text(
                         'Each modifier will be associated with this product and can have its own price.',
-                        style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          color: AppConstants.posTextMedium,
+                        ),
                       ),
                       const SizedBox(height: 14),
 
@@ -1356,7 +1776,9 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                               child: TextFormField(
                                 controller: _modNameCtrls[i],
                                 style: GoogleFonts.inter(fontSize: 13),
-                                decoration: _drawerInputDeco('Modifier Name (e.g. Extra Cheese)'),
+                                decoration: _drawerInputDeco(
+                                  'Modifier Name (e.g. Extra Cheese)',
+                                ),
                               ),
                             ),
                             const SizedBox(width: 10),
@@ -1364,15 +1786,23 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                               flex: 2,
                               child: TextFormField(
                                 controller: _modPriceCtrls[i],
-                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                      decimal: true,
+                                    ),
                                 style: GoogleFonts.inter(fontSize: 13),
-                                decoration: _drawerInputDeco('Price \$ (e.g. 1.50)'),
+                                decoration: _drawerInputDeco(
+                                  'Price \$ (e.g. 1.50)',
+                                ),
                               ),
                             ),
                             const SizedBox(width: 6),
                             IconButton(
                               onPressed: () => _removeModifierRow(i),
-                              icon: const Icon(Icons.remove_circle_outline_rounded, color: AppConstants.posRed),
+                              icon: const Icon(
+                                Icons.remove_circle_outline_rounded,
+                                color: AppConstants.posRed,
+                              ),
                               tooltip: 'Remove',
                             ),
                           ],
@@ -1395,14 +1825,21 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                       const SizedBox(height: 4),
                       Text(
                         'Select Normal Products and Modifier Products that belong to this combo.',
-                        style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          color: AppConstants.posTextMedium,
+                        ),
                       ),
                       const SizedBox(height: 14),
 
                       // Section 1: Normal Products
                       Text(
                         'NORMAL PRODUCTS',
-                        style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w800, color: AppConstants.posTextMedium),
+                        style: GoogleFonts.inter(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posTextMedium,
+                        ),
                       ),
                       const SizedBox(height: 6),
                       _buildComboNormalProductsSelector(),
@@ -1412,7 +1849,11 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                       // Section 2: Modifier Products
                       Text(
                         'MODIFIER PRODUCTS',
-                        style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w800, color: AppConstants.posTextMedium),
+                        style: GoogleFonts.inter(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posTextMedium,
+                        ),
                       ),
                       const SizedBox(height: 6),
                       _buildComboModifierProductsSelector(),
@@ -1430,7 +1871,10 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                               _drawerLabel('SKU (Optional)'),
                               TextFormField(
                                 controller: _skuCtrl,
-                                style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
+                                style: GoogleFonts.inter(
+                                  fontSize: 14,
+                                  color: AppConstants.posTextDark,
+                                ),
                                 decoration: _drawerInputDeco('CHL-MB-001'),
                               ),
                             ],
@@ -1444,7 +1888,10 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                               _drawerLabel('Brand (Optional)'),
                               TextFormField(
                                 controller: _brandCtrl,
-                                style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
+                                style: GoogleFonts.inter(
+                                  fontSize: 14,
+                                  color: AppConstants.posTextDark,
+                                ),
                                 decoration: _drawerInputDeco('Chili POS'),
                               ),
                             ],
@@ -1454,19 +1901,17 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                     ),
                     const SizedBox(height: 18),
 
-                    // Status
+                    // Status — two options, so no search box.
                     _drawerLabel('Status'),
-                    DropdownButtonFormField<String>(
+                    AppDropdown<String>(
                       value: _productStatus,
-                      style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
-                      decoration: _drawerInputDeco('Select status'),
+                      hint: 'Select status',
+                      icon: Icons.toggle_on_rounded,
                       items: const [
-                        DropdownMenuItem(value: 'Active', child: Text('Active')),
-                        DropdownMenuItem(value: 'Inactive', child: Text('Inactive')),
+                        AppDropdownItem(value: 'Active', label: 'Active'),
+                        AppDropdownItem(value: 'Inactive', label: 'Inactive'),
                       ],
-                      onChanged: (val) {
-                        if (val != null) setState(() => _productStatus = val);
-                      },
+                      onChanged: (val) => setState(() => _productStatus = val),
                     ),
                   ],
                 ),
@@ -1487,10 +1932,15 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                     onPressed: _closeProductDrawer,
                     style: OutlinedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
                       side: const BorderSide(color: Color(0xFFE5E7EB)),
                     ),
-                    child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextDark)),
+                    child: Text(
+                      'Cancel',
+                      style: GoogleFonts.inter(color: AppConstants.posTextDark),
+                    ),
                   ),
                 ),
                 const SizedBox(width: 14),
@@ -1500,14 +1950,19 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                     style: ElevatedButton.styleFrom(
                       backgroundColor: typeColor,
                       padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
                       elevation: 0,
                     ),
                     child: _isSavingProduct
                         ? const SizedBox(
                             width: 18,
                             height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
                           )
                         : Text(
                             isEditing ? 'Update Product' : 'Save Product',
@@ -1532,7 +1987,13 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
         .toList();
 
     if (normalProds.isEmpty) {
-      return Text('No normal products available', style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium));
+      return Text(
+        'No normal products available',
+        style: GoogleFonts.inter(
+          fontSize: 12,
+          color: AppConstants.posTextMedium,
+        ),
+      );
     }
 
     return Container(
@@ -1548,18 +2009,27 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
             value: isSelected,
             title: Text(
               p.name,
-              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: AppConstants.posTextDark,
+              ),
             ),
             subtitle: Text(
               '\$${p.price.toStringAsFixed(2)} • ${p.categoryName ?? "General"}',
-              style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+              style: GoogleFonts.inter(
+                fontSize: 12,
+                color: AppConstants.posTextMedium,
+              ),
             ),
             activeColor: AppConstants.posGreen,
             dense: true,
             onChanged: (val) {
               setState(() {
                 if (val == true) {
-                  if (!_selectedComboItemIds.contains(p.id)) _selectedComboItemIds.add(p.id);
+                  if (!_selectedComboItemIds.contains(p.id)) {
+                    _selectedComboItemIds.add(p.id);
+                  }
                 } else {
                   _selectedComboItemIds.remove(p.id);
                 }
@@ -1577,8 +2047,13 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
         .toList();
 
     if (modProds.isEmpty) {
-      return Text('No modifier products available. Create a Product with Modifiers first.',
-          style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium));
+      return Text(
+        'No modifier products available. Create a Product with Modifiers first.',
+        style: GoogleFonts.inter(
+          fontSize: 12,
+          color: AppConstants.posTextMedium,
+        ),
+      );
     }
 
     return Container(
@@ -1598,32 +2073,48 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                   children: [
                     Text(
                       p.name,
-                      style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: AppConstants.posTextDark,
+                      ),
                     ),
                     const SizedBox(width: 8),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
                       decoration: BoxDecoration(
                         color: const Color(0xFFF3E8FF),
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
                         'Modifier Product',
-                        style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: const Color(0xFF8B5CF6)),
+                        style: GoogleFonts.inter(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: const Color(0xFF8B5CF6),
+                        ),
                       ),
                     ),
                   ],
                 ),
                 subtitle: Text(
                   'Base: \$${p.price.toStringAsFixed(2)} • ${p.modifiers.length} modifiers available',
-                  style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    color: AppConstants.posTextMedium,
+                  ),
                 ),
                 activeColor: const Color(0xFF8B5CF6),
                 dense: true,
                 onChanged: (val) {
                   setState(() {
                     if (val == true) {
-                      if (!_selectedComboItemIds.contains(p.id)) _selectedComboItemIds.add(p.id);
+                      if (!_selectedComboItemIds.contains(p.id)) {
+                        _selectedComboItemIds.add(p.id);
+                      }
                     } else {
                       _selectedComboItemIds.remove(p.id);
                     }
@@ -1633,7 +2124,11 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
               // Show auto-selected modifiers box if selected
               if (isSelected && p.modifiers.isNotEmpty)
                 Container(
-                  margin: const EdgeInsets.only(left: 48, right: 16, bottom: 12),
+                  margin: const EdgeInsets.only(
+                    left: 48,
+                    right: 16,
+                    bottom: 12,
+                  ),
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
                     color: const Color(0xFFF3E8FF),
@@ -1645,7 +2140,11 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                     children: [
                       Row(
                         children: [
-                          const Icon(Icons.check_circle_rounded, size: 14, color: Color(0xFF8B5CF6)),
+                          const Icon(
+                            Icons.check_circle_rounded,
+                            size: 14,
+                            color: Color(0xFF8B5CF6),
+                          ),
                           const SizedBox(width: 6),
                           Text(
                             'All associated modifiers automatically selected:',
@@ -1663,11 +2162,16 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                         runSpacing: 4,
                         children: p.modifiers.map((m) {
                           return Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
                             decoration: BoxDecoration(
                               color: Colors.white,
                               borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: const Color(0xFFC4B5FD)),
+                              border: Border.all(
+                                color: const Color(0xFFC4B5FD),
+                              ),
                             ),
                             child: Text(
                               '${m.name} (+\$${m.price.toStringAsFixed(2)})',
@@ -1707,7 +2211,10 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
   InputDecoration _drawerInputDeco(String hint) {
     return InputDecoration(
       hintText: hint,
-      hintStyle: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextLight),
+      hintStyle: GoogleFonts.inter(
+        fontSize: 13,
+        color: AppConstants.posTextLight,
+      ),
       filled: true,
       fillColor: const Color(0xFFF9FAFB),
       border: OutlineInputBorder(
@@ -1729,7 +2236,9 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
   String _getEmojiForProduct(String name) {
     final n = name.toLowerCase();
     if (n.contains('burger')) return '🍔';
-    if (n.contains('juice') || n.contains('drink') || n.contains('cola')) return '🧃';
+    if (n.contains('juice') || n.contains('drink') || n.contains('cola')) {
+      return '🧃';
+    }
     if (n.contains('fries') || n.contains('fry')) return '🍟';
     if (n.contains('combo') || n.contains('meal')) return '🍱';
     if (n.contains('salad')) return '🥗';

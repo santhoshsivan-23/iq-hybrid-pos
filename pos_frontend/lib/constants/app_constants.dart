@@ -5,8 +5,8 @@ class AppConstants {
   AppConstants._();
 
   // ── API ──────────────────────────────────────────
-  // static const String baseUrl = 'http://localhost:5000';
-  static const String baseUrl = 'https://eleni-unjoyous-nonprovocatively.ngrok-free.dev';
+  static const String baseUrl = 'http://localhost:5000';
+  // static const String baseUrl = 'https://eleni-unjoyous-nonprovocatively.ngrok-free.dev';
   static const String registerEndpoint = '/api/auth/register';
   static const String loginEndpoint = '/api/auth/login';
   static const String accountEndpoint = '/api/account';

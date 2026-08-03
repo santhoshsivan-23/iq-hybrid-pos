@@ -1,15 +1,18 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../constants/app_constants.dart';
 import '../models/printer_settings_model.dart';
 import '../models/receipt_model.dart';
 import '../printing/esc_pos.dart';
 import '../printing/lan_printer.dart';
 import '../printing/usb_printer.dart';
+import 'upload_service.dart';
 
 // ══════════════════════════════════════════════════════
 //  PRINTER SERVICE
@@ -67,6 +70,26 @@ class PrinterService {
   /// both the ESC/POS rasteriser and the on-screen preview.
   Future<Uint8List?> readLogoBytes(String? filePath) async {
     if (filePath == null || filePath.isEmpty) return null;
+
+    // An uploaded logo is stored as the URL the backend serves it from, which
+    // is the only form the web build can produce — and the only one it can
+    // read back, since there is no local filesystem there.
+    if (_isRemote(filePath)) {
+      try {
+        final response = await http
+            .get(Uri.parse(filePath), headers: AppConstants.apiHeaders)
+            .timeout(const Duration(seconds: 15));
+        if (response.statusCode != 200) return null;
+        return response.bodyBytes;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    // Web has no filesystem, so a stored path can only be a leftover from a
+    // desktop install; reading it would throw rather than return null.
+    if (kIsWeb) return null;
+
     try {
       final resolved = _isAbsolute(filePath)
           ? filePath
@@ -78,6 +101,9 @@ class PrinterService {
       return null;
     }
   }
+
+  static bool _isRemote(String value) =>
+      value.startsWith('http://') || value.startsWith('https://');
 
   // ── SYSTEM PRINTER DISCOVERY ──────────────────────────────────
 
@@ -117,10 +143,19 @@ class PrinterService {
     }
   }
 
-  /// `printers:pickLogo` — opens a native image file picker.
-  /// Returns the chosen absolute file path, or null when cancelled.
+  /// Opens an image picker and returns a reference to the chosen logo, or null
+  /// when the user cancelled.
+  ///
+  /// On Windows the native dialog is used and the absolute path is returned, so
+  /// existing installs keep behaving exactly as before. Everywhere else — the
+  /// web build in particular — the file is uploaded to the backend and its URL
+  /// is returned instead. Both forms are accepted by [readLogoBytes].
+  ///
+  /// The old implementation opened with `Platform.isWindows`, which throws
+  /// UnsupportedError on web rather than returning false, so pressing "Upload
+  /// logo" in a browser failed before it did anything.
   Future<String?> pickLogo() async {
-    if (!Platform.isWindows) return null;
+    if (kIsWeb || !Platform.isWindows) return _pickAndUploadLogo();
 
     final stamp = DateTime.now().millisecondsSinceEpoch;
     final scriptPath =
@@ -153,6 +188,22 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         await File(scriptPath).delete();
       } catch (_) {}
     }
+  }
+
+  /// Picks an image and stores it on the backend, returning the served URL.
+  ///
+  /// Used wherever there is no native file dialog to drive — the browser most
+  /// of all, which has no filesystem path to hand back in the first place.
+  Future<String?> _pickAndUploadLogo() async {
+    final result = await UploadService.instance.pickAndUploadImage();
+    if (result.cancelled) return null;
+    if (!result.isSuccess) {
+      // Surfaced by the caller as "no logo chosen"; the reason is logged so a
+      // failed upload is not silently indistinguishable from a cancel.
+      debugPrint('Logo upload failed: ${result.error}');
+      return null;
+    }
+    return result.imageUrl;
   }
 
   // ── PERSISTENCE (replaces the SQLite table) ───────────────────
