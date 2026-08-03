@@ -121,6 +121,31 @@ class CategoryModel {
   bool get isActive => status == 'Active';
 }
 
+/// One optional extra on a modifier product — "Extra cheese", "Less spicy".
+class ProductModifierModel {
+  final int? id;
+  final int? productId;
+  final String name;
+  final double price;
+
+  const ProductModifierModel({
+    this.id,
+    this.productId,
+    required this.name,
+    required this.price,
+  });
+
+  factory ProductModifierModel.fromJson(Map<String, dynamic> json) =>
+      ProductModifierModel(
+        id: json['id'] == null ? null : AppConstants.parseInt(json['id']),
+        productId: json['product_id'] == null
+            ? null
+            : AppConstants.parseInt(json['product_id']),
+        name: json['name']?.toString() ?? '',
+        price: AppConstants.parseDouble(json['price']),
+      );
+}
+
 class ProductModel {
   final int id;
   final String name;
@@ -132,6 +157,12 @@ class ProductModel {
   final String? imageUrl;
   final String productType;
 
+  /// Extras a modifier product offers. Empty for every other type.
+  final List<ProductModifierModel> modifiers;
+
+  /// Products bundled inside a combo. Empty for every other type.
+  final List<ProductModel> comboItems;
+
   const ProductModel({
     required this.id,
     required this.name,
@@ -142,6 +173,8 @@ class ProductModel {
     this.status = 'Active',
     this.imageUrl,
     this.productType = 'normal',
+    this.modifiers = const [],
+    this.comboItems = const [],
   });
 
   factory ProductModel.fromJson(Map<String, dynamic> json) => ProductModel(
@@ -156,9 +189,23 @@ class ProductModel {
         status: json['status']?.toString() ?? 'Active',
         imageUrl: json['image_url']?.toString(),
         productType: json['product_type']?.toString() ?? 'normal',
+        modifiers: json['modifiers'] is List
+            ? (json['modifiers'] as List)
+                .map((m) =>
+                    ProductModifierModel.fromJson(m as Map<String, dynamic>))
+                .toList()
+            : const [],
+        comboItems: json['combo_items'] is List
+            ? (json['combo_items'] as List)
+                .map((c) => ProductModel.fromJson(c as Map<String, dynamic>))
+                .toList()
+            : const [],
       );
 
   bool get isActive => status == 'Active';
+  bool get isNormal => productType == 'normal';
+  bool get isModifier => productType == 'modifier';
+  bool get isCombo => productType == 'combo';
 
   /// Absolute URL for the thumbnail. Uploads come back as a server-relative
   /// path, which Image.network cannot resolve on its own.
@@ -225,15 +272,61 @@ class CartItem {
   final ProductModel product;
   int quantity;
 
-  CartItem({required this.product, this.quantity = 1});
+  /// The extras chosen for this line. A modifier picked twice appears twice,
+  /// which is how quantity per modifier is represented.
+  final List<ProductModifierModel> selectedModifiers;
 
-  double get lineTotal => product.price * quantity;
+  CartItem({
+    required this.product,
+    this.quantity = 1,
+    List<ProductModifierModel>? selectedModifiers,
+  }) : selectedModifiers = selectedModifiers ?? [];
+
+  /// Price for one of this line.
+  ///
+  /// A combo charges its own bundle price — the items inside are already paid
+  /// for by it. Anything else adds the chosen extras on top of the base price.
+  double get unitPrice => product.isCombo
+      ? product.price
+      : product.price +
+          selectedModifiers.fold<double>(0, (sum, m) => sum + m.price);
+
+  double get lineTotal => unitPrice * quantity;
+
+  /// Modifier names collapsed to counts: ["Extra cheese", "Extra cheese"]
+  /// becomes {"Extra cheese": 2}, which is how they are shown and printed.
+  Map<String, int> get modifierCounts {
+    final counts = <String, int>{};
+    for (final m in selectedModifiers) {
+      counts[m.name] = (counts[m.name] ?? 0) + 1;
+    }
+    return counts;
+  }
 
   /// Shape the orders API expects for each line.
-  Map<String, dynamic> toOrderItem() => {
-        'product_id': product.id,
-        'product_name': product.name,
-        'quantity': quantity,
-        'price': product.price,
-      };
+  ///
+  /// Combo contents and chosen extras are folded into `product_name` as
+  /// newline-separated sub-lines, byte-for-byte the same as the tablet POS
+  /// builds them. The kitchen ticket and the receipt both render that name
+  /// verbatim, so the two apps have to agree or the same order would print
+  /// differently depending on who rang it.
+  Map<String, dynamic> toOrderItem() {
+    var formattedName = product.name;
+
+    if (product.isCombo && product.comboItems.isNotEmpty) {
+      formattedName +=
+          '\n${product.comboItems.map((c) => '> ${c.name}').join('\n')}';
+    } else if (selectedModifiers.isNotEmpty) {
+      formattedName += '\n${modifierCounts.entries.map(
+            (e) => e.value > 1 ? '• ${e.key} (x${e.value})' : '• ${e.key}',
+          ).join('\n')}';
+    }
+
+    return {
+      'product_id': product.id,
+      'product_name': formattedName,
+      'quantity': quantity,
+      'price': unitPrice,
+    };
+  }
 }

@@ -50,6 +50,14 @@ class AppConstants {
   static const Color orange = Color(0xFFF59E0B);
   static const Color indigo = Color(0xFF6366F1);
 
+  /// Modifier products and their chosen extras, matching the tablet POS.
+  static const Color violet = Color(0xFF8B5CF6);
+  static const Color violetLight = Color(0xFFF3E8FF);
+
+  /// Combo products and the items bundled inside them.
+  static const Color amber = Color(0xFFD97706);
+  static const Color amberLight = Color(0xFFFEF3C7);
+
   // ── Helpers ──────────────────────────────────────
   static double parseDouble(dynamic val, [double defaultValue = 0.0]) {
     if (val == null) return defaultValue;

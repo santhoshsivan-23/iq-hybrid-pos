@@ -1,10 +1,81 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:pos_subterminal_app/main.dart';
 import 'package:pos_subterminal_app/models/models.dart';
 import 'package:pos_subterminal_app/screens/login_screen.dart';
+import 'package:pos_subterminal_app/screens/order_composer_screen.dart';
 import 'package:pos_subterminal_app/screens/terminal_selection_screen.dart';
+import 'package:pos_subterminal_app/services/pos_service.dart';
+
+/// A catalogue with one of each product type, shaped exactly like the
+/// /api/products response (which always sends both `modifiers` and
+/// `combo_items`, empty for the types that do not use them).
+final _catalogueProducts = {
+  'success': true,
+  'products': [
+    {
+      'id': 21,
+      'name': 'Family Meal Combo',
+      'price': 899,
+      'status': 'Active',
+      'product_type': 'combo',
+      'modifiers': [],
+      'combo_items': [
+        {'id': 6, 'name': 'Butter Chicken', 'price': 320},
+        {'id': 7, 'name': 'Butter Naan', 'price': 60},
+      ],
+    },
+    {
+      'id': 11,
+      'name': 'Margherita Pizza',
+      'price': 250,
+      'status': 'Active',
+      'product_type': 'modifier',
+      'combo_items': [],
+      'modifiers': [
+        {'id': 1, 'product_id': 11, 'name': 'Extra cheese', 'price': '30.00'},
+        {'id': 2, 'product_id': 11, 'name': 'Olives', 'price': '20.00'},
+      ],
+    },
+    {
+      'id': 4,
+      'name': 'Masala Dosa',
+      'price': 120,
+      'status': 'Active',
+      'product_type': 'normal',
+      'modifiers': [],
+      'combo_items': [],
+    },
+  ],
+};
+
+final _catalogueCategories = {
+  'success': true,
+  'categories': [
+    {'id': 2, 'name': 'Main Course', 'status': 'Active'},
+  ],
+};
+
+void _useCatalogueStub() {
+  PosService.instance.client = MockClient((request) async {
+    final path = request.url.path;
+    if (path.contains('/api/categories')) {
+      return http.Response(jsonEncode(_catalogueCategories), 200,
+          headers: {'content-type': 'application/json'});
+    }
+    if (path.contains('/api/products')) {
+      return http.Response(jsonEncode(_catalogueProducts), 200,
+          headers: {'content-type': 'application/json'});
+    }
+    return http.Response('{"success":false}', 404);
+  });
+}
 
 void main() {
   setUp(() {
@@ -45,6 +116,265 @@ void main() {
       expect(payload['product_name'], 'Masala Dosa');
       expect(payload['quantity'], 2);
       expect(payload['price'], 120);
+    });
+  });
+
+  group('CartItem with modifiers', () {
+    const cheese = ProductModifierModel(name: 'Extra cheese', price: 30);
+    const olives = ProductModifierModel(name: 'Olives', price: 20);
+
+    const pizza = ProductModel(
+      id: 11,
+      name: 'Margherita',
+      price: 250,
+      productType: 'modifier',
+      modifiers: [cheese, olives],
+    );
+
+    test('extras are added on top of the base price', () {
+      final item = CartItem(
+        product: pizza,
+        selectedModifiers: const [cheese, olives],
+      );
+      expect(item.unitPrice, 300);
+    });
+
+    test('the same extra taken twice is charged twice', () {
+      final item = CartItem(
+        product: pizza,
+        selectedModifiers: const [cheese, cheese],
+      );
+      expect(item.unitPrice, 310);
+      expect(item.modifierCounts, {'Extra cheese': 2});
+    });
+
+    test('quantity multiplies the customised unit price', () {
+      final item = CartItem(
+        product: pizza,
+        quantity: 3,
+        selectedModifiers: const [cheese],
+      );
+      expect(item.lineTotal, 840); // (250 + 30) * 3
+    });
+
+    test('extras print as bullet sub-lines under the product name', () {
+      final payload = CartItem(
+        product: pizza,
+        selectedModifiers: const [cheese, cheese, olives],
+      ).toOrderItem();
+
+      expect(payload['product_name'],
+          'Margherita\n• Extra cheese (x2)\n• Olives');
+      expect(payload['price'], 330); // 250 + 30*2 + 20
+    });
+
+    test('a customised item with no extras chosen is just the base', () {
+      final payload = CartItem(product: pizza).toOrderItem();
+      expect(payload['product_name'], 'Margherita');
+      expect(payload['price'], 250);
+    });
+  });
+
+  group('CartItem with a combo', () {
+    const combo = ProductModel(
+      id: 21,
+      name: 'Family Meal',
+      price: 899,
+      productType: 'combo',
+      comboItems: [
+        ProductModel(id: 1, name: 'Butter Chicken', price: 320),
+        ProductModel(id: 2, name: 'Butter Naan', price: 60),
+        ProductModel(id: 3, name: 'Sweet Lassi', price: 80),
+      ],
+    );
+
+    test('a combo is charged its bundle price, not the sum of its parts', () {
+      expect(CartItem(product: combo).unitPrice, 899);
+    });
+
+    test('bundled items print as ">" sub-lines', () {
+      final payload = CartItem(product: combo, quantity: 2).toOrderItem();
+
+      expect(
+        payload['product_name'],
+        'Family Meal\n> Butter Chicken\n> Butter Naan\n> Sweet Lassi',
+      );
+      expect(payload['price'], 899);
+      expect(payload['quantity'], 2);
+    });
+  });
+
+  group('order composer — combos and modifiers', () {
+    List<CartItem>? submitted;
+
+    Future<void> mountComposer(WidgetTester tester) async {
+      _useCatalogueStub();
+      submitted = null;
+
+      // A phone-shaped surface. The default 800x600 is too short for the
+      // second row of the product grid, and GridView does not build tiles it
+      // cannot show — they would be untappable and unfindable.
+      tester.view.physicalSize = const Size(420, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(MaterialApp(
+        home: OrderComposerScreen(
+          title: 'Table 4',
+          subtitle: 'Ground Floor · Dine In',
+          submitLabel: 'Send to Kitchen',
+          onSubmit: (items, _) async {
+            submitted = items;
+            return {'success': true, 'order_number': 'ORD-123456'};
+          },
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('a combo lists the products bundled inside it',
+        (tester) async {
+      await mountComposer(tester);
+
+      expect(find.text('Family Meal Combo'), findsOneWidget);
+      expect(find.text('Combo'), findsOneWidget);
+      expect(find.text('> Butter Chicken'), findsOneWidget);
+      expect(find.text('> Butter Naan'), findsOneWidget);
+    });
+
+    testWidgets('a product with modifiers offers a Customize label',
+        (tester) async {
+      await mountComposer(tester);
+
+      expect(find.text('Customize'), findsOneWidget);
+      expect(find.text('Modifier'), findsOneWidget);
+      // A plain product must not be labelled as customisable.
+      expect(find.text('Masala Dosa'), findsOneWidget);
+    });
+
+    testWidgets('tapping a modifier product opens the selection popup',
+        (tester) async {
+      await mountComposer(tester);
+
+      await tester.tap(find.text('Margherita Pizza'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Customize Margherita Pizza'), findsOneWidget);
+      expect(find.text('Extra cheese'), findsOneWidget);
+      expect(find.text('Olives'), findsOneWidget);
+      // Base 250 + 30 + 20, with every extra starting at one.
+      expect(find.text('₹300.00'), findsOneWidget);
+    });
+
+    testWidgets('a plain product is added directly, with no popup',
+        (tester) async {
+      await mountComposer(tester);
+
+      await tester.tap(find.text('Masala Dosa'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Customize Masala Dosa'), findsNothing);
+      expect(find.text('Send to Kitchen'), findsOneWidget);
+    });
+
+    testWidgets('confirming the popup carries the chosen extras into the order',
+        (tester) async {
+      await mountComposer(tester);
+
+      await tester.tap(find.text('Margherita Pizza'));
+      await tester.pumpAndSettle();
+
+      // One more cheese, and drop the olives entirely.
+      await tester.tap(find.byIcon(Icons.add_rounded).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.remove_rounded).last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Add to Cart'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Send to Kitchen'));
+      await tester.pumpAndSettle();
+
+      expect(submitted, isNotNull);
+      expect(submitted, hasLength(1));
+
+      final payload = submitted!.single.toOrderItem();
+      expect(payload['product_name'], 'Margherita Pizza\n• Extra cheese (x2)');
+      expect(payload['price'], 310); // 250 + 30*2, olives removed
+    });
+
+    testWidgets('two of the same product with different extras stay separate',
+        (tester) async {
+      await mountComposer(tester);
+
+      for (var i = 0; i < 2; i++) {
+        await tester.tap(find.text('Margherita Pizza'));
+        await tester.pumpAndSettle();
+        if (i == 1) {
+          // Second one: no olives.
+          await tester.tap(find.byIcon(Icons.remove_rounded).last);
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(find.text('Add to Cart'));
+        await tester.pumpAndSettle();
+      }
+
+      await tester.tap(find.text('Send to Kitchen'));
+      await tester.pumpAndSettle();
+
+      // Merging these would tell the kitchen to make two identical pizzas.
+      expect(submitted, hasLength(2));
+      expect(submitted![0].unitPrice, 300);
+      expect(submitted![1].unitPrice, 280);
+    });
+  });
+
+  group('ProductModel type parsing', () {
+    test('reads a combo and its inner products from the API shape', () {
+      final product = ProductModel.fromJson(const {
+        'id': 21,
+        'name': 'Family Meal',
+        'price': 899,
+        'product_type': 'combo',
+        'combo_items': [
+          {'id': 1, 'name': 'Butter Chicken', 'price': 320},
+          {'id': 2, 'name': 'Butter Naan', 'price': 60},
+        ],
+        'modifiers': [],
+      });
+
+      expect(product.isCombo, isTrue);
+      expect(product.isNormal, isFalse);
+      expect(product.comboItems, hasLength(2));
+      expect(product.comboItems.first.name, 'Butter Chicken');
+    });
+
+    test('reads a modifier product and its extras', () {
+      final product = ProductModel.fromJson(const {
+        'id': 11,
+        'name': 'Margherita',
+        'price': 250,
+        'product_type': 'modifier',
+        'modifiers': [
+          {'id': 5, 'product_id': 11, 'name': 'Extra cheese', 'price': '30.00'},
+        ],
+        'combo_items': [],
+      });
+
+      expect(product.isModifier, isTrue);
+      expect(product.modifiers, hasLength(1));
+      expect(product.modifiers.first.name, 'Extra cheese');
+      expect(product.modifiers.first.price, 30.0);
+    });
+
+    test('a plain product has neither, and defaults to normal', () {
+      final product = ProductModel.fromJson(
+          const {'id': 1, 'name': 'Filter Coffee', 'price': 45});
+
+      expect(product.isNormal, isTrue);
+      expect(product.modifiers, isEmpty);
+      expect(product.comboItems, isEmpty);
     });
   });
 
