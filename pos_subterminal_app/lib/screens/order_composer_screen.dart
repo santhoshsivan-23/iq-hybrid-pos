@@ -112,15 +112,252 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   double get _grandTotal => _subtotal + _taxAmount;
   int get _itemCount => _cart.fold<int>(0, (sum, item) => sum + item.quantity);
 
-  void _addToCart(ProductModel product) {
+  /// Tapping a plain product adds it; tapping one with modifiers has to ask
+  /// what the customer wants first.
+  void _onProductTapped(ProductModel product) {
+    if (product.isModifier && product.modifiers.isNotEmpty) {
+      _openModifierPopup(product);
+    } else {
+      _addToCart(product);
+    }
+  }
+
+  void _addToCart(ProductModel product,
+      [List<ProductModifierModel>? chosenModifiers]) {
     setState(() {
       final existing = _cart.indexWhere((i) => i.product.id == product.id);
-      if (existing >= 0) {
+
+      // Only plain products stack onto an existing line. Two coffees ordered
+      // with different extras are different things to make, so each keeps its
+      // own line rather than being merged into a quantity of two.
+      if (existing >= 0 && product.isNormal) {
         _cart[existing].quantity++;
       } else {
-        _cart.add(CartItem(product: product));
+        _cart.add(CartItem(
+          product: product,
+          selectedModifiers: chosenModifiers ??
+              (product.isModifier ? List.of(product.modifiers) : null),
+        ));
       }
     });
+  }
+
+  /// Total of this product across every line, for the card's badge.
+  int _quantityOf(ProductModel product) => _cart
+      .where((i) => i.product.id == product.id)
+      .fold<int>(0, (sum, i) => sum + i.quantity);
+
+  // ── Modifier customisation ────────────────────────
+
+  /// Lets the waiter dial each extra up or down before the item is added.
+  ///
+  /// Every modifier starts at one, matching the tablet POS: the common case is
+  /// "as listed", and dropping something the customer does not want is faster
+  /// than adding back everything they do.
+  void _openModifierPopup(ProductModel product) {
+    final quantities = <String, int>{
+      for (final m in product.modifiers) m.name: 1,
+    };
+
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setPopupState) {
+          final extras = product.modifiers.fold<double>(
+            0,
+            (sum, m) => sum + m.price * (quantities[m.name] ?? 0),
+          );
+          final total = product.price + extras;
+
+          return AlertDialog(
+            backgroundColor: AppConstants.surface,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+            contentPadding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+            title: Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: AppConstants.violetLight,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.tune_rounded,
+                      color: AppConstants.violet, size: 20),
+                ),
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Customize ${product.name}',
+                        style: GoogleFonts.inter(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.textDark,
+                        ),
+                      ),
+                      Text(
+                        'Adjust the extras below',
+                        style: GoogleFonts.inter(
+                          fontSize: 11.5,
+                          color: AppConstants.textMedium,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 340,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'BASE PRICE  ${AppConstants.money(product.price)}',
+                    style: GoogleFonts.inter(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.textMedium,
+                      letterSpacing: 0.4,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 260),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        children: product.modifiers
+                            .map((mod) => _buildModifierRow(
+                                  mod,
+                                  quantities[mod.name] ?? 0,
+                                  (next) => setPopupState(
+                                      () => quantities[mod.name] = next),
+                                ))
+                            .toList(),
+                      ),
+                    ),
+                  ),
+                  const Divider(height: 20, color: AppConstants.border),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Item total',
+                          style: GoogleFonts.inter(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.textDark)),
+                      Text(AppConstants.money(total),
+                          style: GoogleFonts.inter(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              color: AppConstants.violet)),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actionsPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: Text('Cancel',
+                    style:
+                        GoogleFonts.inter(color: AppConstants.textMedium)),
+              ),
+              ElevatedButton.icon(
+                onPressed: () {
+                  Navigator.of(dialogContext).pop();
+                  // One entry per unit, so a modifier taken twice is counted
+                  // twice in both the price and the printed sub-line.
+                  final chosen = <ProductModifierModel>[];
+                  for (final mod in product.modifiers) {
+                    for (var i = 0; i < (quantities[mod.name] ?? 0); i++) {
+                      chosen.add(mod);
+                    }
+                  }
+                  _addToCart(product, chosen);
+                },
+                icon: const Icon(Icons.add_shopping_cart_rounded,
+                    size: 17, color: Colors.white),
+                label: Text('Add to Cart',
+                    style: GoogleFonts.inter(
+                        color: Colors.white,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.violet,
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 15, vertical: 12),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildModifierRow(
+    ProductModifierModel mod,
+    int quantity,
+    void Function(int) onChanged,
+  ) {
+    final chosen = quantity > 0;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  mod.name,
+                  style: GoogleFonts.inter(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: chosen
+                        ? AppConstants.textDark
+                        : AppConstants.textLight,
+                  ),
+                ),
+                Text(
+                  '+${AppConstants.money(mod.price)} each',
+                  style: GoogleFonts.inter(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: chosen
+                        ? AppConstants.violet
+                        : AppConstants.textLight,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          _qtyButton(Icons.remove_rounded,
+              quantity > 0 ? () => onChanged(quantity - 1) : null),
+          SizedBox(
+            width: 30,
+            child: Text('$quantity',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.inter(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.textDark)),
+          ),
+          _qtyButton(Icons.add_rounded, () => onChanged(quantity + 1)),
+        ],
+      ),
+    );
   }
 
   Future<void> _submit() async {
@@ -314,22 +551,22 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   }
 
   Widget _buildProductCard(ProductModel product) {
-    final inCart =
-        _cart.firstWhere((i) => i.product.id == product.id,
-            orElse: () => CartItem(product: product, quantity: 0));
+    final quantity = _quantityOf(product);
+    final isCombo = product.isCombo && product.comboItems.isNotEmpty;
+    final isModifier = product.isModifier && product.modifiers.isNotEmpty;
 
     return InkWell(
-      onTap: () => _addToCart(product),
+      onTap: () => _onProductTapped(product),
       borderRadius: BorderRadius.circular(14),
       child: Container(
         decoration: BoxDecoration(
           color: AppConstants.surface,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
-            color: inCart.quantity > 0
+            color: quantity > 0
                 ? AppConstants.green
                 : const Color(0xFFE5E7EB),
-            width: inCart.quantity > 0 ? 1.7 : 1,
+            width: quantity > 0 ? 1.7 : 1,
           ),
         ),
         child: Column(
@@ -344,7 +581,22 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
                         top: Radius.circular(13)),
                     child: _buildProductImage(product),
                   ),
-                  if (inCart.quantity > 0)
+                  // What is inside the bundle, over the image — a combo whose
+                  // contents are invisible is just an unexplained price.
+                  if (isCombo)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: _buildComboContents(product),
+                    ),
+                  if (isCombo || isModifier)
+                    Positioned(
+                      top: 7,
+                      left: 7,
+                      child: _buildTypeBadge(isCombo),
+                    ),
+                  if (quantity > 0)
                     Positioned(
                       top: 7,
                       right: 7,
@@ -356,7 +608,7 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
-                          '${inCart.quantity}',
+                          '$quantity',
                           style: GoogleFonts.inter(
                             fontSize: 11.5,
                             fontWeight: FontWeight.w800,
@@ -384,19 +636,130 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
                     overflow: TextOverflow.ellipsis,
                   ),
                   const SizedBox(height: 3),
-                  Text(
-                    AppConstants.money(product.price),
-                    style: GoogleFonts.inter(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w800,
-                      color: AppConstants.green,
-                    ),
+                  Row(
+                    children: [
+                      // Flexible, not a fixed child followed by a Spacer: on a
+                      // narrow phone — or with the system font scaled up — a
+                      // four-figure price beside the Customize chip overflows
+                      // the tile. The price ellipsises instead.
+                      Flexible(
+                        child: Text(
+                          AppConstants.money(product.price),
+                          style: GoogleFonts.inter(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                            color: AppConstants.green,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      // Says the tap will ask a question rather than silently
+                      // adding the item.
+                      if (isModifier) ...[
+                        const SizedBox(width: 5),
+                        _buildCustomizeLabel(),
+                      ],
+                    ],
                   ),
                 ],
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildTypeBadge(bool isCombo) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: isCombo ? AppConstants.amber : AppConstants.violet,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        isCombo ? 'Combo' : 'Modifier',
+        style: GoogleFonts.inter(
+          fontSize: 9.5,
+          fontWeight: FontWeight.w800,
+          color: Colors.white,
+          letterSpacing: 0.2,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCustomizeLabel() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: AppConstants.violetLight,
+        borderRadius: BorderRadius.circular(7),
+        border: Border.all(color: AppConstants.violet.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.tune_rounded, size: 10, color: AppConstants.violet),
+          const SizedBox(width: 3),
+          Text(
+            'Customize',
+            style: GoogleFonts.inter(
+              fontSize: 9.5,
+              fontWeight: FontWeight.w800,
+              color: AppConstants.violet,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// The bundled items, listed over the bottom of the combo's image.
+  Widget _buildComboContents(ProductModel product) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(7, 5, 7, 5),
+      decoration: BoxDecoration(
+        // Scrim rather than a flat fill, so the names stay readable whatever
+        // the product photo happens to be.
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Colors.black.withValues(alpha: 0.0),
+            Colors.black.withValues(alpha: 0.62),
+          ],
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Two names plus a count: a long bundle would otherwise cover the
+          // whole tile.
+          ...product.comboItems.take(2).map(
+                (item) => Text(
+                  '> ${item.name}',
+                  style: GoogleFonts.inter(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+          if (product.comboItems.length > 2)
+            Text(
+              '+${product.comboItems.length - 2} more',
+              style: GoogleFonts.inter(
+                fontSize: 9,
+                fontWeight: FontWeight.w600,
+                color: Colors.white.withValues(alpha: 0.85),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -650,6 +1013,9 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
 
   Widget _buildCartLine(CartItem item, void Function(VoidCallback) update,
       BuildContext sheetContext) {
+    final combos =
+        item.product.isCombo ? item.product.comboItems : <ProductModel>[];
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
       child: Row(
@@ -666,9 +1032,44 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis),
                 const SizedBox(height: 2),
-                Text(AppConstants.money(item.product.price),
+                Text(AppConstants.money(item.unitPrice),
                     style: GoogleFonts.inter(
                         fontSize: 12, color: AppConstants.textLight)),
+
+                // The same sub-lines the kitchen ticket will carry, so what the
+                // waiter confirms on screen is what the kitchen reads.
+                ...combos.map(
+                  (c) => Padding(
+                    padding: const EdgeInsets.only(top: 2, left: 2),
+                    child: Text(
+                      '> ${c.name}',
+                      style: GoogleFonts.inter(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: AppConstants.amber,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+                ...item.modifierCounts.entries.map(
+                  (entry) => Padding(
+                    padding: const EdgeInsets.only(top: 2, left: 2),
+                    child: Text(
+                      entry.value > 1
+                          ? '• ${entry.key} (x${entry.value})'
+                          : '• ${entry.key}',
+                      style: GoogleFonts.inter(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: AppConstants.violet,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -705,7 +1106,10 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
     );
   }
 
-  Widget _qtyButton(IconData icon, VoidCallback onTap) {
+  /// A null [onTap] renders the button greyed and inert — used for "minus" at
+  /// zero, where the alternative is a button that looks live but does nothing.
+  Widget _qtyButton(IconData icon, VoidCallback? onTap) {
+    final enabled = onTap != null;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(8),
@@ -717,7 +1121,10 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
           borderRadius: BorderRadius.circular(8),
           border: Border.all(color: const Color(0xFFE5E7EB)),
         ),
-        child: Icon(icon, size: 16, color: AppConstants.textDark),
+        child: Icon(icon,
+            size: 16,
+            color:
+                enabled ? AppConstants.textDark : AppConstants.textLight),
       ),
     );
   }

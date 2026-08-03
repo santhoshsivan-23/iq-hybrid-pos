@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
@@ -13,6 +14,11 @@ import 'auth_service.dart';
 class PosService {
   PosService._();
   static final PosService instance = PosService._();
+
+  /// Overridable so tests can drive the screens without a live server, the
+  /// same seam the tablet app's services use.
+  @visibleForTesting
+  http.Client client = http.Client();
 
   static const String typeQuickSale = 'QuickSale';
   static const String typeDineIn = 'DineIn';
@@ -58,7 +64,7 @@ class PosService {
     try {
       final uri = Uri.parse(
           '${AppConstants.baseUrl}${AppConstants.terminalsEndpoint}?status=Active&type=Sub');
-      final response = await http
+      final response = await client
           .get(uri, headers: await AuthService.instance.authHeaders())
           .timeout(const Duration(seconds: 15));
 
@@ -93,7 +99,7 @@ class PosService {
     try {
       final uri =
           Uri.parse('${AppConstants.baseUrl}/api/categories?all=true&limit=200');
-      final response = await http
+      final response = await client
           .get(uri, headers: AppConstants.apiHeaders)
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
@@ -121,7 +127,7 @@ class PosService {
         '&search=${Uri.encodeComponent(search)}'
         '&category_id=${categoryId ?? ''}',
       );
-      final response = await http
+      final response = await client
           .get(uri, headers: AppConstants.apiHeaders)
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
@@ -141,7 +147,7 @@ class PosService {
   Future<List<FloorModel>> fetchFloors() async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/floors');
-      final response = await http
+      final response = await client
           .get(uri, headers: AppConstants.apiHeaders)
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
@@ -159,7 +165,7 @@ class PosService {
     try {
       final query = floorId == null ? '' : '?floor_id=$floorId';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/tables$query');
-      final response = await http
+      final response = await client
           .get(uri, headers: AppConstants.apiHeaders)
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
@@ -176,7 +182,7 @@ class PosService {
   Future<bool> setTableStatus(int tableId, String status) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$tableId/status');
-      final response = await http
+      final response = await client
           .put(
             uri,
             headers: AppConstants.jsonHeaders,
@@ -222,7 +228,7 @@ class PosService {
 
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/orders');
-      final response = await http
+      final response = await client
           .post(
             uri,
             headers: await AuthService.instance.authHeaders(json: true),
