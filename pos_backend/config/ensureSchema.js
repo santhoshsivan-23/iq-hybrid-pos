@@ -174,6 +174,17 @@ async function ensureTerminalPortalSchema() {
     await ensureColumn('orders', 'username', 'VARCHAR(100) NULL');
     await ensureIndex('orders', 'idx_orders_terminal', 'terminal_id');
     await ensureIndex('orders', 'idx_orders_user', 'user_id');
+
+    // Availability, kept separate from the `stock` quantity on purpose. A
+    // kitchen marks a dish unavailable when it runs out mid-service without
+    // counting anything, and the dashboard's low-stock figure reads `stock` —
+    // folding the two together would make "sold out" and "quantity zero" the
+    // same fact, and toggling back would have no quantity to restore.
+    await ensureColumn(
+      'products',
+      'stock_status',
+      "ENUM('InStock','OutOfStock') NOT NULL DEFAULT 'InStock'"
+    );
   } catch (error) {
     console.error('⚠️  ensureTerminalPortalSchema failed:', error.message);
   }

@@ -79,11 +79,28 @@ async function getComboItemsForProduct(comboId) {
   return formattedItems;
 }
 
+/** The two availability values a product can hold. */
+const STOCK_STATUSES = ['InStock', 'OutOfStock'];
+
+/**
+ * Normalise an incoming availability value.
+ *
+ * Anything unrecognised falls back to In Stock: a typo must not silently take
+ * a dish off the menu, which is the failure that actually costs money.
+ */
+function normalizeStockStatus(value, fallback = 'InStock') {
+  if (value === undefined || value === null) return fallback;
+  return STOCK_STATUSES.includes(value) ? value : fallback;
+}
+
 async function formatProduct(p) {
   if (!p) return null;
   const product = { ...p };
   product.price = parseFloat(product.price) || 0.0;
   product.product_type = product.product_type || 'normal';
+  // Rows written before this column existed read as null; the menu treats a
+  // product as sellable unless it has been marked otherwise.
+  product.stock_status = normalizeStockStatus(product.stock_status);
 
   if (product.product_type === 'modifier') {
     product.modifiers = await getModifiersForProduct(product.id);
@@ -114,6 +131,7 @@ async function addProduct(req, res) {
       price,
       stock = 0,
       status = 'Active',
+      stock_status,
       image_url,
       product_type = 'normal',
       modifiers = [],
@@ -150,9 +168,9 @@ async function addProduct(req, res) {
     const catId = category_id ? parseInt(category_id, 10) : null;
 
     const [result] = await db.execute(
-      `INSERT INTO products 
-        (name, subtitle, category_id, sku, brand, price, stock, status, image_url, product_type) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO products
+        (name, subtitle, category_id, sku, brand, price, stock, status, stock_status, image_url, product_type)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         trimmedName,
         trimmedSubtitle,
@@ -162,6 +180,7 @@ async function addProduct(req, res) {
         productPrice,
         productStock,
         productStatus,
+        normalizeStockStatus(stock_status),
         trimmedImageUrl,
         validProductType,
       ]
@@ -356,13 +375,17 @@ async function updateProduct(req, res) {
       price,
       stock,
       status,
+      stock_status,
       image_url,
       product_type = 'normal',
       modifiers = [],
       combo_item_ids = [],
     } = req.body;
 
-    const [existing] = await db.execute('SELECT id FROM products WHERE id = ?', [id]);
+    const [existing] = await db.execute(
+      'SELECT id, stock_status FROM products WHERE id = ?',
+      [id]
+    );
     if (existing.length === 0) {
       return res.status(404).json({
         success: false,
@@ -398,9 +421,18 @@ async function updateProduct(req, res) {
     const productStatus = status === 'Inactive' ? 'Inactive' : 'Active';
     const catId = category_id ? parseInt(category_id, 10) : null;
 
+    // Availability is left alone when the edit form does not send it. The
+    // product drawer has no availability control — it is toggled from the
+    // Inventory list — so defaulting here would quietly put a sold-out dish
+    // back on the menu every time someone corrected its price.
+    const productStockStatus = normalizeStockStatus(
+      stock_status,
+      normalizeStockStatus(existing[0].stock_status)
+    );
+
     await db.execute(
-      `UPDATE products 
-       SET name = ?, subtitle = ?, category_id = ?, sku = ?, brand = ?, price = ?, stock = ?, status = ?, image_url = ?, product_type = ?
+      `UPDATE products
+       SET name = ?, subtitle = ?, category_id = ?, sku = ?, brand = ?, price = ?, stock = ?, status = ?, stock_status = ?, image_url = ?, product_type = ?
        WHERE id = ?`,
       [
         trimmedName,
@@ -411,6 +443,7 @@ async function updateProduct(req, res) {
         productPrice,
         productStock,
         productStatus,
+        productStockStatus,
         trimmedImageUrl,
         validProductType,
         id,
@@ -500,10 +533,74 @@ async function deleteProduct(req, res) {
   }
 }
 
+// ─────────────────────────────────────────
+// PATCH /api/products/:id/stock-status - Toggle availability
+// ─────────────────────────────────────────
+/**
+ * Flips a single product between In Stock and Out of Stock.
+ *
+ * Separate from updateProduct because the Inventory list toggles this inline,
+ * and routing that through the full update would require the caller to resend
+ * the whole product — turning a one-tap action into a read-modify-write that
+ * can clobber a concurrent edit.
+ */
+async function updateStockStatus(req, res) {
+  try {
+    const { id } = req.params;
+    const { stock_status } = req.body;
+
+    if (!STOCK_STATUSES.includes(stock_status)) {
+      return res.status(400).json({
+        success: false,
+        message: `stock_status must be one of: ${STOCK_STATUSES.join(', ')}.`,
+      });
+    }
+
+    const [existing] = await db.execute(
+      'SELECT id FROM products WHERE id = ?',
+      [id]
+    );
+    if (existing.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Product not found.',
+      });
+    }
+
+    await db.execute('UPDATE products SET stock_status = ? WHERE id = ?', [
+      stock_status,
+      id,
+    ]);
+
+    const [rows] = await db.execute(
+      `SELECT p.*, c.name AS category_name
+         FROM products p
+         LEFT JOIN categories c ON p.category_id = c.id
+        WHERE p.id = ?`,
+      [id]
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: stock_status === 'OutOfStock'
+        ? 'Product marked out of stock.'
+        : 'Product marked in stock.',
+      product: await formatProduct(rows[0]),
+    });
+  } catch (error) {
+    console.error('updateStockStatus error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Internal server error.',
+    });
+  }
+}
+
 module.exports = {
   addProduct,
   getProducts,
   getProductById,
   updateProduct,
+  updateStockStatus,
   deleteProduct,
 };

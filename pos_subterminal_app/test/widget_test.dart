@@ -52,6 +52,16 @@ final _catalogueProducts = {
       'modifiers': [],
       'combo_items': [],
     },
+    {
+      'id': 5,
+      'name': 'Sold Out Special',
+      'price': 150,
+      'status': 'Active',
+      'stock_status': 'OutOfStock',
+      'product_type': 'normal',
+      'modifiers': [],
+      'combo_items': [],
+    },
   ],
 };
 
@@ -327,6 +337,65 @@ void main() {
       expect(submitted, hasLength(2));
       expect(submitted![0].unitPrice, 300);
       expect(submitted![1].unitPrice, 280);
+    });
+  });
+
+  group('product availability', () {
+    test('reads stock_status, defaulting to sellable when absent', () {
+      final soldOut = ProductModel.fromJson(const {
+        'id': 5, 'name': 'Sold Out Special', 'price': 150,
+        'status': 'Active', 'stock_status': 'OutOfStock',
+      });
+      expect(soldOut.isOutOfStock, isTrue);
+      expect(soldOut.isSellable, isFalse);
+
+      // A row predating the column must stay on the menu, not vanish from it.
+      final legacy = ProductModel.fromJson(
+          const {'id': 6, 'name': 'Legacy', 'price': 10});
+      expect(legacy.isInStock, isTrue);
+      expect(legacy.isSellable, isTrue);
+    });
+
+    test('an Inactive product is never sellable', () {
+      final inactive = ProductModel.fromJson(const {
+        'id': 7, 'name': 'Discontinued', 'price': 10, 'status': 'Inactive',
+      });
+      expect(inactive.isInStock, isTrue);
+      expect(inactive.isSellable, isFalse);
+    });
+
+    testWidgets('an out-of-stock product is shown, badged and untappable',
+        (tester) async {
+      List<CartItem>? submitted;
+      _useCatalogueStub();
+
+      tester.view.physicalSize = const Size(420, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(MaterialApp(
+        home: OrderComposerScreen(
+          title: 'Table 4',
+          subtitle: 'Dine In',
+          submitLabel: 'Send to Kitchen',
+          onSubmit: (items, _) async {
+            submitted = items;
+            return {'success': true, 'order_number': 'ORD-1'};
+          },
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      // Visible, so a waiter can tell the customer it has sold out.
+      expect(find.text('Sold Out Special'), findsOneWidget);
+      expect(find.text('OUT OF STOCK'), findsOneWidget);
+
+      await tester.tap(find.text('Sold Out Special'), warnIfMissed: false);
+      await tester.pumpAndSettle();
+
+      // Nothing was added, so there is no cart bar to submit from.
+      expect(find.text('Send to Kitchen'), findsNothing);
+      expect(submitted, isNull);
     });
   });
 

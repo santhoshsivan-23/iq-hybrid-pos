@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/category_model.dart';
 import '../services/category_service.dart';
+import '../widgets/app_dropdown.dart';
 
 class CategoryScreen extends StatefulWidget {
   const CategoryScreen({super.key});
@@ -208,28 +209,15 @@ class _CategoryScreenState extends State<CategoryScreen> {
                     ),
                   ),
                   const SizedBox(height: 6),
-                  DropdownButtonFormField<String>(
+                  AppDropdown<String>(
                     value: status,
-                    style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
-                    decoration: InputDecoration(
-                      filled: true,
-                      fillColor: const Color(0xFFF9FAFB),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
-                      ),
-                    ),
+                    hint: 'Select status',
+                    icon: Icons.toggle_on_rounded,
                     items: const [
-                      DropdownMenuItem(value: 'Active', child: Text('Active')),
-                      DropdownMenuItem(value: 'Inactive', child: Text('Inactive')),
+                      AppDropdownItem(value: 'Active', label: 'Active'),
+                      AppDropdownItem(value: 'Inactive', label: 'Inactive'),
                     ],
-                    onChanged: (val) {
-                      if (val != null) setModalState(() => status = val);
-                    },
+                    onChanged: (val) => setModalState(() => status = val),
                   ),
                 ],
               ),

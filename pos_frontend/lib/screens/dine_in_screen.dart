@@ -8,6 +8,7 @@ import '../models/product_model.dart';
 import '../services/category_service.dart';
 import '../services/floor_table_service.dart';
 import '../widgets/category_selector.dart';
+import '../widgets/out_of_stock_overlay.dart';
 import '../widgets/product_search_bar.dart';
 import '../services/order_service.dart';
 import '../services/product_service.dart';
@@ -33,15 +34,19 @@ class _DineInCartItem {
     int quantity = 1,
     double? customPrice,
     List<ProductModifierModel>? selectedModifiers,
-  })  : quantity = quantity,
-        selectedModifiers = selectedModifiers ?? (product.isModifier ? List.from(product.modifiers) : []),
-        customPrice = customPrice ??
-            (product.price +
-                (selectedModifiers ?? (product.isModifier ? product.modifiers : []))
-                    .fold(0.0, (s, m) => s + m.price));
+  }) : quantity = quantity,
+       selectedModifiers =
+           selectedModifiers ??
+           (product.isModifier ? List.from(product.modifiers) : []),
+       customPrice =
+           customPrice ??
+           (product.price +
+               (selectedModifiers ??
+                       (product.isModifier ? product.modifiers : []))
+                   .fold(0.0, (s, m) => s + m.price));
 
   double get unitPrice => customPrice;
-  double get total     => unitPrice * quantity;
+  double get total => unitPrice * quantity;
 }
 
 // ══════════════════════════════════════════════════════
@@ -49,11 +54,13 @@ class _DineInCartItem {
 // ══════════════════════════════════════════════════════
 
 class _TableCartState {
-  List<_DineInCartItem> items        = [];
-  String discountType                = 'none';
-  double discountValue               = 0.0;
-  int? activeOrderId;   // Existing KitchenIn order id for this table (null if new)
-  String? activeOrderNumber; // Order number of that order — printed on the receipt
+  List<_DineInCartItem> items = [];
+  String discountType = 'none';
+  double discountValue = 0.0;
+  int?
+  activeOrderId; // Existing KitchenIn order id for this table (null if new)
+  String?
+  activeOrderNumber; // Order number of that order — printed on the receipt
 }
 
 // ══════════════════════════════════════════════════════
@@ -73,9 +80,9 @@ class _DineInScreenState extends State<DineInScreen> {
   // Floors & Tables — the table selection view picks a floor and shows that
   // floor's tables. Once a table is open, its own floor is used for the order
   // and the menu view offers no floor control at all.
-  List<FloorModel>  _floors        = [];
-  FloorModel?       _selectedFloor;
-  List<TableModel>  _tables        = [];
+  List<FloorModel> _floors = [];
+  FloorModel? _selectedFloor;
+  List<TableModel> _tables = [];
 
   // Currently open cart table (null = showing table grid)
   TableModel? _cartTable;
@@ -84,11 +91,11 @@ class _DineInScreenState extends State<DineInScreen> {
   final Map<int, _TableCartState> _tableCartMap = {};
 
   // Categories & Products
-  List<CategoryModel> _categories         = [];
-  List<ProductModel>  _allProducts        = [];
-  String _selectedCategoryName            = 'All';
+  List<CategoryModel> _categories = [];
+  List<ProductModel> _allProducts = [];
+  String _selectedCategoryName = 'All';
   final TextEditingController _searchCtrl = TextEditingController();
-  String _searchQuery                     = '';
+  String _searchQuery = '';
 
   // Global tax (same  // Tax from settings
   double _taxPercentage = 5.0;
@@ -127,16 +134,18 @@ class _DineInScreenState extends State<DineInScreen> {
   double get _subtotal => _currentCart.fold(0.0, (s, i) => s + i.total);
 
   double get _discountAmount {
-    final type  = _currentDiscountType;
+    final type = _currentDiscountType;
     final value = _currentDiscountValue;
     if (type == 'fixed') return value > _subtotal ? _subtotal : value;
-    if (type == 'percentage') return (_subtotal * value / 100).clamp(0.0, _subtotal);
+    if (type == 'percentage')
+      return (_subtotal * value / 100).clamp(0.0, _subtotal);
     return 0.0;
   }
 
-  double get _subtotalAfterDiscount => (_subtotal - _discountAmount).clamp(0.0, double.infinity);
-  double get _taxAmount             => _subtotalAfterDiscount * (_taxPercentage / 100);
-  double get _grandTotal            => _subtotalAfterDiscount + _taxAmount;
+  double get _subtotalAfterDiscount =>
+      (_subtotal - _discountAmount).clamp(0.0, double.infinity);
+  double get _taxAmount => _subtotalAfterDiscount * (_taxPercentage / 100);
+  double get _grandTotal => _subtotalAfterDiscount + _taxAmount;
 
   // ── DATA FETCH ───────────────────────────────────────────────
 
@@ -146,17 +155,26 @@ class _DineInScreenState extends State<DineInScreen> {
     final tax = await SettingsService.instance.getTaxPercentage();
     final cols = await SettingsService.instance.getProductGridColumns();
     final floorRes = await FloorTableService.instance.getFloors();
-    final catRes  = await CategoryService.instance.getCategories(all: true);
-    final prodRes = await ProductService.instance.getProducts(limit: 100);
+    final catRes = await CategoryService.instance.getCategories(all: true);
+    final prodRes = await ProductService.instance.getProducts(
+      limit: 100,
+      status: 'Active',
+    );
 
     if (!mounted) return;
 
     setState(() {
       _taxPercentage = tax;
-      _gridColumns   = cols;
-      _floors        = floorRes['success'] == true ? floorRes['floors'] as List<FloorModel> : [];
-      _categories    = catRes['success'] == true  ? catRes['categories'] as List<CategoryModel> : [];
-      _allProducts   = prodRes['success'] == true ? prodRes['products'] as List<ProductModel> : [];
+      _gridColumns = cols;
+      _floors = floorRes['success'] == true
+          ? floorRes['floors'] as List<FloorModel>
+          : [];
+      _categories = catRes['success'] == true
+          ? catRes['categories'] as List<CategoryModel>
+          : [];
+      _allProducts = prodRes['success'] == true
+          ? prodRes['products'] as List<ProductModel>
+          : [];
       if (_floors.isNotEmpty) _selectedFloor = _floors.first;
       _isLoading = false;
     });
@@ -175,14 +193,18 @@ class _DineInScreenState extends State<DineInScreen> {
   /// When a table is tapped: check for active KitchenIn order and open cart.
   Future<void> _openTableCart(TableModel table) async {
     // Load existing KitchenIn order for this table (if any)
-    final existing = await OrderService.instance.getActiveOrderForTable(table.id);
+    final existing = await OrderService.instance.getActiveOrderForTable(
+      table.id,
+    );
     if (!mounted) return;
 
     final state = _stateFor(table.id);
 
     if (existing != null) {
       // Restore items from existing order into per-table cart
-      state.activeOrderId = existing['id'] != null ? AppConstants.parseInt(existing['id']) : null;
+      state.activeOrderId = existing['id'] != null
+          ? AppConstants.parseInt(existing['id'])
+          : null;
       state.activeOrderNumber = existing['order_number'] as String?;
 
       // Clear in-memory cart to reload fresh items from active order
@@ -190,10 +212,12 @@ class _DineInScreenState extends State<DineInScreen> {
 
       final orderItems = existing['items'] as List<dynamic>? ?? [];
       for (final oi in orderItems) {
-        final productId   = oi['product_id'] != null ? AppConstants.parseInt(oi['product_id']) : null;
+        final productId = oi['product_id'] != null
+            ? AppConstants.parseInt(oi['product_id'])
+            : null;
         final productName = oi['product_name'] as String? ?? 'Product';
-        final price       = AppConstants.parseDouble(oi['price']);
-        final qty         = AppConstants.parseInt(oi['quantity'], 1);
+        final price = AppConstants.parseDouble(oi['price']);
+        final qty = AppConstants.parseInt(oi['quantity'], 1);
 
         // Find matching product, or create a stub
         ProductModel? match;
@@ -204,24 +228,30 @@ class _DineInScreenState extends State<DineInScreen> {
         }
 
         if (match != null) {
-          state.items.add(_DineInCartItem(product: match, quantity: qty, customPrice: price));
+          state.items.add(
+            _DineInCartItem(product: match, quantity: qty, customPrice: price),
+          );
         } else {
           // Create a stub product for display
-          state.items.add(_DineInCartItem(
-            product: ProductModel(
-              id: productId ?? 0,
-              name: productName,
-              price: price,
-              categoryName: '',
+          state.items.add(
+            _DineInCartItem(
+              product: ProductModel(
+                id: productId ?? 0,
+                name: productName,
+                price: price,
+                categoryName: '',
+              ),
+              quantity: qty,
+              customPrice: price,
             ),
-            quantity: qty,
-            customPrice: price,
-          ));
+          );
         }
       }
       // Restore discount
-      state.discountType  = existing['discount_type'] as String? ?? 'none';
-      state.discountValue = AppConstants.parseDouble(existing['discount_value']);
+      state.discountType = existing['discount_type'] as String? ?? 'none';
+      state.discountValue = AppConstants.parseDouble(
+        existing['discount_value'],
+      );
     }
 
     setState(() => _cartTable = table);
@@ -241,18 +271,29 @@ class _DineInScreenState extends State<DineInScreen> {
     }
   }
 
-  void _addToCart(ProductModel product, [List<ProductModifierModel>? chosenModifiers]) {
+  void _addToCart(
+    ProductModel product, [
+    List<ProductModifierModel>? chosenModifiers,
+  ]) {
     if (_cartTable == null) return;
+    // The overlay already blocks the tap; this is the guarantee. Quantity
+    // steppers on a cart line and the modifier popup both land here too, so a
+    // dish that sells out while an order is open cannot be topped up.
+    if (!product.isSellable) return;
     setState(() {
       final items = _stateFor(_cartTable!.id).items;
       final idx = items.indexWhere((c) => c.product.id == product.id);
       if (idx >= 0 && product.isNormal) {
         items[idx].quantity++;
       } else {
-        items.add(_DineInCartItem(
-          product: product,
-          selectedModifiers: chosenModifiers ?? (product.isModifier ? List.from(product.modifiers) : []),
-        ));
+        items.add(
+          _DineInCartItem(
+            product: product,
+            selectedModifiers:
+                chosenModifiers ??
+                (product.isModifier ? List.from(product.modifiers) : []),
+          ),
+        );
       }
     });
   }
@@ -277,7 +318,9 @@ class _DineInScreenState extends State<DineInScreen> {
 
           return AlertDialog(
             backgroundColor: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+            ),
             contentPadding: const EdgeInsets.all(24),
             title: Row(
               children: [
@@ -288,7 +331,11 @@ class _DineInScreenState extends State<DineInScreen> {
                     color: const Color(0xFFF3E8FF),
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: const Icon(Icons.tune_rounded, color: Color(0xFF8B5CF6), size: 22),
+                  child: const Icon(
+                    Icons.tune_rounded,
+                    color: Color(0xFF8B5CF6),
+                    size: 22,
+                  ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -297,11 +344,18 @@ class _DineInScreenState extends State<DineInScreen> {
                     children: [
                       Text(
                         'Customize ${product.name}',
-                        style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
+                        style: GoogleFonts.inter(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posTextDark,
+                        ),
                       ),
                       Text(
                         'Adjust modifier quantities below:',
-                        style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          color: AppConstants.posTextMedium,
+                        ),
                       ),
                     ],
                   ),
@@ -316,7 +370,11 @@ class _DineInScreenState extends State<DineInScreen> {
                 children: [
                   Text(
                     'BASE PRICE: \$${product.price.toStringAsFixed(2)}',
-                    style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: AppConstants.posTextMedium),
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posTextMedium,
+                    ),
                   ),
                   const SizedBox(height: 10),
                   ConstrainedBox(
@@ -326,19 +384,25 @@ class _DineInScreenState extends State<DineInScreen> {
                         children: product.modifiers.map((mod) {
                           final currentQty = modQuantities[mod.name] ?? 0;
                           return Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                            padding: const EdgeInsets.symmetric(
+                              vertical: 6,
+                              horizontal: 4,
+                            ),
                             child: Row(
                               children: [
                                 Expanded(
                                   child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
                                       Text(
                                         mod.name,
                                         style: GoogleFonts.inter(
                                           fontSize: 14,
                                           fontWeight: FontWeight.w600,
-                                          color: currentQty > 0 ? AppConstants.posTextDark : AppConstants.posTextMedium,
+                                          color: currentQty > 0
+                                              ? AppConstants.posTextDark
+                                              : AppConstants.posTextMedium,
                                         ),
                                       ),
                                       Text(
@@ -358,7 +422,8 @@ class _DineInScreenState extends State<DineInScreen> {
                                       onTap: () {
                                         setPopupState(() {
                                           if (currentQty > 0) {
-                                            modQuantities[mod.name] = currentQty - 1;
+                                            modQuantities[mod.name] =
+                                                currentQty - 1;
                                           }
                                         });
                                       },
@@ -368,10 +433,18 @@ class _DineInScreenState extends State<DineInScreen> {
                                         height: 32,
                                         decoration: BoxDecoration(
                                           color: const Color(0xFFF3F4F6),
-                                          borderRadius: BorderRadius.circular(8),
-                                          border: Border.all(color: const Color(0xFFE5E7EB)),
+                                          borderRadius: BorderRadius.circular(
+                                            8,
+                                          ),
+                                          border: Border.all(
+                                            color: const Color(0xFFE5E7EB),
+                                          ),
                                         ),
-                                        child: const Icon(Icons.remove, size: 16, color: AppConstants.posTextDark),
+                                        child: const Icon(
+                                          Icons.remove,
+                                          size: 16,
+                                          color: AppConstants.posTextDark,
+                                        ),
                                       ),
                                     ),
                                     Container(
@@ -382,14 +455,17 @@ class _DineInScreenState extends State<DineInScreen> {
                                         style: GoogleFonts.inter(
                                           fontSize: 14,
                                           fontWeight: FontWeight.w800,
-                                          color: currentQty > 0 ? const Color(0xFF8B5CF6) : AppConstants.posTextMedium,
+                                          color: currentQty > 0
+                                              ? const Color(0xFF8B5CF6)
+                                              : AppConstants.posTextMedium,
                                         ),
                                       ),
                                     ),
                                     InkWell(
                                       onTap: () {
                                         setPopupState(() {
-                                          modQuantities[mod.name] = currentQty + 1;
+                                          modQuantities[mod.name] =
+                                              currentQty + 1;
                                         });
                                       },
                                       borderRadius: BorderRadius.circular(8),
@@ -398,10 +474,18 @@ class _DineInScreenState extends State<DineInScreen> {
                                         height: 32,
                                         decoration: BoxDecoration(
                                           color: const Color(0xFFF3E8FF),
-                                          borderRadius: BorderRadius.circular(8),
-                                          border: Border.all(color: const Color(0xFFC4B5FD)),
+                                          borderRadius: BorderRadius.circular(
+                                            8,
+                                          ),
+                                          border: Border.all(
+                                            color: const Color(0xFFC4B5FD),
+                                          ),
                                         ),
-                                        child: const Icon(Icons.add, size: 16, color: Color(0xFF8B5CF6)),
+                                        child: const Icon(
+                                          Icons.add,
+                                          size: 16,
+                                          color: Color(0xFF8B5CF6),
+                                        ),
                                       ),
                                     ),
                                   ],
@@ -418,12 +502,20 @@ class _DineInScreenState extends State<DineInScreen> {
                     children: [
                       Text(
                         'Total Price:',
-                        style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                        style: GoogleFonts.inter(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: AppConstants.posTextDark,
+                        ),
                       ),
                       const Spacer(),
                       Text(
                         '\$${totalPrice.toStringAsFixed(2)}',
-                        style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: AppConstants.posGreen),
+                        style: GoogleFonts.inter(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posGreen,
+                        ),
                       ),
                     ],
                   ),
@@ -433,7 +525,10 @@ class _DineInScreenState extends State<DineInScreen> {
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
-                child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium)),
+                child: Text(
+                  'Cancel',
+                  style: GoogleFonts.inter(color: AppConstants.posTextMedium),
+                ),
               ),
               ElevatedButton.icon(
                 onPressed: () {
@@ -448,12 +543,27 @@ class _DineInScreenState extends State<DineInScreen> {
                   }
                   _addToCart(product, finalSelectedMods);
                 },
-                icon: const Icon(Icons.add_shopping_cart_rounded, size: 18, color: Colors.white),
-                label: Text('Add to Cart', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700)),
+                icon: const Icon(
+                  Icons.add_shopping_cart_rounded,
+                  size: 18,
+                  color: Colors.white,
+                ),
+                label: Text(
+                  'Add to Cart',
+                  style: GoogleFonts.inter(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF8B5CF6),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
                 ),
               ),
             ],
@@ -467,7 +577,7 @@ class _DineInScreenState extends State<DineInScreen> {
     if (_cartTable == null) return;
     setState(() {
       final items = _stateFor(_cartTable!.id).items;
-      final idx   = items.indexWhere((i) => i.product.id == product.id);
+      final idx = items.indexWhere((i) => i.product.id == product.id);
       if (idx < 0) return;
       if (items[idx].quantity > 1) {
         items[idx].quantity--;
@@ -479,12 +589,18 @@ class _DineInScreenState extends State<DineInScreen> {
 
   void _removeFromCart(int productId) {
     if (_cartTable == null) return;
-    setState(() => _stateFor(_cartTable!.id).items.removeWhere((i) => i.product.id == productId));
+    setState(
+      () => _stateFor(
+        _cartTable!.id,
+      ).items.removeWhere((i) => i.product.id == productId),
+    );
   }
 
   int _getQty(int id) {
     if (_cartTable == null) return 0;
-    final match = _stateFor(_cartTable!.id).items.where((i) => i.product.id == id);
+    final match = _stateFor(
+      _cartTable!.id,
+    ).items.where((i) => i.product.id == id);
     return match.isEmpty ? 0 : match.first.quantity;
   }
 
@@ -494,12 +610,12 @@ class _DineInScreenState extends State<DineInScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content:         Text(message, style: GoogleFonts.inter(color: Colors.white)),
+        content: Text(message, style: GoogleFonts.inter(color: Colors.white)),
         backgroundColor: isError ? AppConstants.posRed : AppConstants.posGreen,
-        behavior:        SnackBarBehavior.floating,
-        shape:           RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        margin:          const EdgeInsets.all(16),
-        duration:        const Duration(seconds: 2),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        margin: const EdgeInsets.all(16),
+        duration: const Duration(seconds: 2),
       ),
     );
   }
@@ -516,54 +632,56 @@ class _DineInScreenState extends State<DineInScreen> {
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const Center(child: CircularProgressIndicator(color: AppConstants.posGreen)),
+      builder: (_) => const Center(
+        child: CircularProgressIndicator(color: AppConstants.posGreen),
+      ),
     );
 
-    final table     = _cartTable!;
+    final table = _cartTable!;
     final cartState = _stateFor(table.id);
 
-    final itemsPayload = _currentCart
-        .map((i) {
-          String formattedName = i.product.name;
-          if (i.product.isCombo && i.product.comboItems.isNotEmpty) {
-            final comboSubItems = i.product.comboItems.map((c) => '> ${c.name}').join('\n');
-            formattedName += '\n$comboSubItems';
-          } else if (i.selectedModifiers.isNotEmpty) {
-            Map<String, int> modCounts = {};
-            for (var m in i.selectedModifiers) {
-              modCounts[m.name] = (modCounts[m.name] ?? 0) + 1;
-            }
-            final modSubItems = modCounts.entries
-                .map((e) => e.value > 1 ? '• ${e.key} (x${e.value})' : '• ${e.key}')
-                .join('\n');
-            formattedName += '\n$modSubItems';
-          }
-          return {
-            'product_id':   i.product.id,
-            'product_name': formattedName,
-            'quantity':     i.quantity,
-            'price':        i.unitPrice,
-          };
-        })
-        .toList();
+    final itemsPayload = _currentCart.map((i) {
+      String formattedName = i.product.name;
+      if (i.product.isCombo && i.product.comboItems.isNotEmpty) {
+        final comboSubItems = i.product.comboItems
+            .map((c) => '> ${c.name}')
+            .join('\n');
+        formattedName += '\n$comboSubItems';
+      } else if (i.selectedModifiers.isNotEmpty) {
+        Map<String, int> modCounts = {};
+        for (var m in i.selectedModifiers) {
+          modCounts[m.name] = (modCounts[m.name] ?? 0) + 1;
+        }
+        final modSubItems = modCounts.entries
+            .map((e) => e.value > 1 ? '• ${e.key} (x${e.value})' : '• ${e.key}')
+            .join('\n');
+        formattedName += '\n$modSubItems';
+      }
+      return {
+        'product_id': i.product.id,
+        'product_name': formattedName,
+        'quantity': i.quantity,
+        'price': i.unitPrice,
+      };
+    }).toList();
 
     // Always create a fresh KitchenIn order (captures latest items + prices)
     final res = await OrderService.instance.placeOrder(
-      businessId:     '100',
-      items:          itemsPayload,
-      subtotal:       _subtotal,
-      discountType:   cartState.discountType,
-      discountValue:  cartState.discountValue,
+      businessId: '100',
+      items: itemsPayload,
+      subtotal: _subtotal,
+      discountType: cartState.discountType,
+      discountValue: cartState.discountValue,
       discountAmount: _discountAmount,
-      taxPercentage:  _taxPercentage,
-      taxAmount:      _taxAmount,
-      grandTotal:     _grandTotal,
-      orderStatus:    OrderService.statusKitchenIn,
-      orderType:      OrderService.typeDineIn,
-      floorId:        table.floorId,
-      floorName:      table.floorName,
-      tableId:        table.id,
-      tableName:      table.tableName,
+      taxPercentage: _taxPercentage,
+      taxAmount: _taxAmount,
+      grandTotal: _grandTotal,
+      orderStatus: OrderService.statusKitchenIn,
+      orderType: OrderService.typeDineIn,
+      floorId: table.floorId,
+      floorName: table.floorName,
+      tableId: table.id,
+      tableName: table.tableName,
     );
 
     if (!mounted) return;
@@ -589,52 +707,117 @@ class _DineInScreenState extends State<DineInScreen> {
         context: context,
         builder: (ctx) => AlertDialog(
           backgroundColor: Colors.white,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+          ),
           title: Row(
             children: [
               Container(
-                width: 40, height: 40,
-                decoration: BoxDecoration(color: const Color(0xFFFFF7ED), borderRadius: BorderRadius.circular(10)),
-                child: const Icon(Icons.kitchen_rounded, color: Color(0xFFF59E0B)),
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF7ED),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(
+                  Icons.kitchen_rounded,
+                  color: Color(0xFFF59E0B),
+                ),
               ),
               const SizedBox(width: 12),
-              Expanded(child: Text('Sent to Kitchen!', style: GoogleFonts.inter(fontWeight: FontWeight.w700, color: AppConstants.posTextDark))),
+              Expanded(
+                child: Text(
+                  'Sent to Kitchen!',
+                  style: GoogleFonts.inter(
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+              ),
             ],
           ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Order: $orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 15)),
+              Text(
+                'Order: $orderNum',
+                style: GoogleFonts.inter(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 15,
+                ),
+              ),
               const SizedBox(height: 4),
-              Text('Floor: ${table.floorName ?? "—"}  •  Table: ${table.tableName}',
-                  style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium)),
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(color: const Color(0xFFFFF7ED), borderRadius: BorderRadius.circular(8)),
-                child: Text('Status: Kitchen In',
-                    style: GoogleFonts.inter(color: const Color(0xFFF59E0B), fontWeight: FontWeight.w700, fontSize: 13)),
+              Text(
+                'Floor: ${table.floorName ?? "—"}  •  Table: ${table.tableName}',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  color: AppConstants.posTextMedium,
+                ),
               ),
               const SizedBox(height: 8),
-              Text('Total: \$${_grandTotal.toStringAsFixed(2)}',
-                  style: GoogleFonts.inter(color: AppConstants.posGreen, fontWeight: FontWeight.w700, fontSize: 15)),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF7ED),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  'Status: Kitchen In',
+                  style: GoogleFonts.inter(
+                    color: const Color(0xFFF59E0B),
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Total: \$${_grandTotal.toStringAsFixed(2)}',
+                style: GoogleFonts.inter(
+                  color: AppConstants.posGreen,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 15,
+                ),
+              ),
               const SizedBox(height: 6),
-              Text('Table is now Reserved. View in Kitchen In page.',
-                  style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontSize: 12)),
+              Text(
+                'Table is now Reserved. View in Kitchen In page.',
+                style: GoogleFonts.inter(
+                  color: AppConstants.posTextMedium,
+                  fontSize: 12,
+                ),
+              ),
             ],
           ),
           actions: [
             ElevatedButton(
-              onPressed: () { Navigator.pop(ctx); _closeCart(); },
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFF59E0B)),
-              child: Text('Done', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
+              onPressed: () {
+                Navigator.pop(ctx);
+                _closeCart();
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFF59E0B),
+              ),
+              child: Text(
+                'Done',
+                style: GoogleFonts.inter(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ),
           ],
         ),
       );
     } else {
-      _showSnackBar(res['message'] ?? 'Failed to send to kitchen', isError: true);
+      _showSnackBar(
+        res['message'] ?? 'Failed to send to kitchen',
+        isError: true,
+      );
     }
   }
 
@@ -664,18 +847,22 @@ class _DineInScreenState extends State<DineInScreen> {
         }
         var k = 0;
         counts.forEach((name, qty) {
-          mods.add(ReceiptSubItem(id: k++, name: qty > 1 ? '$name (x$qty)' : name));
+          mods.add(
+            ReceiptSubItem(id: k++, name: qty > 1 ? '$name (x$qty)' : name),
+          );
         });
       }
 
-      out.add(ReceiptItem(
-        cartItemId: idx,
-        name: i.product.name,
-        quantity: i.quantity,
-        lineTotal: i.total,
-        comboItems: combos,
-        selectedModifiers: mods,
-      ));
+      out.add(
+        ReceiptItem(
+          cartItemId: idx,
+          name: i.product.name,
+          quantity: i.quantity,
+          lineTotal: i.total,
+          comboItems: combos,
+          selectedModifiers: mods,
+        ),
+      );
     }
     return out;
   }
@@ -690,10 +877,12 @@ class _DineInScreenState extends State<DineInScreen> {
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const Center(child: CircularProgressIndicator(color: AppConstants.posGreen)),
+      builder: (_) => const Center(
+        child: CircularProgressIndicator(color: AppConstants.posGreen),
+      ),
     );
 
-    final table     = _cartTable!;
+    final table = _cartTable!;
     final cartState = _stateFor(table.id);
 
     String orderNum = 'ORD-DINEIN';
@@ -702,51 +891,56 @@ class _DineInScreenState extends State<DineInScreen> {
     if (cartState.activeOrderId != null) {
       // Update the existing KitchenIn order → Completed
       res = await OrderService.instance.updateOrderStatus(
-          cartState.activeOrderId!, OrderService.statusCompleted);
-      orderNum = cartState.activeOrderNumber ?? 'ORD-#${cartState.activeOrderId}';
+        cartState.activeOrderId!,
+        OrderService.statusCompleted,
+      );
+      orderNum =
+          cartState.activeOrderNumber ?? 'ORD-#${cartState.activeOrderId}';
     } else {
       // No active order — create a new Completed order directly
-      final itemsPayload = _currentCart
-          .map((i) {
-            String formattedName = i.product.name;
-            if (i.product.isCombo && i.product.comboItems.isNotEmpty) {
-              final comboSubItems = i.product.comboItems.map((c) => '> ${c.name}').join('\n');
-              formattedName += '\n$comboSubItems';
-            } else if (i.selectedModifiers.isNotEmpty) {
-              Map<String, int> modCounts = {};
-              for (var m in i.selectedModifiers) {
-                modCounts[m.name] = (modCounts[m.name] ?? 0) + 1;
-              }
-              final modSubItems = modCounts.entries
-                  .map((e) => e.value > 1 ? '• ${e.key} (x${e.value})' : '• ${e.key}')
-                  .join('\n');
-              formattedName += '\n$modSubItems';
-            }
-            return {
-              'product_id':   i.product.id,
-              'product_name': formattedName,
-              'quantity':     i.quantity,
-              'price':        i.unitPrice,
-            };
-          })
-          .toList();
+      final itemsPayload = _currentCart.map((i) {
+        String formattedName = i.product.name;
+        if (i.product.isCombo && i.product.comboItems.isNotEmpty) {
+          final comboSubItems = i.product.comboItems
+              .map((c) => '> ${c.name}')
+              .join('\n');
+          formattedName += '\n$comboSubItems';
+        } else if (i.selectedModifiers.isNotEmpty) {
+          Map<String, int> modCounts = {};
+          for (var m in i.selectedModifiers) {
+            modCounts[m.name] = (modCounts[m.name] ?? 0) + 1;
+          }
+          final modSubItems = modCounts.entries
+              .map(
+                (e) => e.value > 1 ? '• ${e.key} (x${e.value})' : '• ${e.key}',
+              )
+              .join('\n');
+          formattedName += '\n$modSubItems';
+        }
+        return {
+          'product_id': i.product.id,
+          'product_name': formattedName,
+          'quantity': i.quantity,
+          'price': i.unitPrice,
+        };
+      }).toList();
 
       res = await OrderService.instance.placeOrder(
-        businessId:     '100',
-        items:          itemsPayload,
-        subtotal:       _subtotal,
-        discountType:   cartState.discountType,
-        discountValue:  cartState.discountValue,
+        businessId: '100',
+        items: itemsPayload,
+        subtotal: _subtotal,
+        discountType: cartState.discountType,
+        discountValue: cartState.discountValue,
         discountAmount: _discountAmount,
-        taxPercentage:  _taxPercentage,
-        taxAmount:      _taxAmount,
-        grandTotal:     _grandTotal,
-        orderStatus:    OrderService.statusCompleted,
-        orderType:      OrderService.typeDineIn,
-        floorId:        table.floorId,
-        floorName:      table.floorName,
-        tableId:        table.id,
-        tableName:      table.tableName,
+        taxPercentage: _taxPercentage,
+        taxAmount: _taxAmount,
+        grandTotal: _grandTotal,
+        orderStatus: OrderService.statusCompleted,
+        orderType: OrderService.typeDineIn,
+        floorId: table.floorId,
+        floorName: table.floorName,
+        tableId: table.id,
+        tableName: table.tableName,
       );
       orderNum = res['order_number'] as String? ?? orderNum;
     }
@@ -794,58 +988,119 @@ class _DineInScreenState extends State<DineInScreen> {
         context: context,
         builder: (ctx) => AlertDialog(
           backgroundColor: Colors.white,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+          ),
           title: Row(
             children: [
               Container(
-                width: 40, height: 40,
-                decoration: BoxDecoration(color: AppConstants.posGreenLight, borderRadius: BorderRadius.circular(10)),
-                child: const Icon(Icons.check_circle_rounded, color: AppConstants.posGreen),
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: AppConstants.posGreenLight,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(
+                  Icons.check_circle_rounded,
+                  color: AppConstants.posGreen,
+                ),
               ),
               const SizedBox(width: 12),
-              Expanded(child: Text('Order Completed!',
-                  style: GoogleFonts.inter(fontWeight: FontWeight.w700, color: AppConstants.posTextDark))),
+              Expanded(
+                child: Text(
+                  'Order Completed!',
+                  style: GoogleFonts.inter(
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+              ),
             ],
           ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Order: $orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 15)),
+              Text(
+                'Order: $orderNum',
+                style: GoogleFonts.inter(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 15,
+                ),
+              ),
               const SizedBox(height: 4),
-              Text('Floor: ${table.floorName ?? "—"}  •  Table: ${table.tableName}',
-                  style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium)),
+              Text(
+                'Floor: ${table.floorName ?? "—"}  •  Table: ${table.tableName}',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  color: AppConstants.posTextMedium,
+                ),
+              ),
               const SizedBox(height: 8),
-              Text('Total: \$${_grandTotal.toStringAsFixed(2)}',
-                  style: GoogleFonts.inter(color: AppConstants.posGreen, fontWeight: FontWeight.w700, fontSize: 15)),
+              Text(
+                'Total: \$${_grandTotal.toStringAsFixed(2)}',
+                style: GoogleFonts.inter(
+                  color: AppConstants.posGreen,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 15,
+                ),
+              ),
               const SizedBox(height: 6),
-              Text('Table is now Available. Order moved to history.',
-                  style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontSize: 12)),
+              Text(
+                'Table is now Available. Order moved to history.',
+                style: GoogleFonts.inter(
+                  color: AppConstants.posTextMedium,
+                  fontSize: 12,
+                ),
+              ),
             ],
           ),
           actions: [
             ElevatedButton(
-              onPressed: () { Navigator.pop(ctx); _closeCart(); },
-              style: ElevatedButton.styleFrom(backgroundColor: AppConstants.posGreen),
-              child: Text('Done', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
+              onPressed: () {
+                Navigator.pop(ctx);
+                _closeCart();
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppConstants.posGreen,
+              ),
+              child: Text(
+                'Done',
+                style: GoogleFonts.inter(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ),
           ],
         ),
       );
     } else {
-      _showSnackBar(res['message'] ?? 'Failed to complete order', isError: true);
+      _showSnackBar(
+        res['message'] ?? 'Failed to complete order',
+        isError: true,
+      );
     }
   }
 
   // ── FILTERED PRODUCTS ────────────────────────────────────────
 
   List<ProductModel> get _filteredProducts {
+    // Inactive products are off the menu entirely — they are discontinued, not
+    // temporarily unavailable. Out-of-stock ones stay visible but greyed out,
+    // so staff can see the dish exists and tell a customer it has sold out.
+    final available = _allProducts.where((p) => p.isActive);
+
     Iterable<ProductModel> list = _selectedCategoryName == 'All'
-        ? _allProducts
-        : _allProducts.where((p) => p.categoryName == _selectedCategoryName);
+        ? available
+        : available.where((p) => p.categoryName == _selectedCategoryName);
     if (_searchQuery.trim().isNotEmpty) {
       final q = _searchQuery.toLowerCase();
-      list = list.where((p) => p.name.toLowerCase().contains(q) || (p.sku?.toLowerCase().contains(q) ?? false));
+      list = list.where(
+        (p) =>
+            p.name.toLowerCase().contains(q) ||
+            (p.sku?.toLowerCase().contains(q) ?? false),
+      );
     }
     return list.toList();
   }
@@ -862,13 +1117,15 @@ class _DineInScreenState extends State<DineInScreen> {
     if (_isLoading) {
       return Container(
         color: AppConstants.posBackground,
-        child: const Center(child: CircularProgressIndicator(color: AppConstants.posGreen)),
+        child: const Center(
+          child: CircularProgressIndicator(color: AppConstants.posGreen),
+        ),
       );
     }
 
     return _cartTable != null
-        ? _buildCartView()     // Table cart opened
-        : _buildTableGrid();   // Floor/table selection view
+        ? _buildCartView() // Table cart opened
+        : _buildTableGrid(); // Floor/table selection view
   }
 
   // ══════════════════════════════════════════════════
@@ -879,13 +1136,14 @@ class _DineInScreenState extends State<DineInScreen> {
   /// left, the product search filling the rest.
   Widget _buildSearchBar() {
     return ProductSearchBar(
-      categories:         _categories,
-      selectedCategory:   _selectedCategoryName,
-      productCounts:      _categoryCounts,
-      onCategorySelected: (name) => setState(() => _selectedCategoryName = name),
-      controller:         _searchCtrl,
-      query:              _searchQuery,
-      onQueryChanged:     (v) => setState(() => _searchQuery = v),
+      categories: _categories,
+      selectedCategory: _selectedCategoryName,
+      productCounts: _categoryCounts,
+      onCategorySelected: (name) =>
+          setState(() => _selectedCategoryName = name),
+      controller: _searchCtrl,
+      query: _searchQuery,
+      onQueryChanged: (v) => setState(() => _searchQuery = v),
     );
   }
 
@@ -893,8 +1151,9 @@ class _DineInScreenState extends State<DineInScreen> {
   Map<String, int> get _categoryCounts {
     final counts = <String, int>{kAllCategories: _allProducts.length};
     for (final category in _categories) {
-      counts[category.name] =
-          _allProducts.where((p) => p.categoryName == category.name).length;
+      counts[category.name] = _allProducts
+          .where((p) => p.categoryName == category.name)
+          .length;
     }
     return counts;
   }
@@ -910,9 +1169,9 @@ class _DineInScreenState extends State<DineInScreen> {
   Widget _buildFloorChips() {
     return ListView.builder(
       scrollDirection: Axis.horizontal,
-      itemCount:       _floors.length,
+      itemCount: _floors.length,
       itemBuilder: (_, i) {
-        final floor      = _floors[i];
+        final floor = _floors[i];
         final isSelected = _selectedFloor?.id == floor.id;
 
         return GestureDetector(
@@ -921,26 +1180,36 @@ class _DineInScreenState extends State<DineInScreen> {
             _loadTablesForFloor(floor.id);
           },
           child: AnimatedContainer(
-            duration:  const Duration(milliseconds: 180),
-            margin:    const EdgeInsets.only(right: 8),
-            padding:   const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+            duration: const Duration(milliseconds: 180),
+            margin: const EdgeInsets.only(right: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color:        isSelected ? AppConstants.posGreen : const Color(0xFFF3F4F6),
+              color: isSelected
+                  ? AppConstants.posGreen
+                  : const Color(0xFFF3F4F6),
               borderRadius: BorderRadius.circular(20),
               border: Border.all(
-                color: isSelected ? AppConstants.posGreen : AppConstants.posBorderMedium,
+                color: isSelected
+                    ? AppConstants.posGreen
+                    : AppConstants.posBorderMedium,
               ),
               boxShadow: isSelected
-                  ? [BoxShadow(color: AppConstants.posGreen.withValues(alpha: 0.3), blurRadius: 6, offset: const Offset(0, 2))]
+                  ? [
+                      BoxShadow(
+                        color: AppConstants.posGreen.withValues(alpha: 0.3),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ]
                   : [],
             ),
             child: Text(
               floor.name,
               style: GoogleFonts.inter(
-                fontSize:   13,
+                fontSize: 13,
                 fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                color:      isSelected ? Colors.white : AppConstants.posTextDark,
+                color: isSelected ? Colors.white : AppConstants.posTextDark,
               ),
             ),
           ),
@@ -951,17 +1220,17 @@ class _DineInScreenState extends State<DineInScreen> {
 
   /// Shared surface styling for the Floor and Tables cards.
   BoxDecoration get _sectionCardDecoration => BoxDecoration(
-        color:        AppConstants.posSurface,
-        borderRadius: BorderRadius.circular(16),
-        border:       Border.all(color: AppConstants.posBorderMedium),
-        boxShadow: [
-          BoxShadow(
-            color:      Colors.black.withValues(alpha: 0.04),
-            blurRadius: 10,
-            offset:     const Offset(0, 2),
-          ),
-        ],
-      );
+    color: AppConstants.posSurface,
+    borderRadius: BorderRadius.circular(16),
+    border: Border.all(color: AppConstants.posBorderMedium),
+    boxShadow: [
+      BoxShadow(
+        color: Colors.black.withValues(alpha: 0.04),
+        blurRadius: 10,
+        offset: const Offset(0, 2),
+      ),
+    ],
+  );
 
   /// Card header: coloured icon tile, title, subtitle and an optional trailing
   /// widget. Used by both section cards so they line up visually.
@@ -976,26 +1245,39 @@ class _DineInScreenState extends State<DineInScreen> {
     return Row(
       children: [
         Container(
-          width: 38, height: 38,
-          decoration: BoxDecoration(color: iconBackground, borderRadius: BorderRadius.circular(10)),
+          width: 38,
+          height: 38,
+          decoration: BoxDecoration(
+            color: iconBackground,
+            borderRadius: BorderRadius.circular(10),
+          ),
           child: Icon(icon, size: 20, color: iconColor),
         ),
         const SizedBox(width: 12),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize:       MainAxisSize.min,
+            mainAxisSize: MainAxisSize.min,
             children: [
               Text(
                 title,
-                style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
-                maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.inter(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                  color: AppConstants.posTextDark,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
               const SizedBox(height: 2),
               Text(
                 subtitle,
-                style: GoogleFonts.inter(fontSize: 11, color: AppConstants.posTextMedium),
-                maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.inter(
+                  fontSize: 11,
+                  color: AppConstants.posTextMedium,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ],
           ),
@@ -1011,11 +1293,16 @@ class _DineInScreenState extends State<DineInScreen> {
 
   Widget _buildTableGrid() {
     if (_selectedFloor == null) {
-      return Center(child: Text('No floors available', style: GoogleFonts.inter(color: AppConstants.posTextLight)));
+      return Center(
+        child: Text(
+          'No floors available',
+          style: GoogleFonts.inter(color: AppConstants.posTextLight),
+        ),
+      );
     }
 
     return Container(
-      color:   AppConstants.posBackground,
+      color: AppConstants.posBackground,
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1032,36 +1319,49 @@ class _DineInScreenState extends State<DineInScreen> {
 
   Widget _buildFloorCard() {
     return Container(
-      width:     double.infinity,
-      padding:   const EdgeInsets.fromLTRB(18, 16, 18, 16),
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
       decoration: _sectionCardDecoration,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _cardHeader(
-            icon:           Icons.domain_rounded,
-            iconColor:      AppConstants.posGreen,
+            icon: Icons.domain_rounded,
+            iconColor: AppConstants.posGreen,
             iconBackground: AppConstants.posGreenLight,
-            title:          'Floor',
-            subtitle:       'Choose a floor to view its tables',
+            title: 'Floor',
+            subtitle: 'Choose a floor to view its tables',
             trailing: _floors.isEmpty
                 ? null
                 : Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
                     decoration: BoxDecoration(
-                      color:        AppConstants.posGreenLight,
+                      color: AppConstants.posGreenLight,
                       borderRadius: BorderRadius.circular(20),
-                      border:       Border.all(color: AppConstants.posGreenBorder),
+                      border: Border.all(color: AppConstants.posGreenBorder),
                     ),
                     child: Text(
                       '${_floors.length} ${_floors.length == 1 ? 'Floor' : 'Floors'}',
-                      style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: AppConstants.posGreenDark),
+                      style: GoogleFonts.inter(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: AppConstants.posGreenDark,
+                      ),
                     ),
                   ),
           ),
           const SizedBox(height: 14),
           if (_floors.isEmpty)
-            Text('No floors configured', style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextLight))
+            Text(
+              'No floors configured',
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                color: AppConstants.posTextLight,
+              ),
+            )
           else
             SizedBox(height: 36, child: _buildFloorChips()),
         ],
@@ -1075,7 +1375,7 @@ class _DineInScreenState extends State<DineInScreen> {
     final availableCount = _tables.where((t) => t.isAvailable).length;
 
     return Container(
-      width:      double.infinity,
+      width: double.infinity,
       decoration: _sectionCardDecoration,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1087,11 +1387,12 @@ class _DineInScreenState extends State<DineInScreen> {
               border: Border(bottom: BorderSide(color: AppConstants.posBorder)),
             ),
             child: _cardHeader(
-              icon:           Icons.table_restaurant_rounded,
-              iconColor:      const Color(0xFFF97316),
+              icon: Icons.table_restaurant_rounded,
+              iconColor: const Color(0xFFF97316),
               iconBackground: const Color(0xFFFFF7ED),
-              title:          'Tables — ${_selectedFloor!.name}',
-              subtitle:       '${_tables.length} tables  •  $availableCount available',
+              title: 'Tables — ${_selectedFloor!.name}',
+              subtitle:
+                  '${_tables.length} tables  •  $availableCount available',
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -1110,9 +1411,19 @@ class _DineInScreenState extends State<DineInScreen> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.table_bar_rounded, size: 48, color: Color(0xFF9CA3AF)),
+                        const Icon(
+                          Icons.table_bar_rounded,
+                          size: 48,
+                          color: Color(0xFF9CA3AF),
+                        ),
                         const SizedBox(height: 12),
-                        Text('No tables on this floor', style: GoogleFonts.inter(color: AppConstants.posTextLight, fontSize: 14)),
+                        Text(
+                          'No tables on this floor',
+                          style: GoogleFonts.inter(
+                            color: AppConstants.posTextLight,
+                            fontSize: 14,
+                          ),
+                        ),
                       ],
                     ),
                   )
@@ -1124,22 +1435,22 @@ class _DineInScreenState extends State<DineInScreen> {
                       final crossAxisCount = width >= 1100
                           ? 6
                           : width >= 880
-                              ? 5
-                              : width >= 640
-                                  ? 4
-                                  : width >= 420
-                                      ? 3
-                                      : 2;
+                          ? 5
+                          : width >= 640
+                          ? 4
+                          : width >= 420
+                          ? 3
+                          : 2;
 
                       return GridView.builder(
                         padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
                         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount:   crossAxisCount,
+                          crossAxisCount: crossAxisCount,
                           childAspectRatio: 1.3,
                           crossAxisSpacing: 14,
-                          mainAxisSpacing:  14,
+                          mainAxisSpacing: 14,
                         ),
-                        itemCount:   _tables.length,
+                        itemCount: _tables.length,
                         itemBuilder: (_, i) => _buildTableCard(_tables[i]),
                       );
                     },
@@ -1151,16 +1462,20 @@ class _DineInScreenState extends State<DineInScreen> {
   }
 
   Widget _buildTableCard(TableModel table) {
-    final isAvail   = table.isAvailable;
-    final hasCart   = _tableCartMap.containsKey(table.id) && _tableCartMap[table.id]!.items.isNotEmpty;
-    final cartCount = hasCart ? _tableCartMap[table.id]!.items.fold<int>(0, (s, i) => s + i.quantity) : 0;
+    final isAvail = table.isAvailable;
+    final hasCart =
+        _tableCartMap.containsKey(table.id) &&
+        _tableCartMap[table.id]!.items.isNotEmpty;
+    final cartCount = hasCart
+        ? _tableCartMap[table.id]!.items.fold<int>(0, (s, i) => s + i.quantity)
+        : 0;
 
     return GestureDetector(
       onTap: () => _openTableCart(table),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         decoration: BoxDecoration(
-          color:        Colors.white,
+          color: Colors.white,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
             color: isAvail ? const Color(0xFF10B981) : const Color(0xFFF97316),
@@ -1168,11 +1483,11 @@ class _DineInScreenState extends State<DineInScreen> {
           ),
           boxShadow: [
             BoxShadow(
-              color:      isAvail
+              color: isAvail
                   ? const Color(0xFF10B981).withValues(alpha: 0.1)
                   : const Color(0xFFF97316).withValues(alpha: 0.1),
               blurRadius: 8,
-              offset:     const Offset(0, 2),
+              offset: const Offset(0, 2),
             ),
           ],
         ),
@@ -1186,18 +1501,24 @@ class _DineInScreenState extends State<DineInScreen> {
                   Row(
                     children: [
                       Container(
-                        width: 10, height: 10,
+                        width: 10,
+                        height: 10,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: isAvail ? const Color(0xFF10B981) : const Color(0xFFF97316),
+                          color: isAvail
+                              ? const Color(0xFF10B981)
+                              : const Color(0xFFF97316),
                         ),
                       ),
                       const SizedBox(width: 6),
                       Text(
                         isAvail ? 'Available' : 'Reserved',
                         style: GoogleFonts.inter(
-                          fontSize: 11, fontWeight: FontWeight.w600,
-                          color: isAvail ? const Color(0xFF10B981) : const Color(0xFFF97316),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: isAvail
+                              ? const Color(0xFF10B981)
+                              : const Color(0xFFF97316),
                         ),
                       ),
                     ],
@@ -1205,27 +1526,39 @@ class _DineInScreenState extends State<DineInScreen> {
                   const Spacer(),
                   Text(
                     table.tableName,
-                    style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
+                    style: GoogleFonts.inter(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: AppConstants.posTextDark,
+                    ),
                   ),
                   const SizedBox(height: 4),
                   Text(
                     'ID: #${table.id}',
-                    style: GoogleFonts.inter(fontSize: 11, color: AppConstants.posTextLight),
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      color: AppConstants.posTextLight,
+                    ),
                   ),
                   const Spacer(),
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     decoration: BoxDecoration(
-                      color:        isAvail ? AppConstants.posGreenLight : const Color(0xFFFFF7ED),
+                      color: isAvail
+                          ? AppConstants.posGreenLight
+                          : const Color(0xFFFFF7ED),
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Center(
                       child: Text(
                         isAvail ? 'Open Table' : 'View Order',
                         style: GoogleFonts.inter(
-                          fontSize: 12, fontWeight: FontWeight.w700,
-                          color: isAvail ? AppConstants.posGreen : const Color(0xFFF97316),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: isAvail
+                              ? AppConstants.posGreen
+                              : const Color(0xFFF97316),
                         ),
                       ),
                     ),
@@ -1235,13 +1568,24 @@ class _DineInScreenState extends State<DineInScreen> {
             ),
             if (hasCart)
               Positioned(
-                top: 8, right: 8,
+                top: 8,
+                right: 8,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                  decoration: BoxDecoration(color: AppConstants.posGreen, borderRadius: BorderRadius.circular(10)),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppConstants.posGreen,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
                   child: Text(
                     '$cartCount item${cartCount == 1 ? '' : 's'}',
-                    style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.white),
+                    style: GoogleFonts.inter(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                    ),
                   ),
                 ),
               ),
@@ -1254,9 +1598,19 @@ class _DineInScreenState extends State<DineInScreen> {
   Widget _legendDot(Color color, String label) {
     return Row(
       children: [
-        Container(width: 9, height: 9, decoration: BoxDecoration(shape: BoxShape.circle, color: color)),
+        Container(
+          width: 9,
+          height: 9,
+          decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+        ),
         const SizedBox(width: 5),
-        Text(label, style: GoogleFonts.inter(fontSize: 11, color: AppConstants.posTextMedium)),
+        Text(
+          label,
+          style: GoogleFonts.inter(
+            fontSize: 11,
+            color: AppConstants.posTextMedium,
+          ),
+        ),
       ],
     );
   }
@@ -1294,10 +1648,10 @@ class _DineInScreenState extends State<DineInScreen> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
       child: CategoryCardsRow(
-        categories:    _categories,
-        selected:      _selectedCategoryName,
+        categories: _categories,
+        selected: _selectedCategoryName,
         productCounts: _categoryCounts,
-        onSelected:    (name) => setState(() => _selectedCategoryName = name),
+        onSelected: (name) => setState(() => _selectedCategoryName = name),
       ),
     );
   }
@@ -1321,162 +1675,237 @@ class _DineInScreenState extends State<DineInScreen> {
   Widget _buildProductGrid() {
     final products = _filteredProducts;
     if (products.isEmpty) {
-      return Center(child: Text('No products found', style: GoogleFonts.inter(color: AppConstants.posTextLight)));
+      return Center(
+        child: Text(
+          'No products found',
+          style: GoogleFonts.inter(color: AppConstants.posTextLight),
+        ),
+      );
     }
     return LayoutBuilder(
       builder: (context, constraints) => GridView.builder(
         padding: const EdgeInsets.all(14),
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount:   _effectiveColumns(constraints.maxWidth),
+          crossAxisCount: _effectiveColumns(constraints.maxWidth),
           childAspectRatio: _childAspectRatio,
           crossAxisSpacing: 12,
-          mainAxisSpacing:  12,
+          mainAxisSpacing: 12,
         ),
-        itemCount:   products.length,
+        itemCount: products.length,
         itemBuilder: (_, i) => _buildProductCard(products[i]),
       ),
     );
   }
 
   Widget _buildProductCard(ProductModel product) {
-    final qty    = _getQty(product.id);
+    final qty = _getQty(product.id);
     final inCart = qty > 0;
 
-    return GestureDetector(
-      onTap: () => _onProductCardTapped(product),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        decoration: BoxDecoration(
-          color:        Colors.white,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: inCart ? AppConstants.posGreen : const Color(0xFFF0F0F0),
-            width: inCart ? 2.0 : 1.0,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color:      inCart ? AppConstants.posGreen.withValues(alpha: 0.12) : Colors.black.withValues(alpha: 0.04),
-              blurRadius: inCart ? 8 : 4,
-              offset:     const Offset(0, 2),
+    return OutOfStockOverlay(
+      isOutOfStock: product.isOutOfStock,
+      child: GestureDetector(
+        onTap: () => _onProductCardTapped(product),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: inCart ? AppConstants.posGreen : const Color(0xFFF0F0F0),
+              width: inCart ? 2.0 : 1.0,
             ),
-          ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              flex: 6,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  Container(
-                    decoration: const BoxDecoration(
-                      color:        Color(0xFFF8F9FA),
-                      borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
-                    ),
-                    child: product.imageUrl != null && product.imageUrl!.isNotEmpty
-                        ? ClipRRect(
-                            borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
-                            child: Image.network(product.imageUrl!, fit: BoxFit.cover,
-                                errorBuilder: (_, _, _) => _emojiFallback(product.name)),
-                          )
-                        : _emojiFallback(product.name),
-                  ),
-                  if (product.isModifier || product.isCombo)
-                    Positioned(
-                      top: 6, left: 6,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: product.isModifier ? const Color(0xFF8B5CF6) : const Color(0xFFF59E0B),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          product.isModifier ? 'Modifier' : 'Combo',
-                          style: GoogleFonts.inter(fontSize: 8, fontWeight: FontWeight.w800, color: Colors.white),
-                        ),
-                      ),
-                    ),
-                  if (inCart)
-                    Positioned(
-                      top: 6, right: 6,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                        decoration: BoxDecoration(color: AppConstants.posGreen, borderRadius: BorderRadius.circular(8)),
-                        child: Text('$qty', style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.white)),
-                      ),
-                    ),
-                ],
+            boxShadow: [
+              BoxShadow(
+                color: inCart
+                    ? AppConstants.posGreen.withValues(alpha: 0.12)
+                    : Colors.black.withValues(alpha: 0.04),
+                blurRadius: inCart ? 8 : 4,
+                offset: const Offset(0, 2),
               ),
-            ),
-            Expanded(
-              flex: 4,
-              child: LayoutBuilder(builder: (context, details) {
-                // A square card gives the details block less height than the
-                // old portrait one, so the layout is chosen from the room it
-                // actually has rather than from the column count.
-                final compact = details.maxHeight < 70;
-
-                return Padding(
-                  padding: EdgeInsets.all(compact ? 6 : 8),
-                  child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 6,
+                child: Stack(
+                  fit: StackFit.expand,
                   children: [
-                    Flexible(
-                      child: Text(
-                        product.name,
-                        style: GoogleFonts.inter(fontSize: compact ? 11 : 12, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
-                        maxLines: compact ? 1 : 2, overflow: TextOverflow.ellipsis,
+                    Container(
+                      decoration: const BoxDecoration(
+                        color: Color(0xFFF8F9FA),
+                        borderRadius: BorderRadius.vertical(
+                          top: Radius.circular(14),
+                        ),
                       ),
+                      child:
+                          product.imageUrl != null &&
+                              product.imageUrl!.isNotEmpty
+                          ? ClipRRect(
+                              borderRadius: const BorderRadius.vertical(
+                                top: Radius.circular(14),
+                              ),
+                              child: Image.network(
+                                product.imageUrl!,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, _, _) =>
+                                    _emojiFallback(product.name),
+                              ),
+                            )
+                          : _emojiFallback(product.name),
                     ),
-                    SizedBox(height: compact ? 2 : 4),
-                    Row(
-                      children: [
-                        Flexible(
+                    if (product.isModifier || product.isCombo)
+                      Positioned(
+                        top: 6,
+                        left: 6,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: product.isModifier
+                                ? const Color(0xFF8B5CF6)
+                                : const Color(0xFFF59E0B),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
                           child: Text(
-                            '\$${product.price.toStringAsFixed(2)}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: GoogleFonts.inter(fontSize: compact ? 12 : 13, fontWeight: FontWeight.w800, color: AppConstants.posGreen),
+                            product.isModifier ? 'Modifier' : 'Combo',
+                            style: GoogleFonts.inter(
+                              fontSize: 8,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
-                        const Spacer(),
-                        if (product.isModifier)
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFF3E8FF),
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: const Color(0xFFC4B5FD)),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.tune_rounded, size: 10, color: Color(0xFF8B5CF6)),
-                                const SizedBox(width: 3),
-                                Text(
-                                  'Customize',
-                                  style: GoogleFonts.inter(fontSize: 9, fontWeight: FontWeight.w700, color: const Color(0xFF8B5CF6)),
-                                ),
-                              ],
-                            ),
-                          )
-                        else
-                          Container(
-                            width: compact ? 20 : 24,
-                            height: compact ? 20 : 24,
-                            decoration: const BoxDecoration(color: AppConstants.posGreenLight, shape: BoxShape.circle),
-                            child: Icon(Icons.add, size: compact ? 14 : 16, color: AppConstants.posGreen),
+                      ),
+                    if (inCart)
+                      Positioned(
+                        top: 6,
+                        right: 6,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3,
                           ),
-                      ],
-                    ),
+                          decoration: BoxDecoration(
+                            color: AppConstants.posGreen,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '$qty',
+                            style: GoogleFonts.inter(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
-                  ),
-                );
-              }),
-            ),
-          ],
+                ),
+              ),
+              Expanded(
+                flex: 4,
+                child: LayoutBuilder(
+                  builder: (context, details) {
+                    // A square card gives the details block less height than the
+                    // old portrait one, so the layout is chosen from the room it
+                    // actually has rather than from the column count.
+                    final compact = details.maxHeight < 70;
+
+                    return Padding(
+                      padding: EdgeInsets.all(compact ? 6 : 8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              product.name,
+                              style: GoogleFonts.inter(
+                                fontSize: compact ? 11 : 12,
+                                fontWeight: FontWeight.w700,
+                                color: AppConstants.posTextDark,
+                              ),
+                              maxLines: compact ? 1 : 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          SizedBox(height: compact ? 2 : 4),
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  '\$${product.price.toStringAsFixed(2)}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: GoogleFonts.inter(
+                                    fontSize: compact ? 12 : 13,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppConstants.posGreen,
+                                  ),
+                                ),
+                              ),
+                              const Spacer(),
+                              if (product.isModifier)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF3E8FF),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: const Color(0xFFC4B5FD),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(
+                                        Icons.tune_rounded,
+                                        size: 10,
+                                        color: Color(0xFF8B5CF6),
+                                      ),
+                                      const SizedBox(width: 3),
+                                      Text(
+                                        'Customize',
+                                        style: GoogleFonts.inter(
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.w700,
+                                          color: const Color(0xFF8B5CF6),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                )
+                              else
+                                Container(
+                                  width: compact ? 20 : 24,
+                                  height: compact ? 20 : 24,
+                                  decoration: const BoxDecoration(
+                                    color: AppConstants.posGreenLight,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Icon(
+                                    Icons.add,
+                                    size: compact ? 14 : 16,
+                                    color: AppConstants.posGreen,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1488,9 +1917,9 @@ class _DineInScreenState extends State<DineInScreen> {
     if (n.contains('burger')) emoji = '🍔';
     if (n.contains('juice') || n.contains('drink')) emoji = '🧃';
     if (n.contains('salad')) emoji = '🥗';
-    if (n.contains('soup'))  emoji = '🍜';
+    if (n.contains('soup')) emoji = '🍜';
     if (n.contains('pasta')) emoji = '🍝';
-    if (n.contains('taco'))  emoji = '🌮';
+    if (n.contains('taco')) emoji = '🌮';
     if (n.contains('sushi')) emoji = '🍱';
     return Center(child: Text(emoji, style: const TextStyle(fontSize: 34)));
   }
@@ -1502,13 +1931,13 @@ class _DineInScreenState extends State<DineInScreen> {
   Widget _buildCartPanel() {
     if (_cartTable == null) return const SizedBox.shrink();
 
-    final table     = _cartTable!;
+    final table = _cartTable!;
     final cartState = _stateFor(table.id);
 
     return Container(
       width: 340,
       decoration: const BoxDecoration(
-        color:  Colors.white,
+        color: Colors.white,
         border: Border(left: BorderSide(color: Color(0xFFF0F0F0))),
       ),
       child: Column(
@@ -1517,7 +1946,7 @@ class _DineInScreenState extends State<DineInScreen> {
           Container(
             padding: const EdgeInsets.all(14),
             decoration: const BoxDecoration(
-              color:  Color(0xFFECFDF5),
+              color: Color(0xFFECFDF5),
               border: Border(bottom: BorderSide(color: Color(0xFFD1FAE5))),
             ),
             child: Row(
@@ -1530,13 +1959,18 @@ class _DineInScreenState extends State<DineInScreen> {
                     onTap: _closeCart,
                     borderRadius: BorderRadius.circular(10),
                     child: Container(
-                      width: 36, height: 36,
+                      width: 36,
+                      height: 36,
                       decoration: BoxDecoration(
                         color: Colors.white,
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(color: AppConstants.posGreenBorder),
                       ),
-                      child: const Icon(Icons.arrow_back_rounded, size: 19, color: AppConstants.posGreenDark),
+                      child: const Icon(
+                        Icons.arrow_back_rounded,
+                        size: 19,
+                        color: AppConstants.posGreenDark,
+                      ),
                     ),
                   ),
                 ),
@@ -1547,11 +1981,18 @@ class _DineInScreenState extends State<DineInScreen> {
                     children: [
                       Text(
                         table.tableName,
-                        style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w800, color: AppConstants.posGreen),
+                        style: GoogleFonts.inter(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posGreen,
+                        ),
                       ),
                       Text(
                         '${table.floorName ?? ""}  •  ID: #${table.id}',
-                        style: GoogleFonts.inter(fontSize: 11, color: AppConstants.posTextMedium),
+                        style: GoogleFonts.inter(
+                          fontSize: 11,
+                          color: AppConstants.posTextMedium,
+                        ),
                       ),
                     ],
                   ),
@@ -1560,10 +2001,17 @@ class _DineInScreenState extends State<DineInScreen> {
                   GestureDetector(
                     onTap: () => setState(() {
                       cartState.items.clear();
-                      cartState.discountType  = 'none';
+                      cartState.discountType = 'none';
                       cartState.discountValue = 0.0;
                     }),
-                    child: Text('Clear', style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posRed, fontWeight: FontWeight.w500)),
+                    child: Text(
+                      'Clear',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        color: AppConstants.posRed,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
                   ),
               ],
             ),
@@ -1574,10 +2022,11 @@ class _DineInScreenState extends State<DineInScreen> {
             child: _currentCart.isEmpty
                 ? _buildEmptyCart()
                 : ListView.separated(
-                    padding:          const EdgeInsets.symmetric(vertical: 6),
-                    itemCount:        _currentCart.length,
-                    separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFFF8F8F8)),
-                    itemBuilder:      (_, i) => _buildCartItem(_currentCart[i]),
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    itemCount: _currentCart.length,
+                    separatorBuilder: (_, __) =>
+                        const Divider(height: 1, color: Color(0xFFF8F8F8)),
+                    itemBuilder: (_, i) => _buildCartItem(_currentCart[i]),
                   ),
           ),
 
@@ -1598,9 +2047,19 @@ class _DineInScreenState extends State<DineInScreen> {
                     ),
                   ],
                   const SizedBox(height: 5),
-                  _totalRow('Tax (${_taxPercentage.toStringAsFixed(1)}%)', '\$${_taxAmount.toStringAsFixed(2)}'),
-                  const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: _DashedDivider()),
-                  _totalRow('Grand Total', '\$${_grandTotal.toStringAsFixed(2)}', isTotal: true),
+                  _totalRow(
+                    'Tax (${_taxPercentage.toStringAsFixed(1)}%)',
+                    '\$${_taxAmount.toStringAsFixed(2)}',
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 8),
+                    child: _DashedDivider(),
+                  ),
+                  _totalRow(
+                    'Grand Total',
+                    '\$${_grandTotal.toStringAsFixed(2)}',
+                    isTotal: true,
+                  ),
                   const SizedBox(height: 12),
 
                   // Discount button
@@ -1609,20 +2068,28 @@ class _DineInScreenState extends State<DineInScreen> {
                     child: Container(
                       height: 40,
                       decoration: BoxDecoration(
-                        color:        const Color(0xFFF3F4F6),
+                        color: const Color(0xFFF3F4F6),
                         borderRadius: BorderRadius.circular(10),
-                        border:       Border.all(color: const Color(0xFFE5E7EB)),
+                        border: Border.all(color: const Color(0xFFE5E7EB)),
                       ),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Icon(Icons.local_offer_outlined, size: 16, color: AppConstants.posGreen),
+                          const Icon(
+                            Icons.local_offer_outlined,
+                            size: 16,
+                            color: AppConstants.posGreen,
+                          ),
                           const SizedBox(width: 6),
                           Text(
                             cartState.discountType != 'none'
                                 ? 'Discount: ${cartState.discountType == 'fixed' ? '\$' : ''}${cartState.discountValue.toStringAsFixed(1)}${cartState.discountType == 'percentage' ? '%' : ''}'
                                 : 'Add Discount',
-                            style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+                            style: GoogleFonts.inter(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppConstants.posTextDark,
+                            ),
                           ),
                         ],
                       ),
@@ -1640,16 +2107,35 @@ class _DineInScreenState extends State<DineInScreen> {
                           child: Container(
                             height: 46,
                             decoration: BoxDecoration(
-                              color:        const Color(0xFFF59E0B),
+                              color: const Color(0xFFF59E0B),
                               borderRadius: BorderRadius.circular(12),
-                              boxShadow: [BoxShadow(color: const Color(0xFFF59E0B).withValues(alpha: 0.3), blurRadius: 8, offset: const Offset(0, 3))],
+                              boxShadow: [
+                                BoxShadow(
+                                  color: const Color(
+                                    0xFFF59E0B,
+                                  ).withValues(alpha: 0.3),
+                                  blurRadius: 8,
+                                  offset: const Offset(0, 3),
+                                ),
+                              ],
                             ),
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                const Icon(Icons.kitchen_rounded, size: 18, color: Colors.white),
+                                const Icon(
+                                  Icons.kitchen_rounded,
+                                  size: 18,
+                                  color: Colors.white,
+                                ),
                                 const SizedBox(width: 6),
-                                Text('Kitchen In', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white)),
+                                Text(
+                                  'Kitchen In',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.white,
+                                  ),
+                                ),
                               ],
                             ),
                           ),
@@ -1663,16 +2149,35 @@ class _DineInScreenState extends State<DineInScreen> {
                           child: Container(
                             height: 46,
                             decoration: BoxDecoration(
-                              color:        AppConstants.posGreen,
+                              color: AppConstants.posGreen,
                               borderRadius: BorderRadius.circular(12),
-                              boxShadow: [BoxShadow(color: AppConstants.posGreen.withValues(alpha: 0.3), blurRadius: 8, offset: const Offset(0, 3))],
+                              boxShadow: [
+                                BoxShadow(
+                                  color: AppConstants.posGreen.withValues(
+                                    alpha: 0.3,
+                                  ),
+                                  blurRadius: 8,
+                                  offset: const Offset(0, 3),
+                                ),
+                              ],
                             ),
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                const Icon(Icons.check_circle_rounded, size: 18, color: Colors.white),
+                                const Icon(
+                                  Icons.check_circle_rounded,
+                                  size: 18,
+                                  color: Colors.white,
+                                ),
                                 const SizedBox(width: 6),
-                                Text('Complete', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white)),
+                                Text(
+                                  'Complete',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.white,
+                                  ),
+                                ),
                               ],
                             ),
                           ),
@@ -1695,14 +2200,35 @@ class _DineInScreenState extends State<DineInScreen> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: 64, height: 64,
-            decoration: BoxDecoration(color: const Color(0xFFF5F5F5), borderRadius: BorderRadius.circular(16)),
-            child: const Icon(Icons.restaurant_menu_rounded, size: 32, color: Color(0xFF9CA3AF)),
+            width: 64,
+            height: 64,
+            decoration: BoxDecoration(
+              color: const Color(0xFFF5F5F5),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: const Icon(
+              Icons.restaurant_menu_rounded,
+              size: 32,
+              color: Color(0xFF9CA3AF),
+            ),
           ),
           const SizedBox(height: 12),
-          Text('Cart is empty', style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w600, color: AppConstants.posTextDark)),
+          Text(
+            'Cart is empty',
+            style: GoogleFonts.inter(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: AppConstants.posTextDark,
+            ),
+          ),
           const SizedBox(height: 4),
-          Text('Tap a product to add it', style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextLight)),
+          Text(
+            'Tap a product to add it',
+            style: GoogleFonts.inter(
+              fontSize: 12,
+              color: AppConstants.posTextLight,
+            ),
+          ),
         ],
       ),
     );
@@ -1722,8 +2248,13 @@ class _DineInScreenState extends State<DineInScreen> {
                   children: [
                     Text(
                       item.product.name,
-                      style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
-                      maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: AppConstants.posTextDark,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                     const SizedBox(height: 3),
                     _DineInInlinePriceField(
@@ -1735,22 +2266,50 @@ class _DineInScreenState extends State<DineInScreen> {
               ),
               Row(
                 children: [
-                  _qtyBtn(Icons.remove, () => _decrement(item.product), const Color(0xFFF3F4F6), AppConstants.posTextDark),
+                  _qtyBtn(
+                    Icons.remove,
+                    () => _decrement(item.product),
+                    const Color(0xFFF3F4F6),
+                    AppConstants.posTextDark,
+                  ),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: Text('${item.quantity}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark)),
+                    child: Text(
+                      '${item.quantity}',
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: AppConstants.posTextDark,
+                      ),
+                    ),
                   ),
-                  _qtyBtn(Icons.add, () => _addToCart(item.product), AppConstants.posGreenLight, AppConstants.posGreen),
+                  _qtyBtn(
+                    Icons.add,
+                    () => _addToCart(item.product),
+                    AppConstants.posGreenLight,
+                    AppConstants.posGreen,
+                  ),
                 ],
               ),
               const SizedBox(width: 10),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  Text('\$${item.total.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark)),
+                  Text(
+                    '\$${item.total.toStringAsFixed(2)}',
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posTextDark,
+                    ),
+                  ),
                   GestureDetector(
                     onTap: () => _removeFromCart(item.product.id),
-                    child: const Icon(Icons.close_rounded, size: 14, color: AppConstants.posTextLight),
+                    child: const Icon(
+                      Icons.close_rounded,
+                      size: 14,
+                      color: AppConstants.posTextLight,
+                    ),
                   ),
                 ],
               ),
@@ -1792,7 +2351,9 @@ class _DineInScreenState extends State<DineInScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: modCounts.entries.map((entry) {
-                      final label = entry.value > 1 ? '• ${entry.key} (x${entry.value})' : '• ${entry.key}';
+                      final label = entry.value > 1
+                          ? '• ${entry.key} (x${entry.value})'
+                          : '• ${entry.key}';
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 2),
                         child: Text(
@@ -1818,19 +2379,50 @@ class _DineInScreenState extends State<DineInScreen> {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        width: 26, height: 26,
-        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(6)),
+        width: 26,
+        height: 26,
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(6),
+        ),
         child: Icon(icon, size: 14, color: iconColor),
       ),
     );
   }
 
-  Widget _totalRow(String label, String value, {bool isTotal = false, Color? textColor}) {
+  Widget _totalRow(
+    String label,
+    String value, {
+    bool isTotal = false,
+    Color? textColor,
+  }) {
     return Row(
       children: [
-        Text(label, style: GoogleFonts.inter(fontSize: isTotal ? 15 : 13, fontWeight: isTotal ? FontWeight.w700 : FontWeight.w400, color: textColor ?? (isTotal ? AppConstants.posTextDark : AppConstants.posTextMedium))),
+        Text(
+          label,
+          style: GoogleFonts.inter(
+            fontSize: isTotal ? 15 : 13,
+            fontWeight: isTotal ? FontWeight.w700 : FontWeight.w400,
+            color:
+                textColor ??
+                (isTotal
+                    ? AppConstants.posTextDark
+                    : AppConstants.posTextMedium),
+          ),
+        ),
         const Spacer(),
-        Text(value, style: GoogleFonts.inter(fontSize: isTotal ? 17 : 13, fontWeight: isTotal ? FontWeight.w800 : FontWeight.w600, color: textColor ?? (isTotal ? AppConstants.posTextDark : AppConstants.posTextMedium))),
+        Text(
+          value,
+          style: GoogleFonts.inter(
+            fontSize: isTotal ? 17 : 13,
+            fontWeight: isTotal ? FontWeight.w800 : FontWeight.w600,
+            color:
+                textColor ??
+                (isTotal
+                    ? AppConstants.posTextDark
+                    : AppConstants.posTextMedium),
+          ),
+        ),
       ],
     );
   }
@@ -1838,20 +2430,38 @@ class _DineInScreenState extends State<DineInScreen> {
   // ── DISCOUNT DIALOG ──────────────────────────────────────────
 
   void _openDiscountDialog(_TableCartState cartState) {
-    String type   = cartState.discountType == 'none' ? 'fixed' : cartState.discountType;
-    final valCtrl = TextEditingController(text: cartState.discountValue > 0 ? cartState.discountValue.toString() : '');
+    String type = cartState.discountType == 'none'
+        ? 'fixed'
+        : cartState.discountType;
+    final valCtrl = TextEditingController(
+      text: cartState.discountValue > 0
+          ? cartState.discountValue.toString()
+          : '',
+    );
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setModal) => AlertDialog(
           backgroundColor: Colors.white,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
           title: Row(
             children: [
-              const Icon(Icons.local_offer_rounded, color: AppConstants.posGreen, size: 22),
+              const Icon(
+                Icons.local_offer_rounded,
+                color: AppConstants.posGreen,
+                size: 22,
+              ),
               const SizedBox(width: 10),
-              Text('Apply Discount', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16)),
+              Text(
+                'Apply Discount',
+                style: GoogleFonts.inter(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 16,
+                ),
+              ),
             ],
           ),
           content: Column(
@@ -1860,23 +2470,44 @@ class _DineInScreenState extends State<DineInScreen> {
             children: [
               Row(
                 children: [
-                  Expanded(child: _discountBtn('fixed',      'Fixed (\$)',     type, setModal, () => type = 'fixed')),
+                  Expanded(
+                    child: _discountBtn(
+                      'fixed',
+                      'Fixed (\$)',
+                      type,
+                      setModal,
+                      () => type = 'fixed',
+                    ),
+                  ),
                   const SizedBox(width: 10),
-                  Expanded(child: _discountBtn('percentage', 'Percentage (%)', type, setModal, () => type = 'percentage')),
+                  Expanded(
+                    child: _discountBtn(
+                      'percentage',
+                      'Percentage (%)',
+                      type,
+                      setModal,
+                      () => type = 'percentage',
+                    ),
+                  ),
                 ],
               ),
               const SizedBox(height: 14),
               TextFormField(
                 controller: valCtrl,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
                 autofocus: true,
                 style: GoogleFonts.inter(fontSize: 14),
                 decoration: InputDecoration(
-                  hintText:  type == 'fixed' ? 'e.g. 5.00' : 'e.g. 10',
+                  hintText: type == 'fixed' ? 'e.g. 5.00' : 'e.g. 10',
                   suffixText: type == 'fixed' ? '\$' : '%',
-                  filled:    true,
+                  filled: true,
                   fillColor: const Color(0xFFF9FAFB),
-                  border:    OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: Color(0xFFE5E7EB))),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                  ),
                 ),
               ),
             ],
@@ -1884,19 +2515,39 @@ class _DineInScreenState extends State<DineInScreen> {
           actions: [
             TextButton(
               onPressed: () {
-                setState(() { cartState.discountType = 'none'; cartState.discountValue = 0.0; });
+                setState(() {
+                  cartState.discountType = 'none';
+                  cartState.discountValue = 0.0;
+                });
                 Navigator.pop(ctx);
               },
-              child: Text('Remove', style: GoogleFonts.inter(color: AppConstants.posRed)),
+              child: Text(
+                'Remove',
+                style: GoogleFonts.inter(color: AppConstants.posRed),
+              ),
             ),
             ElevatedButton(
               onPressed: () {
                 final v = double.tryParse(valCtrl.text.trim()) ?? 0.0;
-                setState(() { cartState.discountType = type; cartState.discountValue = v; });
+                setState(() {
+                  cartState.discountType = type;
+                  cartState.discountValue = v;
+                });
                 Navigator.pop(ctx);
               },
-              style: ElevatedButton.styleFrom(backgroundColor: AppConstants.posGreen, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
-              child: Text('Apply', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppConstants.posGreen,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              child: Text(
+                'Apply',
+                style: GoogleFonts.inter(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ),
           ],
         ),
@@ -1904,17 +2555,32 @@ class _DineInScreenState extends State<DineInScreen> {
     );
   }
 
-  Widget _discountBtn(String value, String label, String current, void Function(void Function()) setModal, VoidCallback onSelect) {
+  Widget _discountBtn(
+    String value,
+    String label,
+    String current,
+    void Function(void Function()) setModal,
+    VoidCallback onSelect,
+  ) {
     final isSel = current == value;
     return GestureDetector(
       onTap: () => setModal(onSelect),
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 10),
         decoration: BoxDecoration(
-          color:        isSel ? AppConstants.posGreen : const Color(0xFFF3F4F6),
+          color: isSel ? AppConstants.posGreen : const Color(0xFFF3F4F6),
           borderRadius: BorderRadius.circular(8),
         ),
-        child: Center(child: Text(label, style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: isSel ? Colors.white : AppConstants.posTextDark))),
+        child: Center(
+          child: Text(
+            label,
+            style: GoogleFonts.inter(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: isSel ? Colors.white : AppConstants.posTextDark,
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -1928,10 +2594,14 @@ class _DineInInlinePriceField extends StatefulWidget {
   final double initialPrice;
   final ValueChanged<double> onChanged;
 
-  const _DineInInlinePriceField({required this.initialPrice, required this.onChanged});
+  const _DineInInlinePriceField({
+    required this.initialPrice,
+    required this.onChanged,
+  });
 
   @override
-  State<_DineInInlinePriceField> createState() => _DineInInlinePriceFieldState();
+  State<_DineInInlinePriceField> createState() =>
+      _DineInInlinePriceFieldState();
 }
 
 class _DineInInlinePriceFieldState extends State<_DineInInlinePriceField> {
@@ -1942,9 +2612,11 @@ class _DineInInlinePriceFieldState extends State<_DineInInlinePriceField> {
   @override
   void initState() {
     super.initState();
-    _ctrl  = TextEditingController(text: widget.initialPrice.toStringAsFixed(2));
+    _ctrl = TextEditingController(text: widget.initialPrice.toStringAsFixed(2));
     _focus = FocusNode();
-    _focus.addListener(() { if (!_focus.hasFocus && _editing) _confirm(); });
+    _focus.addListener(() {
+      if (!_focus.hasFocus && _editing) _confirm();
+    });
   }
 
   @override
@@ -1976,22 +2648,44 @@ class _DineInInlinePriceFieldState extends State<_DineInInlinePriceField> {
   Widget build(BuildContext context) {
     if (_editing) {
       return SizedBox(
-        width: 80, height: 24,
+        width: 80,
+        height: 24,
         child: TextField(
-          controller:   _ctrl,
-          focusNode:    _focus,
-          autofocus:    true,
+          controller: _ctrl,
+          focusNode: _focus,
+          autofocus: true,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}'))],
-          onSubmitted:  (_) => _confirm(),
-          style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: AppConstants.posGreen),
+          inputFormatters: [
+            FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}')),
+          ],
+          onSubmitted: (_) => _confirm(),
+          style: GoogleFonts.inter(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: AppConstants.posGreen,
+          ),
           decoration: InputDecoration(
-            isDense:        true,
-            contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-            prefixText:     '\$ ',
-            prefixStyle:    GoogleFonts.inter(fontSize: 11, color: AppConstants.posGreen),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(4), borderSide: const BorderSide(color: AppConstants.posGreen)),
-            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(4), borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.5)),
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 4,
+              vertical: 2,
+            ),
+            prefixText: '\$ ',
+            prefixStyle: GoogleFonts.inter(
+              fontSize: 11,
+              color: AppConstants.posGreen,
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(4),
+              borderSide: const BorderSide(color: AppConstants.posGreen),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(4),
+              borderSide: const BorderSide(
+                color: AppConstants.posGreen,
+                width: 1.5,
+              ),
+            ),
           ),
         ),
       );
@@ -1999,7 +2693,7 @@ class _DineInInlinePriceFieldState extends State<_DineInInlinePriceField> {
 
     return GestureDetector(
       onTap: () => setState(() {
-        _editing   = true;
+        _editing = true;
         _ctrl.text = widget.initialPrice.toStringAsFixed(2);
       }),
       child: Tooltip(
@@ -2007,7 +2701,14 @@ class _DineInInlinePriceFieldState extends State<_DineInInlinePriceField> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text('\$${widget.initialPrice.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: AppConstants.posGreen)),
+            Text(
+              '\$${widget.initialPrice.toStringAsFixed(2)}',
+              style: GoogleFonts.inter(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: AppConstants.posGreen,
+              ),
+            ),
             const SizedBox(width: 3),
             const Icon(Icons.edit, size: 10, color: AppConstants.posGreen),
           ],
@@ -2029,11 +2730,18 @@ class _DashedDivider extends StatelessWidget {
     return LayoutBuilder(
       builder: (_, c) {
         const dashW = 5.0;
-        const gap   = 4.0;
+        const gap = 4.0;
         final count = (c.maxWidth / (dashW + gap)).floor();
         return Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: List.generate(count, (_) => Container(width: dashW, height: 1, color: const Color(0xFFE0E0E0))),
+          children: List.generate(
+            count,
+            (_) => Container(
+              width: dashW,
+              height: 1,
+              color: const Color(0xFFE0E0E0),
+            ),
+          ),
         );
       },
     );

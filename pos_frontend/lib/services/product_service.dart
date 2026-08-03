@@ -154,6 +154,37 @@ class ProductService {
   }
 
   // ── Delete Product ──
+  /// Flips a product between In Stock and Out of Stock.
+  ///
+  /// A dedicated endpoint rather than a full update: the Inventory list toggles
+  /// this inline, and resending the whole product to change one flag would let
+  /// a stale row overwrite someone else's concurrent edit.
+  Future<Map<String, dynamic>> updateStockStatus({
+    required int id,
+    required bool outOfStock,
+  }) async {
+    try {
+      final uri =
+          Uri.parse('${AppConstants.baseUrl}/api/products/$id/stock-status');
+      final response = await client
+          .patch(
+            uri,
+            headers: AppConstants.jsonHeaders,
+            body: jsonEncode({
+              'stock_status': outOfStock ? 'OutOfStock' : 'InStock',
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Could not reach the server to update availability.',
+      };
+    }
+  }
+
   Future<Map<String, dynamic>> deleteProduct(int id) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/products/$id');

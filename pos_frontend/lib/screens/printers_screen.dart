@@ -7,6 +7,7 @@ import '../models/printer_settings_model.dart';
 import '../printing/esc_pos.dart';
 import '../services/auth_service.dart';
 import '../services/printer_service.dart';
+import '../widgets/app_dropdown.dart';
 
 // ══════════════════════════════════════════════════════
 //  PRINTERS SCREEN
@@ -917,18 +918,17 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
 
                 _label('Paper size'),
                 const SizedBox(height: 6),
-                _dropdown(
+                AppDropdown<String>(
                   value: _paperSize,
                   hint: 'Paper size',
+                  icon: Icons.receipt_long_rounded,
                   items: _paperSizes
-                      .map((p) => DropdownMenuItem<String>(
-                            value: p['value'],
-                            child: Text(p['label']!,
-                                style: GoogleFonts.inter(fontSize: 13)),
+                      .map((p) => AppDropdownItem<String>(
+                            value: p['value']!,
+                            label: p['label']!,
                           ))
                       .toList(),
-                  onChanged: (v) =>
-                      setState(() => _paperSize = v ?? PaperSize.mm80),
+                  onChanged: (v) => setState(() => _paperSize = v),
                 ),
 
                 if (_error.isNotEmpty) ...[

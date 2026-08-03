@@ -10,6 +10,13 @@ class ProductModel {
   final String? brand;
   final double price;
   final String status;
+
+  /// 'InStock' | 'OutOfStock' — availability, toggled from the Inventory list.
+  ///
+  /// Separate from any quantity: the kitchen marks a dish sold out mid-service
+  /// without counting units.
+  final String stockStatus;
+
   final String? imageUrl;
   final String productType; // 'normal' | 'modifier' | 'combo'
   final List<ProductModifierModel> modifiers;
@@ -27,6 +34,7 @@ class ProductModel {
     this.brand,
     required this.price,
     this.status = 'Active',
+    this.stockStatus = 'InStock',
     this.imageUrl,
     this.productType = 'normal',
     this.modifiers = const [],
@@ -54,6 +62,9 @@ class ProductModel {
               : double.tryParse(json['price'].toString()) ?? 0.0)
           : 0.0,
       status: json['status'] as String? ?? 'Active',
+      // Products created before availability existed come back null, and the
+      // safe reading of "unknown" is sellable — not hidden from the menu.
+      stockStatus: json['stock_status'] as String? ?? 'InStock',
       imageUrl: json['image_url'] as String?,
       productType: json['product_type'] as String? ?? 'normal',
       modifiers: json['modifiers'] != null && json['modifiers'] is List
@@ -82,6 +93,7 @@ class ProductModel {
       'brand': brand,
       'price': price,
       'status': status,
+      'stock_status': stockStatus,
       'image_url': imageUrl,
       'product_type': productType,
       'modifiers': modifiers.map((m) => m.toJson()).toList(),
@@ -92,6 +104,15 @@ class ProductModel {
   }
 
   bool get isActive => status == 'Active';
+  bool get isOutOfStock => stockStatus == 'OutOfStock';
+  bool get isInStock => !isOutOfStock;
+
+  /// Whether this product may be added to a cart.
+  ///
+  /// Both conditions in one place so no ordering screen can check availability
+  /// and forget the Inactive case, or the other way round.
+  bool get isSellable => isActive && isInStock;
+
   bool get isNormal => productType == 'normal';
   bool get isModifier => productType == 'modifier';
   bool get isCombo => productType == 'combo';
