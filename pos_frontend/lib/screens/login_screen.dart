@@ -3,7 +3,9 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/auth_service.dart';
 import '../widgets/custom_text_field.dart';
+import '../widgets/license_expired_dialog.dart';
 import '../widgets/primary_button.dart';
+import 'registration_pending_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -67,8 +69,42 @@ class _LoginScreenState extends State<LoginScreen>
       // Terminal selection, not the dashboard: the device has to say which
       // station it is before it can print or place an attributable order.
       Navigator.of(context).pushReplacementNamed('/terminal');
-    } else {
-      setState(() => _errorMessage = result['message'] as String?);
+      return;
+    }
+
+    // A refusal can mean four different things, and only one of them is worth
+    // showing as a red line under the password box.
+    switch (result['code']) {
+      // The license lapsed. Nobody gets in; only the Admin is offered the
+      // renewal button, and the server decides which of them this is.
+      case 'LICENSE_EXPIRED':
+        await LicenseExpiredDialog.show(context, response: result);
+        return;
+
+      // Registered but not yet decided on — there is no account to sign in to,
+      // so send them to the screen that tracks the decision.
+      case 'REGISTRATION_PENDING':
+      case 'REGISTRATION_REJECTED':
+        final customerId = result['customer_id']?.toString();
+        if (customerId != null && customerId.isNotEmpty) {
+          if (!mounted) return;
+          Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => RegistrationPendingScreen(
+                customerId: customerId,
+                initialStatus: result['code'] == 'REGISTRATION_REJECTED'
+                    ? 'Rejected'
+                    : 'Pending',
+              ),
+            ),
+          );
+          return;
+        }
+        setState(() => _errorMessage = result['message'] as String?);
+        return;
+
+      default:
+        setState(() => _errorMessage = result['message'] as String?);
     }
   }
 

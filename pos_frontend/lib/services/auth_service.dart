@@ -12,8 +12,15 @@ class AuthService {
   // ── Register ──────────────────────────────────────
   /// Sends a registration request to the backend.
   /// Returns a [Map] with `success`, `message`, and optionally `user`.
+  /// Registration does not create an account — it files one for approval.
+  ///
+  /// A success here means the details reached the licensing registry and are
+  /// waiting for an administrator. The response carries the `customer_id` the
+  /// business is known by from now on; it never changes, and it is what the
+  /// customer quotes when asking about their approval or renewal.
   Future<Map<String, dynamic>> register({
     required String companyName,
+    required String ownerName,
     required String username,
     required String email,
     required String phone,
@@ -30,6 +37,7 @@ class AuthService {
             headers: AppConstants.jsonHeaders,
             body: jsonEncode({
               'company_name': companyName,
+              'owner_name': ownerName,
               'username': username,
               'email': email,
               'phone': phone,
@@ -38,7 +46,7 @@ class AuthService {
               'industry': industry,
             }),
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 20));
 
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
@@ -46,6 +54,56 @@ class AuthService {
       return {
         'success': false,
         'message': 'Unable to connect to the server. Please try again.',
+      };
+    }
+  }
+
+  // ── Licensing ─────────────────────────────────────
+  /// Asks an administrator to extend this business's license.
+  ///
+  /// [renewalToken] comes from the failed login that reported
+  /// `LICENSE_EXPIRED`, and is only issued to the Admin account — staff never
+  /// receive one, so they cannot reach this endpoint at all.
+  Future<Map<String, dynamic>> renewLicense({
+    required String renewalToken,
+  }) async {
+    try {
+      final uri =
+          Uri.parse('${AppConstants.baseUrl}${AppConstants.renewLicenseEndpoint}');
+
+      final response = await http
+          .post(
+            uri,
+            headers: AppConstants.jsonHeaders,
+            body: jsonEncode({'renewal_token': renewalToken}),
+          )
+          .timeout(const Duration(seconds: 20));
+
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Unable to reach the licensing service. Please try again.',
+      };
+    }
+  }
+
+  /// Current state of a submitted registration, by customer ID.
+  Future<Map<String, dynamic>> registrationStatus(String customerId) async {
+    try {
+      final uri = Uri.parse(
+        '${AppConstants.baseUrl}${AppConstants.registrationEndpoint}/$customerId',
+      );
+
+      final response = await http
+          .get(uri, headers: AppConstants.apiHeaders)
+          .timeout(const Duration(seconds: 20));
+
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Unable to reach the licensing service. Please try again.',
       };
     }
   }

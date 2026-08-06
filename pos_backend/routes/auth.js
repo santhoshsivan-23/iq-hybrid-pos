@@ -1,12 +1,23 @@
 const express = require('express');
 const router = express.Router();
-const { register, login } = require('../controllers/authController');
+const {
+  register,
+  login,
+  renewLicense,
+  registrationStatus,
+} = require('../controllers/authController');
 const { validateRegister, validateLogin } = require('../middleware/validateAuth');
 
-// POST /api/auth/register
+// POST /api/auth/register — Phase 1, writes the pending customer to Firestore.
 router.post('/register', validateRegister, register);
 
-// POST /api/auth/login
+// POST /api/auth/login — Phases 3-5, MySQL first and Firestore only as a fallback.
 router.post('/login', validateLogin, login);
+
+// POST /api/auth/renew-license — Phase 6, files a renewal against the customer id.
+router.post('/renew-license', renewLicense);
+
+// GET /api/auth/registration/:customerId — polled by the "awaiting approval" screen.
+router.get('/registration/:customerId', registrationStatus);
 
 module.exports = router;

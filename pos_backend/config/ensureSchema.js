@@ -216,9 +216,41 @@ async function ensureDashboardSchema() {
   }
 }
 
+/**
+ * What licensing adds to the `users` table.
+ *
+ * All of it hangs off the Admin row of each business: the Admin is the account
+ * the license belongs to, and staff rows carry these columns only because they
+ * share the table. `expiration_date` is deliberately nullable — accounts that
+ * predate licensing have no date and must keep working.
+ */
+async function ensureLicenseSchema() {
+  try {
+    // The immutable identity shared with Firestore. Not UNIQUE: every user of a
+    // business carries their business's customer_id, so the value repeats.
+    await ensureColumn('users', 'customer_id', 'VARCHAR(20) NULL');
+    await ensureIndex('users', 'idx_users_customer', 'customer_id');
+
+    await ensureColumn('users', 'owner_name', 'VARCHAR(150) NULL');
+    await ensureColumn('users', 'expiration_date', 'DATE NULL');
+
+    // Mirrors the Firestore renewal state so an expired login knows whether it
+    // is worth reading Firestore at all — a customer who has not asked for a
+    // renewal never triggers a lookup.
+    await ensureColumn(
+      'users',
+      'renewal_status',
+      "ENUM('None','Pending','Approved','Rejected') NOT NULL DEFAULT 'None'"
+    );
+  } catch (error) {
+    console.error('⚠️  ensureLicenseSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
   ensureDashboardSchema,
   ensureTerminalPortalSchema,
+  ensureLicenseSchema,
 };

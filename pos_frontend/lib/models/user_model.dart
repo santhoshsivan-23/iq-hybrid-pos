@@ -10,7 +10,14 @@ import 'dart:convert';
 class UserModel {
   final int id;
   final String businessId;
+
+  /// The licensing identity, minted once at registration and never changed.
+  /// Shared with the IQ Admin console, which approves and renews against it.
+  /// Empty for accounts created before licensing existed.
+  final String customerId;
+
   final String companyName;
+  final String ownerName;
   final String username;
   final String email;
   final String phone;
@@ -19,10 +26,21 @@ class UserModel {
   final String status;
   final String? createdAt;
 
+  /// `YYYY-MM-DD` the business's license runs out, or null when it carries no
+  /// expiry. The date belongs to the business, not to this user — every account
+  /// of the business reads back the same one.
+  final String? expirationDate;
+
+  /// Whole days until [expirationDate]; negative once past, null when there is
+  /// no expiry. Used to warn before the license actually lapses.
+  final int? licenseDaysRemaining;
+
   const UserModel({
     required this.id,
     required this.businessId,
+    this.customerId = '',
     this.companyName = '',
+    this.ownerName = '',
     required this.username,
     required this.email,
     this.phone = '',
@@ -30,16 +48,21 @@ class UserModel {
     required this.role,
     this.status = 'Active',
     this.createdAt,
+    this.expirationDate,
+    this.licenseDaysRemaining,
   });
 
-  /// True for the business owner, who may reach the admin-only screens.
+  /// True for the business owner, who may reach the admin-only screens — and
+  /// who is the only account allowed to request a license renewal.
   bool get isAdmin => role == 'Admin';
 
   factory UserModel.fromJson(Map<String, dynamic> json) {
     return UserModel(
       id: json['id'] as int,
       businessId: json['business_id']?.toString() ?? '',
+      customerId: json['customer_id']?.toString() ?? '',
       companyName: json['company_name']?.toString() ?? '',
+      ownerName: json['owner_name']?.toString() ?? '',
       username: json['username']?.toString() ?? '',
       email: json['email']?.toString() ?? '',
       phone: json['phone']?.toString() ?? '',
@@ -47,13 +70,19 @@ class UserModel {
       role: json['role']?.toString() ?? 'Staff',
       status: json['status']?.toString() ?? 'Active',
       createdAt: json['created_at']?.toString(),
+      expirationDate: json['expiration_date']?.toString(),
+      licenseDaysRemaining: json['license_days_remaining'] is num
+          ? (json['license_days_remaining'] as num).toInt()
+          : null,
     );
   }
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'business_id': businessId,
+        'customer_id': customerId,
         'company_name': companyName,
+        'owner_name': ownerName,
         'username': username,
         'email': email,
         'phone': phone,
@@ -61,6 +90,8 @@ class UserModel {
         'role': role,
         'status': status,
         'created_at': createdAt,
+        'expiration_date': expirationDate,
+        'license_days_remaining': licenseDaysRemaining,
       };
 
   /// Serialize to a JSON string (for SharedPreferences storage).
