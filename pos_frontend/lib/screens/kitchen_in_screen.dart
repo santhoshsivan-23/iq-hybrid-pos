@@ -64,7 +64,15 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
 
       if (!mounted) return;
 
-      // 3. Print the customer receipt — completing the order is the only
+      // 3. The kitchen's copy, if it has not already had one. Claim-guarded, so
+      //    this does nothing for the ordinary case where the ticket printed
+      //    when the order arrived. It matters for an order that reached this
+      //    board and was completed without any kitchen print ever happening —
+      //    the food still has to be cooked from something.
+      await ReceiptService.printKitchenTicket(order: order);
+      if (!mounted) return;
+
+      // 4. Print the customer receipt — completing the order is the only
       //    point a Dine-In receipt is printed (Kitchen In itself never prints).
       await ReceiptService.printOrderReceipt(context: context, order: order);
       if (!mounted) return;

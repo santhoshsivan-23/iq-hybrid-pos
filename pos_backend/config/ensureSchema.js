@@ -201,6 +201,14 @@ async function ensureDashboardSchema() {
     await ensureColumn('orders', 'customer_name', 'VARCHAR(150) NULL');
     await ensureColumn('orders', 'payment_method', "VARCHAR(50) NOT NULL DEFAULT 'Cash'");
     await ensureIndex('orders', 'idx_orders_created_at', 'created_at');
+
+    // When the kitchen's copy of this order was printed, or NULL if it never
+    // was. On the server rather than on the terminal because it is the answer
+    // to "has the kitchen already been told about this order", and that must
+    // survive an app restart and stay true across terminals — a till that
+    // reconnects and re-reads an order must not send the pass a second ticket
+    // for food already on the stove.
+    await ensureColumn('orders', 'kitchen_printed_at', 'DATETIME NULL');
   } catch (error) {
     // A migration failure must not stop the API from booting — the dashboard
     // degrades to empty values, everything else keeps working.

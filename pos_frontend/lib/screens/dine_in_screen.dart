@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -14,6 +16,7 @@ import '../services/order_service.dart';
 import '../services/product_service.dart';
 import '../services/settings_service.dart';
 import '../services/receipt_service.dart';
+import '../services/socket_service.dart';
 import '../utils/cart_signature.dart';
 import '../widgets/cart_line_total.dart';
 import '../widgets/receipt_preview_dialog.dart';
@@ -115,16 +118,38 @@ class _DineInScreenState extends State<DineInScreen> {
   // Configurable Grid Columns (3, 4, 5, 6, 7 per row)
   int _gridColumns = 4;
 
+  StreamSubscription<OrderEvent>? _orderSub;
+
   @override
   void initState() {
     super.initState();
     _fetchDineInData();
+
+    // A waiter seating a table from the handheld sets it Reserved on the
+    // server, but nothing here was watching for it — the floor plan only ever
+    // refetched on this screen's own actions, so the table stayed green on the
+    // counter until someone changed floors or reopened the screen.
+    _orderSub = SocketService.instance.onOrderChanged.listen(_onLiveOrder);
   }
 
   @override
   void dispose() {
+    _orderSub?.cancel();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  /// Repaints the floor plan when a dine-in order lands from another terminal.
+  ///
+  /// Only the table list is refetched. The open cart, the catalogue and the
+  /// selected category are all left alone: an order arriving for table 6 must
+  /// not disturb the cashier halfway through ringing table 2.
+  void _onLiveOrder(OrderEvent event) {
+    if (!mounted) return;
+    if (!event.isDineIn) return;
+
+    final floor = _selectedFloor;
+    if (floor != null) _loadTablesForFloor(floor.id);
   }
 
   // ── HELPERS ──────────────────────────────────────────────────
@@ -717,8 +742,20 @@ class _DineInScreenState extends State<DineInScreen> {
       final orderNum = res['order_number'] as String? ?? 'ORD-DINEIN';
       cartState.activeOrderNumber = res['order_number'] as String?;
 
-      // NOTE: sending an order to the kitchen never prints the customer
-      // receipt — that happens only when the order is completed.
+      // Kitchen In prints the kitchen's copy and nothing else. The customer
+      // receipt belongs to Complete — the table has not paid yet, and handing
+      // a bill to a kitchen that is still cooking is the wrong paper twice.
+      //
+      // Claim-guarded inside printKitchenTicket, so an order this screen is
+      // adding to for the second time does not reprint a ticket the kitchen
+      // already has.
+      final orderId = AppConstants.parseInt(res['order_id']);
+      if (orderId > 0) {
+        await ReceiptService.printKitchenTicket(
+          order: {'id': orderId, 'order_number': cartState.activeOrderNumber},
+        );
+        if (!mounted) return;
+      }
 
       // Mark table as Reserved (orange)
       await FloorTableService.instance.updateTableStatus(table.id, 'Reserved');
@@ -985,6 +1022,20 @@ class _DineInScreenState extends State<DineInScreen> {
         createdAt: DateTime.now(),
       );
       final receiptItems = _buildReceiptItems();
+
+      // Complete pressed without Kitchen In leaves the kitchen with no copy of
+      // an order the customer is being charged for, so the ticket prints here
+      // first. When Kitchen In did run, the claim was already taken and this
+      // does nothing — which is what makes it safe to call unconditionally
+      // rather than trying to remember what happened earlier in the session.
+      final completedId = cartState.activeOrderId ??
+          AppConstants.parseInt(res['order_id']);
+      if (completedId > 0) {
+        await ReceiptService.printKitchenTicket(
+          order: {'id': completedId, 'order_number': orderNum},
+        );
+        if (!mounted) return;
+      }
 
       // Free the table (green = Available)
       await FloorTableService.instance.updateTableStatus(table.id, 'Available');

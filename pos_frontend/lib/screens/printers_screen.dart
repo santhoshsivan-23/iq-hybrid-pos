@@ -43,6 +43,11 @@ class _PrintersScreenState extends State<PrintersScreen> {
     _loadBusinessName();
   }
 
+  Future<void> _handleToggleKitchenTicket(int id, bool enabled) async {
+    await PrinterService.instance.toggleKitchenTicket(id, enabled);
+    await _loadPrinters();
+  }
+
   Future<void> _loadBusinessName() async {
     final user = await AuthService.instance.getStoredUser();
     if (!mounted) return;
@@ -324,30 +329,29 @@ class _PrintersScreenState extends State<PrintersScreen> {
               ),
             ),
 
-            // Enabled toggle
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Switch(
-                  value: printer.isEnabled,
-                  activeThumbColor: Colors.white,
-                  activeTrackColor: AppConstants.posGreen,
-                  onChanged: (v) => _handleToggleEnabled(printer.id, v),
-                ),
-                SizedBox(
-                  width: 54,
-                  child: Text(
-                    printer.isEnabled ? 'ACTIVE' : 'INACTIVE',
-                    style: GoogleFonts.inter(
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.5,
-                        color: printer.isEnabled
-                            ? AppConstants.posGreen
-                            : AppConstants.posTextLight),
-                  ),
-                ),
-              ],
+            // Enabled toggle — governs customer receipts.
+            _rowSwitch(
+              value: printer.isEnabled,
+              onChanged: (v) => _handleToggleEnabled(printer.id, v),
+              onLabel: 'ACTIVE',
+              offLabel: 'INACTIVE',
+              onColor: AppConstants.posGreen,
+            ),
+            const SizedBox(width: 4),
+
+            // Kitchen toggle — independent of the one above, so a site can put
+            // tickets on the pass printer and receipts on the counter one.
+            // Greyed out while the printer is off entirely: a disabled printer
+            // prints nothing, and a live-looking kitchen switch on one would be
+            // a promise it cannot keep.
+            _rowSwitch(
+              value: printer.printKitchenTicket,
+              onChanged: printer.isEnabled
+                  ? (v) => _handleToggleKitchenTicket(printer.id, v)
+                  : null,
+              onLabel: 'KITCHEN',
+              offLabel: 'NO KITCHEN',
+              onColor: const Color(0xFFF59E0B),
             ),
             const SizedBox(width: 8),
 
@@ -363,6 +367,49 @@ class _PrintersScreenState extends State<PrintersScreen> {
                 danger: true),
           ],
         ),
+      ),
+    );
+  }
+
+  /// A switch with its state spelled out beneath it.
+  ///
+  /// The label is not decoration: two adjacent switches with no words are a
+  /// guessing game, and getting the kitchen one wrong is silent — the paper
+  /// simply never appears. A null [onChanged] renders it inert and grey.
+  Widget _rowSwitch({
+    required bool value,
+    required ValueChanged<bool>? onChanged,
+    required String onLabel,
+    required String offLabel,
+    required Color onColor,
+  }) {
+    final live = onChanged != null;
+    return SizedBox(
+      width: 76,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Switch(
+            value: value,
+            activeThumbColor: Colors.white,
+            activeTrackColor: onColor,
+            onChanged: onChanged,
+          ),
+          Text(
+            value ? onLabel : offLabel,
+            textAlign: TextAlign.center,
+            style: GoogleFonts.inter(
+              fontSize: 9,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.4,
+              color: !live
+                  ? AppConstants.posTextLight
+                  : value
+                      ? onColor
+                      : AppConstants.posTextLight,
+            ),
+          ),
+        ],
       ),
     );
   }

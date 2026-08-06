@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 
 import '../constants/app_constants.dart';
+import '../models/printer_settings_model.dart';
 import '../models/receipt_model.dart';
+import '../printing/esc_pos.dart';
 import '../widgets/receipt_preview_dialog.dart';
 import 'auth_service.dart';
 import 'order_service.dart';
 import 'print_gate.dart';
+import 'printer_service.dart';
 
 // ══════════════════════════════════════════════════════
 //  RECEIPT SERVICE
@@ -87,6 +90,55 @@ class ReceiptService {
       order: ReceiptOrder.fromOrderMap(full),
       items: ReceiptData.itemsFromOrderMap(full),
       businessName: resolvedName,
+    );
+  }
+
+  /// Prints an order's kitchen copy, exactly once across the whole system.
+  ///
+  /// Every route to a kitchen printer comes through here — auto-print when an
+  /// order arrives from a sub terminal, Kitchen In on the Dine-In screen,
+  /// Kitchen In on a board, and Complete pressed without any of those. Each
+  /// asks the server to claim the print first, and only the winner prints, so
+  /// the pass ends up with one ticket no matter how many of those fire.
+  ///
+  /// Unlike [printOrderReceipt] there is no preview dialog: nobody proofreads a
+  /// kitchen ticket, and a modal between Kitchen In and the next order is
+  /// friction the pass does not need.
+  ///
+  /// Returns null when nothing was printed, which is the ordinary case rather
+  /// than a fault — this is a Sub terminal, no printer takes kitchen tickets,
+  /// or the copy was already printed. Callers use that to stay quiet instead of
+  /// reporting a success that never happened.
+  static Future<PrintResult?> printKitchenTicket({
+    required Map<String, dynamic> order,
+    String? businessName,
+  }) async {
+    if (!PrintGate.allowed) return null;
+
+    final orderId = AppConstants.parseInt(order['id']);
+    if (orderId <= 0) return null;
+
+    // Checked before claiming: a site with kitchen printing switched off
+    // everywhere must not consume the claim, or the first terminal to see the
+    // order would permanently mark it printed and a later Kitchen In — after
+    // someone turns a printer back on — would produce nothing.
+    if (!await PrinterService.instance.hasKitchenPrinter()) return null;
+
+    if (!await OrderService.instance.claimKitchenPrint(orderId)) return null;
+
+    final full = await fetchFullOrder(order);
+    final resolvedName = businessName ?? await resolveBusinessName();
+
+    final defaultPrinter = await PrinterService.instance.getDefaultPrinterInfo();
+
+    return PrinterService.instance.printReceipt(
+      ReceiptData(
+        businessName: resolvedName,
+        order: ReceiptOrder.fromOrderMap(full),
+        items: ReceiptData.itemsFromOrderMap(full),
+        paperSize: defaultPrinter?.paperSize ?? PaperSize.mm80,
+        document: PrintDocument.kitchenTicket,
+      ),
     );
   }
 

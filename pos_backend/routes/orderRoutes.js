@@ -8,6 +8,7 @@ const {
   deleteCancelledOrders,
   getOrderById,
   updateOrderStatus,
+  claimKitchenPrint,
 } = require('../controllers/orderController');
 
 // Optional, not required: these routes have always accepted anonymous calls and
@@ -21,5 +22,6 @@ router.get('/stats',                  getOrderStats);
 router.delete('/cancelled',           deleteCancelledOrders);
 router.get('/:id',                    getOrderById);
 router.put('/:id/status',             updateOrderStatus);
+router.post('/:id/kitchen-print',     claimKitchenPrint);
 
 module.exports = router;

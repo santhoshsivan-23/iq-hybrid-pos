@@ -10,6 +10,14 @@ import '../constants/app_constants.dart';
 //  fields the Electron main process merges in (logo, address lines, phone).
 // ══════════════════════════════════════════════════════
 
+/// Which document a print job is asking for.
+///
+/// Both are built from the same [ReceiptData]; only the ESC/POS layout differs.
+/// A kitchen ticket carries no money at all — the line cook needs the dish and
+/// the count, and printing prices there just invites the wrong paper reaching
+/// the customer.
+enum PrintDocument { receipt, kitchenTicket }
+
 /// A combo component or modifier line printed under its parent item.
 class ReceiptSubItem {
   final int id;
@@ -99,6 +107,14 @@ class ReceiptOrder {
   final double? total;
   final DateTime? createdAt;
 
+  /// Context the kitchen ticket prints instead of the money columns: what kind
+  /// of order it is, where it goes, and which station rang it. All optional —
+  /// the customer receipt ignores them.
+  final String? orderType;
+  final String? tableName;
+  final String? customerName;
+  final String? terminalName;
+
   const ReceiptOrder({
     this.orderNumber,
     this.status,
@@ -108,6 +124,10 @@ class ReceiptOrder {
     this.taxPercentage,
     this.total,
     this.createdAt,
+    this.orderType,
+    this.tableName,
+    this.customerName,
+    this.terminalName,
   });
 
   /// Maps a backend order row (`/api/orders`) onto the receipt fields the
@@ -132,6 +152,10 @@ class ReceiptOrder {
       taxPercentage: AppConstants.parseDouble(raw['tax_percentage']),
       total: AppConstants.parseDouble(raw['grand_total']),
       createdAt: created,
+      orderType: raw['order_type'] as String?,
+      tableName: raw['table_name'] as String?,
+      customerName: raw['customer_name'] as String?,
+      terminalName: raw['terminal_name'] as String?,
     );
   }
 }
@@ -151,6 +175,9 @@ class ReceiptData {
   final List<ReceiptItem> items;
   final String paperSize;
 
+  /// Which layout the ESC/POS builder should emit for this job.
+  final PrintDocument document;
+
   const ReceiptData({
     this.businessName,
     this.logoBytes,
@@ -162,6 +189,7 @@ class ReceiptData {
     required this.order,
     required this.items,
     this.paperSize = 'mm80',
+    this.document = PrintDocument.receipt,
   });
 
   ReceiptData copyWith({
@@ -175,6 +203,7 @@ class ReceiptData {
     ReceiptOrder? order,
     List<ReceiptItem>? items,
     String? paperSize,
+    PrintDocument? document,
   }) {
     return ReceiptData(
       businessName: businessName ?? this.businessName,
@@ -187,6 +216,7 @@ class ReceiptData {
       order: order ?? this.order,
       items: items ?? this.items,
       paperSize: paperSize ?? this.paperSize,
+      document: document ?? this.document,
     );
   }
 

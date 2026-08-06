@@ -218,23 +218,13 @@ class OrderService {
     return getOrders(status: statusKitchenIn, orderType: typeDineIn);
   }
 
-  /// Quick Sales rung on a handheld, for the Kitchen In (T) board.
+  /// Quick Sales awaiting the kitchen, for the Kitchen In (T) board.
   ///
-  /// Filtered to `terminal_type = Sub` so the Primary terminal's own Quick
-  /// Sales — which it completes at its counter — never appear here. Pass a
-  /// [status] to get one column of the board: Pending is a new ticket, and
-  /// KitchenIn is one the kitchen has already started.
-  Future<Map<String, dynamic>> getSubTerminalQuickSaleOrders({
-    String status = '',
-  }) async {
-    return getOrders(
-      status: status,
-      orderType: typeQuickSale,
-      terminalType: terminalTypeSub,
-    );
-  }
-
-  /// Convenience: get Quick Sale orders by status.
+  /// Not filtered by terminal: a ticket is a ticket whether a waiter rang it on
+  /// a handheld or the cashier parked it as Pending at the counter, and the
+  /// kitchen has to cook both. Pass a [status] to get one column of the board —
+  /// Pending is a new ticket, KitchenIn is one the kitchen has already started.
+  /// Completed Quick Sales are never requested, so they drop off the board.
   Future<Map<String, dynamic>> getQuickSaleOrders({String status = ''}) async {
     return getOrders(status: status, orderType: typeQuickSale);
   }
@@ -263,6 +253,33 @@ class OrderService {
       return null;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Claims the right to print this order's kitchen copy.
+  ///
+  /// Returns true only for the caller that won the claim; every later call for
+  /// the same order returns false. The kitchen must receive exactly one ticket
+  /// per order, and there are four routes to a printer — auto-print on arrival
+  /// from a sub terminal, Kitchen In on the Dine-In screen, Kitchen In on a
+  /// board, and Complete pressed with none of the above. Rather than teach each
+  /// of them about the others, they all ask this first and print only on true.
+  ///
+  /// Fails closed. A server that cannot be reached returns false, so a network
+  /// blip produces a missing ticket rather than a duplicate one: the operator
+  /// can see an order with no paper and reprint it, but nobody can un-cook the
+  /// second copy of an order the kitchen made twice.
+  Future<bool> claimKitchenPrint(int orderId) async {
+    try {
+      final uri =
+          Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/kitchen-print');
+      final response = await client
+          .post(uri, headers: AppConstants.jsonHeaders)
+          .timeout(const Duration(seconds: 15));
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      return body['claimed'] == true;
+    } catch (_) {
+      return false;
     }
   }
 

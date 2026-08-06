@@ -397,6 +397,9 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       phoneNumber: phoneNumber,
       isDefault: printers[idx].isDefault,
       isEnabled: printers[idx].isEnabled,
+      // Preserved rather than reset: the kitchen toggle lives on the printer
+      // list, not in this form, so an edit here must not silently undo it.
+      printKitchenTicket: printers[idx].printKitchenTicket,
     );
     await _writeAll(printers);
     return const PrintResult(success: true);
@@ -436,6 +439,30 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     }
     await _writeAll(printers);
     return const PrintResult(success: true);
+  }
+
+  /// Whether this printer takes kitchen tickets.
+  ///
+  /// Left alone when the printer is disabled — the two are independent, and a
+  /// printer switched off for the night must come back with its ticket role
+  /// intact rather than silently reset.
+  Future<PrintResult> toggleKitchenTicket(int id, bool enabled) async {
+    final printers = await _readAll();
+    for (var i = 0; i < printers.length; i++) {
+      if (printers[i].id != id) continue;
+      printers[i] = printers[i].copyWith(printKitchenTicket: enabled);
+    }
+    await _writeAll(printers);
+    return const PrintResult(success: true);
+  }
+
+  /// True when at least one enabled printer will take a kitchen ticket.
+  ///
+  /// Read before offering to print one, so the UI can stay quiet on a site that
+  /// has deliberately turned kitchen printing off everywhere.
+  Future<bool> hasKitchenPrinter() async {
+    final printers = await _readAll();
+    return printers.any((p) => p.isEnabled && p.printKitchenTicket);
   }
 
   // ── PRINTING ──────────────────────────────────────────────────
@@ -504,18 +531,31 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     }
   }
 
-  /// `printers:printReceipt` — fans the receipt out to every enabled printer.
+  /// `printers:printReceipt` — fans the job out to every printer that takes it.
   ///
   /// Each printer contributes its own logo, address lines and phone number,
   /// exactly like the Electron main process does.
+  ///
+  /// A kitchen ticket goes only to printers with `printKitchenTicket` set, so a
+  /// site can put tickets on the pass printer and receipts on the counter one.
+  /// A receipt still goes to every enabled printer.
   Future<PrintResult> printReceipt(ReceiptData receiptData) async {
-    final activePrinters =
-        (await _readAll()).where((p) => p.isEnabled).toList();
+    final isKitchen = receiptData.document == PrintDocument.kitchenTicket;
+
+    final activePrinters = (await _readAll())
+        .where((p) => p.isEnabled && (!isKitchen || p.printKitchenTicket))
+        .toList();
+
     if (activePrinters.isEmpty) {
-      return const PrintResult(
+      return PrintResult(
         success: false,
-        error:
-            'No active printers. Please enable at least one printer under Settings > Printers.',
+        // Distinct messages: "no printer at all" and "no printer set to take
+        // kitchen tickets" need different fixes, and the second one is easy to
+        // cause by accident after switching a toggle off.
+        error: isKitchen
+            ? 'No printer is set to print kitchen tickets. Turn on Kitchen '
+                'ticket for a printer under Settings > Printers.'
+            : 'No active printers. Please enable at least one printer under Settings > Printers.',
       );
     }
 
@@ -539,6 +579,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
           order: receiptData.order,
           items: receiptData.items,
           paperSize: receiptData.paperSize,
+          document: receiptData.document,
         );
         await sendReceiptToPrinter(printer, payload);
         successNames.add(printer.printerName);

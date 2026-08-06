@@ -7,6 +7,7 @@ import '../constants/pos_sections.dart';
 import '../models/user_model.dart';
 import '../services/auth_service.dart';
 import '../services/session.dart';
+import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
 
 // ══════════════════════════════════════════════════════
@@ -40,6 +41,12 @@ class _AppHeaderState extends State<AppHeader> {
   DateTime _now = DateTime.now();
   Timer? _clock;
 
+  /// Whether the live order feed is up. Seeded from the service rather than
+  /// waiting for the first event, so a header built after the socket connected
+  /// does not sit there claiming to be offline.
+  bool _live = SocketService.instance.isConnected;
+  StreamSubscription<bool>? _liveSub;
+
   static const List<String> _weekdays = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
 
   @override
@@ -50,11 +57,16 @@ class _AppHeaderState extends State<AppHeader> {
     _clock = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _now = DateTime.now());
     });
+
+    _liveSub = SocketService.instance.onConnectionChange.listen((connected) {
+      if (mounted) setState(() => _live = connected);
+    });
   }
 
   @override
   void dispose() {
     _clock?.cancel();
+    _liveSub?.cancel();
     super.dispose();
   }
 
@@ -136,6 +148,8 @@ class _AppHeaderState extends State<AppHeader> {
                 const SizedBox(width: 14),
                 _buildTerminalBadge(),
               ],
+              const SizedBox(width: 10),
+              _buildLiveBadge(showLabel: showLabels),
               const Spacer(),
               if (showClock) ...[
                 _buildClock(),
@@ -149,6 +163,61 @@ class _AppHeaderState extends State<AppHeader> {
             ],
           );
         },
+      ),
+    );
+  }
+
+  // ── Live feed badge ───────────────────────────────────────
+
+  /// Whether this terminal is receiving the live order feed.
+  ///
+  /// Earns its space because every automatic behaviour on this device depends
+  /// on it: tables turning orange when a waiter seats them, tickets appearing
+  /// on the kitchen boards, orders arriving without a Refresh press. When the
+  /// socket is down all of that silently stops and every screen still looks
+  /// perfectly healthy — just permanently a few minutes stale. Without this
+  /// badge the only symptom is "the POS feels wrong sometimes", which is not
+  /// something anyone can report or act on.
+  Widget _buildLiveBadge({required bool showLabel}) {
+    final accent =
+        _live ? AppConstants.posGreen : const Color(0xFF9CA3AF);
+
+    return Tooltip(
+      message: _live
+          ? 'Live: orders from other terminals arrive automatically.'
+          : 'Offline: this terminal is not receiving live orders. '
+              'Screens update only when refreshed.',
+      child: Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: showLabel ? 10 : 7,
+          vertical: 6,
+        ),
+        decoration: BoxDecoration(
+          color: accent.withValues(alpha: 0.09),
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(color: accent.withValues(alpha: 0.25)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(shape: BoxShape.circle, color: accent),
+            ),
+            if (showLabel) ...[
+              const SizedBox(width: 7),
+              Text(
+                _live ? 'Live' : 'Offline',
+                style: GoogleFonts.inter(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: accent,
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

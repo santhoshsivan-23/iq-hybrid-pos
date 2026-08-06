@@ -1,22 +1,31 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/order_service.dart';
 import '../services/receipt_service.dart';
+import '../services/socket_service.dart';
 import '../utils/currency.dart';
 
 // ══════════════════════════════════════════════════════
-//  KITCHEN IN (T) — SUB-TERMINAL QUICK SALES
+//  KITCHEN IN (T) — QUICK SALE TICKETS
 //
-//  The Quick Sales rung on a handheld, which the Primary terminal has to
-//  acknowledge and close on their behalf. Deliberately a separate board from
-//  Kitchen In: that one is Dine-In, where a table is waiting and completing
-//  frees the table. These have no table, and the counter prints the receipt.
+//  Every Quick Sale waiting on the kitchen, whichever station rang it: a waiter
+//  on a handheld, or the cashier parking one as Pending at the counter.
+//  Deliberately a separate board from Kitchen In: that one is Dine-In, where a
+//  table is waiting and completing frees the table. These have no table, and
+//  the counter prints the receipt.
 //
 //  A ticket moves violet -> orange -> gone:
-//    Pending   (violet) — just arrived from the handheld, nobody has started it
-//    KitchenIn (orange) — the kitchen has picked it up
-//    Completed          — paid and printed, drops off this board
+//    Pending   (violet) — just arrived, nobody has started it
+//    KitchenIn (orange) — the kitchen has picked it up; ticket has printed
+//    Completed          — paid, receipt printed, drops off this board
+//
+//  Printing follows the same path: the kitchen ticket prints once, when the
+//  order enters the kitchen, and the customer receipt prints once, at
+//  completion. Completing a still-violet ticket prints both, because the
+//  kitchen still needs its copy of an order nobody moved through the board.
 // ══════════════════════════════════════════════════════
 
 /// Violet: a new ticket nobody has acknowledged yet.
@@ -49,23 +58,58 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
   /// into two conflicting writes.
   final Set<int> _busyIds = {};
 
+  StreamSubscription<OrderEvent>? _orderSub;
+
+  /// Set when a live order lands while a status write is in flight. Refetching
+  /// mid-write would overwrite the optimistic update with a row the server has
+  /// not committed yet, so the refresh waits for the write to finish.
+  bool _refreshQueued = false;
+
   @override
   void initState() {
     super.initState();
     _fetchOrders();
+
+    // Subscribed here rather than relying on the shell to rebuild this screen:
+    // that path only fires on a Primary terminal with the alert overlay
+    // mounted, and a board that silently stops updating is worse than one that
+    // never did. Refetching is cheap and idempotent.
+    _orderSub = SocketService.instance.onOrderChanged.listen(_onLiveOrder);
+  }
+
+  @override
+  void dispose() {
+    _orderSub?.cancel();
+    super.dispose();
+  }
+
+  void _onLiveOrder(OrderEvent event) {
+    if (!mounted) return;
+    // Dine-In belongs to the Kitchen In board, not this one.
+    if (event.isDineIn) return;
+
+    if (_busyIds.isNotEmpty) {
+      _refreshQueued = true;
+      return;
+    }
+    _fetchOrders(showSpinner: false);
   }
 
   /// Pulls both live columns of the board.
   ///
   /// Two calls rather than one unfiltered fetch: without a status filter this
-  /// would drag down every completed Quick Sale the handhelds have ever rung.
-  Future<void> _fetchOrders() async {
-    setState(() => _isLoading = true);
+  /// would drag down every completed Quick Sale ever rung.
+  ///
+  /// [showSpinner] is false for a socket-driven refresh — blanking the board to
+  /// a spinner every time another terminal rings an order would make it
+  /// unusable during a rush.
+  Future<void> _fetchOrders({bool showSpinner = true}) async {
+    if (showSpinner) setState(() => _isLoading = true);
 
-    final pending = await OrderService.instance.getSubTerminalQuickSaleOrders(
+    final pending = await OrderService.instance.getQuickSaleOrders(
       status: OrderService.statusPending,
     );
-    final kitchen = await OrderService.instance.getSubTerminalQuickSaleOrders(
+    final kitchen = await OrderService.instance.getQuickSaleOrders(
       status: OrderService.statusKitchenIn,
     );
 
@@ -97,10 +141,24 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
 
   // ── ACTIONS ───────────────────────────────────────────────────
 
-  /// Violet -> orange. The ticket stays on this board; only its colour and
-  /// its buttons change, so the kitchen can see what it has already started.
+  /// Releases a finished write and runs any refresh that arrived during it.
+  void _finishWrite(int orderId) {
+    _busyIds.remove(orderId);
+    if (_busyIds.isEmpty && _refreshQueued) {
+      _refreshQueued = false;
+      _fetchOrders(showSpinner: false);
+    }
+  }
+
+  /// Violet -> orange, and the kitchen ticket prints.
+  ///
+  /// The ticket stays on this board; only its colour and its buttons change, so
+  /// the kitchen can see what it has already started. Printing happens after
+  /// the status write succeeds — a ticket on paper for an order the server
+  /// still thinks is untouched is the one failure worth avoiding here.
   Future<void> _moveToKitchen(Map<String, dynamic> order) async {
     final orderId = AppConstants.parseInt(order['id']);
+    if (_busyIds.contains(orderId)) return;
     setState(() => _busyIds.add(orderId));
 
     final res = await OrderService.instance.updateOrderStatus(
@@ -110,36 +168,55 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
 
     if (!mounted) return;
 
-    if (res['success'] == true) {
-      setState(() {
-        // Update in place from the status we know the server accepted, rather
-        // than refetching the whole board and losing the operator's scroll.
-        final idx = _orders.indexWhere(
-          (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == orderId,
-        );
-        if (idx >= 0) {
-          (_orders[idx] as Map<String, dynamic>)['order_status'] =
-              OrderService.statusKitchenIn;
-        }
-        _busyIds.remove(orderId);
-      });
-      _showSnackBar('Order sent to the kitchen.');
-    } else {
-      setState(() => _busyIds.remove(orderId));
+    if (res['success'] != true) {
+      setState(() => _finishWrite(orderId));
       _showSnackBar(
         res['message'] as String? ?? 'Could not update the order.',
         isError: true,
       );
+      return;
     }
+
+    setState(() {
+      // Update in place from the status we know the server accepted, rather
+      // than refetching the whole board and losing the operator's scroll.
+      final idx = _orders.indexWhere(
+        (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == orderId,
+      );
+      if (idx >= 0) {
+        (_orders[idx] as Map<String, dynamic>)['order_status'] =
+            OrderService.statusKitchenIn;
+      }
+      _finishWrite(orderId);
+    });
+
+    final printed = await ReceiptService.printKitchenTicket(order: order);
+    if (!mounted) return;
+
+    _showSnackBar(printed == null
+        ? 'Order sent to the kitchen.'
+        : printed.success
+            ? 'Order sent to the kitchen. Kitchen ticket printed.'
+            : 'Order sent to the kitchen, but the ticket did not print.');
   }
 
   /// Closes the ticket and prints the customer receipt.
   ///
-  /// No table to free — a Quick Sale never had one. The receipt prints only
-  /// after the status write succeeds, so a failed close never leaves a printed
-  /// receipt for an order still sitting open on the board.
+  /// No table to free — a Quick Sale never had one. Printing happens only after
+  /// the status write succeeds, so a failed close never leaves printed paper for
+  /// an order still sitting open on the board.
+  ///
+  /// A ticket completed while still violet never passed through Kitchen In, so
+  /// the kitchen has no copy of an order the customer is being charged for. The
+  /// ticket prints here, before the receipt.
+  ///
+  /// Asked for unconditionally rather than only when the card looks violet: the
+  /// claim on the server is the real answer, and it already accounts for prints
+  /// this screen never saw. A card can go stale between a refresh and a press.
   Future<void> _completeOrder(Map<String, dynamic> order) async {
     final orderId = AppConstants.parseInt(order['id']);
+    if (_busyIds.contains(orderId)) return;
+
     setState(() => _busyIds.add(orderId));
 
     final res = await OrderService.instance.updateOrderStatus(
@@ -149,24 +226,30 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
 
     if (!mounted) return;
 
-    if (res['success'] == true) {
-      await ReceiptService.printOrderReceipt(context: context, order: order);
-      if (!mounted) return;
-
-      setState(() {
-        _orders.removeWhere(
-          (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == orderId,
-        );
-        _busyIds.remove(orderId);
-      });
-      _showSnackBar('Order completed and receipt printed.');
-    } else {
-      setState(() => _busyIds.remove(orderId));
+    if (res['success'] != true) {
+      setState(() => _finishWrite(orderId));
       _showSnackBar(
         res['message'] as String? ?? 'Could not complete the order.',
         isError: true,
       );
+      return;
     }
+
+    final ticket = await ReceiptService.printKitchenTicket(order: order);
+    if (!mounted) return;
+
+    await ReceiptService.printOrderReceipt(context: context, order: order);
+    if (!mounted) return;
+
+    setState(() {
+      _orders.removeWhere(
+        (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == orderId,
+      );
+      _finishWrite(orderId);
+    });
+    _showSnackBar(ticket == null
+        ? 'Order completed and receipt printed.'
+        : 'Order completed. Kitchen ticket and receipt printed.');
   }
 
   void _showSnackBar(String message, {bool isError = false}) {
@@ -350,7 +433,7 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
           ),
           const SizedBox(height: 16),
           Text(
-            'No Sub-Terminal Orders',
+            'No Quick Sale Tickets',
             style: GoogleFonts.inter(
               fontSize: 18,
               fontWeight: FontWeight.w700,
@@ -359,7 +442,7 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
           ),
           const SizedBox(height: 8),
           Text(
-            'Quick Sales rung on a handheld\nwill appear here.',
+            'Quick Sales rung on a handheld, and orders\nparked as Pending here, appear on this board.',
             textAlign: TextAlign.center,
             style: GoogleFonts.inter(
               fontSize: 14,
@@ -431,7 +514,7 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
       } catch (_) {}
     }
 
-    return Container(
+    final card = Container(
       margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
         color: Colors.white,
@@ -506,6 +589,22 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
                 ),
 
                 const Spacer(),
+
+                // Says out loud that the card is the button, so nobody has to
+                // discover it.
+                if (pending && !isBusy) ...[
+                  Icon(Icons.touch_app_rounded, size: 14, color: deep),
+                  const SizedBox(width: 4),
+                  Text(
+                    'Tap to start',
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: deep,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                ],
 
                 if (elapsed.isNotEmpty)
                   Container(
@@ -791,6 +890,22 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
             ),
           ),
         ],
+      ),
+    );
+
+    // A violet ticket is acknowledged by tapping it anywhere — during service
+    // the operator is aiming at a card, not hunting for a button. Once it is
+    // orange the card is inert: the only move left is Complete, and that one
+    // takes money and paper, so it stays behind a deliberate press.
+    if (!pending || isBusy) return card;
+
+    return Semantics(
+      button: true,
+      label: 'Send $orderNum to the kitchen',
+      child: InkWell(
+        onTap: () => _moveToKitchen(order),
+        borderRadius: BorderRadius.circular(16),
+        child: card,
       ),
     );
   }
