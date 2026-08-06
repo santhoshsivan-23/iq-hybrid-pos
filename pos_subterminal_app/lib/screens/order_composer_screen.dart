@@ -132,22 +132,26 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
     // slip onto the ticket.
     if (!product.isSellable) return;
     setState(() {
-      final existing = _cart.indexWhere((i) => i.product.id == product.id);
+      // Build the line this tap would create, then look for one that already
+      // matches it. Two coffees with different extras are different things to
+      // make and still keep their own lines — but the *same* configuration now
+      // stacks. The old check only topped up `isNormal` products, so every
+      // combo and every modifier product appended a fresh line of quantity 1,
+      // and one order reached Sales History as N duplicated rows.
+      final incoming = CartItem(
+        product: product,
+        selectedModifiers:
+            chosenModifiers ??
+            (product.isModifier ? List.of(product.modifiers) : null),
+      );
 
-      // Only plain products stack onto an existing line. Two coffees ordered
-      // with different extras are different things to make, so each keeps its
-      // own line rather than being merged into a quantity of two.
-      if (existing >= 0 && product.isNormal) {
+      final existing = _cart.indexWhere(
+        (i) => i.signature == incoming.signature,
+      );
+      if (existing >= 0) {
         _cart[existing].quantity++;
       } else {
-        _cart.add(
-          CartItem(
-            product: product,
-            selectedModifiers:
-                chosenModifiers ??
-                (product.isModifier ? List.of(product.modifiers) : null),
-          ),
-        );
+        _cart.add(incoming);
       }
     });
   }

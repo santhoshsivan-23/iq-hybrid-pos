@@ -511,4 +511,80 @@ void main() {
       expect(product.absoluteImageUrl, isNull);
     });
   });
+
+  group('CartItem signature', () {
+    const cheese = ProductModifierModel(name: 'Extra cheese', price: 30);
+    const olives = ProductModifierModel(name: 'Olives', price: 20);
+
+    const pizza = ProductModel(
+      id: 11,
+      name: 'Margherita',
+      price: 250,
+      productType: 'modifier',
+      modifiers: [cheese, olives],
+    );
+
+    const combo = ProductModel(
+      id: 21,
+      name: 'Family Combo',
+      price: 500,
+      productType: 'combo',
+    );
+
+    test('the same configuration is one line', () {
+      final a = CartItem(product: pizza, selectedModifiers: const [cheese]);
+      final b = CartItem(product: pizza, selectedModifiers: const [cheese]);
+      expect(a.signature, b.signature);
+    });
+
+    test('extras chosen in a different order still match', () {
+      final a =
+          CartItem(product: pizza, selectedModifiers: const [cheese, olives]);
+      final b =
+          CartItem(product: pizza, selectedModifiers: const [olives, cheese]);
+      expect(a.signature, b.signature);
+    });
+
+    test('different extras are different lines', () {
+      final a = CartItem(product: pizza, selectedModifiers: const [cheese]);
+      final b = CartItem(product: pizza, selectedModifiers: const [olives]);
+      expect(a.signature, isNot(b.signature));
+    });
+
+    test('a combo matches itself, so taps stack rather than duplicate', () {
+      expect(
+        CartItem(product: combo).signature,
+        CartItem(product: combo).signature,
+      );
+    });
+
+    test('quantity is not part of the identity', () {
+      expect(
+        CartItem(product: combo, quantity: 1).signature,
+        CartItem(product: combo, quantity: 5).signature,
+      );
+    });
+
+    test('matches the tablet POS format: id|sorted extras|price', () {
+      final item =
+          CartItem(product: pizza, selectedModifiers: const [olives, cheese]);
+      expect(item.signature, '11|Extra cheese,Olives|300.00');
+    });
+
+    test('a stacked line totals price x quantity', () {
+      final item = CartItem(
+        product: pizza,
+        quantity: 3,
+        selectedModifiers: const [cheese],
+      );
+      expect(item.unitPrice, 280);
+      expect(item.lineTotal, 840);
+    });
+
+    test('a stacked combo sends one payload line, not three', () {
+      final payload = CartItem(product: combo, quantity: 3).toOrderItem();
+      expect(payload['quantity'], 3);
+      expect(payload['price'], 500);
+    });
+  });
 }

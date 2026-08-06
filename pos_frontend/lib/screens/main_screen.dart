@@ -11,6 +11,7 @@ import '../screens/category_screen.dart';
 import '../screens/settings_screen.dart';
 import '../screens/dine_in_screen.dart';
 import '../screens/kitchen_in_screen.dart';
+import '../screens/kitchen_in_t_screen.dart';
 import '../screens/sales_history_screen.dart';
 import '../screens/printers_screen.dart';
 import '../screens/analytics_dashboard_screen.dart';
@@ -70,6 +71,13 @@ class _MainScreenState extends State<MainScreen> {
         // kitchen queue — that is the screen a Primary terminal is watching.
         return KitchenInScreen(
           key: ValueKey('kitchen-$_liveOrderRevision'),
+          onMenuToggle: _toggleSidebar,
+        );
+      case PosSection.kitchenInT:
+        // Same live-order keying as Kitchen In: a Quick Sale rung on a handheld
+        // has to surface here without anyone pressing Refresh.
+        return KitchenInTScreen(
+          key: ValueKey('kitchen-t-$_liveOrderRevision'),
           onMenuToggle: _toggleSidebar,
         );
       case PosSection.salesHistory:

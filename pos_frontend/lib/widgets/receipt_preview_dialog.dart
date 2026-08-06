@@ -9,10 +9,11 @@ import '../models/receipt_model.dart';
 import '../printing/esc_pos.dart';
 import '../services/print_gate.dart';
 import '../services/printer_service.dart';
+import '../utils/currency.dart';
 
-/// `formatCurrency` from `src/lib/cart.js`.
-String formatCurrency(num? amount) =>
-    '₹${(amount ?? 0).toDouble().toStringAsFixed(2)}';
+// `formatCurrency` now lives in utils/currency.dart so the cart can share it;
+// re-exported here because callers already import it from this file.
+export '../utils/currency.dart' show formatCurrency;
 
 enum _PrintState { printing, ok, noPrinter, error }
 

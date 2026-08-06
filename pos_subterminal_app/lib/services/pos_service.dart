@@ -217,14 +217,29 @@ class PosService {
     String? tableName,
     String? customerName,
     String paymentMethod = 'Cash',
+    String discountType = 'none',
+    double discountValue = 0,
   }) async {
     if (items.isEmpty) {
       return {'success': false, 'message': 'Add at least one item first.'};
     }
 
+    // Same order of operations as the tablet POS: discount comes off the
+    // subtotal first, then tax applies to what is left. Computing it any other
+    // way would make the same basket total differently depending on which app
+    // rang it, and Sales History would show a figure the handheld never had.
     final subtotal = items.fold<double>(0, (sum, i) => sum + i.lineTotal);
-    final taxAmount = subtotal * taxPercentage / 100;
-    final grandTotal = subtotal + taxAmount;
+
+    double discountAmount = 0;
+    if (discountType == 'fixed') {
+      discountAmount = discountValue > subtotal ? subtotal : discountValue;
+    } else if (discountType == 'percentage') {
+      discountAmount = (subtotal * discountValue / 100).clamp(0, subtotal);
+    }
+
+    final taxable = (subtotal - discountAmount).clamp(0, double.infinity);
+    final taxAmount = taxable * taxPercentage / 100;
+    final grandTotal = taxable + taxAmount;
 
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/orders');
@@ -237,9 +252,9 @@ class PosService {
               'terminal_id': _terminal?.id,
               'items': items.map((i) => i.toOrderItem()).toList(),
               'subtotal': subtotal,
-              'discount_type': 'none',
-              'discount_value': 0,
-              'discount_amount': 0,
+              'discount_type': discountType,
+              'discount_value': discountValue,
+              'discount_amount': discountAmount,
               'tax_percentage': taxPercentage,
               'tax_amount': taxAmount,
               'grand_total': grandTotal,

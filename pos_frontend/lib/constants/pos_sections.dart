@@ -10,6 +10,7 @@ enum PosSection {
   dineIn,
   quickSale,
   kitchenIn,
+  kitchenInT,
   salesHistory,
   inventory,
   categories,
@@ -31,6 +32,8 @@ extension PosSectionInfo on PosSection {
         return 'Quick Sale';
       case PosSection.kitchenIn:
         return 'Kitchen In';
+      case PosSection.kitchenInT:
+        return 'Kitchen In (T)';
       case PosSection.salesHistory:
         return 'Sales History';
       case PosSection.inventory:
@@ -58,6 +61,8 @@ extension PosSectionInfo on PosSection {
         return Icons.point_of_sale_rounded;
       case PosSection.kitchenIn:
         return Icons.kitchen_rounded;
+      case PosSection.kitchenInT:
+        return Icons.tablet_mac_rounded;
       case PosSection.salesHistory:
         return Icons.history_rounded;
       case PosSection.inventory:
@@ -82,6 +87,7 @@ const List<PosSection> kSidebarPrimarySections = [
   PosSection.dineIn,
   PosSection.quickSale,
   PosSection.kitchenIn,
+  PosSection.kitchenInT,
 ];
 
 /// Secondary sections, pinned to the bottom of the sidebar in a tinted group.

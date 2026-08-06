@@ -22,6 +22,9 @@ async function generateOrderNumber() {
 const VALID_STATUSES = ['Pending', 'KitchenIn', 'Completed', 'Cancelled', 'Canceled'];
 const VALID_TYPES    = ['QuickSale', 'DineIn'];
 const VALID_PAYMENTS = ['Cash', 'Credit Card', 'Debit Card', 'UPI', 'Wallet', 'Other'];
+// Mirrors terminals.terminal_type. Whitelisted rather than interpolated so the
+// filter cannot be used to smuggle SQL through the query string.
+const VALID_TERMINAL_TYPES = ['Primary', 'Sub'];
 
 /**
  * Resolve the terminal an order claims to come from.
@@ -265,6 +268,7 @@ async function getOrders(req, res) {
       order_type = '',
       start_date = '',
       end_date   = '',
+      terminal_type = '',
     } = req.query;
 
     const pageNum  = Math.max(1, parseInt(page, 10)  || 1);
@@ -295,6 +299,14 @@ async function getOrders(req, res) {
     if (order_type && VALID_TYPES.includes(order_type)) {
       whereClauses.push('order_type = ?');
       params.push(order_type);
+    }
+
+    // Which station rang the order. Kitchen In (T) uses this to show only the
+    // Quick Sales that came from a handheld, so they stay separate from the
+    // ones the Primary terminal rang and completes at its own counter.
+    if (terminal_type && VALID_TERMINAL_TYPES.includes(terminal_type)) {
+      whereClauses.push('terminal_type = ?');
+      params.push(terminal_type);
     }
 
     if (start_date) {
