@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -14,6 +16,9 @@ import '../services/order_service.dart';
 import '../services/product_service.dart';
 import '../services/settings_service.dart';
 import '../services/receipt_service.dart';
+import '../services/socket_service.dart';
+import '../utils/cart_signature.dart';
+import '../widgets/cart_line_total.dart';
 import '../widgets/receipt_preview_dialog.dart';
 
 import '../models/product_modifier_model.dart';
@@ -47,6 +52,16 @@ class _DineInCartItem {
 
   double get unitPrice => customPrice;
   double get total => unitPrice * quantity;
+
+  /// Identity used to decide whether adding a product tops up an existing line
+  /// or starts a new one.
+  ///
+  /// Product alone is not enough: the same dish with different extras is two
+  /// different things to the kitchen. Price is in the key too, so a line whose
+  /// total was manually overridden is never silently merged back into one at
+  /// the standard price. A combo's contents come from the product, so its id
+  /// already covers them.
+  String get signature => cartSignature(product, selectedModifiers, unitPrice);
 }
 
 // ══════════════════════════════════════════════════════
@@ -103,16 +118,38 @@ class _DineInScreenState extends State<DineInScreen> {
   // Configurable Grid Columns (3, 4, 5, 6, 7 per row)
   int _gridColumns = 4;
 
+  StreamSubscription<OrderEvent>? _orderSub;
+
   @override
   void initState() {
     super.initState();
     _fetchDineInData();
+
+    // A waiter seating a table from the handheld sets it Reserved on the
+    // server, but nothing here was watching for it — the floor plan only ever
+    // refetched on this screen's own actions, so the table stayed green on the
+    // counter until someone changed floors or reopened the screen.
+    _orderSub = SocketService.instance.onOrderChanged.listen(_onLiveOrder);
   }
 
   @override
   void dispose() {
+    _orderSub?.cancel();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  /// Repaints the floor plan when a dine-in order lands from another terminal.
+  ///
+  /// Only the table list is refetched. The open cart, the catalogue and the
+  /// selected category are all left alone: an order arriving for table 6 must
+  /// not disturb the cashier halfway through ringing table 2.
+  void _onLiveOrder(OrderEvent event) {
+    if (!mounted) return;
+    if (!event.isDineIn) return;
+
+    final floor = _selectedFloor;
+    if (floor != null) _loadTablesForFloor(floor.id);
   }
 
   // ── HELPERS ──────────────────────────────────────────────────
@@ -282,18 +319,24 @@ class _DineInScreenState extends State<DineInScreen> {
     if (!product.isSellable) return;
     setState(() {
       final items = _stateFor(_cartTable!.id).items;
-      final idx = items.indexWhere((c) => c.product.id == product.id);
-      if (idx >= 0 && product.isNormal) {
+
+      // Build the line this tap would create, then look for one that already
+      // matches it. Comparing signatures rather than product ids is what keeps
+      // a second "Combo A + Extra cheese" from becoming its own row: the old
+      // check only topped up `isNormal` products, so every combo and every
+      // modifier product appended a fresh line of quantity 1.
+      final incoming = _DineInCartItem(
+        product: product,
+        selectedModifiers:
+            chosenModifiers ??
+            (product.isModifier ? List.from(product.modifiers) : []),
+      );
+
+      final idx = items.indexWhere((c) => c.signature == incoming.signature);
+      if (idx >= 0) {
         items[idx].quantity++;
       } else {
-        items.add(
-          _DineInCartItem(
-            product: product,
-            selectedModifiers:
-                chosenModifiers ??
-                (product.isModifier ? List.from(product.modifiers) : []),
-          ),
-        );
+        items.add(incoming);
       }
     });
   }
@@ -369,7 +412,7 @@ class _DineInScreenState extends State<DineInScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'BASE PRICE: \$${product.price.toStringAsFixed(2)}',
+                    'BASE PRICE: ${formatCurrency(product.price)}',
                     style: GoogleFonts.inter(
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
@@ -406,7 +449,7 @@ class _DineInScreenState extends State<DineInScreen> {
                                         ),
                                       ),
                                       Text(
-                                        '+\$${mod.price.toStringAsFixed(2)} each',
+                                        '+${formatCurrency(mod.price)} each',
                                         style: GoogleFonts.inter(
                                           fontSize: 12,
                                           color: const Color(0xFF8B5CF6),
@@ -510,7 +553,7 @@ class _DineInScreenState extends State<DineInScreen> {
                       ),
                       const Spacer(),
                       Text(
-                        '\$${totalPrice.toStringAsFixed(2)}',
+                        formatCurrency(totalPrice),
                         style: GoogleFonts.inter(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
@@ -573,35 +616,41 @@ class _DineInScreenState extends State<DineInScreen> {
     );
   }
 
-  void _decrement(ProductModel product) {
+  /// Tops up one cart line.
+  ///
+  /// Line-based, not product-based: with two configurations of the same product
+  /// in the cart, "+" on the second row must grow that row rather than the
+  /// first one — or add a third row at the default configuration.
+  void _incrementLine(_DineInCartItem item) {
+    if (_cartTable == null) return;
+    if (!item.product.isSellable) return;
+    setState(() => item.quantity++);
+  }
+
+  void _decrementLine(_DineInCartItem item) {
     if (_cartTable == null) return;
     setState(() {
-      final items = _stateFor(_cartTable!.id).items;
-      final idx = items.indexWhere((i) => i.product.id == product.id);
-      if (idx < 0) return;
-      if (items[idx].quantity > 1) {
-        items[idx].quantity--;
+      if (item.quantity > 1) {
+        item.quantity--;
       } else {
-        items.removeAt(idx);
+        _stateFor(_cartTable!.id).items.remove(item);
       }
     });
   }
 
-  void _removeFromCart(int productId) {
+  void _removeLine(_DineInCartItem item) {
     if (_cartTable == null) return;
-    setState(
-      () => _stateFor(
-        _cartTable!.id,
-      ).items.removeWhere((i) => i.product.id == productId),
-    );
+    setState(() => _stateFor(_cartTable!.id).items.remove(item));
   }
 
+  /// Quantity badge on a product card: the total across every configuration of
+  /// that product, since the card represents the product, not one cart line.
   int _getQty(int id) {
     if (_cartTable == null) return 0;
-    final match = _stateFor(
-      _cartTable!.id,
-    ).items.where((i) => i.product.id == id);
-    return match.isEmpty ? 0 : match.first.quantity;
+    return _stateFor(_cartTable!.id)
+        .items
+        .where((i) => i.product.id == id)
+        .fold(0, (s, i) => s + i.quantity);
   }
 
   // ── SNACKBAR ─────────────────────────────────────────────────
@@ -693,8 +742,20 @@ class _DineInScreenState extends State<DineInScreen> {
       final orderNum = res['order_number'] as String? ?? 'ORD-DINEIN';
       cartState.activeOrderNumber = res['order_number'] as String?;
 
-      // NOTE: sending an order to the kitchen never prints the customer
-      // receipt — that happens only when the order is completed.
+      // Kitchen In prints the kitchen's copy and nothing else. The customer
+      // receipt belongs to Complete — the table has not paid yet, and handing
+      // a bill to a kitchen that is still cooking is the wrong paper twice.
+      //
+      // Claim-guarded inside printKitchenTicket, so an order this screen is
+      // adding to for the second time does not reprint a ticket the kitchen
+      // already has.
+      final orderId = AppConstants.parseInt(res['order_id']);
+      if (orderId > 0) {
+        await ReceiptService.printKitchenTicket(
+          order: {'id': orderId, 'order_number': cartState.activeOrderNumber},
+        );
+        if (!mounted) return;
+      }
 
       // Mark table as Reserved (orange)
       await FloorTableService.instance.updateTableStatus(table.id, 'Reserved');
@@ -776,7 +837,7 @@ class _DineInScreenState extends State<DineInScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Total: \$${_grandTotal.toStringAsFixed(2)}',
+                'Total: ${formatCurrency(_grandTotal)}',
                 style: GoogleFonts.inter(
                   color: AppConstants.posGreen,
                   fontWeight: FontWeight.w700,
@@ -962,6 +1023,20 @@ class _DineInScreenState extends State<DineInScreen> {
       );
       final receiptItems = _buildReceiptItems();
 
+      // Complete pressed without Kitchen In leaves the kitchen with no copy of
+      // an order the customer is being charged for, so the ticket prints here
+      // first. When Kitchen In did run, the claim was already taken and this
+      // does nothing — which is what makes it safe to call unconditionally
+      // rather than trying to remember what happened earlier in the session.
+      final completedId = cartState.activeOrderId ??
+          AppConstants.parseInt(res['order_id']);
+      if (completedId > 0) {
+        await ReceiptService.printKitchenTicket(
+          order: {'id': completedId, 'order_number': orderNum},
+        );
+        if (!mounted) return;
+      }
+
       // Free the table (green = Available)
       await FloorTableService.instance.updateTableStatus(table.id, 'Available');
       if (!mounted) return;
@@ -1038,7 +1113,7 @@ class _DineInScreenState extends State<DineInScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Total: \$${_grandTotal.toStringAsFixed(2)}',
+                'Total: ${formatCurrency(_grandTotal)}',
                 style: GoogleFonts.inter(
                   color: AppConstants.posGreen,
                   fontWeight: FontWeight.w700,
@@ -1838,7 +1913,7 @@ class _DineInScreenState extends State<DineInScreen> {
                             children: [
                               Flexible(
                                 child: Text(
-                                  '\$${product.price.toStringAsFixed(2)}',
+                                  formatCurrency(product.price),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: GoogleFonts.inter(
@@ -2037,19 +2112,21 @@ class _DineInScreenState extends State<DineInScreen> {
               padding: const EdgeInsets.all(14),
               child: Column(
                 children: [
-                  _totalRow('Sub Total', '\$${_subtotal.toStringAsFixed(2)}'),
+                  // formatCurrency throughout: the line totals above use it, so
+                  // the summary has to agree or one panel shows two currencies.
+                  _totalRow('Sub Total', formatCurrency(_subtotal)),
                   if (_discountAmount > 0) ...[
                     const SizedBox(height: 5),
                     _totalRow(
-                      'Discount (${cartState.discountType == 'fixed' ? '\$' : ''}${cartState.discountValue.toStringAsFixed(1)}${cartState.discountType == 'percentage' ? '%' : ''})',
-                      '-\$${_discountAmount.toStringAsFixed(2)}',
+                      'Discount (${cartState.discountType == 'fixed' ? '₹' : ''}${cartState.discountValue.toStringAsFixed(1)}${cartState.discountType == 'percentage' ? '%' : ''})',
+                      '-${formatCurrency(_discountAmount)}',
                       textColor: AppConstants.posRed,
                     ),
                   ],
                   const SizedBox(height: 5),
                   _totalRow(
                     'Tax (${_taxPercentage.toStringAsFixed(1)}%)',
-                    '\$${_taxAmount.toStringAsFixed(2)}',
+                    formatCurrency(_taxAmount),
                   ),
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 8),
@@ -2057,7 +2134,7 @@ class _DineInScreenState extends State<DineInScreen> {
                   ),
                   _totalRow(
                     'Grand Total',
-                    '\$${_grandTotal.toStringAsFixed(2)}',
+                    formatCurrency(_grandTotal),
                     isTotal: true,
                   ),
                   const SizedBox(height: 12),
@@ -2128,13 +2205,19 @@ class _DineInScreenState extends State<DineInScreen> {
                                   color: Colors.white,
                                 ),
                                 const SizedBox(width: 6),
-                                Text(
+                                // Flexible: the label is 5px too wide for the
+                                // cart panel once both footer buttons render.
+                                Flexible(
+                                  child: Text(
                                   'Kitchen In',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: GoogleFonts.inter(
                                     fontSize: 13,
                                     fontWeight: FontWeight.w700,
                                     color: Colors.white,
                                   ),
+                                ),
                                 ),
                               ],
                             ),
@@ -2170,13 +2253,17 @@ class _DineInScreenState extends State<DineInScreen> {
                                   color: Colors.white,
                                 ),
                                 const SizedBox(width: 6),
-                                Text(
+                                Flexible(
+                                  child: Text(
                                   'Complete',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: GoogleFonts.inter(
                                     fontSize: 13,
                                     fontWeight: FontWeight.w700,
                                     color: Colors.white,
                                   ),
+                                ),
                                 ),
                               ],
                             ),
@@ -2240,42 +2327,41 @@ class _DineInScreenState extends State<DineInScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Name | Qty | Line total | Remove. Every slot after the name has a
+          // fixed width, so changing a quantity or a price never reflows the
+          // row and the three columns stay aligned down the whole cart.
           Row(
             children: [
+              // Product Name — the only flexible slot
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.product.name,
-                      style: GoogleFonts.inter(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: AppConstants.posTextDark,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 3),
-                    _DineInInlinePriceField(
-                      initialPrice: item.unitPrice,
-                      onChanged: (p) => setState(() => item.customPrice = p),
-                    ),
-                  ],
+                child: Text(
+                  item.product.name,
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppConstants.posTextDark,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
+              const SizedBox(width: 8),
+
+              // Qty controls
               Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   _qtyBtn(
                     Icons.remove,
-                    () => _decrement(item.product),
+                    () => _decrementLine(item),
                     const Color(0xFFF3F4F6),
                     AppConstants.posTextDark,
                   ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  SizedBox(
+                    width: kCartQtyWidth,
                     child: Text(
                       '${item.quantity}',
+                      textAlign: TextAlign.center,
                       style: GoogleFonts.inter(
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
@@ -2285,33 +2371,35 @@ class _DineInScreenState extends State<DineInScreen> {
                   ),
                   _qtyBtn(
                     Icons.add,
-                    () => _addToCart(item.product),
+                    () => _incrementLine(item),
                     AppConstants.posGreenLight,
                     AppConstants.posGreen,
                   ),
                 ],
               ),
-              const SizedBox(width: 10),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    '\$${item.total.toStringAsFixed(2)}',
-                    style: GoogleFonts.inter(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: AppConstants.posTextDark,
-                    ),
+              const SizedBox(width: 6),
+
+              // Line total — tap to override it
+              CartLineTotal(
+                total: item.total,
+                productName: item.product.name,
+                quantity: item.quantity,
+                onTotalChanged: (newTotal) => setState(
+                  () => item.customPrice = newTotal / item.quantity,
+                ),
+              ),
+
+              // Remove
+              GestureDetector(
+                onTap: () => _removeLine(item),
+                child: const Padding(
+                  padding: EdgeInsets.only(left: 2),
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 15,
+                    color: AppConstants.posTextLight,
                   ),
-                  GestureDetector(
-                    onTap: () => _removeFromCart(item.product.id),
-                    child: const Icon(
-                      Icons.close_rounded,
-                      size: 14,
-                      color: AppConstants.posTextLight,
-                    ),
-                  ),
-                ],
+                ),
               ),
             ],
           ),
@@ -2585,139 +2673,6 @@ class _DineInScreenState extends State<DineInScreen> {
     );
   }
 }
-
-// ══════════════════════════════════════════════════════
-//  INLINE PRICE FIELD (shared widget for Dine-In cart)
-// ══════════════════════════════════════════════════════
-
-class _DineInInlinePriceField extends StatefulWidget {
-  final double initialPrice;
-  final ValueChanged<double> onChanged;
-
-  const _DineInInlinePriceField({
-    required this.initialPrice,
-    required this.onChanged,
-  });
-
-  @override
-  State<_DineInInlinePriceField> createState() =>
-      _DineInInlinePriceFieldState();
-}
-
-class _DineInInlinePriceFieldState extends State<_DineInInlinePriceField> {
-  bool _editing = false;
-  late TextEditingController _ctrl;
-  late FocusNode _focus;
-
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = TextEditingController(text: widget.initialPrice.toStringAsFixed(2));
-    _focus = FocusNode();
-    _focus.addListener(() {
-      if (!_focus.hasFocus && _editing) _confirm();
-    });
-  }
-
-  @override
-  void didUpdateWidget(_DineInInlinePriceField old) {
-    super.didUpdateWidget(old);
-    if (!_editing && old.initialPrice != widget.initialPrice) {
-      _ctrl.text = widget.initialPrice.toStringAsFixed(2);
-    }
-  }
-
-  void _confirm() {
-    final parsed = double.tryParse(_ctrl.text.trim());
-    if (parsed != null && parsed >= 0) {
-      widget.onChanged(parsed);
-    } else {
-      _ctrl.text = widget.initialPrice.toStringAsFixed(2);
-    }
-    setState(() => _editing = false);
-  }
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    _focus.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_editing) {
-      return SizedBox(
-        width: 80,
-        height: 24,
-        child: TextField(
-          controller: _ctrl,
-          focusNode: _focus,
-          autofocus: true,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          inputFormatters: [
-            FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}')),
-          ],
-          onSubmitted: (_) => _confirm(),
-          style: GoogleFonts.inter(
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            color: AppConstants.posGreen,
-          ),
-          decoration: InputDecoration(
-            isDense: true,
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 4,
-              vertical: 2,
-            ),
-            prefixText: '\$ ',
-            prefixStyle: GoogleFonts.inter(
-              fontSize: 11,
-              color: AppConstants.posGreen,
-            ),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(4),
-              borderSide: const BorderSide(color: AppConstants.posGreen),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(4),
-              borderSide: const BorderSide(
-                color: AppConstants.posGreen,
-                width: 1.5,
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    return GestureDetector(
-      onTap: () => setState(() {
-        _editing = true;
-        _ctrl.text = widget.initialPrice.toStringAsFixed(2);
-      }),
-      child: Tooltip(
-        message: 'Tap to edit price',
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              '\$${widget.initialPrice.toStringAsFixed(2)}',
-              style: GoogleFonts.inter(
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                color: AppConstants.posGreen,
-              ),
-            ),
-            const SizedBox(width: 3),
-            const Icon(Icons.edit, size: 10, color: AppConstants.posGreen),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 // ══════════════════════════════════════════════════════
 //  DASHED DIVIDER
 // ══════════════════════════════════════════════════════

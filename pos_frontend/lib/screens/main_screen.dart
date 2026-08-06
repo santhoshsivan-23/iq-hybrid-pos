@@ -11,6 +11,7 @@ import '../screens/category_screen.dart';
 import '../screens/settings_screen.dart';
 import '../screens/dine_in_screen.dart';
 import '../screens/kitchen_in_screen.dart';
+import '../screens/kitchen_in_t_screen.dart';
 import '../screens/sales_history_screen.dart';
 import '../screens/printers_screen.dart';
 import '../screens/analytics_dashboard_screen.dart';
@@ -72,6 +73,13 @@ class _MainScreenState extends State<MainScreen> {
           key: ValueKey('kitchen-$_liveOrderRevision'),
           onMenuToggle: _toggleSidebar,
         );
+      case PosSection.kitchenInT:
+        // Not keyed on the live-order counter: this board subscribes to the
+        // order stream itself and merges arrivals in place. Remounting it here
+        // as well would refetch twice and throw away the operator's scroll
+        // position — and would only fire on a Primary terminal, which is
+        // exactly the gap the screen's own subscription closes.
+        return KitchenInTScreen(onMenuToggle: _toggleSidebar);
       case PosSection.salesHistory:
         return SalesHistoryScreen(
           key: ValueKey('history-$_liveOrderRevision'),

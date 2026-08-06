@@ -17,6 +17,13 @@ class PrintGate {
   /// selected — printing is never assumed.
   static bool get allowed => TerminalService.instance.canPrint;
 
+  /// Which terminal this device is acting as, or null when none is chosen.
+  ///
+  /// Lets a print path tell "this order came from here" apart from "this order
+  /// came from a handheld", which is the difference between a screen having
+  /// already printed it and nobody having printed it at all.
+  static int? get terminalId => TerminalService.instance.current?.id;
+
   /// Why printing is unavailable, phrased for the person holding the device.
   static String get reason {
     final terminal = TerminalService.instance.current;

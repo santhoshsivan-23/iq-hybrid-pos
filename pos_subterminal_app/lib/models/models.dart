@@ -310,6 +310,18 @@ class CartItem {
 
   double get lineTotal => unitPrice * quantity;
 
+  /// Identity used to decide whether adding a product tops up an existing line
+  /// or starts a new one.
+  ///
+  /// Product alone is not enough: the same coffee with different extras is two
+  /// different things to make. A combo's contents are fixed by the product, so
+  /// its id already covers them.
+  ///
+  /// Mirrors `cartSignature` in the tablet POS (`lib/utils/cart_signature.dart`)
+  /// — the two apps have to group lines the same way, or the same order would
+  /// reach Sales History differently depending on which one rang it.
+  String get signature => cartSignature(product, selectedModifiers, unitPrice);
+
   /// Modifier names collapsed to counts: ["Extra cheese", "Extra cheese"]
   /// becomes {"Extra cheese": 2}, which is how they are shown and printed.
   Map<String, int> get modifierCounts {
@@ -346,4 +358,16 @@ class CartItem {
       'price': unitPrice,
     };
   }
+}
+
+/// Builds a [CartItem.signature] for a configuration that is not in the cart
+/// yet, so an incoming tap can be compared against the lines already there.
+String cartSignature(
+  ProductModel product,
+  List<ProductModifierModel> modifiers,
+  double unitPrice,
+) {
+  // Sorted: the same two extras chosen in a different order are the same line.
+  final names = modifiers.map((m) => m.name).toList()..sort();
+  return '${product.id}|${names.join(',')}|${unitPrice.toStringAsFixed(2)}';
 }

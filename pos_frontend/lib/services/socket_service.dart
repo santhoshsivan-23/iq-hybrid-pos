@@ -75,11 +75,23 @@ class SocketService {
   io.Socket? _socket;
 
   final _orderCreatedCtrl = StreamController<OrderEvent>.broadcast();
+  final _orderChangedCtrl = StreamController<OrderEvent>.broadcast();
   final _connectionCtrl = StreamController<bool>.broadcast();
 
   /// Orders rung up elsewhere in the business. Events from this device's own
   /// terminal are filtered out — the screen that placed the order already knows.
   Stream<OrderEvent> get onOrderCreated => _orderCreatedCtrl.stream;
+
+  /// Every order write in the business: new orders and additions to an already
+  /// open one, this terminal's included.
+  ///
+  /// Separate from [onOrderCreated] because the two answer different questions.
+  /// That one asks "should I announce this to the cashier", which is why it
+  /// drops your own orders and updates. This one asks "is the list on screen
+  /// still true", and the answer is no for a second round of drinks sent to a
+  /// table just as much as for a brand-new ticket. Refetching after your own
+  /// write is harmless; missing someone else's is a stale board.
+  Stream<OrderEvent> get onOrderChanged => _orderChangedCtrl.stream;
 
   /// Connection state, for the header's live/offline indicator.
   Stream<bool> get onConnectionChange => _connectionCtrl.stream;
@@ -146,8 +158,10 @@ class SocketService {
     });
 
     socket.on('order.created', (data) {
-      if (data is! Map) return;
-      final event = OrderEvent.fromJson(Map<String, dynamic>.from(data));
+      final event = _parseOrder(data);
+      if (event == null) return;
+
+      _orderChangedCtrl.add(event);
 
       // An order this very terminal just placed comes back through the room
       // broadcast too. Announcing it would tell the cashier about their own
@@ -158,7 +172,21 @@ class SocketService {
       _orderCreatedCtrl.add(event);
     });
 
+    // Items added to a table's already-open order. The backend folds those into
+    // the existing row and emits `order.updated` instead of `order.created`, so
+    // a board that only listened for the latter never saw the second round.
+    socket.on('order.updated', (data) {
+      final event = _parseOrder(data);
+      if (event != null) _orderChangedCtrl.add(event);
+    });
+
     _socket = socket;
+  }
+
+  /// Decodes a broadcast payload, or null when it is not the map we expect.
+  static OrderEvent? _parseOrder(dynamic data) {
+    if (data is! Map) return null;
+    return OrderEvent.fromJson(Map<String, dynamic>.from(data));
   }
 
   Future<void> disconnect() async {

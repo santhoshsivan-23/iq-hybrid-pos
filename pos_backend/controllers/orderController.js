@@ -22,6 +22,9 @@ async function generateOrderNumber() {
 const VALID_STATUSES = ['Pending', 'KitchenIn', 'Completed', 'Cancelled', 'Canceled'];
 const VALID_TYPES    = ['QuickSale', 'DineIn'];
 const VALID_PAYMENTS = ['Cash', 'Credit Card', 'Debit Card', 'UPI', 'Wallet', 'Other'];
+// Mirrors terminals.terminal_type. Whitelisted rather than interpolated so the
+// filter cannot be used to smuggle SQL through the query string.
+const VALID_TERMINAL_TYPES = ['Primary', 'Sub'];
 
 /**
  * Resolve the terminal an order claims to come from.
@@ -202,6 +205,28 @@ async function createOrder(req, res) {
       );
     }
 
+    // Seat the table here rather than leaving it to the client.
+    //
+    // Every client used to do this itself with a follow-up PUT, which raced the
+    // broadcast below: a terminal refetching the floor plan on `order.created`
+    // read the table before the placing client had marked it, and the table
+    // stayed green on the counter while the kitchen was already cooking for it.
+    // Writing it before the broadcast makes the event's arrival a guarantee
+    // that the floor plan is worth rereading. The redundant client PUTs remain
+    // harmless — they set the same value.
+    if (typeVal === 'DineIn' && tId && statusVal === 'KitchenIn') {
+      try {
+        await db.execute(
+          "UPDATE tables SET status = 'Reserved' WHERE id = ?",
+          [tId]
+        );
+      } catch (tableError) {
+        // A table that could not be seated must not fail the order — the food
+        // still has to be cooked. The floor plan self-corrects on next refresh.
+        console.error('table reserve failed:', tableError.message);
+      }
+    }
+
     // Broadcast only after the order and all its items are committed, so a
     // Primary terminal that reacts by refetching cannot arrive before the row
     // it is coming to read. Delivery is best-effort: a failure here must not
@@ -265,6 +290,7 @@ async function getOrders(req, res) {
       order_type = '',
       start_date = '',
       end_date   = '',
+      terminal_type = '',
     } = req.query;
 
     const pageNum  = Math.max(1, parseInt(page, 10)  || 1);
@@ -295,6 +321,14 @@ async function getOrders(req, res) {
     if (order_type && VALID_TYPES.includes(order_type)) {
       whereClauses.push('order_type = ?');
       params.push(order_type);
+    }
+
+    // Which station rang the order. Kitchen In (T) uses this to show only the
+    // Quick Sales that came from a handheld, so they stay separate from the
+    // ones the Primary terminal rang and completes at its own counter.
+    if (terminal_type && VALID_TERMINAL_TYPES.includes(terminal_type)) {
+      whereClauses.push('terminal_type = ?');
+      params.push(terminal_type);
     }
 
     if (start_date) {
@@ -445,6 +479,49 @@ async function updateOrderStatus(req, res) {
   }
 }
 
+// POST /api/orders/:id/kitchen-print - Claim the right to print the kitchen copy
+//
+// The one guard against duplicate kitchen tickets. An order can reach a printer
+// from four directions — auto-printed when it arrives from a sub terminal,
+// "Kitchen In" on the Dine-In screen, "Kitchen In" on a kitchen board, or
+// Complete pressed without any of the above — and the kitchen must end up with
+// exactly one copy however many of those fire.
+//
+// The check and the stamp are a single conditional UPDATE rather than a SELECT
+// followed by an UPDATE: two terminals reacting to the same broadcast run this
+// concurrently, and a read-then-write would let both see NULL and both print.
+// `affectedRows` is how the winner is told it won — MySQL reports 1 only for
+// the statement that actually moved the row from NULL.
+//
+// Responds 200 either way. Losing the race is the system working, not an error.
+async function claimKitchenPrint(req, res) {
+  try {
+    const { id } = req.params;
+
+    const [existing] = await db.execute('SELECT id FROM orders WHERE id = ?', [id]);
+    if (existing.length === 0) {
+      return res.status(404).json({ success: false, message: 'Order not found.' });
+    }
+
+    const [result] = await db.execute(
+      'UPDATE orders SET kitchen_printed_at = NOW() WHERE id = ? AND kitchen_printed_at IS NULL',
+      [id]
+    );
+
+    const claimed = result.affectedRows > 0;
+    return res.status(200).json({
+      success: true,
+      claimed,
+      message: claimed
+        ? 'Kitchen print claimed.'
+        : 'Kitchen copy has already been printed for this order.',
+    });
+  } catch (error) {
+    console.error('claimKitchenPrint error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
 // GET /api/orders/:id - Get single order by ID
 async function getOrderById(req, res) {
   try {
@@ -473,4 +550,5 @@ module.exports = {
   deleteCancelledOrders,
   getOrderById,
   updateOrderStatus,
+  claimKitchenPrint,
 };

@@ -6,6 +6,7 @@ import 'screens/register_screen.dart';
 import 'screens/main_screen.dart';
 import 'screens/terminal_selection_screen.dart';
 import 'services/auth_service.dart';
+import 'services/kitchen_auto_print.dart';
 import 'services/socket_service.dart';
 import 'services/terminal_service.dart';
 
@@ -28,6 +29,10 @@ void main() async {
   } else {
     initialRoute = '/main';
     await SocketService.instance.connect();
+    // Started alongside the socket, not from a screen: an order arriving from
+    // a handheld has to reach the kitchen printer whatever section the cashier
+    // happens to have open.
+    KitchenAutoPrint.instance.start();
   }
 
   runApp(POSApp(initialRoute: initialRoute));

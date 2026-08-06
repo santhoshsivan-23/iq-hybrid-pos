@@ -7,6 +7,8 @@ import '../models/product_modifier_model.dart';
 import '../services/category_service.dart';
 import '../services/product_service.dart';
 import '../services/settings_service.dart';
+import '../utils/cart_signature.dart';
+import '../widgets/cart_line_total.dart';
 import '../widgets/category_selector.dart';
 import '../widgets/out_of_stock_overlay.dart';
 import '../widgets/product_search_bar.dart';
@@ -44,6 +46,16 @@ class _CartItem {
 
   double get unitPrice => customPrice;
   double get total => unitPrice * quantity;
+
+  /// Identity used to decide whether adding a product tops up an existing line
+  /// or starts a new one.
+  ///
+  /// Product alone is not enough: the same pizza with different extras is two
+  /// different things to the kitchen. Price is in the key too, so a line whose
+  /// total was manually overridden is never silently merged back into one at
+  /// the standard price. A combo's contents come from the product, so its id
+  /// already covers them.
+  String get signature => cartSignature(product, selectedModifiers, unitPrice);
 }
 
 // ══════════════════════════════════════════════════════
@@ -165,42 +177,55 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
     // dish that sells out while an order is open cannot be topped up.
     if (!product.isSellable) return;
     setState(() {
-      final idx = _cart.indexWhere((c) => c.product.id == product.id);
-      if (idx >= 0 && product.isNormal) {
+      // Build the line this tap would create, then look for one that already
+      // matches it. Comparing signatures rather than product ids is what keeps
+      // a second "Combo A + Extra cheese" from becoming its own row: the old
+      // check only topped up `isNormal` products, so every combo and every
+      // modifier product appended a fresh line of quantity 1.
+      final incoming = _CartItem(
+        product: product,
+        selectedModifiers:
+            chosenModifiers ??
+            (product.isModifier ? List.from(product.modifiers) : []),
+      );
+
+      final idx = _cart.indexWhere((c) => c.signature == incoming.signature);
+      if (idx >= 0) {
         _cart[idx].quantity++;
       } else {
-        _cart.add(
-          _CartItem(
-            product: product,
-            selectedModifiers:
-                chosenModifiers ??
-                (product.isModifier ? List.from(product.modifiers) : []),
-          ),
-        );
+        _cart.add(incoming);
       }
     });
   }
 
-  void _decrement(ProductModel product) {
+  /// Tops up one cart line.
+  ///
+  /// Line-based, not product-based: with two configurations of the same product
+  /// in the cart, "+" on the second row must grow that row rather than the
+  /// first one — or add a third row at the default configuration.
+  void _incrementLine(_CartItem item) {
+    if (!item.product.isSellable) return;
+    setState(() => item.quantity++);
+  }
+
+  void _decrementLine(_CartItem item) {
     setState(() {
-      final idx = _cart.indexWhere((i) => i.product.id == product.id);
-      if (idx < 0) return;
-      if (_cart[idx].quantity > 1) {
-        _cart[idx].quantity--;
+      if (item.quantity > 1) {
+        item.quantity--;
       } else {
-        _cart.removeAt(idx);
+        _cart.remove(item);
       }
     });
   }
 
-  void _removeFromCart(int productId) {
-    setState(() => _cart.removeWhere((i) => i.product.id == productId));
+  void _removeLine(_CartItem item) {
+    setState(() => _cart.remove(item));
   }
 
-  int _getQty(int id) {
-    final match = _cart.where((i) => i.product.id == id);
-    return match.isEmpty ? 0 : match.first.quantity;
-  }
+  /// Quantity badge on a product card: the total across every configuration of
+  /// that product, since the card represents the product, not one cart line.
+  int _getQty(int id) =>
+      _cart.where((i) => i.product.id == id).fold(0, (s, i) => s + i.quantity);
 
   // ── MODIFIER CUSTOMIZATION POPUP ──
   void _openModifierCustomizationPopup(ProductModel product) {
@@ -274,7 +299,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'BASE PRICE: \$${product.price.toStringAsFixed(2)}',
+                    'BASE PRICE: ${formatCurrency(product.price)}',
                     style: GoogleFonts.inter(
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
@@ -311,7 +336,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
                                         ),
                                       ),
                                       Text(
-                                        '+\$${mod.price.toStringAsFixed(2)} each',
+                                        '+${formatCurrency(mod.price)} each',
                                         style: GoogleFonts.inter(
                                           fontSize: 12,
                                           color: const Color(0xFF8B5CF6),
@@ -415,7 +440,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
                       ),
                       const Spacer(),
                       Text(
-                        '\$${totalPrice.toStringAsFixed(2)}',
+                        formatCurrency(totalPrice),
                         style: GoogleFonts.inter(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
@@ -778,7 +803,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
                             children: [
                               Flexible(
                                 child: Text(
-                                  '\$${product.price.toStringAsFixed(2)}',
+                                  formatCurrency(product.price),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: GoogleFonts.inter(
@@ -958,19 +983,21 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
               padding: const EdgeInsets.all(16),
               child: Column(
                 children: [
-                  _totalRow('Sub Total', '\$${_subtotal.toStringAsFixed(2)}'),
+                  // formatCurrency throughout: the line totals above use it, so
+                  // the summary has to agree or one panel shows two currencies.
+                  _totalRow('Sub Total', formatCurrency(_subtotal)),
                   if (_discountAmount > 0) ...[
                     const SizedBox(height: 6),
                     _totalRow(
-                      'Discount (${_discountType == 'fixed' ? '\$' : ''}${_discountValue.toStringAsFixed(1)}${_discountType == 'percentage' ? '%' : ''})',
-                      '-\$${_discountAmount.toStringAsFixed(2)}',
+                      'Discount (${_discountType == 'fixed' ? '₹' : ''}${_discountValue.toStringAsFixed(1)}${_discountType == 'percentage' ? '%' : ''})',
+                      '-${formatCurrency(_discountAmount)}',
                       textColor: AppConstants.posRed,
                     ),
                   ],
                   const SizedBox(height: 6),
                   _totalRow(
                     'Tax (${_taxPercentage.toStringAsFixed(1)}%)',
-                    '\$${_taxAmount.toStringAsFixed(2)}',
+                    formatCurrency(_taxAmount),
                   ),
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 10),
@@ -978,7 +1005,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
                   ),
                   _totalRow(
                     'Grand Total',
-                    '\$${_grandTotal.toStringAsFixed(2)}',
+                    formatCurrency(_grandTotal),
                     isTotal: true,
                   ),
                   const SizedBox(height: 14),
@@ -1102,47 +1129,41 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Name | Qty | Line total | Remove. Every slot after the name has a
+          // fixed width, so changing a quantity or a price never reflows the
+          // row and the three columns stay aligned down the whole cart.
           Row(
             children: [
-              // Product Name + Price
+              // Product Name — the only flexible slot
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.product.name,
-                      style: GoogleFonts.inter(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: AppConstants.posTextDark,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 3),
-                    _InlinePriceField(
-                      initialPrice: item.unitPrice,
-                      onChanged: (newPrice) {
-                        setState(() => item.customPrice = newPrice);
-                      },
-                    ),
-                  ],
+                child: Text(
+                  item.product.name,
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
+              const SizedBox(width: 8),
 
               // Qty controls
               Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   _qtyButton(
                     Icons.remove,
-                    () => _decrement(item.product),
+                    () => _decrementLine(item),
                     const Color(0xFFF3F4F6),
                     AppConstants.posTextDark,
                   ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  SizedBox(
+                    width: kCartQtyWidth,
                     child: Text(
                       '${item.quantity}',
+                      textAlign: TextAlign.center,
                       style: GoogleFonts.inter(
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
@@ -1152,35 +1173,35 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
                   ),
                   _qtyButton(
                     Icons.add,
-                    () => _addToCart(item.product),
+                    () => _incrementLine(item),
                     AppConstants.posGreenLight,
                     AppConstants.posGreen,
                   ),
                 ],
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 6),
 
-              // Line total
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    '\$${item.total.toStringAsFixed(2)}',
-                    style: GoogleFonts.inter(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: AppConstants.posTextDark,
-                    ),
+              // Line total — tap to override it
+              CartLineTotal(
+                total: item.total,
+                productName: item.product.name,
+                quantity: item.quantity,
+                onTotalChanged: (newTotal) => setState(
+                  () => item.customPrice = newTotal / item.quantity,
+                ),
+              ),
+
+              // Remove
+              GestureDetector(
+                onTap: () => _removeLine(item),
+                child: const Padding(
+                  padding: EdgeInsets.only(left: 2),
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 15,
+                    color: AppConstants.posTextLight,
                   ),
-                  GestureDetector(
-                    onTap: () => _removeFromCart(item.product.id),
-                    child: const Icon(
-                      Icons.close_rounded,
-                      size: 14,
-                      color: AppConstants.posTextLight,
-                    ),
-                  ),
-                ],
+                ),
               ),
             ],
           ),
@@ -1478,7 +1499,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Grand Total: \$${_grandTotal.toStringAsFixed(2)}',
+                'Grand Total: ${formatCurrency(_grandTotal)}',
                 style: GoogleFonts.inter(
                   fontWeight: FontWeight.w700,
                   fontSize: 15,
@@ -1797,7 +1818,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Grand Total: \$${paidTotal.toStringAsFixed(2)}',
+                'Grand Total: ${formatCurrency(paidTotal)}',
                 style: GoogleFonts.inter(
                   color: AppConstants.posGreen,
                   fontWeight: FontWeight.w700,
@@ -1873,99 +1894,6 @@ class _DashedDivider extends StatelessWidget {
           }),
         );
       },
-    );
-  }
-}
-
-// ══════════════════════════════════════════════════════
-//  INLINE EDITABLE PRICE FIELD
-// ══════════════════════════════════════════════════════
-
-class _InlinePriceField extends StatefulWidget {
-  final double initialPrice;
-  final ValueChanged<double> onChanged;
-
-  const _InlinePriceField({
-    required this.initialPrice,
-    required this.onChanged,
-  });
-
-  @override
-  State<_InlinePriceField> createState() => _InlinePriceFieldState();
-}
-
-class _InlinePriceFieldState extends State<_InlinePriceField> {
-  late TextEditingController _ctrl;
-  bool _editing = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = TextEditingController(text: widget.initialPrice.toStringAsFixed(2));
-  }
-
-  @override
-  void didUpdateWidget(_InlinePriceField oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!_editing && oldWidget.initialPrice != widget.initialPrice) {
-      _ctrl.text = widget.initialPrice.toStringAsFixed(2);
-    }
-  }
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    setState(() => _editing = false);
-    final val = double.tryParse(_ctrl.text.trim());
-    if (val != null && val >= 0) {
-      widget.onChanged(val);
-    } else {
-      _ctrl.text = widget.initialPrice.toStringAsFixed(2);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_editing) {
-      return SizedBox(
-        width: 70,
-        height: 24,
-        child: TextField(
-          controller: _ctrl,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          autofocus: true,
-          style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600),
-          decoration: const InputDecoration(
-            isDense: true,
-            contentPadding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-            border: OutlineInputBorder(),
-          ),
-          onSubmitted: (_) => _submit(),
-          onEditingComplete: () => _submit(),
-        ),
-      );
-    }
-
-    return GestureDetector(
-      onTap: () => setState(() => _editing = true),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            '\$${widget.initialPrice.toStringAsFixed(2)}',
-            style: GoogleFonts.inter(
-              fontSize: 12,
-              color: AppConstants.posTextMedium,
-            ),
-          ),
-          const SizedBox(width: 3),
-          const Icon(Icons.edit, size: 10, color: AppConstants.posTextLight),
-        ],
-      ),
     );
   }
 }

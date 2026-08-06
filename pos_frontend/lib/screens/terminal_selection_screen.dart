@@ -5,6 +5,7 @@ import '../models/terminal_model.dart';
 import '../models/user_model.dart';
 import '../services/auth_service.dart';
 import '../services/session.dart';
+import '../services/kitchen_auto_print.dart';
 import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
 
@@ -70,6 +71,7 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
     // Connect now rather than on the dashboard, so a Primary terminal is
     // already in the business room before the first order can arrive.
     await SocketService.instance.connect();
+    KitchenAutoPrint.instance.start();
 
     if (!mounted) return;
     Navigator.of(context).pushReplacementNamed('/main');

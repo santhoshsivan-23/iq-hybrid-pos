@@ -1,16 +1,23 @@
 import 'auth_service.dart';
+import 'kitchen_auto_print.dart';
 import 'socket_service.dart';
 import 'terminal_service.dart';
 
 /// Tears down everything a signed-in session owns.
 ///
-/// Signing out has three parts now — the token, the selected terminal and the
-/// live socket — and leaving any one behind causes a real bug: a stale terminal
-/// would let the next user print from a station they did not choose, and a live
-/// socket would keep delivering another business's orders after the switch.
-/// Every logout button calls this rather than clearing the token alone.
+/// Signing out has four parts now — the auto-printer, the token, the selected
+/// terminal and the live socket — and leaving any one behind causes a real bug:
+/// a stale terminal would let the next user print from a station they did not
+/// choose, a live socket would keep delivering another business's orders after
+/// the switch, and a listener left running would print another restaurant's
+/// tickets on this counter's printer. Every logout button calls this rather
+/// than clearing the token alone.
 Future<void> signOut() async {
-  // Socket first: it reads the token and the terminal, so closing it before
+  // Auto-print first: it is the only one of these that puts ink on paper, so
+  // it must stop before anything else has a chance to deliver one more event.
+  await KitchenAutoPrint.instance.stop();
+
+  // Socket next: it reads the token and the terminal, so closing it before
   // they are cleared avoids a reconnect racing the teardown.
   await SocketService.instance.disconnect();
   await TerminalService.instance.clearTerminal();

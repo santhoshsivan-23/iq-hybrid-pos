@@ -8,6 +8,9 @@ class OrderService {
   OrderService._();
   static final OrderService instance = OrderService._();
 
+  /// Overridable for tests; defaults to a plain client.
+  http.Client client = http.Client();
+
   /// Headers that identify who is placing the order.
   ///
   /// The backend reads the user from this token rather than from the body, so
@@ -30,6 +33,10 @@ class OrderService {
   // ── Valid types ───────────────────────────────────────────────
   static const String typeQuickSale = 'QuickSale';
   static const String typeDineIn    = 'DineIn';
+
+  // Which station rang an order — mirrors terminals.terminal_type.
+  static const String terminalTypePrimary = 'Primary';
+  static const String terminalTypeSub     = 'Sub';
 
   // ── Valid payment methods ─────────────────────────────────────
   /// Shown in the dashboard's Recent Orders table.
@@ -76,7 +83,7 @@ class OrderService {
       // Only the id is sent; the backend looks the name and type up in the
       // terminals table so an order cannot mislabel which station rang it.
       final terminalId = TerminalService.instance.current?.id;
-      final response = await http
+      final response = await client
           .post(
             uri,
             headers: await _authedJsonHeaders(),
@@ -128,6 +135,7 @@ class OrderService {
     String orderType = '',
     String startDate = '',
     String endDate   = '',
+    String terminalType = '',
   }) async {
     try {
       final qParams = <String>[
@@ -139,9 +147,10 @@ class OrderService {
         if (orderType.isNotEmpty) 'order_type=$orderType',
         if (startDate.isNotEmpty) 'start_date=$startDate',
         if (endDate.isNotEmpty)   'end_date=$endDate',
+        if (terminalType.isNotEmpty) 'terminal_type=$terminalType',
       ];
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders?${qParams.join("&")}');
-      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
       final body     = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
     } catch (e) {
@@ -162,7 +171,7 @@ class OrderService {
   Future<Map<String, dynamic>> getOrderById(int orderId) async {
     try {
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId');
-      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
       final body     = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
     } catch (e) {
@@ -177,7 +186,7 @@ class OrderService {
   Future<Map<String, dynamic>> getOrderStats() async {
     try {
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/stats');
-      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
       final body     = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
     } catch (e) {
@@ -193,7 +202,7 @@ class OrderService {
   Future<Map<String, dynamic>> deleteCancelledOrders() async {
     try {
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/cancelled');
-      final response = await http.delete(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final response = await client.delete(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
       final body     = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
     } catch (e) {
@@ -209,7 +218,13 @@ class OrderService {
     return getOrders(status: statusKitchenIn, orderType: typeDineIn);
   }
 
-  /// Convenience: get Quick Sale orders by status.
+  /// Quick Sales awaiting the kitchen, for the Kitchen In (T) board.
+  ///
+  /// Not filtered by terminal: a ticket is a ticket whether a waiter rang it on
+  /// a handheld or the cashier parked it as Pending at the counter, and the
+  /// kitchen has to cook both. Pass a [status] to get one column of the board —
+  /// Pending is a new ticket, KitchenIn is one the kitchen has already started.
+  /// Completed Quick Sales are never requested, so they drop off the board.
   Future<Map<String, dynamic>> getQuickSaleOrders({String status = ''}) async {
     return getOrders(status: status, orderType: typeQuickSale);
   }
@@ -241,13 +256,40 @@ class OrderService {
     }
   }
 
+  /// Claims the right to print this order's kitchen copy.
+  ///
+  /// Returns true only for the caller that won the claim; every later call for
+  /// the same order returns false. The kitchen must receive exactly one ticket
+  /// per order, and there are four routes to a printer — auto-print on arrival
+  /// from a sub terminal, Kitchen In on the Dine-In screen, Kitchen In on a
+  /// board, and Complete pressed with none of the above. Rather than teach each
+  /// of them about the others, they all ask this first and print only on true.
+  ///
+  /// Fails closed. A server that cannot be reached returns false, so a network
+  /// blip produces a missing ticket rather than a duplicate one: the operator
+  /// can see an order with no paper and reprint it, but nobody can un-cook the
+  /// second copy of an order the kitchen made twice.
+  Future<bool> claimKitchenPrint(int orderId) async {
+    try {
+      final uri =
+          Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/kitchen-print');
+      final response = await client
+          .post(uri, headers: AppConstants.jsonHeaders)
+          .timeout(const Duration(seconds: 15));
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      return body['claimed'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Update order status.
   ///
   /// Valid statuses: 'Pending', 'KitchenIn', 'Completed', 'Cancelled'.
   Future<Map<String, dynamic>> updateOrderStatus(int orderId, String newStatus) async {
     try {
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/status');
-      final response = await http
+      final response = await client
           .put(
             uri,
             headers: AppConstants.jsonHeaders,

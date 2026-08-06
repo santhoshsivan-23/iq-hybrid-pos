@@ -33,6 +33,11 @@ final Uint8List _boldOff = Uint8List.fromList([_esc, 0x45, 0x00]);
 final Uint8List _cut = Uint8List.fromList([_gs, 0x56, 0x41, 0x03]);
 final Uint8List _feed = _bytes('\n\n\n');
 
+/// `GS !` character-size selector. The kitchen ticket is read across a hot
+/// pass at arm's length, so its dish lines print double-width and -height.
+final Uint8List _sizeDouble = Uint8List.fromList([_gs, 0x21, 0x11]);
+final Uint8List _sizeNormal = Uint8List.fromList([_gs, 0x21, 0x00]);
+
 /// `Buffer.from(str)` — Node defaults to UTF-8, so does this.
 Uint8List _bytes(String s) => Uint8List.fromList(utf8.encode(s));
 
@@ -167,11 +172,18 @@ String formatReceiptDate(DateTime dt) =>
 String formatReceiptTime(DateTime dt) =>
     '${_two(dt.hour)}:${_two(dt.minute)}:${_two(dt.second)}';
 
-/// Builds the complete raw ESC/POS byte stream for one receipt.
+/// Builds the raw ESC/POS byte stream for one print job.
+///
+/// Dispatches on [ReceiptData.document] so every existing call site — USB, LAN,
+/// test print — picks up kitchen tickets without needing its own branch.
 ///
 /// Async only because the logo has to be decoded through `dart:ui`; the
-/// resulting bytes are identical to the synchronous JS builder.
+/// resulting receipt bytes are identical to the synchronous JS builder.
 Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
+  if (receipt.document == PrintDocument.kitchenTicket) {
+    return buildKitchenTicketBuffer(receipt);
+  }
+
   final width = charsPerLine[receipt.paperSize] ?? charsPerLine[PaperSize.mm80]!;
   final sep = _bytes('${'-' * width}\n');
 
@@ -300,6 +312,107 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
     // ── "Powered by IQ POS" centered ──
     _bytes('Powered by IQ POS\n'),
 
+    _feed,
+    _cut,
+  ]);
+
+  return _concat(parts);
+}
+
+/// Builds the kitchen ticket — what to cook, and nothing else.
+///
+/// Deliberately not a variant of the receipt: no logo, no address block, no
+/// prices, no totals and no "Thank You". A ticket that carried a total could be
+/// handed to a customer by mistake, and the money on it would be a promise the
+/// till never made. What stays is the order number to call it back by, the
+/// destination (table or customer), the time, and the dishes at double size.
+///
+/// Synchronous in substance — it decodes no image — but returns a Future to
+/// match [buildReceiptBuffer]'s signature.
+Future<Uint8List> buildKitchenTicketBuffer(ReceiptData receipt) async {
+  final width = charsPerLine[receipt.paperSize] ?? charsPerLine[PaperSize.mm80]!;
+  final sep = _bytes('${'-' * width}\n');
+
+  final order = receipt.order;
+  final dateObj = order.createdAt ?? DateTime.now();
+
+  final parts = <Uint8List>[
+    _init,
+    _setLeftMarginZero,
+
+    // ── Title ──
+    _alignCenter,
+    _sizeDouble,
+    _boldOn,
+    _bytes('KITCHEN\n'),
+    _boldOff,
+    _sizeNormal,
+    sep,
+
+    // ── Order number, big enough to call across the pass ──
+    _alignCenter,
+    _sizeDouble,
+    _boldOn,
+    _bytes('${order.orderNumber ?? ''}\n'),
+    _boldOff,
+    _sizeNormal,
+  ];
+
+  // ── Destination ──
+  //
+  // A dine-in ticket belongs to a table; a quick sale belongs to a name, and
+  // falls back to the order type when the customer gave none.
+  final isDineIn = order.orderType == 'DineIn';
+  final destination = isDineIn
+      ? (order.tableName?.isNotEmpty ?? false ? order.tableName! : 'Dine In')
+      : (order.customerName?.isNotEmpty ?? false
+          ? order.customerName!
+          : 'Quick Sale');
+
+  parts.addAll([
+    _alignCenter,
+    _boldOn,
+    _bytes('$destination\n'),
+    _boldOff,
+  ]);
+
+  if (order.terminalName != null && order.terminalName!.isNotEmpty) {
+    parts.add(_bytes('${order.terminalName}\n'));
+  }
+
+  parts.addAll([
+    _alignLeft,
+    _bytes(
+        '${padLine('Date: ${formatReceiptDate(dateObj)}', 'Time: ${formatReceiptTime(dateObj)}', width)}\n'),
+    sep,
+  ]);
+
+  // ── Dishes ──
+  //
+  // Two lines per item rather than the receipt's single columnar row: the name
+  // is printed double-size, which halves the usable width, and a truncated dish
+  // name is a wrong dish. The quantity leads its own line for the same reason.
+  for (final item in receipt.items) {
+    parts.addAll([
+      _sizeDouble,
+      _boldOn,
+      _bytes('${item.quantity} x ${item.name}\n'),
+      _boldOff,
+      _sizeNormal,
+    ]);
+    for (final combo in item.comboItems) {
+      parts.add(_bytes('    > ${combo.name}\n'));
+    }
+    for (final mod in item.selectedModifiers) {
+      parts.add(_bytes('    * ${mod.name}\n'));
+    }
+    parts.add(_bytes('\n'));
+  }
+
+  parts.addAll([
+    sep,
+    _alignCenter,
+    _bytes('** KITCHEN COPY **\n'),
     _feed,
     _cut,
   ]);

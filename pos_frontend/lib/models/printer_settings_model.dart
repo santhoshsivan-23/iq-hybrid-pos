@@ -21,6 +21,14 @@ class PrinterSettings {
   final bool isDefault;
   final bool isEnabled;
 
+  /// Whether kitchen tickets go to this printer.
+  ///
+  /// Independent of [isEnabled], which governs customer receipts: a restaurant
+  /// with a counter printer and a pass printer wants the receipt on one and the
+  /// ticket on the other, and neither should imply the other. Defaults to true
+  /// so a site that has never touched the setting keeps getting its tickets.
+  final bool printKitchenTicket;
+
   const PrinterSettings({
     required this.id,
     this.businessName = '',
@@ -37,6 +45,7 @@ class PrinterSettings {
     this.phoneNumber,
     this.isDefault = false,
     this.isEnabled = true,
+    this.printKitchenTicket = true,
   });
 
   factory PrinterSettings.fromJson(Map<String, dynamic> j) {
@@ -56,6 +65,11 @@ class PrinterSettings {
       phoneNumber: j['phone_number'] as String?,
       isDefault: _truthy(j['is_default']),
       isEnabled: j['is_enabled'] == null ? true : _truthy(j['is_enabled']),
+      // Absent for every printer saved before this setting existed. Those
+      // default to true, matching the behaviour they already had.
+      printKitchenTicket: j['print_kitchen_ticket'] == null
+          ? true
+          : _truthy(j['print_kitchen_ticket']),
     );
   }
 
@@ -75,6 +89,7 @@ class PrinterSettings {
         'phone_number': phoneNumber,
         'is_default': isDefault ? 1 : 0,
         'is_enabled': isEnabled ? 1 : 0,
+        'print_kitchen_ticket': printKitchenTicket ? 1 : 0,
       };
 
   PrinterSettings copyWith({
@@ -93,6 +108,7 @@ class PrinterSettings {
     String? phoneNumber,
     bool? isDefault,
     bool? isEnabled,
+    bool? printKitchenTicket,
   }) {
     return PrinterSettings(
       id: id ?? this.id,
@@ -110,6 +126,7 @@ class PrinterSettings {
       phoneNumber: phoneNumber ?? this.phoneNumber,
       isDefault: isDefault ?? this.isDefault,
       isEnabled: isEnabled ?? this.isEnabled,
+      printKitchenTicket: printKitchenTicket ?? this.printKitchenTicket,
     );
   }
 
