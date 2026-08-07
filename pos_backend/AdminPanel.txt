@@ -1,0 +1,3 @@
+portal/login.html -> For Login Users 
+
+portal/terminals.html -> For Adding Terminals
