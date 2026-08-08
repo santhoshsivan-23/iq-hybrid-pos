@@ -312,6 +312,46 @@ function expiredResponse(res, user, license) {
   });
 }
 
+/**
+ * Finishes a login for an account that already exists in MySQL.
+ *
+ * Reached both by the ordinary lookup and by an approved registration that turns
+ * out to have been provisioned already, so the password is always judged against
+ * the MySQL hash — the customer may have changed it since the registration
+ * document was written, and that document is never updated when they do.
+ */
+async function loginExistingUser(res, user, password) {
+  const passwordMatch = await bcrypt.compare(password, user.password);
+  if (!passwordMatch) {
+    return res.status(401).json({
+      success: false,
+      message: 'Invalid email/username or password.',
+    });
+  }
+
+  // Deactivated accounts keep their credentials but lose access. Checked only
+  // after the password matched, so the specific message is never a way for a
+  // stranger to learn which usernames exist.
+  if (user.status === 'Inactive') {
+    return res.status(403).json({
+      success: false,
+      message: 'This account is deactivated. Please contact your administrator.',
+    });
+  }
+
+  // Phases 5 and 8. The business's Admin row carries the license, so a cashier
+  // is judged by the owner's date, not their own.
+  const license = await licenseService.evaluate(user.business_id);
+  if (!license.valid) return expiredResponse(res, user, license);
+
+  return res.status(200).json({
+    success: true,
+    message: 'Login successful.',
+    token: signSession(user),
+    user: publicUser(user, license.expirationDate),
+  });
+}
+
 // ─────────────────────────────────────────
 // POST /api/auth/login
 // ─────────────────────────────────────────
@@ -328,38 +368,7 @@ async function login(req, res) {
 
     // ── Case A: the user exists. Firestore is not touched, whatever happens. ──
     if (rows.length > 0) {
-      const user = rows[0];
-
-      const passwordMatch = await bcrypt.compare(password, user.password);
-      if (!passwordMatch) {
-        return res.status(401).json({
-          success: false,
-          message: 'Invalid email/username or password.',
-        });
-      }
-
-      // Deactivated accounts keep their credentials but lose access. Checked
-      // only after the password matched, so the specific message is never a way
-      // for a stranger to learn which usernames exist.
-      if (user.status === 'Inactive') {
-        return res.status(403).json({
-          success: false,
-          message:
-            'This account is deactivated. Please contact your administrator.',
-        });
-      }
-
-      // Phases 5 and 8. The business's Admin row carries the license, so a
-      // cashier is judged by the owner's date, not their own.
-      const license = await licenseService.evaluate(user.business_id);
-      if (!license.valid) return expiredResponse(res, user, license);
-
-      return res.status(200).json({
-        success: true,
-        message: 'Login successful.',
-        token: signSession(user),
-        user: publicUser(user, license.expirationDate),
-      });
+      return loginExistingUser(res, rows[0], password);
     }
 
     // ── Case B: no such user. Only now does Firestore get a look. ──
@@ -395,6 +404,23 @@ async function login(req, res) {
       });
     }
 
+    // An approval is only ever collected once. Reaching here does *not* prove
+    // the account is missing: the lookup above searches by email, username and
+    // customer id, and those can drift out of step with the registration
+    // document — an admin renaming the customer in the console leaves MySQL
+    // untouched, and the customer then signs in under a name only Firestore
+    // knows. The customer id never changes, so it is what decides, and a match
+    // means this is an ordinary login that simply arrived under a stale
+    // identifier rather than a new account to create.
+    const [provisioned] = await db.execute(
+      'SELECT * FROM users WHERE customer_id = ? LIMIT 1',
+      [record.customerId]
+    );
+
+    if (provisioned.length > 0) {
+      return loginExistingUser(res, provisioned[0], password);
+    }
+
     // Accepted. The password still has to be right before an account is made —
     // an approval is permission to exist, not permission to sign in.
     const passwordMatch = record.passwordHash
@@ -408,7 +434,27 @@ async function login(req, res) {
       });
     }
 
-    const user = await provisionFromRegistration(record);
+    let user;
+    try {
+      user = await provisionFromRegistration(record);
+    } catch (error) {
+      // The customer id was free but email, username or phone was not, so this
+      // registration belongs to details another account already owns. Nothing
+      // the customer can do about it, and a 500 would tell them nothing.
+      if (error.code === 'ER_DUP_ENTRY') {
+        console.error(
+          `Cannot provision ${record.customerId}: ${error.sqlMessage}`
+        );
+        return res.status(409).json({
+          success: false,
+          code: 'ACCOUNT_CONFLICT',
+          message:
+            'An account already exists with these details. Please contact ' +
+            'support to have your registration linked.',
+        });
+      }
+      throw error;
+    }
 
     const license = await licenseService.evaluate(user.business_id);
     if (!license.valid) return expiredResponse(res, user, license);

@@ -59,8 +59,25 @@ class OrderService {
   ///
   /// For Dine-In Complete:   orderType = 'DineIn', orderStatus = 'Completed'.
   ///                         floor/table params required.
+  /// The tenant this device belongs to.
+  ///
+  /// Every call site used to hardcode '100'. business_id is a random 3-digit
+  /// key assigned at registration, so for any business that is not literally
+  /// 100 that value matched no terminal and no socket room — the order saved,
+  /// but nothing else in the business heard about it. The server now prefers
+  /// the session's id over whatever is sent, and this stops sending a wrong one
+  /// for the anonymous paths where it is still read.
+  ///
+  /// Falls back to the old constant rather than an empty string when no user is
+  /// stored, so a session-less caller behaves exactly as it did before.
+  Future<String> _resolveBusinessId() async {
+    final user = await AuthService.instance.getStoredUser();
+    final id = user?.businessId.trim() ?? '';
+    return id.isEmpty ? '100' : id;
+  }
+
   Future<Map<String, dynamic>> placeOrder({
-    String businessId = '100',
+    String? businessId,
     required List<Map<String, dynamic>> items,
     required double subtotal,
     required String discountType,
@@ -83,12 +100,13 @@ class OrderService {
       // Only the id is sent; the backend looks the name and type up in the
       // terminals table so an order cannot mislabel which station rang it.
       final terminalId = TerminalService.instance.current?.id;
+      final resolvedBusinessId = businessId ?? await _resolveBusinessId();
       final response = await client
           .post(
             uri,
             headers: await _authedJsonHeaders(),
             body: jsonEncode({
-              'business_id':    businessId,
+              'business_id':    resolvedBusinessId,
               'terminal_id':    terminalId,
               'items':          items,
               'subtotal':       subtotal,

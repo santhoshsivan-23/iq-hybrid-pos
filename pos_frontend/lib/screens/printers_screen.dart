@@ -1,13 +1,25 @@
+import 'dart:async';
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../constants/app_constants.dart';
 import '../models/printer_settings_model.dart';
+import '../printing/android_usb_printer.dart';
 import '../printing/esc_pos.dart';
 import '../services/auth_service.dart';
 import '../services/printer_service.dart';
 import '../widgets/app_dropdown.dart';
+
+/// Whether this build drives USB printers off the device's own USB bus.
+///
+/// True only on Android, where there is no print spooler to enumerate: the app
+/// watches the bus itself, so the Printers screen has hot-plug behaviour and
+/// permission prompts that the Windows build has no equivalent of.
+bool get _usesDirectUsb => !kIsWeb && Platform.isAndroid;
 
 // ══════════════════════════════════════════════════════
 //  PRINTERS SCREEN
@@ -36,11 +48,34 @@ class _PrintersScreenState extends State<PrintersScreen> {
   /// `{ printerId: 'testing' | 'ok' | '<error message>' }`
   final Map<int, String?> _testStatus = {};
 
+  /// USB printers currently on the bus, on platforms the app enumerates
+  /// itself. Shown as a live strip so a printer that has just been plugged in
+  /// is visibly detected before anyone opens the form.
+  List<SystemPrinter> _detectedUsb = [];
+  StreamSubscription<String>? _usbWatch;
+
   @override
   void initState() {
     super.initState();
     _loadPrinters();
     _loadBusinessName();
+
+    if (_usesDirectUsb) {
+      _loadDetectedUsb();
+      _usbWatch = androidUsbHotplug().listen((_) => _loadDetectedUsb());
+    }
+  }
+
+  @override
+  void dispose() {
+    _usbWatch?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadDetectedUsb() async {
+    final detected = await PrinterService.instance.getSystemPrinters();
+    if (!mounted) return;
+    setState(() => _detectedUsb = detected);
   }
 
   Future<void> _handleToggleKitchenTicket(int id, bool enabled) async {
@@ -204,6 +239,11 @@ class _PrintersScreenState extends State<PrintersScreen> {
         ),
         const SizedBox(height: 20),
 
+        if (_usesDirectUsb && _detectedUsb.isNotEmpty) ...[
+          _buildDetectedUsbCard(),
+          const SizedBox(height: 14),
+        ],
+
         if (_loading)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 48),
@@ -219,8 +259,12 @@ class _PrintersScreenState extends State<PrintersScreen> {
               border: Border.all(color: AppConstants.posBorder),
             ),
             child: Text(
-              'No printers set up yet. Add a USB printer (auto-detected from Windows) or a '
-              'LAN printer (manual IP + port) to start printing receipts automatically.',
+              _usesDirectUsb
+                  ? 'No printers set up yet. Add a USB printer (auto-detected once it is '
+                      'connected to this device) or a LAN printer (manual IP + port) to '
+                      'start printing receipts automatically.'
+                  : 'No printers set up yet. Add a USB printer (auto-detected from Windows) or a '
+                      'LAN printer (manual IP + port) to start printing receipts automatically.',
               textAlign: TextAlign.center,
               style: GoogleFonts.inter(
                   fontSize: 13, color: AppConstants.posTextMedium, height: 1.5),
@@ -250,121 +294,154 @@ class _PrintersScreenState extends State<PrintersScreen> {
     );
   }
 
+  /// One printer, laid out over two lines.
+  ///
+  /// Line one is identity only — name, connection type, address, paper width —
+  /// so the "which printer is this?" question is answered by a single glance
+  /// along one row. Every control lives on line two, below it: crowding the
+  /// toggles and four buttons onto the identity line pushed the IP address into
+  /// an ellipsis on narrower terminals, which is the one thing an operator
+  /// actually needs to read when a LAN printer stops answering.
   Widget _buildPrinterRow(PrinterSettings printer) {
     final status = _testStatus[printer.id];
+    final isLan = printer.connectionType == 'lan';
 
     return Opacity(
       opacity: printer.isEnabled ? 1 : 0.65,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        child: Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: printer.isEnabled
-                    ? AppConstants.posGreenLight
-                    : const Color(0xFFF1F5F9),
-              ),
-              child: Icon(Icons.print_rounded,
-                  size: 20,
-                  color: printer.isEnabled
-                      ? AppConstants.posGreen
-                      : AppConstants.posTextLight),
-            ),
-            const SizedBox(width: 12),
-
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(printer.printerName,
+            // ── LINE 1 — printer name · LAN · IP address · MM ──
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: printer.isEnabled
+                        ? AppConstants.posGreenLight
+                        : const Color(0xFFF1F5F9),
+                  ),
+                  child: Icon(Icons.print_rounded,
+                      size: 20,
+                      color: printer.isEnabled
+                          ? AppConstants.posGreen
+                          : AppConstants.posTextLight),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        Text(printer.printerName,
+                            maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: GoogleFonts.inter(
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.w700,
                                 color: AppConstants.posTextDark)),
-                      ),
-                      const SizedBox(width: 8),
-                      _chip(printer.connectionType.toUpperCase(),
-                          AppConstants.posGreenLight, AppConstants.posGreen),
-                      if (printer.isDefault) ...[
-                        const SizedBox(width: 6),
-                        _chip('DEFAULT', const Color(0xFFECFDF5),
-                            const Color(0xFF10B981)),
+                        _chip(printer.connectionType.toUpperCase(),
+                            AppConstants.posGreenLight, AppConstants.posGreen),
+                        Text(
+                          isLan
+                              ? '${printer.ipAddress}:${printer.port}'
+                              // On Android the USB address is the printer's
+                              // identity on the bus; on Windows it is the
+                              // spooler entry, which the name already shows.
+                              : (_usesDirectUsb
+                                  ? (printer.usbDeviceKey ?? 'USB')
+                                  : 'USB / OS-installed'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.robotoMono(
+                              fontSize: 11.5,
+                              color: AppConstants.posTextMedium),
+                        ),
+                        _chip(
+                            printer.paperSize == PaperSize.mm58
+                                ? '58MM'
+                                : '80MM',
+                            const Color(0xFFF1F5F9),
+                            AppConstants.posTextMedium),
+                        if (printer.isDefault)
+                          _chip('DEFAULT', const Color(0xFFECFDF5),
+                              const Color(0xFF10B981)),
                       ],
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '${printer.connectionType == 'lan' ? '${printer.ipAddress}:${printer.port}' : 'USB / OS-installed'}'
-                    ' · ${printer.paperSize == PaperSize.mm58 ? '58mm' : '80mm'} roll',
-                    style: GoogleFonts.robotoMono(
-                        fontSize: 11, color: AppConstants.posTextMedium),
-                  ),
-                  if (status != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Text(
-                        status == 'testing'
-                            ? 'Sending test print…'
-                            : status == 'ok'
-                                ? 'Test print sent.'
-                                : status,
-                        style: GoogleFonts.inter(
-                            fontSize: 11,
-                            color: status == 'ok'
-                                ? AppConstants.posGreen
-                                : status == 'testing'
-                                    ? AppConstants.posTextMedium
-                                    : AppConstants.posRed),
-                      ),
                     ),
+                  ),
+                ),
+              ],
+            ),
+
+            if (status != null)
+              Padding(
+                padding: const EdgeInsets.only(left: 52, top: 6),
+                child: Text(
+                  status == 'testing'
+                      ? 'Sending test print…'
+                      : status == 'ok'
+                          ? 'Test print sent.'
+                          : status,
+                  style: GoogleFonts.inter(
+                      fontSize: 11,
+                      color: status == 'ok'
+                          ? AppConstants.posGreen
+                          : status == 'testing'
+                              ? AppConstants.posTextMedium
+                              : AppConstants.posRed),
+                ),
+              ),
+
+            // ── LINE 2 — every toggle and action, indented under the name ──
+            Padding(
+              padding: const EdgeInsets.only(left: 52, top: 8),
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 6,
+                runSpacing: 8,
+                children: [
+                  // Enabled toggle — governs customer receipts.
+                  _rowSwitch(
+                    value: printer.isEnabled,
+                    onChanged: (v) => _handleToggleEnabled(printer.id, v),
+                    onLabel: 'ACTIVE',
+                    offLabel: 'INACTIVE',
+                    onColor: AppConstants.posGreen,
+                  ),
+
+                  // Kitchen toggle — independent of the one above, so a site can
+                  // put tickets on the pass printer and receipts on the counter
+                  // one. Greyed out while the printer is off entirely: a
+                  // disabled printer prints nothing, and a live-looking kitchen
+                  // switch on one would be a promise it cannot keep.
+                  _rowSwitch(
+                    value: printer.printKitchenTicket,
+                    onChanged: printer.isEnabled
+                        ? (v) => _handleToggleKitchenTicket(printer.id, v)
+                        : null,
+                    onLabel: 'KITCHEN',
+                    offLabel: 'NO KITCHEN',
+                    onColor: const Color(0xFFF59E0B),
+                  ),
+                  if (!printer.isDefault)
+                    _smallButton(
+                        'Make default', () => _handleSetDefault(printer.id)),
+                  _smallButton('Test print', () => _handleTestPrint(printer.id)),
+                  _smallButton(
+                      'Edit', () => setState(() => _editingPrinter = printer)),
+                  _smallButton('Delete', () => _handleDelete(printer.id),
+                      danger: true),
                 ],
               ),
             ),
-
-            // Enabled toggle — governs customer receipts.
-            _rowSwitch(
-              value: printer.isEnabled,
-              onChanged: (v) => _handleToggleEnabled(printer.id, v),
-              onLabel: 'ACTIVE',
-              offLabel: 'INACTIVE',
-              onColor: AppConstants.posGreen,
-            ),
-            const SizedBox(width: 4),
-
-            // Kitchen toggle — independent of the one above, so a site can put
-            // tickets on the pass printer and receipts on the counter one.
-            // Greyed out while the printer is off entirely: a disabled printer
-            // prints nothing, and a live-looking kitchen switch on one would be
-            // a promise it cannot keep.
-            _rowSwitch(
-              value: printer.printKitchenTicket,
-              onChanged: printer.isEnabled
-                  ? (v) => _handleToggleKitchenTicket(printer.id, v)
-                  : null,
-              onLabel: 'KITCHEN',
-              offLabel: 'NO KITCHEN',
-              onColor: const Color(0xFFF59E0B),
-            ),
-            const SizedBox(width: 8),
-
-            if (!printer.isDefault)
-              _smallButton('Make default', () => _handleSetDefault(printer.id)),
-            const SizedBox(width: 6),
-            _smallButton('Test print', () => _handleTestPrint(printer.id)),
-            const SizedBox(width: 6),
-            _smallButton(
-                'Edit', () => setState(() => _editingPrinter = printer)),
-            const SizedBox(width: 6),
-            _smallButton('Delete', () => _handleDelete(printer.id),
-                danger: true),
           ],
         ),
       ),
@@ -408,6 +485,85 @@ class _PrintersScreenState extends State<PrintersScreen> {
                       ? onColor
                       : AppConstants.posTextLight,
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Live strip of USB printers on the bus right now.
+  ///
+  /// The form's dropdown already lists these, but only once it is open on the
+  /// USB tab — an operator who has just plugged a printer in wants to see the
+  /// app notice it without having to go looking. Each one says whether it is
+  /// already set up, so the strip answers "is it detected?" and "do I need to
+  /// add it?" in one glance.
+  Widget _buildDetectedUsbCard() {
+    // Matched on the platform address, not the display name: two printers of
+    // the same model report the same product string.
+    final configured = _printers
+        .where((p) => p.connectionType == 'usb')
+        .map((p) => (p.usbDeviceKey ?? p.printerName).toLowerCase())
+        .toSet();
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      decoration: BoxDecoration(
+        color: AppConstants.posGreenLight,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppConstants.posGreenBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.usb_rounded,
+                  size: 17, color: AppConstants.posGreenDark),
+              const SizedBox(width: 8),
+              Text(
+                  'Detected on USB (${_detectedUsb.length})',
+                  style: GoogleFonts.inter(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posGreenDark)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          for (final device in _detectedUsb)
+            Padding(
+              padding: const EdgeInsets.only(left: 25, bottom: 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(device.displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                            fontSize: 12.5,
+                            color: AppConstants.posTextDark)),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                      configured.contains(device.name.toLowerCase())
+                          ? 'Added'
+                          : 'Not added yet',
+                      style: GoogleFonts.inter(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: configured.contains(device.name.toLowerCase())
+                              ? AppConstants.posGreenDark
+                              : AppConstants.posTextMedium)),
+                ],
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.only(left: 25, top: 4),
+            child: Text(
+                'Use Add printer → USB to set one up. Detection refreshes on its own '
+                'when a printer is plugged in or removed.',
+                style: GoogleFonts.inter(
+                    fontSize: 11, color: AppConstants.posTextMedium, height: 1.4)),
           ),
         ],
       ),
@@ -557,6 +713,11 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
   late String _connectionType;
   late TextEditingController _businessName;
   late TextEditingController _printerName;
+
+  /// Platform address of the selected USB printer — the spooler name on
+  /// Windows, `usb:<vendor>:<product>` on Android. Held apart from
+  /// [_printerName] so the list can show something a person would recognise.
+  String? _usbDeviceKey;
   late TextEditingController _ipAddress;
   late TextEditingController _port;
   late String _paperSize;
@@ -578,6 +739,11 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
   String _error = '';
   bool _submitting = false;
 
+  /// Re-enumerates the bus whenever a cable moves, on platforms that have one
+  /// to watch. Without it a printer plugged in after this panel opened would
+  /// stay invisible until the screen was left and reopened.
+  StreamSubscription<String>? _usbWatch;
+
   bool get _isEdit => widget.initialPrinter != null;
 
   @override
@@ -591,6 +757,8 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
             ? p!.businessName
             : (widget.businessNameDefault ?? ''));
     _printerName = TextEditingController(text: p?.printerName ?? '');
+    // Printers saved before the split addressed the device by its name.
+    _usbDeviceKey = p?.usbDeviceKey ?? (p?.connectionType == 'usb' ? p?.printerName : null);
     _ipAddress = TextEditingController(text: p?.ipAddress ?? '');
     _port = TextEditingController(
         text: p?.port != null ? p!.port.toString() : '9100');
@@ -611,10 +779,15 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
     }
 
     _loadSystemPrinters();
+
+    if (_usesDirectUsb) {
+      _usbWatch = androidUsbHotplug().listen((_) => _loadSystemPrinters());
+    }
   }
 
   @override
   void dispose() {
+    _usbWatch?.cancel();
     _businessName.dispose();
     _printerName.dispose();
     _ipAddress.dispose();
@@ -632,6 +805,71 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
     final printers = await PrinterService.instance.getSystemPrinters();
     if (!mounted) return;
     setState(() => _systemPrinters = printers);
+  }
+
+  /// The dropdown's options, keyed by platform address: every detected printer,
+  /// plus the one already saved here when it is not currently among them.
+  ///
+  /// That last entry is not cosmetic — a DropdownButtonFormField whose value is
+  /// absent from its items asserts, and a saved USB printer disappears from the
+  /// bus every time it is unplugged. Editing its address lines while the cable
+  /// is out has to keep working.
+  List<DropdownMenuItem<String>> _detectedPrinterItems() {
+    final items = _systemPrinters
+        .map((p) => DropdownMenuItem<String>(
+              value: p.name,
+              child: Text(p.displayName,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(fontSize: 13)),
+            ))
+        .toList();
+
+    final saved = _usbDeviceKey;
+    if (saved != null &&
+        saved.isNotEmpty &&
+        !_systemPrinters.any((p) => p.name == saved)) {
+      final label =
+          _printerName.text.isEmpty ? saved : _printerName.text;
+      items.add(DropdownMenuItem<String>(
+        value: saved,
+        child: Text('$label — not connected',
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.inter(
+                fontSize: 13, color: AppConstants.posTextMedium)),
+      ));
+    }
+    return items;
+  }
+
+  /// Records the chosen printer and, where the app drives USB itself, secures
+  /// access to it now.
+  ///
+  /// The permission prompt is deliberately pulled forward to this screen: asked
+  /// lazily it would surface on the first Complete of the day, putting an
+  /// Android system dialog between the cashier and the customer's receipt.
+  Future<void> _handlePickSystemPrinter(String? value) async {
+    String? detectedName;
+    for (final p in _systemPrinters) {
+      if (p.name == value) {
+        detectedName = p.displayName;
+        break;
+      }
+    }
+
+    setState(() {
+      _usbDeviceKey = value;
+      // Falls back to the key when the device is not on the bus, so the
+      // "not connected" option can be re-selected without blanking the name.
+      _printerName.text = detectedName ?? value ?? '';
+    });
+
+    if (value == null || value.isEmpty || !_usesDirectUsb) return;
+
+    final granted = await requestAndroidUsbPermission(value);
+    if (!mounted || granted) return;
+    setState(() => _error =
+        'USB access was not granted for that printer, so it cannot be printed '
+        'to. Reconnect it and allow access when Android asks.');
   }
 
   Future<void> _handlePickLogo() async {
@@ -676,6 +914,7 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
             businessName: _businessName.text.trim(),
             printerName: _printerName.text.trim(),
             connectionType: _connectionType,
+            usbDeviceKey: _connectionType == 'usb' ? _usbDeviceKey : null,
             ipAddress:
                 _connectionType == 'lan' ? _ipAddress.text.trim() : null,
             port: _connectionType == 'lan'
@@ -693,6 +932,7 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
             businessName: _businessName.text.trim(),
             printerName: _printerName.text.trim(),
             connectionType: _connectionType,
+            usbDeviceKey: _connectionType == 'usb' ? _usbDeviceKey : null,
             ipAddress:
                 _connectionType == 'lan' ? _ipAddress.text.trim() : null,
             port: _connectionType == 'lan'
@@ -780,6 +1020,7 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
                               setState(() {
                                 _connectionType = type;
                                 _printerName.text = '';
+                                _usbDeviceKey = null;
                               });
                               _loadSystemPrinters();
                             },
@@ -903,25 +1144,21 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
                   _label('Detected printer'),
                   const SizedBox(height: 6),
                   _dropdown(
-                    value: _printerName.text.isEmpty ? null : _printerName.text,
+                    value: (_usbDeviceKey?.isEmpty ?? true) ? null : _usbDeviceKey,
                     hint: 'Choose a printer…',
-                    items: _systemPrinters
-                        .map((p) => DropdownMenuItem<String>(
-                              value: p.name,
-                              child: Text(p.displayName,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: GoogleFonts.inter(fontSize: 13)),
-                            ))
-                        .toList(),
-                    onChanged: (v) =>
-                        setState(() => _printerName.text = v ?? ''),
+                    items: _detectedPrinterItems(),
+                    onChanged: _handlePickSystemPrinter,
                   ),
                   if (_systemPrinters.isEmpty)
                     Padding(
                       padding: const EdgeInsets.only(top: 6),
                       child: Text(
-                        'No printers detected by Windows yet — make sure the USB printer is '
-                        'plugged in and its driver is installed.',
+                        _usesDirectUsb
+                            ? 'No USB printer detected yet — connect the printer to this device '
+                                '(an OTG adapter is needed on most phones and tablets) and it '
+                                'appears here on its own. Allow USB access when Android asks.'
+                            : 'No printers detected by Windows yet — make sure the USB printer is '
+                                'plugged in and its driver is installed.',
                         style: GoogleFonts.inter(
                             fontSize: 11.5,
                             color: AppConstants.posTextMedium,

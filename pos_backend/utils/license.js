@@ -2,10 +2,11 @@
  * License date handling.
  *
  * An expiration date is a calendar day, not an instant: a license that expires
- * on 31-12-2027 is still valid for the whole of that day, in the restaurant's
- * own timezone. Everything here therefore works on `YYYY-MM-DD` strings and
- * compares days, never timestamps — which also keeps MySQL's DATE column, the
- * Firestore string and the JSON the POS receives all the same shape.
+ * on 31-12-2027 runs out *on* that day, in the restaurant's own timezone — the
+ * 31st is the first day nobody can sign in, not the last day they can.
+ * Everything here therefore works on `YYYY-MM-DD` strings and compares days,
+ * never timestamps — which also keeps MySQL's DATE column, the Firestore string
+ * and the JSON the POS receives all the same shape.
  */
 
 /** `YYYY-MM-DD` for a Date, a MySQL DATE, or a date-ish string. Null if unset. */
@@ -42,7 +43,9 @@ function today() {
 }
 
 /**
- * True when `expiration` is in the past.
+ * True once `expiration` has been reached — the expiration day itself counts as
+ * expired, so a license dated today sends the customer to the renewal screen
+ * this morning rather than tomorrow morning.
  *
  * A missing expiration is *not* expired. Accounts that predate licensing have
  * no date, and locking them out would break running installations for a rule
@@ -52,7 +55,7 @@ function isExpired(expiration) {
   const date = toDateString(expiration);
   if (!date) return false;
   // Zero-padded ISO dates sort chronologically as plain strings.
-  return date < today();
+  return date <= today();
 }
 
 /** Whole days until `expiration`; negative once past, null when there is none. */

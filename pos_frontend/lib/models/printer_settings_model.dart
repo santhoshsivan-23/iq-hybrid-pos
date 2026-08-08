@@ -9,6 +9,18 @@ class PrinterSettings {
   final String businessName;
   final String printerName;
   final String connectionType; // 'usb' | 'lan'
+
+  /// How the platform addresses this USB printer, when that differs from the
+  /// name shown to the operator.
+  ///
+  /// On Windows the two are the same string — the spooler's printer name. On
+  /// Android there is no spooler and the device is addressed by
+  /// `usb:<vendor>:<product>`, which nobody wants to read off a list, so the
+  /// readable manufacturer/product goes in [printerName] and the key lives
+  /// here. Null on every printer saved before this split, where [printerName]
+  /// is still the address.
+  final String? usbDeviceKey;
+
   final String? ipAddress;
   final int? port;
   final String paperSize; // 'mm58' | 'mm80'
@@ -34,6 +46,7 @@ class PrinterSettings {
     this.businessName = '',
     required this.printerName,
     this.connectionType = 'usb',
+    this.usbDeviceKey,
     this.ipAddress,
     this.port,
     this.paperSize = 'mm80',
@@ -54,6 +67,7 @@ class PrinterSettings {
       businessName: j['business_name'] as String? ?? '',
       printerName: j['printer_name'] as String? ?? '',
       connectionType: j['connection_type'] as String? ?? 'usb',
+      usbDeviceKey: j['usb_device_key'] as String?,
       ipAddress: j['ip_address'] as String?,
       port: j['port'] != null ? AppConstants.parseInt(j['port']) : null,
       paperSize: j['paper_size'] as String? ?? 'mm80',
@@ -78,6 +92,7 @@ class PrinterSettings {
         'business_name': businessName,
         'printer_name': printerName,
         'connection_type': connectionType,
+        'usb_device_key': usbDeviceKey,
         'ip_address': ipAddress,
         'port': port,
         'paper_size': paperSize,
@@ -97,6 +112,7 @@ class PrinterSettings {
     String? businessName,
     String? printerName,
     String? connectionType,
+    String? usbDeviceKey,
     String? ipAddress,
     int? port,
     String? paperSize,
@@ -115,6 +131,7 @@ class PrinterSettings {
       businessName: businessName ?? this.businessName,
       printerName: printerName ?? this.printerName,
       connectionType: connectionType ?? this.connectionType,
+      usbDeviceKey: usbDeviceKey ?? this.usbDeviceKey,
       ipAddress: ipAddress ?? this.ipAddress,
       port: port ?? this.port,
       paperSize: paperSize ?? this.paperSize,

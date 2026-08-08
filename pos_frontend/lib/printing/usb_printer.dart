@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../models/receipt_model.dart';
+import 'android_usb_printer.dart';
 import 'esc_pos.dart';
 
 /// PowerShell raw-print helper script using C# winspool.drv P/Invoke.
@@ -80,11 +81,14 @@ if (-not $success) {
 }
 ''';
 
-/// Direct port of `printViaUsb` from `electron/printing/usbPrinter.js`.
+/// Sends a receipt to a USB printer.
 ///
-/// 1. Builds the exact ESC/POS raw buffer using the shared builder.
-/// 2. Writes the buffer and PowerShell script to temp files.
-/// 3. Runs PowerShell to push the raw bytes into the Windows printer queue.
+/// Two very different routes to the same bytes. On Windows this is a direct
+/// port of `printViaUsb` from `electron/printing/usbPrinter.js` — the buffer
+/// goes into the spooler as a RAW job. Android has no spooler, so the printer
+/// is driven straight off the USB bus by [printViaAndroidUsb]; there
+/// [deviceName] is the `usb:<vendor>:<product>` key rather than an OS printer
+/// name, which is what [getSystemPrinters] hands the form on that platform.
 Future<void> printViaUsb({
   required String deviceName,
   required ReceiptData receipt,
@@ -95,6 +99,17 @@ Future<void> printViaUsb({
     buffer = await buildReceiptBuffer(receipt);
   } catch (err) {
     throw Exception('Failed to build ESC/POS buffer: $err');
+  }
+
+  if (Platform.isAndroid) {
+    await printViaAndroidUsb(deviceKey: deviceName, bytes: buffer);
+    return;
+  }
+
+  if (!Platform.isWindows) {
+    throw Exception(
+        'USB printing is not supported on this platform. Add the printer as a '
+        'LAN printer instead.');
   }
 
   // 2. Write the buffer and powershell script to temp files
