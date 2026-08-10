@@ -1,8 +1,27 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
+import '../utils/kitchen_delta.dart';
 import 'auth_service.dart';
 import 'terminal_service.dart';
+
+/// A kitchen print this terminal has claimed and now owes an answer for.
+///
+/// Held between the claim and the settle so the caller cannot lose track of a
+/// batch it has taken — every one of these must end in
+/// [OrderService.settleKitchenBatch], or the lines sit unprintable on the
+/// server until the claim ages out.
+class KitchenBatch {
+  final int orderId;
+  final int batchId;
+  final KitchenDelta delta;
+
+  const KitchenBatch({
+    required this.orderId,
+    required this.batchId,
+    required this.delta,
+  });
+}
 
 class OrderService {
   OrderService._();
@@ -298,6 +317,132 @@ class OrderService {
       return body['claimed'] == true;
     } catch (_) {
       return false;
+    }
+  }
+
+  // ── INCREMENTAL KITCHEN IN ────────────────────────────────────
+  //
+  // [claimKitchenPrint] above is the one-shot claim: an order's kitchen copy
+  // prints once, ever. That is right for a Quick Sale, which is rung and gone.
+  // A Dine-In table is added to for as long as the party sits there, and the
+  // kitchen needs each round — but only each round, not the whole table again.
+  //
+  // The three calls below are that exchange: claim what is outstanding, print
+  // it, then report whether it printed. The kitchen's memory only advances on
+  // a settle that says yes, so a dead printer costs an attempt rather than the
+  // order.
+
+  /// Claims the next kitchen print for [orderId] and returns what to print.
+  ///
+  /// Returns null when there is nothing outstanding, when another terminal is
+  /// already printing this order, or when the server could not be reached —
+  /// all three mean "do not print anything here", which is the only decision
+  /// the caller has to make. On success the claim is held until
+  /// [settleKitchenBatch] is called, so every claimed batch must be settled.
+  Future<KitchenBatch?> claimKitchenBatch(int orderId) async {
+    if (orderId <= 0) return null;
+    try {
+      final uri =
+          Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/kitchen-batch');
+      final response = await client
+          .post(
+            uri,
+            headers: await _authedJsonHeaders(),
+            body: jsonEncode({
+              'terminal_id': TerminalService.instance.current?.id,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['claimed'] != true) return null;
+
+      final batchId = AppConstants.parseInt(body['batch_id']);
+      if (batchId <= 0) return null;
+
+      return KitchenBatch(
+        orderId: orderId,
+        batchId: batchId,
+        delta: KitchenDelta.fromResponse(body),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Reports the outcome of a claimed batch.
+  ///
+  /// [printed] false releases the claim without moving the kitchen's state, so
+  /// the same lines are offered again on the next press. Failing to reach the
+  /// server has the same effect a moment later: the claim ages out on its own
+  /// and nothing was ever committed.
+  Future<bool> settleKitchenBatch(
+    int orderId,
+    int batchId, {
+    required bool printed,
+  }) async {
+    if (orderId <= 0 || batchId <= 0) return false;
+    try {
+      final uri = Uri.parse(
+          '${AppConstants.baseUrl}/api/orders/$orderId/kitchen-batch/$batchId/settle');
+      final response = await client
+          .post(
+            uri,
+            headers: AppConstants.jsonHeaders,
+            body: jsonEncode({'printed': printed}),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      return body['success'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// What [orderId] still owes the kitchen, without claiming it.
+  ///
+  /// Read to colour a Kitchen In button when the local cart cannot answer on
+  /// its own. Returns an empty delta on any failure — a button that wrongly
+  /// looks settled is recoverable by pressing it, which recomputes on the
+  /// server anyway.
+  Future<KitchenDelta> getKitchenPending(int orderId) async {
+    if (orderId <= 0) return KitchenDelta.empty;
+    try {
+      final uri = Uri.parse(
+          '${AppConstants.baseUrl}/api/orders/$orderId/kitchen-pending');
+      final response = await client
+          .get(uri, headers: AppConstants.apiHeaders)
+          .timeout(const Duration(seconds: 15));
+
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] != true) return KitchenDelta.empty;
+      return KitchenDelta.fromResponse(body);
+    } catch (_) {
+      return KitchenDelta.empty;
+    }
+  }
+
+  /// What the kitchen has been told about [orderId], by local item key.
+  ///
+  /// Returns null when the answer could not be obtained, which callers use to
+  /// leave the state they already have alone. An empty map is a real answer —
+  /// "the kitchen knows nothing about this order" — and overwriting a good
+  /// state with it because the wifi dropped would offer to reprint the table.
+  Future<Map<String, int>?> getKitchenSentQuantities(int orderId) async {
+    if (orderId <= 0) return null;
+    try {
+      final uri = Uri.parse(
+          '${AppConstants.baseUrl}/api/orders/$orderId/kitchen-pending');
+      final response = await client
+          .get(uri, headers: AppConstants.apiHeaders)
+          .timeout(const Duration(seconds: 15));
+
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] != true) return null;
+      return kitchenSentFromOrder(body);
+    } catch (_) {
+      return null;
     }
   }
 

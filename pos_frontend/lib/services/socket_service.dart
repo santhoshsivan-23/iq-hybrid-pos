@@ -10,6 +10,16 @@ class OrderEvent {
   final String orderNumber;
   final int? terminalId;
   final String terminalName;
+
+  /// Which kind of station rang it — 'Primary' or 'Sub', mirroring
+  /// `terminals.terminal_type`.
+  ///
+  /// Null for an order placed before terminals existed, or by a caller with no
+  /// terminal selected. Read by the header's notification list, which is about
+  /// orders arriving from the floor: an order the counter rang itself is not
+  /// news to the counter.
+  final String? terminalType;
+
   final String orderType;
 
   /// The dine-in table this order is for, when it has one.
@@ -31,6 +41,7 @@ class OrderEvent {
     required this.orderNumber,
     required this.terminalId,
     required this.terminalName,
+    required this.terminalType,
     required this.orderType,
     required this.tableId,
     required this.tableName,
@@ -42,6 +53,9 @@ class OrderEvent {
   });
 
   bool get isDineIn => orderType == 'DineIn';
+
+  /// Whether a Sub terminal — a waiter's handheld — rang this order.
+  bool get isFromSubTerminal => terminalType == 'Sub';
 
   /// "Table 4" for dine-in, the customer's name for a quick sale, and the
   /// order number when neither is known — always something to show.
@@ -59,6 +73,7 @@ class OrderEvent {
           ? null
           : AppConstants.parseInt(json['terminal_id']),
       terminalName: json['terminal_name']?.toString() ?? 'Unknown terminal',
+      terminalType: json['terminal_type']?.toString(),
       orderType: json['order_type']?.toString() ?? 'QuickSale',
       tableId: json['table_id'] == null
           ? null

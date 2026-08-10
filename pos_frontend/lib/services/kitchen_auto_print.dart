@@ -20,9 +20,15 @@ import 'socket_service.dart';
 /// is exactly the wrong thing to hang that on.
 ///
 /// Duplicate protection is not this class's job: every print goes through
-/// [ReceiptService.printKitchenTicket], which claims the order on the server
-/// first. That is what makes it safe for this to fire on the same order as a
-/// button press, or on a broadcast a reconnecting socket delivers twice.
+/// [ReceiptService.printKitchenDelta], which claims what the order still owes
+/// the kitchen on the server first. That is what makes it safe for this to fire
+/// on the same order as a button press, or on a broadcast a reconnecting socket
+/// delivers twice.
+///
+/// It is also what makes a waiter's second round work. The handheld sends the
+/// whole table, but the kitchen has already been told about the first round, so
+/// what prints here is the difference — the drinks that were just added, not
+/// the meal already on the stove.
 class KitchenAutoPrint {
   KitchenAutoPrint._();
   static final KitchenAutoPrint instance = KitchenAutoPrint._();
@@ -84,7 +90,7 @@ class KitchenAutoPrint {
           : null;
       if (order == null) return;
 
-      await ReceiptService.printKitchenTicket(order: order);
+      await ReceiptService.printKitchenDelta(order: order);
     } catch (err) {
       // A failed auto-print must never take the app down with it. The order is
       // still on the kitchen board and still printable by hand, which is the

@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const db = require('../config/db');
 const { emitToBusiness } = require('../socket');
 
@@ -388,6 +389,11 @@ async function getOrders(req, res) {
       ord.items = items;
     }
 
+    // One extra query for the whole page. The Dine-In screen reopens a table
+    // through this endpoint, and it needs the kitchen's view of the order to
+    // colour its Kitchen In button correctly the moment the cart appears.
+    await attachKitchenSentItems(orders);
+
     return res.status(200).json({
       success: true,
       orders,
@@ -548,6 +554,444 @@ async function claimKitchenPrint(req, res) {
   }
 }
 
+// ════════════════════════════════════════════════════════════════
+//  INCREMENTAL KITCHEN IN
+//
+//  The kitchen is told about an order once, and after that only
+//  about what changed. Two states are compared on every press:
+//
+//    current  what the table has ordered  (order_items)
+//    sent     what the kitchen was told   (order_kitchen_items)
+//
+//  current - sent is what to cook; sent - current is what to void.
+//  Nothing is ever decided from "the button was pressed", so a
+//  second press with no edits in between prints nothing at all.
+//
+//  `sent` only ever advances through a settled batch, and a batch
+//  is only settled by the terminal that printed it, reporting
+//  whether the paper actually came out. A dead printer therefore
+//  leaves the order exactly as pending as it was.
+// ════════════════════════════════════════════════════════════════
+
+/**
+ * Identity of one kitchen line.
+ *
+ * Not the product id: the same dish with different extras is a different
+ * thing to cook, and `product_name` is where the combo components and the
+ * chosen modifiers live (the clients fold them in as `>` / `•` sub-lines).
+ * Unit price joins them so a line whose price was overridden is never
+ * silently merged into one at the menu price.
+ *
+ * Hashed so it fits a fixed-width unique index — `product_name` alone can be
+ * 150 characters before the sub-lines are appended.
+ *
+ * Mirrored by `kitchenItemKey` in both Flutter apps and by the SHA1 in
+ * db/kitchen_delta_schema.sql. All four must agree or a line would look new
+ * to whichever one disagrees.
+ */
+function itemKeyFor(productId, productName, price) {
+  const raw = [
+    productId === null || productId === undefined
+      ? 0
+      : parseInt(productId, 10) || 0,
+    String(productName === null || productName === undefined ? '' : productName),
+    (Number(price) || 0).toFixed(2),
+  ].join('|');
+
+  return crypto.createHash('sha1').update(raw, 'utf8').digest('hex');
+}
+
+/** What the table has ordered right now, collapsed by kitchen identity. */
+async function readCurrentKitchenLines(runner, orderId) {
+  const [rows] = await runner.execute(
+    'SELECT product_id, product_name, quantity, price FROM order_items WHERE order_id = ? ORDER BY id ASC',
+    [orderId]
+  );
+
+  const lines = new Map();
+  for (const row of rows) {
+    const key = itemKeyFor(row.product_id, row.product_name, row.price);
+    const existing = lines.get(key);
+    if (existing) {
+      // Two rows that hash the same are one dish ordered twice — the kitchen
+      // wants "3 x Burger", not two tickets that each say something smaller.
+      existing.quantity += parseInt(row.quantity, 10) || 0;
+      continue;
+    }
+    lines.set(key, {
+      item_key: key,
+      product_id: row.product_id === null ? null : parseInt(row.product_id, 10),
+      product_name: row.product_name,
+      price: Number(row.price) || 0,
+      quantity: parseInt(row.quantity, 10) || 0,
+    });
+  }
+  return lines;
+}
+
+/** What the kitchen has already been told about this order. */
+async function readSentKitchenLines(runner, orderId) {
+  const [rows] = await runner.execute(
+    'SELECT item_key, product_id, product_name, price, sent_quantity FROM order_kitchen_items WHERE order_id = ? ORDER BY id ASC',
+    [orderId]
+  );
+
+  const lines = new Map();
+  for (const row of rows) {
+    lines.set(row.item_key, {
+      item_key: row.item_key,
+      product_id: row.product_id === null ? null : parseInt(row.product_id, 10),
+      product_name: row.product_name,
+      price: Number(row.price) || 0,
+      quantity: parseInt(row.sent_quantity, 10) || 0,
+    });
+  }
+  return lines;
+}
+
+/**
+ * What still has to reach the kitchen.
+ *
+ * An increase and a brand-new product are the same thing here — both are
+ * "more of this than the kitchen knows about" — so they print together. A
+ * reduction and a deletion are likewise one case: previously sent quantity
+ * that must be cancelled.
+ */
+function computeKitchenDelta(current, sent) {
+  const newItems = [];
+  const voidItems = [];
+
+  for (const line of current.values()) {
+    const alreadySent = sent.has(line.item_key) ? sent.get(line.item_key).quantity : 0;
+    const additional = line.quantity - alreadySent;
+    if (additional > 0) newItems.push({ ...line, quantity: additional });
+  }
+
+  for (const line of sent.values()) {
+    const stillOrdered = current.has(line.item_key) ? current.get(line.item_key).quantity : 0;
+    const removed = line.quantity - stillOrdered;
+    if (removed > 0) voidItems.push({ ...line, quantity: removed });
+  }
+
+  return { newItems, voidItems };
+}
+
+/**
+ * A claim older than this was made by a terminal that never came back — the
+ * app was killed mid-print, or the tablet went off the wifi holding the lock.
+ * Long enough that a slow printer is never mistaken for a dead one.
+ */
+const KITCHEN_BATCH_STALE_SECONDS = 120;
+
+// POST /api/orders/:id/kitchen-batch
+//
+// Claims the next kitchen print for this order and returns exactly what to put
+// on paper. The delta is computed and the claim taken inside one transaction
+// holding the order row, so two terminals reacting to the same broadcast cannot
+// both walk away believing they own the same lines.
+//
+// Responds 200 with `claimed: false` when there is nothing to print or another
+// terminal is already printing. Neither is an error — the first is the ordinary
+// answer to a second press, and the second is the lock doing its job.
+async function claimKitchenBatch(req, res) {
+  const { id } = req.params;
+  const orderId = parseInt(id, 10);
+  if (!orderId) {
+    return res.status(400).json({ success: false, message: 'Valid order id required.' });
+  }
+
+  let conn;
+  try {
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+
+    const [orderRows] = await conn.execute(
+      'SELECT id, order_number, order_type, order_status, table_name, customer_name, terminal_name, created_at FROM orders WHERE id = ? FOR UPDATE',
+      [orderId]
+    );
+    if (orderRows.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({ success: false, message: 'Order not found.' });
+    }
+
+    // The interval is interpolated, not bound: it is a constant in this file,
+    // never user input, and MySQL will not accept a placeholder inside INTERVAL.
+    await conn.execute(
+      `UPDATE kitchen_print_batches
+         SET status = 'Abandoned', settled_at = NOW()
+       WHERE order_id = ? AND status = 'Claimed'
+         AND created_at < (NOW() - INTERVAL ${KITCHEN_BATCH_STALE_SECONDS} SECOND)`,
+      [orderId]
+    );
+
+    const [openBatches] = await conn.execute(
+      `SELECT id FROM kitchen_print_batches WHERE order_id = ? AND status = 'Claimed' LIMIT 1`,
+      [orderId]
+    );
+    if (openBatches.length > 0) {
+      await conn.commit();
+      return res.status(200).json({
+        success: true,
+        claimed: false,
+        busy: true,
+        message: 'Another terminal is printing this order right now.',
+      });
+    }
+
+    const current = await readCurrentKitchenLines(conn, orderId);
+    const sent = await readSentKitchenLines(conn, orderId);
+    const { newItems, voidItems } = computeKitchenDelta(current, sent);
+
+    if (newItems.length === 0 && voidItems.length === 0) {
+      await conn.commit();
+      return res.status(200).json({
+        success: true,
+        claimed: false,
+        busy: false,
+        has_pending: false,
+        first_send: sent.size === 0,
+        new_items: [],
+        void_items: [],
+        message: 'The kitchen already has everything on this order.',
+      });
+    }
+
+    const payload = JSON.stringify({ new_items: newItems, void_items: voidItems });
+    const terminalId = req.body && req.body.terminal_id
+      ? parseInt(req.body.terminal_id, 10) || null
+      : null;
+
+    const [inserted] = await conn.execute(
+      'INSERT INTO kitchen_print_batches (order_id, terminal_id, status, payload) VALUES (?, ?, ?, ?)',
+      [orderId, terminalId, 'Claimed', payload]
+    );
+
+    await conn.commit();
+
+    return res.status(200).json({
+      success: true,
+      claimed: true,
+      busy: false,
+      has_pending: true,
+      batch_id: inserted.insertId,
+      // True when the kitchen has never seen this order: the whole thing is
+      // "new", and the ticket is an ordinary first ticket rather than an
+      // amendment, so the client leaves the NEW PRODUCT banner off.
+      first_send: sent.size === 0,
+      new_items: newItems,
+      void_items: voidItems,
+      order: orderRows[0],
+    });
+  } catch (error) {
+    if (conn) {
+      try { await conn.rollback(); } catch (_) { /* the transaction is already gone */ }
+    }
+    console.error('claimKitchenBatch error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  } finally {
+    if (conn) conn.release();
+  }
+}
+
+// POST /api/orders/:id/kitchen-batch/:batchId/settle   body: { printed: bool }
+//
+// The half of the exchange that actually moves the kitchen's state forward.
+// `printed: false` releases the claim and commits nothing, which is what makes
+// a disconnected printer safe: the lines stay pending and the button stays
+// orange, so the next press tries them again rather than losing them.
+async function settleKitchenBatch(req, res) {
+  const orderId = parseInt(req.params.id, 10);
+  const batchId = parseInt(req.params.batchId, 10);
+  const printed = req.body ? req.body.printed === true : false;
+
+  if (!orderId || !batchId) {
+    return res.status(400).json({ success: false, message: 'Valid order and batch id required.' });
+  }
+
+  let conn;
+  try {
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+
+    const [rows] = await conn.execute(
+      'SELECT id, status, payload FROM kitchen_print_batches WHERE id = ? AND order_id = ? FOR UPDATE',
+      [batchId, orderId]
+    );
+    if (rows.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({ success: false, message: 'Kitchen batch not found.' });
+    }
+
+    const batch = rows[0];
+    if (batch.status !== 'Claimed') {
+      // Already settled — a retried request, or the stale-claim sweep got here
+      // first. Reporting it as an error would make a client retry something
+      // that has already had its effect.
+      await conn.commit();
+      return res.status(200).json({
+        success: true,
+        settled: false,
+        committed: batch.status === 'Printed',
+        message: `Batch was already ${batch.status.toLowerCase()}.`,
+      });
+    }
+
+    if (!printed) {
+      await conn.execute(
+        `UPDATE kitchen_print_batches SET status = 'Abandoned', settled_at = NOW() WHERE id = ?`,
+        [batchId]
+      );
+      await conn.commit();
+      return res.status(200).json({
+        success: true,
+        settled: true,
+        committed: false,
+        message: 'Nothing printed, so nothing was marked as sent.',
+      });
+    }
+
+    let parsed = { new_items: [], void_items: [] };
+    try {
+      parsed = typeof batch.payload === 'string' ? JSON.parse(batch.payload) : batch.payload;
+    } catch (_) {
+      parsed = { new_items: [], void_items: [] };
+    }
+
+    // Applied as increments and decrements of what was printed, not as an
+    // overwrite with the order's current quantities: the table may have been
+    // edited again while the ticket was feeding, and those edits belong to the
+    // next batch, not this one.
+    for (const item of parsed.new_items || []) {
+      await conn.execute(
+        `INSERT INTO order_kitchen_items
+           (order_id, item_key, product_id, product_name, price, sent_quantity)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           sent_quantity = sent_quantity + VALUES(sent_quantity),
+           product_name  = VALUES(product_name),
+           price         = VALUES(price)`,
+        [
+          orderId,
+          item.item_key,
+          item.product_id === null || item.product_id === undefined ? null : item.product_id,
+          item.product_name,
+          Number(item.price) || 0,
+          parseInt(item.quantity, 10) || 0,
+        ]
+      );
+    }
+
+    for (const item of parsed.void_items || []) {
+      await conn.execute(
+        `UPDATE order_kitchen_items
+            SET sent_quantity = GREATEST(sent_quantity - ?, 0)
+          WHERE order_id = ? AND item_key = ?`,
+        [parseInt(item.quantity, 10) || 0, orderId, item.item_key]
+      );
+    }
+
+    // A line the kitchen no longer holds any of is gone, not a zero — leaving
+    // it would make the row list grow with every dish ever cancelled.
+    await conn.execute(
+      'DELETE FROM order_kitchen_items WHERE order_id = ? AND sent_quantity <= 0',
+      [orderId]
+    );
+
+    await conn.execute(
+      `UPDATE kitchen_print_batches SET status = 'Printed', settled_at = NOW() WHERE id = ?`,
+      [batchId]
+    );
+
+    await conn.commit();
+    return res.status(200).json({
+      success: true,
+      settled: true,
+      committed: true,
+      message: 'Kitchen state updated.',
+    });
+  } catch (error) {
+    if (conn) {
+      try { await conn.rollback(); } catch (_) { /* the transaction is already gone */ }
+    }
+    console.error('settleKitchenBatch error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  } finally {
+    if (conn) conn.release();
+  }
+}
+
+// GET /api/orders/:id/kitchen-pending
+//
+// The same delta without claiming it. This is what a Kitchen In button reads to
+// decide whether it is orange, so it must never take a lock or consume
+// anything — a screen repainting cannot be allowed to block a real print.
+async function getKitchenPending(req, res) {
+  try {
+    const orderId = parseInt(req.params.id, 10);
+    if (!orderId) {
+      return res.status(400).json({ success: false, message: 'Valid order id required.' });
+    }
+
+    const [orderRows] = await db.execute('SELECT id FROM orders WHERE id = ?', [orderId]);
+    if (orderRows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Order not found.' });
+    }
+
+    const current = await readCurrentKitchenLines(db, orderId);
+    const sent = await readSentKitchenLines(db, orderId);
+    const { newItems, voidItems } = computeKitchenDelta(current, sent);
+
+    return res.status(200).json({
+      success: true,
+      has_pending: newItems.length > 0 || voidItems.length > 0,
+      first_send: sent.size === 0,
+      new_items: newItems,
+      void_items: voidItems,
+      kitchen_sent_items: [...sent.values()],
+    });
+  } catch (error) {
+    console.error('getKitchenPending error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+/**
+ * Kitchen state for a list of orders, keyed by order id.
+ *
+ * Attached to the order rows the clients already fetch rather than left to a
+ * follow-up request: a Dine-In screen reopening a table needs the kitchen's
+ * view in the same breath as the items, or the Kitchen In button spends a round
+ * trip claiming everything is pending when it is not.
+ */
+async function attachKitchenSentItems(orders) {
+  if (!Array.isArray(orders) || orders.length === 0) return;
+
+  const ids = orders.map((o) => parseInt(o.id, 10)).filter(Boolean);
+  if (ids.length === 0) return;
+
+  const [rows] = await db.query(
+    'SELECT order_id, item_key, product_id, product_name, price, sent_quantity FROM order_kitchen_items WHERE order_id IN (?) ORDER BY id ASC',
+    [ids]
+  );
+
+  const byOrder = new Map();
+  for (const row of rows) {
+    const list = byOrder.get(row.order_id) || [];
+    list.push({
+      item_key: row.item_key,
+      product_id: row.product_id === null ? null : parseInt(row.product_id, 10),
+      product_name: row.product_name,
+      price: Number(row.price) || 0,
+      quantity: parseInt(row.sent_quantity, 10) || 0,
+    });
+    byOrder.set(row.order_id, list);
+  }
+
+  for (const order of orders) {
+    order.kitchen_sent_items = byOrder.get(parseInt(order.id, 10)) || [];
+  }
+}
+
 // GET /api/orders/:id - Get single order by ID
 async function getOrderById(req, res) {
   try {
@@ -561,6 +1005,7 @@ async function getOrderById(req, res) {
     const order = rows[0];
     const [items] = await db.execute('SELECT * FROM order_items WHERE order_id = ?', [id]);
     order.items = items;
+    await attachKitchenSentItems([order]);
 
     return res.status(200).json({ success: true, order });
   } catch (error) {
@@ -577,4 +1022,12 @@ module.exports = {
   getOrderById,
   updateOrderStatus,
   claimKitchenPrint,
+  claimKitchenBatch,
+  settleKitchenBatch,
+  getKitchenPending,
+  // Exported for their own sake, not for a route: these two are the whole of
+  // the incremental-Kitchen-In rule, and they are pure, so they can be checked
+  // without a database behind them.
+  itemKeyFor,
+  computeKitchenDelta,
 };

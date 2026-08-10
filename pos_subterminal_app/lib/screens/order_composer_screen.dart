@@ -4,6 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/models.dart';
 import '../services/pos_service.dart';
+import '../utils/kitchen_delta.dart';
 import '../widgets/out_of_stock_overlay.dart';
 
 /// The order-building screen, shared by Dining and Quick Sale.
@@ -20,6 +21,27 @@ class OrderComposerScreen extends StatefulWidget {
   /// table to identify them by; a dine-in order already has one.
   final bool askForCustomer;
 
+  /// The order this table already has open, when it has one.
+  ///
+  /// Its lines are loaded into the cart, so a waiter returning to a seated
+  /// table sees what the party has already ordered and can add to it, raise or
+  /// lower a quantity, or take something off. The orders API replaces a table's
+  /// lines with whatever is sent, so without this the round would arrive as the
+  /// table's entire order and delete the rest of the meal.
+  ///
+  /// Its `kitchen_sent_items` are loaded too, which is what the Kitchen In
+  /// button reads to decide whether it is orange.
+  final Map<String, dynamic>? existingOrder;
+
+  /// Whether the send button reads as a Kitchen In control: orange while the
+  /// kitchen is owed something, grey once it is not.
+  ///
+  /// True for dine-in, where the same table is sent to over and over and "is
+  /// there anything left to send" is a real question. A quick sale is rung once
+  /// and gone, so its button stays the plain green primary action — colouring
+  /// it by a state that is always the same would be noise.
+  final bool kitchenInStyling;
+
   /// Sends the order. Returns the backend's response map so this screen can
   /// report the order number. The caller owns the order type and status.
   final Future<Map<String, dynamic>> Function(
@@ -35,6 +57,8 @@ class OrderComposerScreen extends StatefulWidget {
     required this.submitLabel,
     required this.onSubmit,
     this.askForCustomer = false,
+    this.existingOrder,
+    this.kitchenInStyling = false,
   });
 
   @override
@@ -52,6 +76,10 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   bool _isLoading = true;
   bool _isSubmitting = false;
   Timer? _searchDebounce;
+
+  /// What the kitchen has already been told about this table, by
+  /// [CartItem.kitchenKey]. Empty for a fresh table and for every quick sale.
+  Map<String, int> _kitchenSent = {};
 
   static const double _taxPercentage = 5.0;
 
@@ -83,7 +111,110 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
       _categories = categories;
       _products = products;
       _isLoading = false;
+      // Hydrated here rather than in initState because a stored line is only a
+      // product id until the catalogue exists to look it up in. This is the
+      // first load, so no search or category filter has narrowed the list yet.
+      _hydrateFromExistingOrder(products);
     });
+  }
+
+  /// Loads the table's open order into the cart.
+  ///
+  /// Called inside the same setState as the catalogue, so the screen never
+  /// renders an empty cart for a table that has one — a waiter who saw "0
+  /// items" for a seated table would reasonably start the order again.
+  void _hydrateFromExistingOrder(List<ProductModel> catalogue) {
+    final order = widget.existingOrder;
+    if (order == null) return;
+
+    _kitchenSent = kitchenSentFromOrder(order);
+
+    _cart.clear();
+    final items = order['items'] as List<dynamic>? ?? [];
+    for (final raw in items) {
+      if (raw is! Map) continue;
+      final line = Map<String, dynamic>.from(raw);
+
+      final productId = line['product_id'] == null
+          ? null
+          : AppConstants.parseInt(line['product_id']);
+      final storedName = line['product_name']?.toString() ?? 'Product';
+      final price = AppConstants.parseDouble(line['price']);
+      final quantity = AppConstants.parseInt(line['quantity']);
+      if (quantity <= 0) continue;
+
+      final matches = catalogue.where((p) => p.id == productId);
+
+      if (matches.isEmpty) {
+        // A dish that has since left the catalogue is still on the table and
+        // still has to be cookable. The stored name already carries its
+        // sub-lines, so it round-trips unchanged with no modifiers attached.
+        _cart.add(
+          CartItem(
+            product: ProductModel(
+              id: productId ?? 0,
+              name: storedName,
+              price: price,
+            ),
+            quantity: quantity,
+          ),
+        );
+        continue;
+      }
+
+      final product = matches.first;
+      _cart.add(
+        CartItem(
+          product: product,
+          quantity: quantity,
+          selectedModifiers: _modifiersFromStoredName(product, storedName),
+        ),
+      );
+    }
+  }
+
+  /// Rebuilds a line's chosen extras from the name the order stored.
+  ///
+  /// Modifiers survive a round trip only as `• Extra cheese (x2)` sub-lines
+  /// inside `product_name`; the order tables have nowhere else to put them.
+  /// Getting this wrong is not cosmetic — the extras are part of the line's
+  /// kitchen identity, so a dish restored without them looks like a different
+  /// dish and the counter's next Kitchen In would cook it twice.
+  static List<ProductModifierModel> _modifiersFromStoredName(
+    ProductModel product,
+    String storedName,
+  ) {
+    // A combo's contents come from the product, not from a choice, and
+    // CartItem.formattedName regenerates them.
+    if (product.isCombo) return const [];
+
+    final restored = <ProductModifierModel>[];
+
+    for (final rawLine in storedName.split('\n').skip(1)) {
+      var line = rawLine.trim();
+      if (line.isEmpty || line.startsWith('>')) continue;
+      if (line.startsWith('•')) line = line.substring(1).trim();
+
+      var count = 1;
+      final match = RegExp(r'^(.*?)\s*\(x(\d+)\)$').firstMatch(line);
+      if (match != null) {
+        line = match.group(1)!.trim();
+        count = int.tryParse(match.group(2)!) ?? 1;
+      }
+      if (line.isEmpty) continue;
+
+      final known = product.modifiers.where((m) => m.name == line);
+      final modifier = known.isNotEmpty
+          ? known.first
+          : ProductModifierModel(name: line, price: 0);
+
+      // One entry per unit — the same shape the modifier popup produces.
+      for (var i = 0; i < count; i++) {
+        restored.add(modifier);
+      }
+    }
+
+    return restored;
   }
 
   Future<void> _reloadProducts() async {
@@ -112,6 +243,23 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   double get _taxAmount => _subtotal * _taxPercentage / 100;
   double get _grandTotal => _subtotal + _taxAmount;
   int get _itemCount => _cart.fold<int>(0, (sum, item) => sum + item.quantity);
+
+  /// The cart collapsed the way the kitchen counts it.
+  Map<String, int> get _kitchenCurrent {
+    final out = <String, int>{};
+    for (final item in _cart) {
+      out[item.kitchenKey] = (out[item.kitchenKey] ?? 0) + item.quantity;
+    }
+    return out;
+  }
+
+  /// Whether sending would tell the kitchen anything it does not already know.
+  ///
+  /// Drives the colour of the send button and whether pressing it does
+  /// anything. On a table with no open order — and on every quick sale — the
+  /// kitchen knows nothing, so any cart at all is pending.
+  bool get _hasPendingKitchenWork =>
+      hasPendingKitchenChanges(_kitchenCurrent, _kitchenSent);
 
   /// Tapping a plain product adds it; tapping one with modifiers has to ask
   /// what the customer wants first.
@@ -404,6 +552,19 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
 
   Future<void> _submit() async {
     if (_cart.isEmpty) return;
+
+    // The button is grey in this case, so this is a press on a dead control
+    // rather than a mistake. Said out loud all the same — a tap that does
+    // nothing and says nothing reads as a broken app.
+    if (!_hasPendingKitchenWork) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('The kitchen already has everything on this table.'),
+          backgroundColor: AppConstants.textDark,
+        ),
+      );
+      return;
+    }
 
     setState(() => _isSubmitting = true);
 
@@ -932,14 +1093,24 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
               ),
             ),
             const SizedBox(width: 12),
+            // Orange when the kitchen is owed something — a dish added, a
+            // quantity changed either way, a line taken off — and grey when it
+            // is not. Same reading as the Kitchen In button on the counter's
+            // POS, because it is the same question: does the kitchen's copy of
+            // this table match what is on screen?
             ElevatedButton(
               onPressed: _isSubmitting ? null : _submit,
               style: ElevatedButton.styleFrom(
-                backgroundColor: AppConstants.green,
+                backgroundColor: !widget.kitchenInStyling
+                    ? AppConstants.green
+                    : _hasPendingKitchenWork
+                        ? AppConstants.orange
+                        : AppConstants.textLight,
                 foregroundColor: Colors.white,
-                disabledBackgroundColor: AppConstants.green.withValues(
-                  alpha: 0.5,
-                ),
+                disabledBackgroundColor: (widget.kitchenInStyling
+                        ? AppConstants.orange
+                        : AppConstants.green)
+                    .withValues(alpha: 0.5),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 22,
                   vertical: 15,

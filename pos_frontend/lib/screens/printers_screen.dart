@@ -8,6 +8,7 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../constants/app_constants.dart';
 import '../models/printer_settings_model.dart';
+import '../models/receipt_routing_model.dart';
 import '../printing/android_usb_printer.dart';
 import '../printing/esc_pos.dart';
 import '../services/auth_service.dart';
@@ -42,6 +43,11 @@ class PrintersScreen extends StatefulWidget {
 class _PrintersScreenState extends State<PrintersScreen> {
   bool _loading = true;
   List<PrinterSettings> _printers = [];
+
+  /// Which printer prints which document. Loaded alongside the list because
+  /// the routing card names printers from it.
+  ReceiptRouting _routing = const ReceiptRouting();
+
   PrinterSettings? _editingPrinter; // null = "add printer" mode
   String? _businessNameDefault;
 
@@ -78,10 +84,34 @@ class _PrintersScreenState extends State<PrintersScreen> {
     setState(() => _detectedUsb = detected);
   }
 
-  Future<void> _handleToggleKitchenTicket(int id, bool enabled) async {
-    await PrinterService.instance.toggleKitchenTicket(id, enabled);
+  Future<void> _handleToggleRole(ReceiptRole role, bool enabled) async {
+    await PrinterService.instance.setRoleEnabled(role, enabled);
     await _loadPrinters();
   }
+
+  Future<void> _handleSelectRolePrinter(ReceiptRole role, int? printerId) async {
+    await PrinterService.instance.setRolePrinter(role, printerId);
+    await _loadPrinters();
+  }
+
+  /// Test print keyed by role rather than by printer id.
+  ///
+  /// Negative keys so the two never collide with a printer's own row status —
+  /// the routing card and the list below it can both be mid-test at once.
+  Future<void> _handleTestRole(ReceiptRole role) async {
+    final key = _roleStatusKey(role);
+    setState(() => _testStatus[key] = 'testing');
+    final result = await PrinterService.instance.testPrintRole(role);
+    if (!mounted) return;
+    setState(() => _testStatus[key] = result.success ? 'ok' : result.error);
+    Future.delayed(const Duration(seconds: 5), () {
+      if (!mounted) return;
+      setState(() => _testStatus[key] = null);
+    });
+  }
+
+  static int _roleStatusKey(ReceiptRole role) =>
+      role == ReceiptRole.orderReceipt ? -1 : -2;
 
   Future<void> _loadBusinessName() async {
     final user = await AuthService.instance.getStoredUser();
@@ -92,9 +122,11 @@ class _PrintersScreenState extends State<PrintersScreen> {
   Future<void> _loadPrinters() async {
     setState(() => _loading = true);
     final data = await PrinterService.instance.list();
+    final routing = await PrinterService.instance.getRouting();
     if (!mounted) return;
     setState(() {
       _printers = data;
+      _routing = routing;
       _loading = false;
     });
   }
@@ -239,6 +271,11 @@ class _PrintersScreenState extends State<PrintersScreen> {
         ),
         const SizedBox(height: 20),
 
+        if (!_loading) ...[
+          _buildRoutingCard(),
+          const SizedBox(height: 14),
+        ],
+
         if (_usesDirectUsb && _detectedUsb.isNotEmpty) ...[
           _buildDetectedUsbCard(),
           const SizedBox(height: 14),
@@ -291,6 +328,232 @@ class _PrintersScreenState extends State<PrintersScreen> {
         const SizedBox(height: 16),
         _buildHelpCard(),
       ],
+    );
+  }
+
+  // ── RECEIPT ROUTING ─────────────────────────────────────────
+  //
+  // Which document goes to which printer, and whether it goes at all.
+  //
+  // Two rows, configured independently. The single "kitchen ticket" flag this
+  // replaces lived on each printer, which made the two questions — "does this
+  // machine work" and "where do receipts go" — the same switch, so turning a
+  // printer off for the night silently stopped the kitchen too.
+
+  Widget _buildRoutingCard() {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppConstants.posBorder),
+      ),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: AppConstants.posGreenLight,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: const Icon(Icons.receipt_long_rounded,
+                    size: 18, color: AppConstants.posGreen),
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Receipt routing',
+                        style: GoogleFonts.inter(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppConstants.posTextDark)),
+                    Text(
+                      'Each document is switched on and pointed at a printer '
+                      'on its own. Either can be off without affecting the other.',
+                      style: GoogleFonts.inter(
+                          fontSize: 12, color: AppConstants.posTextMedium),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          _buildRoutingRow(ReceiptRole.orderReceipt),
+          const Divider(height: 1, color: AppConstants.posBorder),
+          _buildRoutingRow(ReceiptRole.kitchenReceipt),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRoutingRow(ReceiptRole role) {
+    final enabled = _routing.enabledFor(role);
+    final selectedId = _routing.printerIdFor(role);
+    final status = _testStatus[_roleStatusKey(role)];
+
+    final selected =
+        _printers.where((p) => p.id == selectedId).firstOrNull;
+
+    // Says what will actually happen, not what was configured. "On" with a
+    // deleted or inactive printer prints exactly as much as "Off", and the only
+    // place that difference is visible is here.
+    final String detail;
+    final Color detailColor;
+    if (!enabled) {
+      detail = 'Off — nothing will print.';
+      detailColor = AppConstants.posTextLight;
+    } else if (selectedId == null) {
+      detail = 'No printer selected.';
+      detailColor = AppConstants.posRed;
+    } else if (selected == null) {
+      detail = 'The selected printer no longer exists.';
+      detailColor = AppConstants.posRed;
+    } else if (!selected.isEnabled) {
+      detail = '${selected.printerName} is inactive.';
+      detailColor = AppConstants.posRed;
+    } else {
+      detail = 'Printing to ${selected.printerName}.';
+      detailColor = AppConstants.posGreen;
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _rowSwitch(
+                value: enabled,
+                onChanged: (v) => _handleToggleRole(role, v),
+                onLabel: 'ON',
+                offLabel: 'OFF',
+                onColor: role == ReceiptRole.orderReceipt
+                    ? AppConstants.posGreen
+                    : const Color(0xFFF59E0B),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(role.label,
+                        style: GoogleFonts.inter(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppConstants.posTextDark)),
+                    const SizedBox(height: 2),
+                    Text(role.description,
+                        style: GoogleFonts.inter(
+                            fontSize: 11.5,
+                            height: 1.4,
+                            color: AppConstants.posTextMedium)),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        _buildRolePrinterDropdown(role, selectedId, enabled),
+                        // Offered only when it would do something. A test
+                        // button on a role that is off would fail every time
+                        // and teach nothing.
+                        if (enabled)
+                          _smallButton(
+                              'Test print', () => _handleTestRole(role)),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(detail,
+                        style: GoogleFonts.inter(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: detailColor)),
+                    if (status != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          status == 'testing'
+                              ? 'Sending test print…'
+                              : status == 'ok'
+                                  ? 'Test print sent.'
+                                  : status,
+                          style: GoogleFonts.inter(
+                              fontSize: 11,
+                              color: status == 'ok'
+                                  ? AppConstants.posGreen
+                                  : status == 'testing'
+                                      ? AppConstants.posTextMedium
+                                      : AppConstants.posRed),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRolePrinterDropdown(
+    ReceiptRole role,
+    int? selectedId,
+    bool enabled,
+  ) {
+    // A deleted printer still selected would make the dropdown throw on a value
+    // with no matching item, so an unknown id renders as "none selected".
+    final known = _printers.any((p) => p.id == selectedId);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: enabled ? Colors.white : const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: AppConstants.posBorderMedium),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<int?>(
+          value: known ? selectedId : null,
+          isDense: true,
+          hint: Text('Select printer',
+              style: GoogleFonts.inter(
+                  fontSize: 12.5, color: AppConstants.posTextLight)),
+          onChanged: enabled
+              ? (value) => _handleSelectRolePrinter(role, value)
+              : null,
+          items: [
+            DropdownMenuItem<int?>(
+              value: null,
+              child: Text('None',
+                  style: GoogleFonts.inter(
+                      fontSize: 12.5, color: AppConstants.posTextMedium)),
+            ),
+            for (final printer in _printers)
+              DropdownMenuItem<int?>(
+                value: printer.id,
+                child: Text(
+                  printer.isEnabled
+                      ? printer.printerName
+                      : '${printer.printerName} (inactive)',
+                  style: GoogleFonts.inter(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppConstants.posTextDark),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -408,7 +671,11 @@ class _PrintersScreenState extends State<PrintersScreen> {
                 spacing: 6,
                 runSpacing: 8,
                 children: [
-                  // Enabled toggle — governs customer receipts.
+                  // Whether this machine prints at all. What it prints is not
+                  // asked here any more — that is Receipt routing above, which
+                  // is the only place either document is pointed anywhere.
+                  // Switching a printer off overrides the routing: a role
+                  // pointed at an inactive printer says so and prints nothing.
                   _rowSwitch(
                     value: printer.isEnabled,
                     onChanged: (v) => _handleToggleEnabled(printer.id, v),
@@ -416,21 +683,7 @@ class _PrintersScreenState extends State<PrintersScreen> {
                     offLabel: 'INACTIVE',
                     onColor: AppConstants.posGreen,
                   ),
-
-                  // Kitchen toggle — independent of the one above, so a site can
-                  // put tickets on the pass printer and receipts on the counter
-                  // one. Greyed out while the printer is off entirely: a
-                  // disabled printer prints nothing, and a live-looking kitchen
-                  // switch on one would be a promise it cannot keep.
-                  _rowSwitch(
-                    value: printer.printKitchenTicket,
-                    onChanged: printer.isEnabled
-                        ? (v) => _handleToggleKitchenTicket(printer.id, v)
-                        : null,
-                    onLabel: 'KITCHEN',
-                    offLabel: 'NO KITCHEN',
-                    onColor: const Color(0xFFF59E0B),
-                  ),
+                  ..._roleChipsFor(printer),
                   if (!printer.isDefault)
                     _smallButton(
                         'Make default', () => _handleSetDefault(printer.id)),
@@ -446,6 +699,45 @@ class _PrintersScreenState extends State<PrintersScreen> {
         ),
       ),
     );
+  }
+
+  /// Badges naming what this printer is currently the target for.
+  ///
+  /// The routing lives in one card at the top, which is the right place to
+  /// change it and the wrong place to answer "what is this machine for?" while
+  /// looking at a list of six. These say it on the row itself.
+  List<Widget> _roleChipsFor(PrinterSettings printer) {
+    final roles = <ReceiptRole>[
+      for (final role in ReceiptRole.values)
+        if (_routing.enabledFor(role) &&
+            _routing.printerIdFor(role) == printer.id)
+          role,
+    ];
+
+    return [
+      for (final role in roles)
+        Container(
+          margin: const EdgeInsets.only(right: 2),
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+          decoration: BoxDecoration(
+            color: role == ReceiptRole.orderReceipt
+                ? AppConstants.posGreenLight
+                : const Color(0xFFFFF7ED),
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Text(
+            role == ReceiptRole.orderReceipt ? 'ORDER RECEIPT' : 'KITCHEN',
+            style: GoogleFonts.inter(
+              fontSize: 9,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.4,
+              color: role == ReceiptRole.orderReceipt
+                  ? AppConstants.posGreenDark
+                  : const Color(0xFFB45309),
+            ),
+          ),
+        ),
+    ];
   }
 
   /// A switch with its state spelled out beneath it.

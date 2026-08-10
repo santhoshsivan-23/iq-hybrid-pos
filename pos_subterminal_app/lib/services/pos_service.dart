@@ -11,6 +11,32 @@ import 'auth_service.dart';
 /// The handset touches a small, fixed slice of the API — terminals, the
 /// catalogue, the floor plan and order creation — so splitting it across five
 /// classes would be more files than behaviour.
+/// The answer to "does this table already have an order open?".
+///
+/// Three states, not two. "I could not find out" has to be distinguishable
+/// from "there is nothing there", because the two lead to opposite actions:
+/// one refuses to open the cart, the other opens an empty one.
+class ActiveTableOrder {
+  /// Whether the server answered at all.
+  final bool available;
+
+  /// The open order, or null when the table has none.
+  final Map<String, dynamic>? order;
+
+  const ActiveTableOrder.found(Map<String, dynamic> this.order)
+      : available = true;
+
+  const ActiveTableOrder.none()
+      : available = true,
+        order = null;
+
+  const ActiveTableOrder.unavailable()
+      : available = false,
+        order = null;
+
+  bool get hasOrder => order != null;
+}
+
 class PosService {
   PosService._();
   static final PosService instance = PosService._();
@@ -197,6 +223,45 @@ class PosService {
   }
 
   // ── Orders ────────────────────────────────────────
+
+  /// The order a seated table already has open, or null when it has none.
+  ///
+  /// A waiter walking back to a seated table is adding to what is there, not
+  /// starting again — and the orders API replaces a table's line items with
+  /// whatever is sent, so a handheld that sent only the new round would delete
+  /// everything the party had already ordered. This is what the composer loads
+  /// its cart from so the round is an addition rather than a replacement.
+  ///
+  /// The response carries `kitchen_sent_items` alongside the lines: what the
+  /// kitchen has already been told, which is what the Kitchen In button is a
+  /// comparison against.
+  /// Answers with [ActiveTableOrder.unavailable] rather than "no order" when
+  /// the server cannot be reached. The two are not interchangeable here:
+  /// mistaking a dropped connection for an empty table would open a cart that
+  /// looks correct and, on send, wipe the food the party is waiting for.
+  Future<ActiveTableOrder> fetchActiveOrderForTable(int tableId) async {
+    try {
+      final uri = Uri.parse(
+        '${AppConstants.baseUrl}/api/orders'
+        '?table_id=$tableId&status=KitchenIn&order_type=DineIn&limit=1',
+      );
+      final response = await client
+          .get(uri, headers: AppConstants.apiHeaders)
+          .timeout(const Duration(seconds: 15));
+
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] != true) return const ActiveTableOrder.unavailable();
+
+      final orders = body['orders'] as List<dynamic>? ?? [];
+      if (orders.isEmpty) return const ActiveTableOrder.none();
+
+      return ActiveTableOrder.found(
+        Map<String, dynamic>.from(orders.first as Map),
+      );
+    } catch (_) {
+      return const ActiveTableOrder.unavailable();
+    }
+  }
 
   /// The tenant this handheld belongs to.
   ///

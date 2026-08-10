@@ -9,6 +9,9 @@ const {
   getOrderById,
   updateOrderStatus,
   claimKitchenPrint,
+  claimKitchenBatch,
+  settleKitchenBatch,
+  getKitchenPending,
 } = require('../controllers/orderController');
 
 // Optional, not required: these routes have always accepted anonymous calls and
@@ -23,5 +26,12 @@ router.delete('/cancelled',           deleteCancelledOrders);
 router.get('/:id',                    getOrderById);
 router.put('/:id/status',             updateOrderStatus);
 router.post('/:id/kitchen-print',     claimKitchenPrint);
+
+// Incremental Kitchen In. Registered before the bare '/:id' patterns would
+// matter — Express matches in order and these are all longer paths, so the
+// grouping here is for reading, not for routing.
+router.get('/:id/kitchen-pending',            getKitchenPending);
+router.post('/:id/kitchen-batch',             claimKitchenBatch);
+router.post('/:id/kitchen-batch/:batchId/settle', settleKitchenBatch);
 
 module.exports = router;
