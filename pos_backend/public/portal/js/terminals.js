@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Terminal Management page.
  *
  * The full terminal list is fetched once and kept in memory; searching and the
@@ -36,7 +36,7 @@
 
   function typeBadge(type) {
     return type === 'Primary'
-      ? '<span class="badge badge-primary">★ Primary</span>'
+      ? '<span class="badge badge-primary">Primary</span>'
       : '<span class="badge badge-sub">Sub</span>';
   }
 
@@ -88,7 +88,6 @@
     if (terminals.length === 0) {
       tableHost.innerHTML =
         '<div class="state">' +
-          '<span class="emoji">🖥️</span>' +
           '<h4>No terminals yet</h4>' +
           '<p>Add a Primary terminal for receipt and kitchen printing, then a Sub ' +
             'terminal for every extra cashier station or mobile device.</p>' +
@@ -101,7 +100,6 @@
     if (visible.length === 0) {
       tableHost.innerHTML =
         '<div class="state">' +
-          '<span class="emoji">🔍</span>' +
           '<h4>No matches</h4>' +
           '<p>No terminal name or code matches “' + escapeHtml(searchInput.value.trim()) + '”.</p>' +
         '</div>';
@@ -135,7 +133,7 @@
       })
       .catch(function (error) {
         tableHost.innerHTML =
-          '<div class="state"><span class="emoji">⚠️</span>' +
+          '<div class="state">' +
           '<h4>Could not load terminals</h4><p>' + escapeHtml(error.message) + '</p></div>';
       });
   }

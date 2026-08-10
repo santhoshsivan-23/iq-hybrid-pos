@@ -1,0 +1,290 @@
+/**
+ * The product and category rules, defined once for the whole portal.
+ *
+ * Everything that adds a product goes through here: the single Add Product
+ * dialog and every row of the bulk grid. Neither knows the field list, the
+ * validation, or the payload shape — they render what this exposes and hand
+ * back what it asks for. A field added here appears in both, which is the only
+ * way two entry paths for the same record stay honest about it.
+ *
+ * The rules mirror the POS exactly, because both write the same tables through
+ * the same endpoints:
+ *
+ *   POST /api/products    name required, price required and numeric, and
+ *                         product_type decides whether modifiers or combo
+ *                         items are read at all
+ *   POST /api/categories  name required, duplicate name rejected with 409
+ *
+ * The POS forms are Flutter widgets and cannot be loaded in a browser, so what
+ * is shared with them is the contract rather than the code: the same field
+ * names, the same required set, the same enum values, and the same two
+ * type-specific rules the POS enforces before it will save (a modifier product
+ * needs at least one named modifier; a combo needs at least one product).
+ */
+
+(function (global) {
+  'use strict';
+
+  // ── Vocabulary ────────────────────────────────────────
+  // Enum values as the API stores them. Labels are for people; values are the
+  // contract, and nothing in the portal should ever type them out inline.
+
+  var PRODUCT_TYPES = [
+    {
+      value: 'normal',
+      label: 'Normal Product',
+      hint: 'A single item with one price.',
+    },
+    {
+      value: 'combo',
+      label: 'Combo Product',
+      hint: 'A bundle sold at its own price. Pick the products inside it.',
+    },
+    {
+      value: 'modifier',
+      label: 'Modifier Product',
+      hint: 'An item with optional extras, each with its own price.',
+    },
+  ];
+
+  var STATUSES = [
+    { value: 'Active', label: 'Active' },
+    { value: 'Inactive', label: 'Inactive' },
+  ];
+
+  var STOCK_STATUSES = [
+    { value: 'InStock', label: 'In Stock' },
+    { value: 'OutOfStock', label: 'Out of Stock' },
+  ];
+
+  /**
+   * Every column the product form writes, in the order it is presented.
+   *
+   * `key` is the API field name, so a payload is built by walking this list
+   * rather than by naming fields one at a time in each caller.
+   */
+  var FIELDS = [
+    { key: 'name', label: 'Product name', type: 'text', required: true, maxlength: 150, placeholder: 'Chicken Biryani' },
+    { key: 'price', label: 'Price', type: 'number', required: true, step: '0.01', min: '0', placeholder: '0.00' },
+    { key: 'category_id', label: 'Category', type: 'category' },
+    { key: 'subtitle', label: 'Subtitle', type: 'text', maxlength: 255, placeholder: 'Serves one' },
+    { key: 'sku', label: 'SKU', type: 'text', maxlength: 100, placeholder: 'SKU-001' },
+    { key: 'brand', label: 'Brand', type: 'text', maxlength: 100, placeholder: 'House' },
+    { key: 'stock', label: 'Stock', type: 'number', step: '1', min: '0', placeholder: '0' },
+    { key: 'status', label: 'Status', type: 'select', options: STATUSES, def: 'Active' },
+    { key: 'stock_status', label: 'Availability', type: 'select', options: STOCK_STATUSES, def: 'InStock' },
+    { key: 'image_url', label: 'Image', type: 'image' },
+  ];
+
+  /** Blank values for one product, used by both a fresh dialog and a new row. */
+  function emptyProduct(productType) {
+    return {
+      name: '',
+      price: '',
+      category_id: '',
+      subtitle: '',
+      sku: '',
+      brand: '',
+      stock: '',
+      status: 'Active',
+      stock_status: 'InStock',
+      image_url: '',
+      product_type: productType || 'normal',
+      modifiers: [],
+      combo_item_ids: [],
+    };
+  }
+
+  /** Reads an API product row back into the shape the form edits. */
+  function fromApi(row) {
+    var draft = emptyProduct(row.product_type);
+    draft.name = row.name || '';
+    draft.price = row.price === null || row.price === undefined ? '' : String(row.price);
+    draft.category_id = row.category_id === null || row.category_id === undefined ? '' : String(row.category_id);
+    draft.subtitle = row.subtitle || '';
+    draft.sku = row.sku || '';
+    draft.brand = row.brand || '';
+    draft.stock = row.stock === null || row.stock === undefined ? '' : String(row.stock);
+    draft.status = row.status === 'Inactive' ? 'Inactive' : 'Active';
+    draft.stock_status = row.stock_status === 'OutOfStock' ? 'OutOfStock' : 'InStock';
+    draft.image_url = row.image_url || '';
+    draft.modifiers = (row.modifiers || []).map(function (m) {
+      return { name: m.name || '', price: m.price === null || m.price === undefined ? '' : String(m.price) };
+    });
+    draft.combo_item_ids = (row.combo_items || []).map(function (c) {
+      return c.id;
+    });
+    return draft;
+  }
+
+  // ── Validation ────────────────────────────────────────
+
+  /**
+   * Checks one product against the same rules the POS applies before saving.
+   *
+   * Returns an array of messages, empty when the draft is good. Every message
+   * is returned rather than only the first, because the bulk grid reports a row
+   * at a time and a person fixing 500 rows should not have to resubmit to
+   * discover the second problem with the same one.
+   */
+  function validate(draft) {
+    var errors = [];
+
+    if (!String(draft.name || '').trim()) {
+      errors.push('Product name is required.');
+    }
+
+    var priceText = String(draft.price === null || draft.price === undefined ? '' : draft.price).trim();
+    if (priceText === '' || isNaN(parseFloat(priceText))) {
+      errors.push('Valid price is required.');
+    } else if (parseFloat(priceText) < 0) {
+      errors.push('Price cannot be negative.');
+    }
+
+    var stockText = String(draft.stock === null || draft.stock === undefined ? '' : draft.stock).trim();
+    if (stockText !== '' && (isNaN(parseInt(stockText, 10)) || parseInt(stockText, 10) < 0)) {
+      errors.push('Stock must be a whole number of zero or more.');
+    }
+
+    if (draft.product_type === 'modifier') {
+      var named = (draft.modifiers || []).filter(function (m) {
+        return String(m.name || '').trim() !== '';
+      });
+      // Matches the POS: a modifier product with no extras is a normal product
+      // that will never show its customisation dialog.
+      if (named.length === 0) {
+        errors.push('Add at least one modifier with a valid name.');
+      }
+      var badPrice = named.some(function (m) {
+        var text = String(m.price === null || m.price === undefined ? '' : m.price).trim();
+        return text !== '' && isNaN(parseFloat(text));
+      });
+      if (badPrice) errors.push('Every modifier price must be a number.');
+    }
+
+    if (draft.product_type === 'combo' && (draft.combo_item_ids || []).length === 0) {
+      errors.push('Select at least one product for the combo.');
+    }
+
+    return errors;
+  }
+
+  /**
+   * Builds the POST /api/products body.
+   *
+   * Modifiers and combo items are sent only for the type that owns them — the
+   * API ignores the other, and sending both would make a draft that was
+   * switched between types carry the leftovers of the one before it.
+   */
+  function toPayload(draft) {
+    var body = {
+      name: String(draft.name || '').trim(),
+      subtitle: String(draft.subtitle || '').trim() || null,
+      category_id: draft.category_id === '' || draft.category_id === null || draft.category_id === undefined
+        ? null
+        : parseInt(draft.category_id, 10),
+      sku: String(draft.sku || '').trim() || null,
+      brand: String(draft.brand || '').trim() || null,
+      price: parseFloat(draft.price),
+      stock: String(draft.stock || '').trim() === '' ? 0 : parseInt(draft.stock, 10),
+      status: draft.status === 'Inactive' ? 'Inactive' : 'Active',
+      stock_status: draft.stock_status === 'OutOfStock' ? 'OutOfStock' : 'InStock',
+      image_url: String(draft.image_url || '').trim() || null,
+      product_type: ['normal', 'modifier', 'combo'].indexOf(draft.product_type) >= 0
+        ? draft.product_type
+        : 'normal',
+    };
+
+    if (body.product_type === 'modifier') {
+      body.modifiers = (draft.modifiers || [])
+        .filter(function (m) {
+          return String(m.name || '').trim() !== '';
+        })
+        .map(function (m) {
+          return {
+            name: String(m.name).trim(),
+            price: parseFloat(m.price) || 0,
+          };
+        });
+    }
+
+    if (body.product_type === 'combo') {
+      body.combo_item_ids = (draft.combo_item_ids || []).map(function (id) {
+        return parseInt(id, 10);
+      }).filter(function (id) {
+        return !isNaN(id);
+      });
+    }
+
+    return body;
+  }
+
+  // ── Category ──────────────────────────────────────────
+
+  function emptyCategory() {
+    return { name: '', description: '', status: 'Active' };
+  }
+
+  function validateCategory(draft) {
+    var errors = [];
+    if (!String(draft.name || '').trim()) errors.push('Category name is required.');
+    return errors;
+  }
+
+  function categoryToPayload(draft) {
+    return {
+      name: String(draft.name || '').trim(),
+      description: String(draft.description || '').trim() || null,
+      status: draft.status === 'Inactive' ? 'Inactive' : 'Active',
+    };
+  }
+
+  // ── Image upload ──────────────────────────────────────
+
+  /**
+   * Puts a file through the same POST /api/upload the POS uses and resolves to
+   * the served URL, which is what `image_url` holds on a product row.
+   *
+   * Not routed through Portal.Api: that helper sends JSON, and this is
+   * multipart. The session header is attached the same way.
+   */
+  function uploadImage(file) {
+    var data = new FormData();
+    data.append('image', file);
+
+    var headers = {};
+    var token = global.Portal.Session.token();
+    if (token) headers.Authorization = 'Bearer ' + token;
+
+    return fetch('/api/upload', { method: 'POST', headers: headers, body: data })
+      .then(function (response) {
+        return response.json().catch(function () {
+          throw new Error('The server returned an unreadable response.');
+        });
+      })
+      .then(function (payload) {
+        if (!payload || payload.success === false) {
+          throw new Error((payload && payload.message) || 'Image upload failed.');
+        }
+        // The endpoint returns both an absolute `imageUrl` and a relative
+        // `path`. The absolute one is stored, matching what the POS persists,
+        // so a product image resolves the same from either client.
+        return payload.imageUrl || payload.path || '';
+      });
+  }
+
+  global.Portal.ProductForm = {
+    PRODUCT_TYPES: PRODUCT_TYPES,
+    STATUSES: STATUSES,
+    STOCK_STATUSES: STOCK_STATUSES,
+    FIELDS: FIELDS,
+    emptyProduct: emptyProduct,
+    fromApi: fromApi,
+    validate: validate,
+    toPayload: toPayload,
+    emptyCategory: emptyCategory,
+    validateCategory: validateCategory,
+    categoryToPayload: categoryToPayload,
+    uploadImage: uploadImage,
+  };
+})(window);

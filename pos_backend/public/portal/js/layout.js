@@ -10,10 +10,27 @@
   var escapeHtml = global.Portal.escapeHtml;
   var initials = global.Portal.initials;
 
+  /**
+   * Admin Panel sections.
+   *
+   * Dashboard first: an Admin signing in lands there rather than on Terminal
+   * Management, which is now one module among several rather than the whole
+   * portal.
+   *
+   * Labelled in words, with no icons. A pictograph that has to be decoded is
+   * worse than no pictograph, and the set that was here — a monitor, two
+   * people — was already carrying meanings only its author knew.
+   */
   var NAV = [
-    { key: 'terminals', label: 'Terminal Management', icon: '🖥️', href: 'terminals.html' },
-    { key: 'users', label: 'Users', icon: '👥', href: 'users.html' },
+    { key: 'dashboard', label: 'Dashboard', href: 'dashboard.html' },
+    { key: 'categories', label: 'Category Management', href: 'categories.html' },
+    { key: 'products', label: 'Product Inventory', href: 'products.html' },
+    { key: 'terminals', label: 'Terminal Management', href: 'terminals.html' },
+    { key: 'users', label: 'Users', href: 'users.html' },
   ];
+
+  /** Where an Admin belongs after signing in, and after any redirect home. */
+  var HOME = 'dashboard.html';
 
   /**
    * Blocks the page unless there is a session for an Admin.
@@ -47,8 +64,7 @@
       return (
         '<a class="nav-item' + (item.key === activeKey ? ' active' : '') +
         '" href="' + item.href + '">' +
-        '<span class="icon">' + item.icon + '</span>' +
-        '<span>' + item.label + '</span>' +
+        '<span>' + escapeHtml(item.label) + '</span>' +
         '</a>'
       );
     }).join('');
@@ -56,9 +72,9 @@
     root.className = 'sidebar';
     root.innerHTML =
       '<div class="sidebar-brand">' +
-        '<div class="brand-mark">🖥️</div>' +
+        '<div class="brand-mark">IQ</div>' +
         '<div>' +
-          '<div class="title">Terminal Portal</div>' +
+          '<div class="title">Admin Panel</div>' +
           '<div class="subtitle">' + escapeHtml(user.company_name || 'POS Management') + '</div>' +
         '</div>' +
       '</div>' +
@@ -71,9 +87,7 @@
             '<div class="biz">Business ' + escapeHtml(user.business_id) + '</div>' +
           '</div>' +
         '</div>' +
-        '<button class="logout-btn" id="logout-btn">' +
-          '<span class="icon">↩</span><span>Logout</span>' +
-        '</button>' +
+        '<button class="logout-btn" id="logout-btn">Logout</button>' +
       '</div>';
 
     document.getElementById('logout-btn').addEventListener('click', function () {
@@ -170,6 +184,7 @@
     });
   }
 
+  global.Portal.HOME = HOME;
   global.Portal.initPage = initPage;
   global.Portal.openModal = openModal;
   global.Portal.closeModal = closeModal;

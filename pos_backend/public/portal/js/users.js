@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Users page.
  *
  * Lists every account under the business. The owner's Admin row is shown for
@@ -95,7 +95,7 @@
 
     if (users.length === 0) {
       tableHost.innerHTML =
-        '<div class="state"><span class="emoji">👥</span>' +
+        '<div class="state">' +
         '<h4>No users yet</h4><p>Add accounts for the waiters and cashiers who ' +
         'will sign in to the POS applications.</p>' +
         '<button class="btn btn-primary" id="empty-add">+ Add User</button></div>';
@@ -105,7 +105,7 @@
 
     if (visible.length === 0) {
       tableHost.innerHTML =
-        '<div class="state"><span class="emoji">🔍</span><h4>No matches</h4>' +
+        '<div class="state"><h4>No matches</h4>' +
         '<p>No username or email matches “' + escapeHtml(searchInput.value.trim()) + '”.</p></div>';
       return;
     }
@@ -137,7 +137,7 @@
       })
       .catch(function (error) {
         tableHost.innerHTML =
-          '<div class="state"><span class="emoji">⚠️</span>' +
+          '<div class="state">' +
           '<h4>Could not load users</h4><p>' + escapeHtml(error.message) + '</p></div>';
       });
   }
