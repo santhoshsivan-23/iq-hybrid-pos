@@ -33,13 +33,13 @@
   // A Staff account that reached a portal page is bounced back here with a
   // marker, so it gets an explanation instead of a silent redirect loop.
   if (/[?&]denied=1/.test(location.search)) {
-    showNotice('That account cannot manage terminals. Sign in as an administrator.');
+    showNotice('That account cannot open the Admin Panel. Sign in as an administrator.');
   }
 
   // Already signed in — skip the form.
   var existing = Session.read();
   if (existing && existing.token && existing.user && existing.user.role === 'Admin') {
-    location.replace('terminals.html');
+    location.replace('dashboard.html');
   }
 
   form.addEventListener('submit', function (event) {
@@ -66,12 +66,12 @@
         // owner belongs here. Staff credentials are valid for the POS clients
         // but are turned away at this door.
         if (!payload.user || payload.user.role !== 'Admin') {
-          showError('This portal is for administrators only.');
+          showError('The Admin Panel is for administrators only.');
           return;
         }
 
         Session.save(payload.token, payload.user);
-        location.replace('terminals.html');
+        location.replace('dashboard.html');
       })
       .catch(function (error) {
         showError(error.message);

@@ -21,6 +21,7 @@ const {
   ensureDashboardSchema,
   ensureTerminalPortalSchema,
   ensureLicenseSchema,
+  ensureKitchenDeltaSchema,
 } = require('./config/ensureSchema');
 
 const app = express();
@@ -80,4 +81,7 @@ server.listen(PORT, async () => {
   await ensureDashboardSchema();
   await ensureTerminalPortalSchema();
   await ensureLicenseSchema();
+  // Last: its tables carry a foreign key onto `orders`, which the migrations
+  // above are the ones that finish shaping.
+  await ensureKitchenDeltaSchema();
 });

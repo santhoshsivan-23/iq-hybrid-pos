@@ -1,5 +1,6 @@
 import 'dart:convert';
 import '../constants/app_constants.dart';
+import '../utils/kitchen_delta.dart';
 
 /// Data shapes the Mobile POS reads from the backend.
 ///
@@ -332,32 +333,42 @@ class CartItem {
     return counts;
   }
 
-  /// Shape the orders API expects for each line.
+  /// The line's name exactly as the orders API stores it.
   ///
-  /// Combo contents and chosen extras are folded into `product_name` as
-  /// newline-separated sub-lines, byte-for-byte the same as the tablet POS
-  /// builds them. The kitchen ticket and the receipt both render that name
-  /// verbatim, so the two apps have to agree or the same order would print
-  /// differently depending on who rang it.
-  Map<String, dynamic> toOrderItem() {
-    var formattedName = product.name;
-
+  /// Combo contents and chosen extras are folded in as newline-separated
+  /// sub-lines, byte-for-byte the same as the tablet POS builds them. The
+  /// kitchen ticket and the receipt both render that name verbatim, and the
+  /// kitchen's memory of the order is keyed on it, so the two apps have to
+  /// agree or the same dish would look like two different ones.
+  String get formattedName {
     if (product.isCombo && product.comboItems.isNotEmpty) {
-      formattedName +=
-          '\n${product.comboItems.map((c) => '> ${c.name}').join('\n')}';
-    } else if (selectedModifiers.isNotEmpty) {
-      formattedName += '\n${modifierCounts.entries.map(
-            (e) => e.value > 1 ? '• ${e.key} (x${e.value})' : '• ${e.key}',
-          ).join('\n')}';
+      return '${product.name}\n'
+          '${product.comboItems.map((c) => '> ${c.name}').join('\n')}';
     }
 
-    return {
-      'product_id': product.id,
-      'product_name': formattedName,
-      'quantity': quantity,
-      'price': unitPrice,
-    };
+    if (selectedModifiers.isNotEmpty) {
+      return '${product.name}\n'
+          '${modifierCounts.entries.map((e) => e.value > 1 ? '• ${e.key} (x${e.value})' : '• ${e.key}').join('\n')}';
+    }
+
+    return product.name;
   }
+
+  /// Identity the kitchen tracks this line by — see [kitchenItemKey].
+  ///
+  /// Distinct from [signature] on purpose. That one groups taps in the cart and
+  /// is built from the live modifier objects; this one has to survive a round
+  /// trip through the database, where the extras exist only as the sub-lines
+  /// inside [formattedName].
+  String get kitchenKey => kitchenItemKey(product.id, formattedName, unitPrice);
+
+  /// Shape the orders API expects for each line.
+  Map<String, dynamic> toOrderItem() => {
+        'product_id': product.id,
+        'product_name': formattedName,
+        'quantity': quantity,
+        'price': unitPrice,
+      };
 }
 
 /// Builds a [CartItem.signature] for a configuration that is not in the cart

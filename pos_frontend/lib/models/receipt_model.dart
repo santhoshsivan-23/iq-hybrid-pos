@@ -178,6 +178,23 @@ class ReceiptData {
   /// Which layout the ESC/POS builder should emit for this job.
   final PrintDocument document;
 
+  /// Lines the table has cancelled — a quantity reduced, or a dish deleted
+  /// outright — printed under a VOID heading on a kitchen ticket.
+  ///
+  /// Separate from [items] rather than mixed into it with a sign, because the
+  /// two mean opposite things to a cook and share dish names. One ticket
+  /// carries both, in sections, so a single piece of paper is the whole truth
+  /// about what changed. Ignored by the customer receipt.
+  final List<ReceiptItem> voidedItems;
+
+  /// Whether this kitchen ticket amends an order the kitchen already holds.
+  ///
+  /// False for the first ticket, which is the whole order: it prints exactly as
+  /// it always has, with no section headings to explain something that needs no
+  /// explanation. True afterwards, which is what turns [voidedItems] and
+  /// [items] into the VOID and NEW PRODUCTS sections.
+  final bool kitchenAmendment;
+
   const ReceiptData({
     this.businessName,
     this.logoBytes,
@@ -190,6 +207,8 @@ class ReceiptData {
     required this.items,
     this.paperSize = 'mm80',
     this.document = PrintDocument.receipt,
+    this.voidedItems = const [],
+    this.kitchenAmendment = false,
   });
 
   ReceiptData copyWith({
@@ -204,6 +223,8 @@ class ReceiptData {
     List<ReceiptItem>? items,
     String? paperSize,
     PrintDocument? document,
+    List<ReceiptItem>? voidedItems,
+    bool? kitchenAmendment,
   }) {
     return ReceiptData(
       businessName: businessName ?? this.businessName,
@@ -217,6 +238,8 @@ class ReceiptData {
       items: items ?? this.items,
       paperSize: paperSize ?? this.paperSize,
       document: document ?? this.document,
+      voidedItems: voidedItems ?? this.voidedItems,
+      kitchenAmendment: kitchenAmendment ?? this.kitchenAmendment,
     );
   }
 

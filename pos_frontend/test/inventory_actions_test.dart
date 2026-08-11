@@ -142,4 +142,106 @@ void main() {
       );
     });
   });
+
+  // ══════════════════════════════════════════════════════
+  //  SKU UNIQUENESS
+  //
+  //  The SKU is the product's barcode, so two products sharing one would make
+  //  a scan resolve to whichever row came back first — a wrong item rung up at
+  //  the till. The server refuses the save; what matters here is that the
+  //  refusal reaches the person who pressed Save instead of looking like a
+  //  successful write.
+  // ══════════════════════════════════════════════════════
+
+  group('duplicate SKU', () {
+    const clash =
+        'SKU "CHK-BUR-001" is already used by "Chicken Burger". Each product '
+        'needs its own SKU — it is the value the barcode carries.';
+
+    /// Answers every write with the server's duplicate-SKU refusal, and
+    /// records what was sent.
+    MockClient rejectingClient(List<http.BaseRequest> seen) {
+      return MockClient((request) async {
+        if (request.method == 'POST' || request.method == 'PUT') {
+          seen.add(request);
+          return http.Response(
+            jsonEncode({'success': false, 'message': clash}),
+            409,
+          );
+        }
+        return _client().send(request).then(http.Response.fromStream);
+      });
+    }
+
+    test('addProduct surfaces the refusal instead of reporting success',
+        () async {
+      final seen = <http.BaseRequest>[];
+      ProductService.instance.client = rejectingClient(seen);
+
+      final res = await ProductService.instance.addProduct(
+        name: 'Another Burger',
+        sku: 'CHK-BUR-001',
+        price: 150,
+      );
+
+      expect(res['success'], isFalse);
+      // The server's own wording, naming the clashing product — a generic
+      // "failed to save" would leave the operator guessing which SKU to change.
+      expect(res['message'], contains('already used by'));
+      expect(res['message'], contains('Chicken Burger'));
+    });
+
+    test('the SKU actually reaches the server', () async {
+      // Guards the plumbing: addProduct used the top-level `http` functions
+      // rather than the injectable client, so nothing verified its body.
+      final seen = <http.BaseRequest>[];
+      ProductService.instance.client = rejectingClient(seen);
+
+      await ProductService.instance.addProduct(
+        name: 'Another Burger',
+        sku: 'CHK-BUR-001',
+        price: 150,
+      );
+
+      expect(seen, hasLength(1));
+      final body = jsonDecode((seen.single as http.Request).body)
+          as Map<String, dynamic>;
+      expect(body['sku'], 'CHK-BUR-001');
+      // No separate barcode is sent any more — the SKU is the barcode.
+      expect(body.containsKey('barcode'), isFalse);
+    });
+
+    test('updateProduct is refused the same way', () async {
+      final seen = <http.BaseRequest>[];
+      ProductService.instance.client = rejectingClient(seen);
+
+      final res = await ProductService.instance.updateProduct(
+        id: 2,
+        name: 'Tea',
+        sku: 'CHK-BUR-001',
+        price: 20,
+      );
+
+      expect(res['success'], isFalse);
+      expect(res['message'], contains('already used by'));
+    });
+
+    test('a save with no SKU is not blocked', () async {
+      // Plenty of dishes have no SKU. Only a *duplicate* is refused, and the
+      // server treats blank as no SKU at all.
+      ProductService.instance.client = MockClient((request) async {
+        if (request.method == 'POST') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          expect(body['sku'], anyOf(isNull, ''));
+          return http.Response(jsonEncode({'success': true}), 201);
+        }
+        return _client().send(request).then(http.Response.fromStream);
+      });
+
+      final res = await ProductService.instance
+          .addProduct(name: 'House Dal', price: 90);
+
+      expect(res['success'], isTrue);
+    });
+  });
 }

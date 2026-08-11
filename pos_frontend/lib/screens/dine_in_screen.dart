@@ -7,6 +7,7 @@ import '../constants/app_constants.dart';
 import '../models/category_model.dart';
 import '../models/floor_table_model.dart';
 import '../models/product_model.dart';
+import '../services/barcode_cart_mixin.dart';
 import '../services/category_service.dart';
 import '../services/floor_table_service.dart';
 import '../widgets/category_selector.dart';
@@ -18,6 +19,7 @@ import '../services/settings_service.dart';
 import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
 import '../utils/cart_signature.dart';
+import '../utils/kitchen_delta.dart';
 import '../widgets/cart_line_total.dart';
 import '../widgets/receipt_preview_dialog.dart';
 
@@ -62,6 +64,49 @@ class _DineInCartItem {
   /// the standard price. A combo's contents come from the product, so its id
   /// already covers them.
   String get signature => cartSignature(product, selectedModifiers, unitPrice);
+
+  /// The line's name exactly as the backend stores it and the kitchen prints
+  /// it: the dish, then its combo components as `> name` lines or its chosen
+  /// extras as `• name` lines.
+  ///
+  /// Was built inline at each call site, which is how the two of them came to
+  /// disagree in the first place. It is the identity the kitchen state is keyed
+  /// on, so one definition is not tidiness — a name built one way when the
+  /// order is saved and another way when the delta is computed makes every line
+  /// look brand new.
+  String get formattedName {
+    if (product.isCombo && product.comboItems.isNotEmpty) {
+      return '${product.name}\n'
+          '${product.comboItems.map((c) => '> ${c.name}').join('\n')}';
+    }
+
+    if (selectedModifiers.isNotEmpty) {
+      final counts = <String, int>{};
+      for (final m in selectedModifiers) {
+        counts[m.name] = (counts[m.name] ?? 0) + 1;
+      }
+      return '${product.name}\n'
+          '${counts.entries.map((e) => e.value > 1 ? '• ${e.key} (x${e.value})' : '• ${e.key}').join('\n')}';
+    }
+
+    return product.name;
+  }
+
+  /// Shape the orders API expects for this line.
+  Map<String, dynamic> toOrderItem() => {
+        'product_id': product.id,
+        'product_name': formattedName,
+        'quantity': quantity,
+        'price': unitPrice,
+      };
+
+  /// Identity the kitchen tracks this line by — see [kitchenItemKey].
+  ///
+  /// Distinct from [signature] on purpose. That one groups taps in the cart and
+  /// is built from the live modifier objects; this one has to survive a round
+  /// trip through the database, where the extras exist only as the sub-lines
+  /// inside [formattedName].
+  String get kitchenKey => kitchenItemKey(product.id, formattedName, unitPrice);
 }
 
 // ══════════════════════════════════════════════════════
@@ -85,6 +130,37 @@ class _TableCartState {
   /// ringing — "is the cart empty" cannot tell those apart, because a cart
   /// loaded from an existing order is not empty either.
   bool hasLocalEdits = false;
+
+  /// What the kitchen has already been told about, keyed by
+  /// [_DineInCartItem.kitchenKey].
+  ///
+  /// Loaded from the server alongside the order rather than remembered here:
+  /// the kitchen's memory has to outlive this screen and this device. A waiter
+  /// can send a round from a handheld, and the cashier reopening the table must
+  /// not be offered the chance to reprint it.
+  ///
+  /// Advanced only after a print reports success, which is what makes a failed
+  /// Kitchen In cost an attempt rather than a round of food.
+  Map<String, int> kitchenSent = {};
+
+  /// The cart collapsed the way the kitchen counts it — one entry per distinct
+  /// dish-and-extras, quantities summed.
+  Map<String, int> get kitchenCurrent {
+    final out = <String, int>{};
+    for (final item in items) {
+      out[item.kitchenKey] = (out[item.kitchenKey] ?? 0) + item.quantity;
+    }
+    return out;
+  }
+
+  /// Whether Kitchen In has anything to send.
+  ///
+  /// The button's colour and whether a press does anything both come from here,
+  /// so the two can never disagree. Note that it is a comparison of two states
+  /// and not a "has been edited" flag: adding a dish and removing it again
+  /// leaves nothing to print, and the button correctly goes back to grey.
+  bool get hasPendingKitchenWork =>
+      hasPendingKitchenChanges(kitchenCurrent, kitchenSent);
 }
 
 // ══════════════════════════════════════════════════════
@@ -98,7 +174,8 @@ class DineInScreen extends StatefulWidget {
   State<DineInScreen> createState() => _DineInScreenState();
 }
 
-class _DineInScreenState extends State<DineInScreen> {
+class _DineInScreenState extends State<DineInScreen>
+    with BarcodeScanCartMixin<DineInScreen> {
   bool _isLoading = true;
 
   // Floors & Tables — the table selection view picks a floor and shows that
@@ -139,14 +216,52 @@ class _DineInScreenState extends State<DineInScreen> {
     // refetched on this screen's own actions, so the table stayed green on the
     // counter until someone changed floors or reopened the screen.
     _orderSub = SocketService.instance.onOrderChanged.listen(_onLiveOrder);
+
+    startBarcodeScanning();
   }
 
   @override
   void dispose() {
+    stopBarcodeScanning();
     _orderSub?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
+
+  // ── BARCODE SCANNING ─────────────────────────────────────────
+  //
+  // Unlike Quick Sale, Dine-In has a step before the cart exists: a scan made
+  // while the floor plan is showing has no table to go to.
+
+  /// False on the table grid. Scanning there is answered with a message rather
+  /// than dropped, because a silently ignored scan reads as broken hardware.
+  @override
+  bool get canAcceptScan => _cartTable != null;
+
+  @override
+  String get scanRejectedMessage =>
+      'Open a table before scanning — a scanned item needs a cart to go into.';
+
+  /// Routed through the same handler a tap on a product card uses, so a scanned
+  /// dish with modifiers still opens the modifier popup, a combo still follows
+  /// the combo flow, and a second scan of the same item raises the quantity on
+  /// the existing line instead of adding a duplicate row.
+  @override
+  void addScannedProductToCart(ProductModel product) =>
+      _onProductCardTapped(product);
+
+  @override
+  TextEditingController? get scanSearchController => _searchCtrl;
+
+  @override
+  void onScanSearchQueryChanged(String query) {
+    if (!mounted) return;
+    setState(() => _searchQuery = query);
+  }
+
+  @override
+  void showScanMessage(String message, {bool isError = false}) =>
+      _showSnackBar(message, isError: isError);
 
   /// Repaints the floor plan when a dine-in order lands from another terminal.
   ///
@@ -306,7 +421,17 @@ class _DineInScreenState extends State<DineInScreen> {
 
         if (match != null) {
           state.items.add(
-            _DineInCartItem(product: match, quantity: qty, customPrice: price),
+            _DineInCartItem(
+              product: match,
+              quantity: qty,
+              customPrice: price,
+              // Read back out of the stored name rather than left to default.
+              // The default for a modifier product is *every* extra it offers,
+              // so reopening a table used to silently add extras the customer
+              // never asked for — and change the line's kitchen identity with
+              // them, which would make the next Kitchen In reprint the dish.
+              selectedModifiers: _modifiersFromStoredName(match, productName),
+            ),
           );
         } else {
           // Create a stub product for display
@@ -320,6 +445,9 @@ class _DineInScreenState extends State<DineInScreen> {
               ),
               quantity: qty,
               customPrice: price,
+              // The stub's name already carries the sub-lines verbatim, so
+              // rebuilding them from modifiers would print each one twice.
+              selectedModifiers: const [],
             ),
           );
         }
@@ -330,12 +458,69 @@ class _DineInScreenState extends State<DineInScreen> {
         existing['discount_value'],
       );
 
+      // What the kitchen already knows, straight from the order. Taken here
+      // rather than tracked locally so a round a handheld sent, or one this
+      // terminal sent before it was restarted, is never offered again.
+      state.kitchenSent = kitchenSentFromOrder(existing);
+
       // This cart is now exactly the server's copy, so a later live update for
       // this table is free to replace it.
       state.hasLocalEdits = false;
+    } else {
+      // No open order: a fresh table owes the kitchen everything it is given.
+      state.kitchenSent = {};
+      state.activeOrderId = null;
+      state.activeOrderNumber = null;
     }
 
     setState(() => _cartTable = table);
+  }
+
+  /// Rebuilds a line's chosen extras from the name the order stored.
+  ///
+  /// Modifiers survive a round trip only as `• Extra cheese (x2)` sub-lines
+  /// inside `product_name` — the order tables have nowhere else to put them. A
+  /// name that lists an extra the product no longer offers still restores it,
+  /// as a free-standing entry: the customer ordered it, the kitchen was told
+  /// about it, and dropping it here would make the line look changed.
+  ///
+  /// Combos are excluded because their components come from the product, not
+  /// from a choice, and [_DineInCartItem.formattedName] regenerates them.
+  static List<ProductModifierModel> _modifiersFromStoredName(
+    ProductModel product,
+    String storedName,
+  ) {
+    if (product.isCombo) return const [];
+
+    final lines = storedName.split('\n').skip(1);
+    final restored = <ProductModifierModel>[];
+
+    for (final raw in lines) {
+      var line = raw.trim();
+      if (line.isEmpty || line.startsWith('>')) continue;
+      if (line.startsWith('•')) line = line.substring(1).trim();
+
+      // "Extra cheese (x2)" — the count is how a modifier taken more than once
+      // is stored, and each unit is its own entry in the cart.
+      var count = 1;
+      final match = RegExp(r'^(.*?)\s*\(x(\d+)\)$').firstMatch(line);
+      if (match != null) {
+        line = match.group(1)!.trim();
+        count = int.tryParse(match.group(2)!) ?? 1;
+      }
+      if (line.isEmpty) continue;
+
+      final known = product.modifiers.where((m) => m.name == line);
+      final modifier = known.isNotEmpty
+          ? known.first
+          : ProductModifierModel(name: line, price: 0);
+
+      for (var i = 0; i < count; i++) {
+        restored.add(modifier);
+      }
+    }
+
+    return restored;
   }
 
   void _closeCart() {
@@ -726,10 +911,44 @@ class _DineInScreenState extends State<DineInScreen> {
 
   // ── KITCHEN IN ───────────────────────────────────────────────
 
+  /// Rereads what the kitchen knows about a table's order.
+  ///
+  /// The Kitchen In button is a comparison against this, so it is refreshed
+  /// from the server after every press rather than being adjusted locally by
+  /// what was just sent. The two differ exactly when it matters: a ticket that
+  /// failed to print advanced nothing, and a button that had optimistically
+  /// gone grey would have quietly lost the round.
+  ///
+  /// Leaves the current state alone when the server cannot be reached.
+  Future<void> _refreshKitchenSent(int tableId, int orderId) async {
+    final sent = await OrderService.instance.getKitchenSentQuantities(orderId);
+    if (sent == null || !mounted) return;
+    setState(() => _stateFor(tableId).kitchenSent = sent);
+  }
+
+  /// Saves the current cart onto this table's open order and prints whatever
+  /// the kitchen has not been told about yet.
+  ///
+  /// The first press prints the whole order. Every press after it prints only
+  /// what changed since the last one: added dishes and increased quantities on
+  /// one ticket, reduced and deleted quantities as a VOID on another. What
+  /// "changed" means is decided on the server by comparing the saved order with
+  /// what the kitchen has been told, never by anything this screen remembers —
+  /// which is what makes a second press with no edits in between print nothing
+  /// at all, and a press after a handheld already sent the round print nothing
+  /// twice.
   Future<void> _handleKitchenIn() async {
     if (_cartTable == null) return;
     if (_currentCart.isEmpty) {
       _showSnackBar('Cart is empty. Add items first.', isError: true);
+      return;
+    }
+
+    // The button is grey in this case, so this is a press on a dead control
+    // rather than a mistake worth an error. Said out loud all the same: a tap
+    // that does nothing and says nothing reads as a broken button.
+    if (!_stateFor(_cartTable!.id).hasPendingKitchenWork) {
+      _showSnackBar('The kitchen already has everything on this order.');
       return;
     }
 
@@ -744,32 +963,11 @@ class _DineInScreenState extends State<DineInScreen> {
     final table = _cartTable!;
     final cartState = _stateFor(table.id);
 
-    final itemsPayload = _currentCart.map((i) {
-      String formattedName = i.product.name;
-      if (i.product.isCombo && i.product.comboItems.isNotEmpty) {
-        final comboSubItems = i.product.comboItems
-            .map((c) => '> ${c.name}')
-            .join('\n');
-        formattedName += '\n$comboSubItems';
-      } else if (i.selectedModifiers.isNotEmpty) {
-        Map<String, int> modCounts = {};
-        for (var m in i.selectedModifiers) {
-          modCounts[m.name] = (modCounts[m.name] ?? 0) + 1;
-        }
-        final modSubItems = modCounts.entries
-            .map((e) => e.value > 1 ? '• ${e.key} (x${e.value})' : '• ${e.key}')
-            .join('\n');
-        formattedName += '\n$modSubItems';
-      }
-      return {
-        'product_id': i.product.id,
-        'product_name': formattedName,
-        'quantity': i.quantity,
-        'price': i.unitPrice,
-      };
-    }).toList();
+    final itemsPayload = _currentCart.map((i) => i.toOrderItem()).toList();
 
-    // Always create a fresh KitchenIn order (captures latest items + prices)
+    // Saved before anything is printed, and saved in full: the delta is
+    // computed on the server from these rows, so the kitchen's next ticket is
+    // only as correct as this write.
     final res = await OrderService.instance.placeOrder(
       items: itemsPayload,
       subtotal: _subtotal,
@@ -799,15 +997,19 @@ class _DineInScreenState extends State<DineInScreen> {
       // Kitchen In prints the kitchen's copy and nothing else. The customer
       // receipt belongs to Complete — the table has not paid yet, and handing
       // a bill to a kitchen that is still cooking is the wrong paper twice.
-      //
-      // Claim-guarded inside printKitchenTicket, so an order this screen is
-      // adding to for the second time does not reprint a ticket the kitchen
-      // already has.
       final orderId = AppConstants.parseInt(res['order_id']);
+      KitchenDeltaResult? printResult;
       if (orderId > 0) {
-        await ReceiptService.printKitchenTicket(
+        printResult = await ReceiptService.printKitchenDelta(
           order: {'id': orderId, 'order_number': cartState.activeOrderNumber},
         );
+        if (!mounted) return;
+
+        // Reread rather than assume. The button must reflect what the kitchen
+        // was actually told, and only the server knows that — the print may
+        // have failed, or another terminal may have sent part of this round
+        // while the ticket was feeding.
+        await _refreshKitchenSent(table.id, orderId);
         if (!mounted) return;
       }
 
@@ -817,6 +1019,20 @@ class _DineInScreenState extends State<DineInScreen> {
 
       // Refresh table grid to show orange Reserved state
       if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
+
+      // A failure here is the one thing the cashier has to act on — the food
+      // is saved but the kitchen has no paper for it — so it is said plainly
+      // instead of being buried under the success dialog.
+      if (printResult != null &&
+          !printResult.printed &&
+          !printResult.skipped &&
+          printResult.hadWork) {
+        _showSnackBar(
+          'Order saved, but the kitchen ticket did not print. '
+          'Kitchen In is still pending — press it again.',
+          isError: true,
+        );
+      }
 
       showDialog(
         context: context,
@@ -1001,66 +1217,80 @@ class _DineInScreenState extends State<DineInScreen> {
     final cartState = _stateFor(table.id);
 
     String orderNum = 'ORD-DINEIN';
-    Map<String, dynamic> res;
 
-    if (cartState.activeOrderId != null) {
-      // Update the existing KitchenIn order → Completed
-      res = await OrderService.instance.updateOrderStatus(
-        cartState.activeOrderId!,
-        OrderService.statusCompleted,
-      );
-      orderNum =
-          cartState.activeOrderNumber ?? 'ORD-#${cartState.activeOrderId}';
-    } else {
-      // No active order — create a new Completed order directly
-      final itemsPayload = _currentCart.map((i) {
-        String formattedName = i.product.name;
-        if (i.product.isCombo && i.product.comboItems.isNotEmpty) {
-          final comboSubItems = i.product.comboItems
-              .map((c) => '> ${c.name}')
-              .join('\n');
-          formattedName += '\n$comboSubItems';
-        } else if (i.selectedModifiers.isNotEmpty) {
-          Map<String, int> modCounts = {};
-          for (var m in i.selectedModifiers) {
-            modCounts[m.name] = (modCounts[m.name] ?? 0) + 1;
-          }
-          final modSubItems = modCounts.entries
-              .map(
-                (e) => e.value > 1 ? '• ${e.key} (x${e.value})' : '• ${e.key}',
-              )
-              .join('\n');
-          formattedName += '\n$modSubItems';
-        }
-        return {
-          'product_id': i.product.id,
-          'product_name': formattedName,
-          'quantity': i.quantity,
-          'price': i.unitPrice,
-        };
-      }).toList();
+    // The cart is saved first, whether or not Kitchen In was ever pressed.
+    //
+    // Completing used to write only the status when a Kitchen In order already
+    // existed, which left the stored order holding the items as they were at
+    // the last Kitchen In. A round added after it was charged for on the
+    // receipt — built from this cart — and missing from Sales History, and the
+    // kitchen was never told about it either. One save closes all three gaps.
+    //
+    // Sent as KitchenIn rather than Completed so it folds into the table's open
+    // order instead of opening a second one; the status is moved on below.
+    final saveRes = await OrderService.instance.placeOrder(
+      items: _currentCart.map((i) => i.toOrderItem()).toList(),
+      subtotal: _subtotal,
+      discountType: cartState.discountType,
+      discountValue: cartState.discountValue,
+      discountAmount: _discountAmount,
+      taxPercentage: _taxPercentage,
+      taxAmount: _taxAmount,
+      grandTotal: _grandTotal,
+      orderStatus: OrderService.statusKitchenIn,
+      orderType: OrderService.typeDineIn,
+      floorId: table.floorId,
+      floorName: table.floorName,
+      tableId: table.id,
+      tableName: table.tableName,
+    );
 
-      res = await OrderService.instance.placeOrder(
-        items: itemsPayload,
-        subtotal: _subtotal,
-        discountType: cartState.discountType,
-        discountValue: cartState.discountValue,
-        discountAmount: _discountAmount,
-        taxPercentage: _taxPercentage,
-        taxAmount: _taxAmount,
-        grandTotal: _grandTotal,
-        orderStatus: OrderService.statusCompleted,
-        orderType: OrderService.typeDineIn,
-        floorId: table.floorId,
-        floorName: table.floorName,
-        tableId: table.id,
-        tableName: table.tableName,
+    if (!mounted) return;
+
+    if (saveRes['success'] != true) {
+      Navigator.pop(context);
+      _showSnackBar(
+        saveRes['message'] ?? 'Failed to save the order',
+        isError: true,
       );
-      orderNum = res['order_number'] as String? ?? orderNum;
+      return;
     }
+
+    final orderId = AppConstants.parseInt(saveRes['order_id']);
+    cartState.activeOrderId = orderId > 0 ? orderId : cartState.activeOrderId;
+    orderNum = saveRes['order_number'] as String? ??
+        cartState.activeOrderNumber ??
+        orderNum;
+    cartState.activeOrderNumber = orderNum;
+
+    // Anything the kitchen has not seen goes out now, before the order closes.
+    // Ordinarily there is nothing: Kitchen In has already sent it, and this
+    // prints nothing at all. It matters for a table charged straight from the
+    // counter — the food still has to be cooked from something.
+    final kitchenResult = orderId > 0
+        ? await ReceiptService.printKitchenDelta(
+            order: {'id': orderId, 'order_number': orderNum},
+          )
+        : null;
+    if (!mounted) return;
+
+    final res = await OrderService.instance.updateOrderStatus(
+      cartState.activeOrderId ?? orderId,
+      OrderService.statusCompleted,
+    );
 
     if (!mounted) return;
     Navigator.pop(context);
+
+    if (kitchenResult != null &&
+        !kitchenResult.printed &&
+        !kitchenResult.skipped &&
+        kitchenResult.hadWork) {
+      _showSnackBar(
+        'The kitchen ticket for this order did not print.',
+        isError: true,
+      );
+    }
 
     if (res['success'] == true) {
       // Snapshot the receipt before the per-table cart is discarded.
@@ -1075,20 +1305,6 @@ class _DineInScreenState extends State<DineInScreen> {
         createdAt: DateTime.now(),
       );
       final receiptItems = _buildReceiptItems();
-
-      // Complete pressed without Kitchen In leaves the kitchen with no copy of
-      // an order the customer is being charged for, so the ticket prints here
-      // first. When Kitchen In did run, the claim was already taken and this
-      // does nothing — which is what makes it safe to call unconditionally
-      // rather than trying to remember what happened earlier in the session.
-      final completedId = cartState.activeOrderId ??
-          AppConstants.parseInt(res['order_id']);
-      if (completedId > 0) {
-        await ReceiptService.printKitchenTicket(
-          order: {'id': completedId, 'order_number': orderNum},
-        );
-        if (!mounted) return;
-      }
 
       // Free the table (green = Available)
       await FloorTableService.instance.updateTableStatus(table.id, 'Available');
@@ -2232,50 +2448,16 @@ class _DineInScreenState extends State<DineInScreen> {
                   Row(
                     children: [
                       // Kitchen In
+                      //
+                      // Orange when the kitchen is owed something — a dish
+                      // added, a quantity changed either way, a line deleted —
+                      // and grey when it is not. That is the whole state of the
+                      // pass in one control: grey means the kitchen's copy
+                      // matches this cart, so there is nothing a press could
+                      // usefully print.
                       Expanded(
-                        child: GestureDetector(
-                          onTap: _handleKitchenIn,
-                          child: Container(
-                            height: 46,
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFF59E0B),
-                              borderRadius: BorderRadius.circular(12),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: const Color(
-                                    0xFFF59E0B,
-                                  ).withValues(alpha: 0.3),
-                                  blurRadius: 8,
-                                  offset: const Offset(0, 3),
-                                ),
-                              ],
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                const Icon(
-                                  Icons.kitchen_rounded,
-                                  size: 18,
-                                  color: Colors.white,
-                                ),
-                                const SizedBox(width: 6),
-                                // Flexible: the label is 5px too wide for the
-                                // cart panel once both footer buttons render.
-                                Flexible(
-                                  child: Text(
-                                  'Kitchen In',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: GoogleFonts.inter(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                                ),
-                              ],
-                            ),
-                          ),
+                        child: _buildKitchenInButton(
+                          pending: cartState.hasPendingKitchenWork,
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -2331,6 +2513,61 @@ class _DineInScreenState extends State<DineInScreen> {
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  /// The Kitchen In control, coloured by whether a press would print anything.
+  ///
+  /// Grey is not "disabled": the button still responds, and says why nothing
+  /// happened. A control that ignores taps outright is indistinguishable from
+  /// a frozen screen, and on a busy pass that is the reading people reach for.
+  Widget _buildKitchenInButton({required bool pending}) {
+    const orange = Color(0xFFF59E0B);
+    const grey = Color(0xFF9CA3AF);
+    final background = pending ? orange : grey;
+
+    return GestureDetector(
+      onTap: _handleKitchenIn,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        height: 46,
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: BorderRadius.circular(12),
+          boxShadow: [
+            // The lift comes off with the colour. A grey button that still
+            // floats reads as the primary action of the panel, which is the
+            // opposite of what grey is saying.
+            if (pending)
+              BoxShadow(
+                color: orange.withValues(alpha: 0.3),
+                blurRadius: 8,
+                offset: const Offset(0, 3),
+              ),
+          ],
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(Icons.kitchen_rounded, size: 18, color: Colors.white),
+            const SizedBox(width: 6),
+            // Flexible: the label is 5px too wide for the cart panel once both
+            // footer buttons render.
+            Flexible(
+              child: Text(
+                'Kitchen In',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

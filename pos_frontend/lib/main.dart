@@ -7,6 +7,7 @@ import 'screens/main_screen.dart';
 import 'screens/terminal_selection_screen.dart';
 import 'services/auth_service.dart';
 import 'services/kitchen_auto_print.dart';
+import 'services/notification_center.dart';
 import 'services/socket_service.dart';
 import 'services/terminal_service.dart';
 
@@ -33,6 +34,9 @@ void main() async {
     // a handheld has to reach the kitchen printer whatever section the cashier
     // happens to have open.
     KitchenAutoPrint.instance.start();
+    // Same reason, for the header's bell: an order landing while the cashier
+    // is in Inventory still has to show up in the list when they come back.
+    await NotificationCenter.instance.start();
   }
 
   runApp(POSApp(initialRoute: initialRoute));

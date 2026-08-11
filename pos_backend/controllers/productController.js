@@ -10,6 +10,21 @@ async function ensureTablesExist() {
       await db.execute("ALTER TABLE products ADD COLUMN product_type ENUM('normal', 'modifier', 'combo') NOT NULL DEFAULT 'normal'");
     }
 
+    // Retained for products that carry a manufacturer's number and no SKU of
+    // their own. The SKU is what a scan resolves against now, so nothing writes
+    // this any more — but a value already stored here must keep scanning, which
+    // is why the column and its index stay.
+    const [barcodeCols] = await db.execute("SHOW COLUMNS FROM products LIKE 'barcode'");
+    if (barcodeCols.length === 0) {
+      await db.execute('ALTER TABLE products ADD COLUMN barcode VARCHAR(64) NULL AFTER sku');
+    }
+
+    // Indexed because scanning is on the critical path of a sale: the lookup
+    // runs between the item leaving the cashier's hand and reaching the bag, and
+    // a full table scan of the catalogue is visible at that speed.
+    await ensureIndex('idx_products_barcode', 'CREATE UNIQUE INDEX idx_products_barcode ON products (barcode)');
+    await ensureSkuIndex();
+
     await db.execute(`
       CREATE TABLE IF NOT EXISTS product_modifiers (
         id INT AUTO_INCREMENT PRIMARY KEY,
@@ -35,6 +50,89 @@ async function ensureTablesExist() {
     console.error('Error ensuring product tables exist:', err);
   }
 }
+
+/**
+ * Creates an index only when it is missing.
+ *
+ * `CREATE INDEX IF NOT EXISTS` is MariaDB-only, so existence is checked through
+ * SHOW INDEX instead — that works on both engines. A failure here is logged and
+ * swallowed: an unindexed catalogue still answers scans, just slower, and that
+ * is not a reason to take the products API down at boot.
+ *
+ * A unique index is the one that can genuinely fail, on a database that already
+ * holds two products sharing the value. The message below is what tells the
+ * operator to go and fix the duplicate.
+ */
+async function ensureIndex(indexName, createSql) {
+  try {
+    const [rows] = await db.execute('SHOW INDEX FROM products WHERE Key_name = ?', [indexName]);
+    if (rows.length > 0) return;
+    await db.execute(createSql);
+  } catch (err) {
+    console.error(`Could not create index ${indexName}:`, err.message);
+  }
+}
+
+/**
+ * Makes the SKU index unique, or leaves a plain one in place if it cannot be.
+ *
+ * The SKU is the barcode now, so a scan resolves against it and two products
+ * sharing one would make the answer depend on row order — the database should
+ * refuse to hold that. It cannot be assumed though: this column has been
+ * free-form until now, and an existing catalogue may well have duplicates
+ * already. Rather than fail the boot or leave the lookup unindexed, a duplicate
+ * downgrades to a plain index and logs loudly. New saves are still rejected by
+ * the application-level check in addProduct/updateProduct either way, so the
+ * duplicates stop growing while somebody cleans up the ones already there.
+ */
+async function ensureSkuIndex() {
+  const UNIQUE = 'uniq_products_sku';
+  const PLAIN = 'idx_products_sku';
+
+  try {
+    const [existing] = await db.execute(
+      'SHOW INDEX FROM products WHERE Key_name = ?',
+      [UNIQUE]
+    );
+    if (existing.length > 0) return;
+
+    const [dupes] = await db.execute(
+      `SELECT sku, COUNT(*) AS n
+         FROM products
+        WHERE sku IS NOT NULL AND sku <> ''
+        GROUP BY sku
+       HAVING n > 1`
+    );
+
+    if (dupes.length > 0) {
+      console.error(
+        `Cannot make SKUs unique: ${dupes.length} SKU(s) are used by more than ` +
+          `one product (${dupes.map((d) => d.sku).slice(0, 5).join(', ')}). ` +
+          'Scanning one of those will resolve to whichever row the database ' +
+          'returns first. Give each product its own SKU to fix this.'
+      );
+      await ensureIndex(PLAIN, `CREATE INDEX ${PLAIN} ON products (sku)`);
+      return;
+    }
+
+    // The plain index would make the unique one redundant, and MySQL keeps
+    // both. Dropped first so the table ends up with exactly one SKU index.
+    const [plain] = await db.execute(
+      'SHOW INDEX FROM products WHERE Key_name = ?',
+      [PLAIN]
+    );
+    if (plain.length > 0) {
+      await db.execute(`DROP INDEX ${PLAIN} ON products`);
+    }
+
+    // NULLs are exempt from a MySQL unique index, so any number of products
+    // may have no SKU at all — which is ordinary for a restaurant's own dishes.
+    await db.execute(`CREATE UNIQUE INDEX ${UNIQUE} ON products (sku)`);
+  } catch (err) {
+    console.error('Could not set up the SKU index:', err.message);
+  }
+}
+
 ensureTablesExist();
 
 // ─────────────────────────────────────────
@@ -93,6 +191,51 @@ function normalizeStockStatus(value, fallback = 'InStock') {
   return STOCK_STATUSES.includes(value) ? value : fallback;
 }
 
+/**
+ * Normalises a scannable code — a SKU or a legacy barcode — for storage and
+ * for lookup.
+ *
+ * Empty becomes NULL rather than '': both columns carry a unique index, and a
+ * second product saved with a blank code would otherwise collide with the
+ * first. NULLs are exempt from that index, so "no SKU" stays repeatable across
+ * as many products as need it.
+ *
+ * The same function is used on the scan path, so a stored code and a scanned
+ * one are compared in the same shape — a trailing space from either side would
+ * otherwise turn a match into "Product Not Found".
+ */
+function normalizeCode(value) {
+  if (value === undefined || value === null) return null;
+  const trimmed = String(value).trim();
+  return trimmed === '' ? null : trimmed;
+}
+
+/**
+ * Rejects a SKU already in use by another product.
+ *
+ * The SKU is the barcode now, so it has to identify exactly one product —
+ * a duplicate would make a scan resolve to whichever row came back first,
+ * which is a wrong item rung up at the till. Checked here as well as by the
+ * unique index because the index cannot always be created (see ensureSkuIndex)
+ * and because this is the layer that can name the clashing product.
+ *
+ * Returns an error message, or null when the SKU is free.
+ */
+async function skuConflict(sku, excludeId = null) {
+  if (sku === null) return null;
+
+  const params = excludeId === null ? [sku] : [sku, excludeId];
+  const [clash] = await db.execute(
+    `SELECT id, name FROM products
+      WHERE sku = ?${excludeId === null ? '' : ' AND id <> ?'}
+      LIMIT 1`,
+    params
+  );
+
+  if (clash.length === 0) return null;
+  return `SKU "${sku}" is already used by "${clash[0].name}". Each product needs its own SKU — it is the value the barcode carries.`;
+}
+
 async function formatProduct(p) {
   if (!p) return null;
   const product = { ...p };
@@ -127,6 +270,7 @@ async function addProduct(req, res) {
       subtitle,
       category_id,
       sku,
+      barcode,
       brand,
       price,
       stock = 0,
@@ -159,7 +303,8 @@ async function addProduct(req, res) {
 
     const trimmedName = String(name).trim();
     const trimmedSubtitle = subtitle ? String(subtitle).trim() : null;
-    const trimmedSku = sku ? String(sku).trim() : null;
+    const trimmedSku = normalizeCode(sku);
+    const normalizedBarcode = normalizeCode(barcode);
     const trimmedBrand = brand ? String(brand).trim() : null;
     const trimmedImageUrl = image_url ? String(image_url).trim() : null;
     const productPrice = parseFloat(price);
@@ -167,15 +312,34 @@ async function addProduct(req, res) {
     const productStatus = status === 'Inactive' ? 'Inactive' : 'Active';
     const catId = category_id ? parseInt(category_id, 10) : null;
 
+    const conflict = await skuConflict(trimmedSku);
+    if (conflict) {
+      return res.status(409).json({ success: false, message: conflict });
+    }
+
+    if (normalizedBarcode !== null) {
+      const [clash] = await db.execute(
+        'SELECT id, name FROM products WHERE barcode = ? LIMIT 1',
+        [normalizedBarcode]
+      );
+      if (clash.length > 0) {
+        return res.status(409).json({
+          success: false,
+          message: `Barcode ${normalizedBarcode} is already used by "${clash[0].name}".`,
+        });
+      }
+    }
+
     const [result] = await db.execute(
       `INSERT INTO products
-        (name, subtitle, category_id, sku, brand, price, stock, status, stock_status, image_url, product_type)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (name, subtitle, category_id, sku, barcode, brand, price, stock, status, stock_status, image_url, product_type)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         trimmedName,
         trimmedSubtitle,
         catId,
         trimmedSku,
+        normalizedBarcode,
         trimmedBrand,
         productPrice,
         productStock,
@@ -262,8 +426,10 @@ async function getProducts(req, res) {
 
     if (search && String(search).trim() !== '') {
       const term = `%${String(search).trim()}%`;
-      whereClauses.push('(p.name LIKE ? OR p.sku LIKE ? OR p.brand LIKE ? OR p.subtitle LIKE ?)');
-      queryParams.push(term, term, term, term);
+      whereClauses.push(
+        '(p.name LIKE ? OR p.sku LIKE ? OR p.brand LIKE ? OR p.subtitle LIKE ? OR p.barcode LIKE ?)'
+      );
+      queryParams.push(term, term, term, term, term);
     }
 
     if (status && (status === 'Active' || status === 'Inactive')) {
@@ -361,6 +527,77 @@ async function getProductById(req, res) {
 }
 
 // ─────────────────────────────────────────
+// GET /api/products/barcode/:barcode - Scan lookup
+// ─────────────────────────────────────────
+/**
+ * Resolves a scanned code to the product that carries it.
+ *
+ * The scanned value *is* the SKU. A product's barcode is generated from its
+ * SKU and carries nothing else, so the scan comes back as the same string that
+ * is stored in `sku` and the lookup is an exact match on that column.
+ *
+ * The `barcode` column is tried second, and only second. It exists for
+ * products that were given a manufacturer's number before the SKU became the
+ * barcode; nothing writes it any more. SKU wins a tie because that is the
+ * value every printed label now carries.
+ *
+ * The one entry point for every scan in the POS — the Barcode Scanner screen,
+ * the Dine-In cart and the Quick Sale cart all arrive here. Deliberately not
+ * folded into `getProducts`'s search: search is a fuzzy LIKE across five
+ * columns that can return a list, while a scan is an exact single-column hit
+ * that must return one product or nothing. Ringing up a near-match because the
+ * scanned characters happened to appear inside another product's name is the
+ * one outcome a till must never produce.
+ *
+ * Answers 404 with `found: false` when nothing matches, which is what drives
+ * the "Product Not Found" state rather than an error toast.
+ */
+async function getProductByBarcode(req, res) {
+  try {
+    const code = normalizeCode(req.params.barcode);
+
+    if (code === null) {
+      return res.status(400).json({
+        success: false,
+        found: false,
+        message: 'A barcode is required.',
+      });
+    }
+
+    const [rows] = await db.execute(
+      `SELECT p.*, c.name AS category_name
+         FROM products p
+         LEFT JOIN categories c ON p.category_id = c.id
+        WHERE p.sku = ? OR p.barcode = ?
+        ORDER BY (p.sku = ?) DESC
+        LIMIT 1`,
+      [code, code, code]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({
+        success: true,
+        found: false,
+        message: 'Scanned barcode could not be matched to an existing product.',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      found: true,
+      product: await formatProduct(rows[0]),
+    });
+  } catch (error) {
+    console.error('getProductByBarcode error:', error);
+    return res.status(500).json({
+      success: false,
+      found: false,
+      message: 'Internal server error.',
+    });
+  }
+}
+
+// ─────────────────────────────────────────
 // PUT /api/products/:id - Update Product
 // ─────────────────────────────────────────
 async function updateProduct(req, res) {
@@ -371,6 +608,7 @@ async function updateProduct(req, res) {
       subtitle,
       category_id,
       sku,
+      barcode,
       brand,
       price,
       stock,
@@ -383,7 +621,7 @@ async function updateProduct(req, res) {
     } = req.body;
 
     const [existing] = await db.execute(
-      'SELECT id, stock_status FROM products WHERE id = ?',
+      'SELECT id, stock_status, barcode FROM products WHERE id = ?',
       [id]
     );
     if (existing.length === 0) {
@@ -413,7 +651,15 @@ async function updateProduct(req, res) {
 
     const trimmedName = String(name).trim();
     const trimmedSubtitle = subtitle ? String(subtitle).trim() : null;
-    const trimmedSku = sku ? String(sku).trim() : null;
+    const trimmedSku = normalizeCode(sku);
+
+    // Left alone when the request does not mention it. The product form has no
+    // barcode field any more — the SKU is the barcode — so defaulting to null
+    // here would silently wipe the stored code of every legacy product the
+    // moment somebody corrected its price.
+    const normalizedBarcode =
+      barcode === undefined ? normalizeCode(existing[0].barcode) : normalizeCode(barcode);
+
     const trimmedBrand = brand ? String(brand).trim() : null;
     const trimmedImageUrl = image_url ? String(image_url).trim() : null;
     const productPrice = parseFloat(price);
@@ -430,15 +676,34 @@ async function updateProduct(req, res) {
       normalizeStockStatus(existing[0].stock_status)
     );
 
+    const conflict = await skuConflict(trimmedSku, id);
+    if (conflict) {
+      return res.status(409).json({ success: false, message: conflict });
+    }
+
+    if (normalizedBarcode !== null) {
+      const [clash] = await db.execute(
+        'SELECT id, name FROM products WHERE barcode = ? AND id <> ? LIMIT 1',
+        [normalizedBarcode, id]
+      );
+      if (clash.length > 0) {
+        return res.status(409).json({
+          success: false,
+          message: `Barcode ${normalizedBarcode} is already used by "${clash[0].name}".`,
+        });
+      }
+    }
+
     await db.execute(
       `UPDATE products
-       SET name = ?, subtitle = ?, category_id = ?, sku = ?, brand = ?, price = ?, stock = ?, status = ?, stock_status = ?, image_url = ?, product_type = ?
+       SET name = ?, subtitle = ?, category_id = ?, sku = ?, barcode = ?, brand = ?, price = ?, stock = ?, status = ?, stock_status = ?, image_url = ?, product_type = ?
        WHERE id = ?`,
       [
         trimmedName,
         trimmedSubtitle,
         catId,
         trimmedSku,
+        normalizedBarcode,
         trimmedBrand,
         productPrice,
         productStock,
@@ -600,6 +865,7 @@ module.exports = {
   addProduct,
   getProducts,
   getProductById,
+  getProductByBarcode,
   updateProduct,
   updateStockStatus,
   deleteProduct,

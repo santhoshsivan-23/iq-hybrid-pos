@@ -156,9 +156,12 @@
 
     var node = document.createElement('div');
     node.className = 'toast' + (type === 'error' ? ' error' : '');
+    // Worded rather than pictured. The two glyphs this replaces were the only
+    // thing separating a confirmation from a failure, at the size an emoji
+    // renders, in the corner of the screen.
     node.innerHTML =
-      '<span>' + (type === 'error' ? '⚠️' : '✅') + '</span><span>' +
-      escapeHtml(message) + '</span>';
+      '<span class="toast-tag">' + (type === 'error' ? 'Error' : 'Done') +
+      '</span><span>' + escapeHtml(message) + '</span>';
     stack.appendChild(node);
 
     setTimeout(function () {

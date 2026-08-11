@@ -25,5 +25,40 @@ class MainActivity : FlutterActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             UsbPrinterChannel.EVENT_CHANNEL
         ).setStreamHandler(usbPrinter)
+
+        // Barcode scanners. Held as a field because it has to be handed the
+        // permission callback, which arrives on the activity — unlike the
+        // printer channel, which only ever talks to the application context.
+        val scanner = ScannerChannel(applicationContext)
+        scanner.activity = this
+        scannerChannel = scanner
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            ScannerChannel.METHOD_CHANNEL
+        ).setMethodCallHandler(scanner)
+    }
+
+    private var scannerChannel: ScannerChannel? = null
+
+    /// Routed by hand rather than through a plugin registrar: this is an
+    /// app-local channel, and without this the Bluetooth permission dialog's
+    /// answer would never reach the Dart side, leaving the Scanner screen
+    /// waiting forever on a prompt the operator had already dismissed.
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        scannerChannel?.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
+    override fun onDestroy() {
+        // The channel outlives this activity only in the sense that Flutter may
+        // not have torn it down yet; the reference must go either way.
+        scannerChannel?.activity = null
+        scannerChannel = null
+        super.onDestroy()
     }
 }

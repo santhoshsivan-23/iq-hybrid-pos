@@ -327,6 +327,16 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
 /// till never made. What stays is the order number to call it back by, the
 /// destination (table or customer), the time, and the dishes at double size.
 ///
+/// When [ReceiptData.kitchenAmendment] is set, the dishes are printed as two
+/// headed sections rather than one list: [ReceiptData.voidedItems] under VOID,
+/// [ReceiptData.items] under NEW PRODUCTS. Each heading appears only when it
+/// has lines beneath it, so a press that only added food never prints an empty
+/// VOID heading for a cook to double-take at.
+///
+/// One ticket carries both. They are opposite instructions sharing dish names,
+/// and splitting them across two pieces of paper means one can be picked up
+/// without the other.
+///
 /// Synchronous in substance — it decodes no image — but returns a Future to
 /// match [buildReceiptBuffer]'s signature.
 Future<Uint8List> buildKitchenTicketBuffer(ReceiptData receipt) async {
@@ -339,7 +349,9 @@ Future<Uint8List> buildKitchenTicketBuffer(ReceiptData receipt) async {
   final parts = <Uint8List>[
     _init,
     _setLeftMarginZero,
+  ];
 
+  parts.addAll([
     // ── Title ──
     _alignCenter,
     _sizeDouble,
@@ -356,7 +368,7 @@ Future<Uint8List> buildKitchenTicketBuffer(ReceiptData receipt) async {
     _bytes('${order.orderNumber ?? ''}\n'),
     _boldOff,
     _sizeNormal,
-  ];
+  ]);
 
   // ── Destination ──
   //
@@ -392,21 +404,58 @@ Future<Uint8List> buildKitchenTicketBuffer(ReceiptData receipt) async {
   // Two lines per item rather than the receipt's single columnar row: the name
   // is printed double-size, which halves the usable width, and a truncated dish
   // name is a wrong dish. The quantity leads its own line for the same reason.
-  for (final item in receipt.items) {
+  void addDishes(List<ReceiptItem> items) {
+    for (final item in items) {
+      parts.addAll([
+        _sizeDouble,
+        _boldOn,
+        _bytes('${item.quantity} x ${item.name}\n'),
+        _boldOff,
+        _sizeNormal,
+      ]);
+      for (final combo in item.comboItems) {
+        parts.add(_bytes('    > ${combo.name}\n'));
+      }
+      for (final mod in item.selectedModifiers) {
+        parts.add(_bytes('    * ${mod.name}\n'));
+      }
+      parts.add(_bytes('\n'));
+    }
+  }
+
+  void addSectionHeading(String heading) {
     parts.addAll([
+      _alignCenter,
       _sizeDouble,
       _boldOn,
-      _bytes('${item.quantity} x ${item.name}\n'),
+      _bytes('$heading\n'),
       _boldOff,
       _sizeNormal,
+      sep,
+      _alignLeft,
     ]);
-    for (final combo in item.comboItems) {
-      parts.add(_bytes('    > ${combo.name}\n'));
+  }
+
+  if (receipt.kitchenAmendment) {
+    // Voids lead. When a press both cancels and adds, the cancelled dish may be
+    // the one already on the stove, so the stop is read before the start.
+    //
+    // Each heading is conditional on having lines under it. An empty VOID on a
+    // ticket that only added food is worse than noise — it is a cook stopping
+    // to work out what was cancelled, in the middle of service.
+    if (receipt.voidedItems.isNotEmpty) {
+      addSectionHeading(kitchenVoidHeading);
+      addDishes(receipt.voidedItems);
     }
-    for (final mod in item.selectedModifiers) {
-      parts.add(_bytes('    * ${mod.name}\n'));
+    if (receipt.items.isNotEmpty) {
+      addSectionHeading(kitchenNewItemsHeading);
+      addDishes(receipt.items);
     }
-    parts.add(_bytes('\n'));
+  } else {
+    // A first ticket is the whole order, not an amendment. No headings: there
+    // is nothing to distinguish it from, and this is the paper the pass has
+    // always been handed.
+    addDishes(receipt.items);
   }
 
   parts.addAll([
@@ -419,6 +468,13 @@ Future<Uint8List> buildKitchenTicketBuffer(ReceiptData receipt) async {
 
   return _concat(parts);
 }
+
+/// Heading over quantity the kitchen was already told about and must now stop
+/// — a reduced line, or a dish deleted outright.
+const String kitchenVoidHeading = 'VOID';
+
+/// Heading over food added since the kitchen last heard about this order.
+const String kitchenNewItemsHeading = 'NEW PRODUCTS';
 
 /// Reproduces JavaScript's `Number -> String` conversion so the tax label
 /// reads `Tax (5%)` rather than `Tax (5.0%)` for whole percentages.

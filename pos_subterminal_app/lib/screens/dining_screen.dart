@@ -62,12 +62,37 @@ class _DiningScreenState extends State<DiningScreen> {
   }
 
   Future<void> _openTable(TableModel table) async {
+    // What the table already has, fetched before the cart opens.
+    //
+    // The orders API replaces a table's line items with whatever is sent, so a
+    // handheld composing from an empty cart would delete the party's meal the
+    // moment it added a round of drinks. The cart starts from the open order
+    // instead, which also makes lowering a quantity or taking a dish off
+    // something a waiter can do from the floor.
+    final active = await PosService.instance.fetchActiveOrderForTable(table.id);
+    if (!mounted) return;
+
+    if (!active.available) {
+      // Refusing to open is the safe failure. An empty cart here looks exactly
+      // like a free table, and sending from it would wipe the order.
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text("Could not read ${table.tableName}'s order. "
+              'Check the connection and try again.'),
+          backgroundColor: AppConstants.red,
+        ),
+      );
+      return;
+    }
+
     final result = await Navigator.of(context).push<Map<String, dynamic>>(
       MaterialPageRoute(
         builder: (_) => OrderComposerScreen(
           title: table.tableName,
           subtitle: '${_selectedFloor?.name ?? "Dining"} · Dine In',
-          submitLabel: 'Send to Kitchen',
+          submitLabel: 'Kitchen In',
+          existingOrder: active.order,
+          kitchenInStyling: true,
           onSubmit: (items, customer) => PosService.instance.placeOrder(
             items: items,
             orderType: PosService.typeDineIn,

@@ -247,10 +247,76 @@ async function ensureLicenseSchema() {
   }
 }
 
+/**
+ * The two tables incremental Kitchen In runs on.
+ *
+ * `order_kitchen_items` is what the kitchen has been told about an order, and
+ * `kitchen_print_batches` is a print currently in flight. Together they are why
+ * a second Kitchen In press prints only the round that was added, and why a
+ * ticket that failed to print leaves the order as pending as it was.
+ *
+ * Created here as well as in db/kitchen_delta_schema.sql so a freshly pulled
+ * checkout works without anyone having to remember to run the file. The .sql
+ * additionally backfills open orders from the old one-shot `kitchen_printed_at`
+ * stamp — worth running once on an existing installation, or every table on the
+ * floor at upgrade time looks like it was never sent and the next press
+ * reprints it.
+ */
+async function ensureKitchenDeltaSchema() {
+  try {
+    if (!(await tableExists('order_kitchen_items'))) {
+      await db.query(`
+        CREATE TABLE order_kitchen_items (
+          id            INT AUTO_INCREMENT PRIMARY KEY,
+          order_id      INT           NOT NULL,
+          item_key      CHAR(40)      NOT NULL,
+          product_id    INT           NULL,
+          product_name  TEXT          NOT NULL,
+          price         DECIMAL(10,2) NOT NULL DEFAULT 0,
+          sent_quantity INT           NOT NULL DEFAULT 0,
+          created_at    TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at    TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP
+                                      ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY uniq_order_kitchen_item (order_id, item_key),
+          KEY idx_order_kitchen_order (order_id),
+          CONSTRAINT fk_order_kitchen_items_order
+            FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+        )
+      `);
+      console.log('🛠️  Created table order_kitchen_items');
+    }
+
+    if (!(await tableExists('kitchen_print_batches'))) {
+      await db.query(`
+        CREATE TABLE kitchen_print_batches (
+          id          INT AUTO_INCREMENT PRIMARY KEY,
+          order_id    INT       NOT NULL,
+          terminal_id INT       NULL,
+          status      ENUM('Claimed', 'Printed', 'Abandoned')
+                                NOT NULL DEFAULT 'Claimed',
+          payload     LONGTEXT  NOT NULL,
+          created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          settled_at  TIMESTAMP NULL,
+          KEY idx_kitchen_batch_order (order_id, status),
+          CONSTRAINT fk_kitchen_print_batches_order
+            FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+        )
+      `);
+      console.log('🛠️  Created table kitchen_print_batches');
+    }
+  } catch (error) {
+    // Same rule as the other migrations: never stop the API from booting. What
+    // degrades here is incremental printing — Kitchen In falls back to
+    // reporting nothing pending rather than printing the wrong thing.
+    console.error('⚠️  ensureKitchenDeltaSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
   ensureDashboardSchema,
   ensureTerminalPortalSchema,
   ensureLicenseSchema,
+  ensureKitchenDeltaSchema,
 };

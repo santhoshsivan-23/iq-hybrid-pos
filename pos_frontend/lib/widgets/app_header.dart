@@ -6,6 +6,7 @@ import '../constants/app_constants.dart';
 import '../constants/pos_sections.dart';
 import '../models/user_model.dart';
 import '../services/auth_service.dart';
+import '../services/notification_center.dart';
 import '../services/session.dart';
 import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
@@ -155,6 +156,8 @@ class _AppHeaderState extends State<AppHeader> {
                 _buildClock(),
                 const SizedBox(width: 12),
               ],
+              _buildNotificationBell(),
+              const SizedBox(width: 10),
               _buildSettingsMenu(showLabel: showLabels),
               const SizedBox(width: 10),
               _buildLogoutButton(showLabel: showLabels),
@@ -218,6 +221,218 @@ class _AppHeaderState extends State<AppHeader> {
             ],
           ],
         ),
+      ),
+    );
+  }
+
+  // ── Notification bell ─────────────────────────────────────
+
+  /// Orders that arrived from a handheld, collected rather than announced.
+  ///
+  /// They used to appear as cards stacked over the screen, which during a rush
+  /// meant four of them covering the cart being rung, each gone twelve seconds
+  /// later whether or not anyone had read it — a guaranteed interruption
+  /// carrying information nobody could rely on catching. A badge interrupts
+  /// once and the list keeps the last ten for as long as they are wanted.
+  Widget _buildNotificationBell() {
+    return ListenableBuilder(
+      listenable: NotificationCenter.instance,
+      builder: (context, _) {
+        final centre = NotificationCenter.instance;
+        final orders = centre.items;
+        final unread = centre.unreadCount;
+
+        return PopupMenuButton<void>(
+          tooltip: 'Recent orders from handhelds',
+          offset: const Offset(0, 54),
+          color: Colors.white,
+          elevation: 8,
+          shadowColor: Colors.black.withValues(alpha: 0.16),
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 272, maxWidth: 320),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: const BorderSide(color: AppConstants.posBorderMedium),
+          ),
+          // Opening the list is what makes it read. Nothing is dismissed and
+          // nothing is dropped — only the "you have not seen these" claim is
+          // answered, which is the one thing opening it actually settles.
+          onOpened: centre.markAllRead,
+          itemBuilder: (context) => [
+            PopupMenuItem<void>(
+              enabled: false,
+              padding: EdgeInsets.zero,
+              child: _buildNotificationList(orders),
+            ),
+          ],
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: unread > 0
+                      ? const Color(0xFFFFF7ED)
+                      : AppConstants.posGreenLight,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: unread > 0
+                        ? const Color(0xFFFFE0A3)
+                        : AppConstants.posGreenBorder,
+                  ),
+                ),
+                child: Icon(
+                  unread > 0
+                      ? Icons.notifications_active_rounded
+                      : Icons.notifications_none_rounded,
+                  size: 21,
+                  color: unread > 0
+                      ? const Color(0xFFB45309)
+                      : AppConstants.posTextDark,
+                ),
+              ),
+              if (unread > 0)
+                Positioned(
+                  top: -4,
+                  right: -4,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 1,
+                    ),
+                    constraints: const BoxConstraints(minWidth: 18),
+                    decoration: BoxDecoration(
+                      color: AppConstants.posRed,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: Colors.white, width: 1.5),
+                    ),
+                    child: Text(
+                      '$unread',
+                      textAlign: TextAlign.center,
+                      style: GoogleFonts.inter(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildNotificationList(List<OrderNotification> orders) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.notifications_none_rounded,
+                size: 17,
+                color: AppConstants.posTextMedium,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Notifications',
+                  style: GoogleFonts.inter(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+              ),
+              if (orders.isNotEmpty)
+                InkWell(
+                  onTap: () {
+                    NotificationCenter.instance.clear();
+                    Navigator.of(context).maybePop();
+                  },
+                  borderRadius: BorderRadius.circular(6),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    child: Text(
+                      'Clear',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppConstants.posGreen,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          const Divider(height: 1, color: AppConstants.posBorder),
+          const SizedBox(height: 6),
+
+          if (orders.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              child: Text(
+                'No orders from handhelds yet.',
+                style: GoogleFonts.inter(
+                  fontSize: 12.5,
+                  color: AppConstants.posTextLight,
+                ),
+              ),
+            )
+          else
+            // Order number and terminal, and nothing else. What was ordered
+            // lives on the kitchen boards; a second copy here would be one more
+            // thing able to go out of date.
+            ...orders.map(
+              (order) => Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: const BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Color(0xFF6366F1),
+                      ),
+                    ),
+                    const SizedBox(width: 9),
+                    Text(
+                      order.orderNumber,
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: AppConstants.posTextDark,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        order.terminalName,
+                        textAlign: TextAlign.right,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 12.5,
+                          color: AppConstants.posTextMedium,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

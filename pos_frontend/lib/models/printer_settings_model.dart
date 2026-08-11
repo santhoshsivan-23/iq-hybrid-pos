@@ -1,4 +1,5 @@
 import '../constants/app_constants.dart';
+import 'receipt_routing_model.dart';
 
 /// Dart mirror of the Electron `printer_settings` table row.
 ///
@@ -33,13 +34,17 @@ class PrinterSettings {
   final bool isDefault;
   final bool isEnabled;
 
-  /// Whether kitchen tickets go to this printer.
+  /// Whether customer receipts print on this machine.
   ///
-  /// Independent of [isEnabled], which governs customer receipts: a restaurant
-  /// with a counter printer and a pass printer wants the receipt on one and the
-  /// ticket on the other, and neither should imply the other. Defaults to true
-  /// so a site that has never touched the setting keeps getting its tickets.
-  final bool printKitchenTicket;
+  /// Every printer carries its own copy of this and [kitchenReceiptEnabled],
+  /// so a site with ten printers has ten independent pairs and changing one
+  /// cannot reach any of the others. All four combinations are reachable,
+  /// including both off — that printer stays configured and simply receives
+  /// nothing.
+  final bool orderReceiptEnabled;
+
+  /// Whether kitchen tickets print on this machine.
+  final bool kitchenReceiptEnabled;
 
   const PrinterSettings({
     required this.id,
@@ -58,8 +63,33 @@ class PrinterSettings {
     this.phoneNumber,
     this.isDefault = false,
     this.isEnabled = true,
-    this.printKitchenTicket = true,
+    this.orderReceiptEnabled = true,
+    this.kitchenReceiptEnabled = true,
   });
+
+  /// Whether this printer is configured to take [role].
+  ///
+  /// Says nothing about [isEnabled]. The two questions are deliberately
+  /// separate — "is this machine switched on" and "what does it print" — and
+  /// [printsNow] is the one that answers both at once.
+  bool prints(ReceiptRole role) => switch (role) {
+        ReceiptRole.orderReceipt => orderReceiptEnabled,
+        ReceiptRole.kitchenReceipt => kitchenReceiptEnabled,
+      };
+
+  /// Whether paper will actually come out of this machine for [role].
+  ///
+  /// A printer switched off as a device prints nothing regardless of its
+  /// receipt toggles, so [isEnabled] gates both of them here rather than in
+  /// each caller — forgetting it in one place is how a disabled printer would
+  /// still be handed jobs.
+  bool printsNow(ReceiptRole role) => isEnabled && prints(role);
+
+  /// Flips one receipt type, leaving the other exactly as it was.
+  PrinterSettings withRole(ReceiptRole role, bool enabled) => switch (role) {
+        ReceiptRole.orderReceipt => copyWith(orderReceiptEnabled: enabled),
+        ReceiptRole.kitchenReceipt => copyWith(kitchenReceiptEnabled: enabled),
+      };
 
   factory PrinterSettings.fromJson(Map<String, dynamic> j) {
     return PrinterSettings(
@@ -79,12 +109,32 @@ class PrinterSettings {
       phoneNumber: j['phone_number'] as String?,
       isDefault: _truthy(j['is_default']),
       isEnabled: j['is_enabled'] == null ? true : _truthy(j['is_enabled']),
-      // Absent for every printer saved before this setting existed. Those
-      // default to true, matching the behaviour they already had.
-      printKitchenTicket: j['print_kitchen_ticket'] == null
+      // Both default to on for a printer saved before per-printer receipt
+      // toggles existed. What those installs were *actually* printing is not
+      // decided here though — the routing table they used is read once by
+      // PrinterService, which stamps these flags to match. This is only the
+      // floor for a printer that has no history at all.
+      orderReceiptEnabled: j['order_receipt_enabled'] == null
           ? true
-          : _truthy(j['print_kitchen_ticket']),
+          : _truthy(j['order_receipt_enabled']),
+      kitchenReceiptEnabled: _legacyKitchenFlag(j),
     );
+  }
+
+  /// The kitchen toggle, falling back through the flag it replaced.
+  ///
+  /// `print_kitchen_ticket` was the per-printer setting before routing, and a
+  /// site that turned it off for a counter printer meant it. Reading it here
+  /// keeps that intent through the upgrade instead of quietly sending tickets
+  /// to a machine somebody had deliberately excluded.
+  static bool _legacyKitchenFlag(Map<String, dynamic> j) {
+    if (j['kitchen_receipt_enabled'] != null) {
+      return _truthy(j['kitchen_receipt_enabled']);
+    }
+    if (j['print_kitchen_ticket'] != null) {
+      return _truthy(j['print_kitchen_ticket']);
+    }
+    return true;
   }
 
   Map<String, dynamic> toJson() => {
@@ -104,7 +154,8 @@ class PrinterSettings {
         'phone_number': phoneNumber,
         'is_default': isDefault ? 1 : 0,
         'is_enabled': isEnabled ? 1 : 0,
-        'print_kitchen_ticket': printKitchenTicket ? 1 : 0,
+        'order_receipt_enabled': orderReceiptEnabled ? 1 : 0,
+        'kitchen_receipt_enabled': kitchenReceiptEnabled ? 1 : 0,
       };
 
   PrinterSettings copyWith({
@@ -124,7 +175,8 @@ class PrinterSettings {
     String? phoneNumber,
     bool? isDefault,
     bool? isEnabled,
-    bool? printKitchenTicket,
+    bool? orderReceiptEnabled,
+    bool? kitchenReceiptEnabled,
   }) {
     return PrinterSettings(
       id: id ?? this.id,
@@ -143,7 +195,9 @@ class PrinterSettings {
       phoneNumber: phoneNumber ?? this.phoneNumber,
       isDefault: isDefault ?? this.isDefault,
       isEnabled: isEnabled ?? this.isEnabled,
-      printKitchenTicket: printKitchenTicket ?? this.printKitchenTicket,
+      orderReceiptEnabled: orderReceiptEnabled ?? this.orderReceiptEnabled,
+      kitchenReceiptEnabled:
+          kitchenReceiptEnabled ?? this.kitchenReceiptEnabled,
     );
   }
 

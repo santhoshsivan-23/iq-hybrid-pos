@@ -3,12 +3,77 @@ import 'package:flutter/material.dart';
 import '../constants/app_constants.dart';
 import '../models/printer_settings_model.dart';
 import '../models/receipt_model.dart';
+import '../models/receipt_routing_model.dart';
 import '../printing/esc_pos.dart';
+import '../utils/kitchen_delta.dart';
 import '../widgets/receipt_preview_dialog.dart';
 import 'auth_service.dart';
 import 'order_service.dart';
 import 'print_gate.dart';
 import 'printer_service.dart';
+
+/// What one Kitchen In press actually did.
+///
+/// Distinguishes the three quiet outcomes a caller must not report as success:
+/// nothing was outstanding, this device does not print, and no printer takes
+/// kitchen tickets. Each is the system working, and each would be a lie if the
+/// screen said "sent to the kitchen".
+class KitchenDeltaResult {
+  /// True only when paper came out for everything that was claimed.
+  final bool printed;
+
+  /// How many added and cancelled lines the press covered.
+  final int newCount;
+  final int voidCount;
+
+  /// Why nothing printed, when something should have.
+  final String? error;
+
+  /// Set when this device is not the terminal that owns the printers.
+  final bool skippedNotPrimary;
+
+  /// Set when no enabled printer is configured to take kitchen tickets.
+  final bool skippedNoPrinter;
+
+  const KitchenDeltaResult({
+    required this.printed,
+    this.newCount = 0,
+    this.voidCount = 0,
+    this.error,
+    this.skippedNotPrimary = false,
+    this.skippedNoPrinter = false,
+  });
+
+  const KitchenDeltaResult.nothingPending()
+      : printed = false,
+        newCount = 0,
+        voidCount = 0,
+        error = null,
+        skippedNotPrimary = false,
+        skippedNoPrinter = false;
+
+  const KitchenDeltaResult.notThisTerminal()
+      : printed = false,
+        newCount = 0,
+        voidCount = 0,
+        error = null,
+        skippedNotPrimary = true,
+        skippedNoPrinter = false;
+
+  const KitchenDeltaResult.noPrinter()
+      : printed = false,
+        newCount = 0,
+        voidCount = 0,
+        error = null,
+        skippedNotPrimary = false,
+        skippedNoPrinter = true;
+
+  /// Whether this press covered anything at all.
+  bool get hadWork => newCount > 0 || voidCount > 0;
+
+  /// Whether the press was skipped rather than attempted.
+  bool get skipped => skippedNotPrimary || skippedNoPrinter;
+}
 
 // ══════════════════════════════════════════════════════
 //  RECEIPT SERVICE
@@ -61,13 +126,18 @@ class ReceiptService {
   }
 
   /// Builds the receipt payload for an order row and shows the preview, which
-  /// sends the job to every enabled USB / LAN printer.
+  /// sends the job to the printer the Order Receipt role names.
   ///
   /// Silently does nothing on a Sub terminal. Printing belongs to the Primary
   /// station: it owns the receipt and kitchen printers, and a Sub terminal that
   /// printed too would put a second copy of every ticket in the kitchen. The
   /// check lives here rather than on each button so no future call site can
   /// forget it — [canPrintHere] is what the UI uses to hide those buttons.
+  ///
+  /// Does nothing when the Order Receipt role is off either, and does not open
+  /// the preview: a modal whose only button prints nothing is worse than no
+  /// modal. The kitchen ticket is unaffected — the two roles are configured
+  /// separately, and a site running "kitchen only" is an ordinary setup.
   static Future<void> printOrderReceipt({
     required BuildContext context,
     required Map<String, dynamic> order,
@@ -80,6 +150,11 @@ class ReceiptService {
       PrintGate.explain(context);
       return;
     }
+
+    if (!await PrinterService.instance.isRoleActive(ReceiptRole.orderReceipt)) {
+      return;
+    }
+    if (!context.mounted) return;
 
     final full = await fetchFullOrder(order);
     final resolvedName = businessName ?? await resolveBusinessName();
@@ -118,10 +193,10 @@ class ReceiptService {
     final orderId = AppConstants.parseInt(order['id']);
     if (orderId <= 0) return null;
 
-    // Checked before claiming: a site with kitchen printing switched off
-    // everywhere must not consume the claim, or the first terminal to see the
-    // order would permanently mark it printed and a later Kitchen In — after
-    // someone turns a printer back on — would produce nothing.
+    // Checked before claiming: a site with no printer taking kitchen tickets
+    // must not consume the claim, or the first terminal to see the order would
+    // permanently mark it printed and a later Kitchen In — after someone
+    // switches a printer back on — would produce nothing.
     if (!await PrinterService.instance.hasKitchenPrinter()) return null;
 
     if (!await OrderService.instance.claimKitchenPrint(orderId)) return null;
@@ -129,17 +204,123 @@ class ReceiptService {
     final full = await fetchFullOrder(order);
     final resolvedName = businessName ?? await resolveBusinessName();
 
-    final defaultPrinter = await PrinterService.instance.getDefaultPrinterInfo();
-
-    return PrinterService.instance.printReceipt(
+    return PrinterService.instance.printKitchenReceipt(
       ReceiptData(
         businessName: resolvedName,
         order: ReceiptOrder.fromOrderMap(full),
         items: ReceiptData.itemsFromOrderMap(full),
-        paperSize: defaultPrinter?.paperSize ?? PaperSize.mm80,
+        // A placeholder: the ticket goes to every printer set to take one, and
+        // each stamps its own width on the way out (sendReceiptToPrinter).
+        // Naming one printer's paper size here would be wrong the moment a
+        // second printer with a different roll is switched on.
+        paperSize: PaperSize.mm80,
         document: PrintDocument.kitchenTicket,
       ),
     );
+  }
+
+  /// Prints everything an order still owes the kitchen, and nothing it does not.
+  ///
+  /// This is Kitchen In for a Dine-In table, where the party keeps ordering and
+  /// the kitchen must hear each round exactly once. The server works out what
+  /// is outstanding and hands back a claimed batch; this prints it and reports
+  /// back whether the paper came out. Only a `printed: true` settle advances
+  /// what the kitchen is considered to know, so a printer that is off, jammed
+  /// or unreachable costs an attempt rather than a round of food.
+  ///
+  /// Up to two tickets come out of one press. Added dishes and cancelled ones
+  /// never share paper: they carry the same dish names and mean opposite
+  /// things, and a line cook reading half a ticket has to be able to tell which
+  /// they are holding.
+  ///
+  /// Returns a [KitchenDeltaResult] describing what happened. `nothingPending`
+  /// is the ordinary answer to a second press with no edits in between, not a
+  /// fault — the caller uses it to stay quiet rather than claim a success.
+  static Future<KitchenDeltaResult> printKitchenDelta({
+    required Map<String, dynamic> order,
+    String? businessName,
+  }) async {
+    final orderId = AppConstants.parseInt(order['id']);
+    if (orderId <= 0) return const KitchenDeltaResult.nothingPending();
+
+    // A Sub terminal never prints, and must not consume a claim either: the
+    // Primary is about to auto-print the very same delta when the order
+    // broadcast reaches it, and a claim taken here would make that print
+    // nothing at all.
+    if (!PrintGate.allowed) return const KitchenDeltaResult.notThisTerminal();
+
+    if (!await PrinterService.instance.hasKitchenPrinter()) {
+      return const KitchenDeltaResult.noPrinter();
+    }
+
+    final batch = await OrderService.instance.claimKitchenBatch(orderId);
+    if (batch == null) return const KitchenDeltaResult.nothingPending();
+
+    var printed = false;
+    String? error;
+
+    try {
+      final full = await fetchFullOrder(order);
+      final resolvedName = businessName ?? await resolveBusinessName();
+
+      // One ticket, two sections. The additions and the cancellations belong on
+      // the same piece of paper: they are opposite instructions carrying the
+      // same dish names, and on two tickets one can be picked up without the
+      // other. Each section prints only when it has lines.
+      final result = await PrinterService.instance.printKitchenReceipt(
+        ReceiptData(
+          businessName: resolvedName,
+          order: ReceiptOrder.fromOrderMap(full),
+          items: _kitchenLinesToReceiptItems(batch.delta.newItems),
+          voidedItems: _kitchenLinesToReceiptItems(batch.delta.voidItems),
+          // A first ticket is the whole order, not an amendment, so it prints
+          // with no headings — exactly the paper the pass has always been
+          // handed.
+          kitchenAmendment: !batch.delta.isFirstSend,
+          // Each printer stamps its own roll width on the way out, so naming
+          // one here would be wrong as soon as a second one is switched on.
+          paperSize: PaperSize.mm80,
+          document: PrintDocument.kitchenTicket,
+        ),
+      );
+
+      printed = result.success;
+      if (!result.success) error = result.error;
+    } catch (err) {
+      printed = false;
+      error ??= err.toString();
+    } finally {
+      // Settled in a finally: a claim this terminal walks away from blocks
+      // every other terminal's Kitchen In on this order until it ages out.
+      await OrderService.instance
+          .settleKitchenBatch(orderId, batch.batchId, printed: printed);
+    }
+
+    return KitchenDeltaResult(
+      printed: printed,
+      newCount: batch.delta.newItems.length,
+      voidCount: batch.delta.voidItems.length,
+      error: error,
+    );
+  }
+
+  /// Maps kitchen delta lines onto printable receipt lines.
+  ///
+  /// The combo / modifier sub-lines travel inside `product_name` exactly as
+  /// they do on an order row, so this reuses the same splitter the receipt
+  /// uses and the amended ticket renders identically to the first one.
+  static List<ReceiptItem> _kitchenLinesToReceiptItems(List<KitchenLine> lines) {
+    final out = <ReceiptItem>[];
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      out.add(ReceiptItem.fromOrderItem({
+        'id': i,
+        'product_name': line.productName,
+        'quantity': line.quantity,
+        'price': line.price,
+      }, i));
+    }
+    return out;
   }
 
   /// Whether this device is the Primary terminal and may print.

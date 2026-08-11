@@ -1,10 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../constants/app_constants.dart';
 import '../constants/pos_sections.dart';
+import '../services/barcode_scanner_service.dart';
 import '../services/socket_service.dart';
 import '../widgets/app_header.dart';
-import '../widgets/incoming_order_alerts.dart';
 import '../widgets/sidebar_widget.dart';
+import '../screens/barcode_scanner_screen.dart';
 import '../screens/quick_sale_screen.dart';
 import '../screens/inventory_screen.dart';
 import '../screens/category_screen.dart';
@@ -40,6 +43,34 @@ class _MainScreenState extends State<MainScreen> {
   /// [Key], so Flutter rebuilds them from scratch and they refetch — that keeps
   /// the refresh here instead of every screen needing its own socket listener.
   int _liveOrderRevision = 0;
+
+  /// Subscribed here directly.
+  ///
+  /// This used to arrive through the alert-card overlay that wrapped the shell,
+  /// which meant the refresh was a side effect of showing a popup. The popup is
+  /// gone — arrivals are collected in the header's bell now — but the boards
+  /// still have to notice an order landed, so the subscription moved to the one
+  /// widget that was always going to outlive it.
+  StreamSubscription<OrderEvent>? _orderSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _orderSub = SocketService.instance.onOrderCreated.listen(_onLiveOrder);
+
+    // Started from the shell rather than from `main()`: this installs a
+    // keyboard handler, and over the login screen every keystroke belongs to a
+    // password field. Started here rather than from the Barcode Scanner screen
+    // because a scan has to reach an open Dine-In or Quick Sale cart whether or
+    // not anyone has visited the settings screen this session.
+    BarcodeScannerService.instance.start();
+  }
+
+  @override
+  void dispose() {
+    _orderSub?.cancel();
+    super.dispose();
+  }
 
   void _onLiveOrder(OrderEvent event) {
     if (!mounted) return;
@@ -91,6 +122,8 @@ class _MainScreenState extends State<MainScreen> {
         return const CategoryScreen();
       case PosSection.analysis:
         return const AnalyticsDashboardScreen();
+      case PosSection.barcodeScanner:
+        return BarcodeScannerScreen(onMenuToggle: _toggleSidebar);
       case PosSection.printers:
         return PrintersScreen(onMenuToggle: _toggleSidebar);
       case PosSection.account:
@@ -104,36 +137,30 @@ class _MainScreenState extends State<MainScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppConstants.posBackground,
-      // Wraps the whole shell so an incoming-order card floats above whichever
-      // section is open. On a Sub terminal this subscribes to nothing and adds
-      // only an inert Stack.
-      body: IncomingOrderAlerts(
-        onOrderReceived: _onLiveOrder,
-        child: Column(
-          children: [
-            // Fixed across every section — the body below is what swaps.
-            AppHeader(
-              activeSection: _selectedSection,
-              onSectionSelected: _selectSection,
+      body: Column(
+        children: [
+          // Fixed across every section — the body below is what swaps.
+          AppHeader(
+            activeSection: _selectedSection,
+            onSectionSelected: _selectSection,
+          ),
+          Expanded(
+            child: Row(
+              children: [
+                SidebarWidget(
+                  selectedSection: _selectedSection,
+                  isListView: _isListView,
+                  primarySections: kSidebarPrimarySections,
+                  bottomSections: kSidebarBottomSections,
+                  onSectionSelected: _selectSection,
+                  onToggleToList: () => setState(() => _isListView = true),
+                  onToggleToGrid: () => setState(() => _isListView = false),
+                ),
+                Expanded(child: _buildContent()),
+              ],
             ),
-            Expanded(
-              child: Row(
-                children: [
-                  SidebarWidget(
-                    selectedSection: _selectedSection,
-                    isListView: _isListView,
-                    primarySections: kSidebarPrimarySections,
-                    bottomSections: kSidebarBottomSections,
-                    onSectionSelected: _selectSection,
-                    onToggleToList: () => setState(() => _isListView = true),
-                    onToggleToGrid: () => setState(() => _isListView = false),
-                  ),
-                  Expanded(child: _buildContent()),
-                ],
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

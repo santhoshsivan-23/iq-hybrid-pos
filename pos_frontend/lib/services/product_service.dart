@@ -9,6 +9,11 @@ class ProductService {
   static final ProductService instance = ProductService._();
 
   /// Overridable for tests; defaults to a plain client.
+  ///
+  /// Every request goes through this, writes included. Add and update used the
+  /// top-level `http` functions instead, which left the two calls that can be
+  /// *rejected* by the server — a duplicate SKU is the live example — as the
+  /// only ones no test could reach.
   @visibleForTesting
   http.Client client = http.Client();
 
@@ -76,7 +81,7 @@ class ProductService {
   }) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/products');
-      final response = await http
+      final response = await client
           .post(
             uri,
             headers: AppConstants.jsonHeaders,
@@ -123,7 +128,7 @@ class ProductService {
   }) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/products/$id');
-      final response = await http
+      final response = await client
           .put(
             uri,
             headers: AppConstants.jsonHeaders,
@@ -188,7 +193,7 @@ class ProductService {
   Future<Map<String, dynamic>> deleteProduct(int id) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/products/$id');
-      final response = await http.delete(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final response = await client.delete(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
     } catch (e) {
