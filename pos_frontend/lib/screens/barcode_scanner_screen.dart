@@ -6,10 +6,13 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/barcode_scanner_model.dart';
 import '../models/product_model.dart';
+import '../services/barcode_label_print_service.dart';
+import '../services/barcode_pdf_service.dart';
 import '../services/barcode_scanner_service.dart';
 import '../services/product_lookup_service.dart';
 import '../services/product_service.dart';
 import '../utils/currency.dart';
+import '../widgets/barcode_product_picker.dart';
 import '../widgets/barcode_view.dart';
 
 // ══════════════════════════════════════════════════════
@@ -148,6 +151,110 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     });
   }
 
+  // ── PRINT / EXPORT ──────────────────────────────────
+  //
+  // Two independent features sharing only the product picker and the Code 39
+  // encoder. Neither reads the per-printer Order Receipt / Kitchen Receipt
+  // toggles, goes through `printReceipt`, or touches receipt routing.
+
+  bool _printing = false;
+  bool _exporting = false;
+
+  Future<void> _openPrintPicker() async {
+    final printers = await BarcodeLabelPrintService.instance.availablePrinters();
+    if (!mounted) return;
+
+    if (printers.isEmpty) {
+      _toast(
+        'Barcode printer is not connected. Please check the printer connection.',
+        isError: true,
+      );
+      return;
+    }
+
+    // Resolved out of the same list the dropdown shows: PrinterSettings has no
+    // value equality, so a separately-fetched default would not match any item
+    // and the dropdown would throw on an unknown value.
+    final fallback = await BarcodeLabelPrintService.instance.defaultPrinter();
+    final initial = printers.firstWhere(
+      (p) => p.id == fallback?.id,
+      orElse: () => printers.first,
+    );
+    if (!mounted) return;
+
+    final selection = await showBarcodeProductPicker(
+      context: context,
+      mode: BarcodePickerMode.print,
+      products: _allProducts,
+      printers: printers,
+      initialPrinter: initial,
+    );
+    if (selection == null || !mounted) return;
+
+    setState(() => _printing = true);
+    final result = await BarcodeLabelPrintService.instance.printLabels(
+      products: selection.products,
+      printer: selection.printer,
+    );
+    if (!mounted) return;
+    setState(() => _printing = false);
+
+    if (result.error != null) {
+      _toast(result.error!, isError: true);
+      return;
+    }
+
+    final labels = result.printed.length;
+    final batches = result.batches;
+    _toast(
+      'Printed $labels barcode label${labels == 1 ? '' : 's'} in '
+      '$batches strip${batches == 1 ? '' : 's'}.'
+      '${result.hasSkipped ? ' ${result.skipped.length} skipped — no SKU.' : ''}',
+    );
+  }
+
+  Future<void> _openExportPicker() async {
+    final selection = await showBarcodeProductPicker(
+      context: context,
+      mode: BarcodePickerMode.export,
+      products: _allProducts,
+    );
+    if (selection == null || !mounted) return;
+
+    setState(() => _exporting = true);
+    final result =
+        await BarcodePdfService.instance.exportToFile(selection.products);
+    if (!mounted) return;
+    setState(() => _exporting = false);
+
+    // Cancelling the save dialog is a decision, not a failure — saying nothing
+    // is the correct response to it.
+    if (result.cancelled) return;
+
+    if (result.error != null) {
+      _toast(result.error!, isError: true);
+      return;
+    }
+
+    _toast(
+      'Exported ${result.exported.length} label(s) across ${result.pages} '
+      'page${result.pages == 1 ? '' : 's'} to ${result.path}.'
+      '${result.hasSkipped ? ' ${result.skipped.length} skipped — no SKU.' : ''}',
+    );
+  }
+
+  void _toast(String message, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor:
+            isError ? AppConstants.posRed : AppConstants.posGreenDark,
+        duration: Duration(seconds: isError ? 5 : 4),
+      ),
+    );
+  }
+
   List<ProductModel> get _searchResults {
     final query = _searchQuery.trim().toLowerCase();
     if (query.isEmpty) return const [];
@@ -241,7 +348,72 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
             ],
           ),
         ),
+        // Print sits left of Export. Both open their own product picker and
+        // share nothing downstream — one drives a printer, the other writes a
+        // file, and neither can affect the other or any order printing.
+        _headerButton(
+          label: 'Print Barcode',
+          icon: Icons.print_rounded,
+          busy: _printing,
+          onPressed: _printing ? null : _openPrintPicker,
+        ),
+        const SizedBox(width: 10),
+        _headerButton(
+          label: 'Export Barcode',
+          icon: Icons.picture_as_pdf_rounded,
+          busy: _exporting,
+          filled: false,
+          onPressed: _exporting ? null : _openExportPicker,
+        ),
       ],
+    );
+  }
+
+  Widget _headerButton({
+    required String label,
+    required IconData icon,
+    required bool busy,
+    required VoidCallback? onPressed,
+    bool filled = true,
+  }) {
+    final child = busy
+        ? const SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        : Icon(icon, size: 17);
+
+    final padding =
+        const EdgeInsets.symmetric(horizontal: 16, vertical: 15);
+    final shape =
+        RoundedRectangleBorder(borderRadius: BorderRadius.circular(10));
+    final text = GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700);
+
+    if (filled) {
+      return ElevatedButton.icon(
+        onPressed: onPressed,
+        icon: child,
+        style: ElevatedButton.styleFrom(
+          backgroundColor: AppConstants.posGreen,
+          foregroundColor: Colors.white,
+          padding: padding,
+          shape: shape,
+        ),
+        label: Text(label, style: text),
+      );
+    }
+
+    return OutlinedButton.icon(
+      onPressed: onPressed,
+      icon: child,
+      style: OutlinedButton.styleFrom(
+        foregroundColor: AppConstants.posGreen,
+        side: const BorderSide(color: AppConstants.posGreenBorder, width: 1.5),
+        padding: padding,
+        shape: shape,
+      ),
+      label: Text(label, style: text),
     );
   }
 

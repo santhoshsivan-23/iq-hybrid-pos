@@ -101,6 +101,22 @@ Future<void> printViaUsb({
     throw Exception('Failed to build ESC/POS buffer: $err');
   }
 
+  await sendRawToUsb(deviceName: deviceName, bytes: buffer);
+}
+
+/// Sends an already-built ESC/POS buffer to a USB printer.
+///
+/// The transport half of [printViaUsb], split out so a caller that builds its
+/// own byte stream — barcode labels, which are not receipts and share none of
+/// the receipt layout — can reach the same printer without going through
+/// [buildReceiptBuffer]. A pure extraction: [printViaUsb] now calls this and
+/// puts the identical bytes on the wire it always did.
+Future<void> sendRawToUsb({
+  required String deviceName,
+  required Uint8List bytes,
+}) async {
+  final buffer = bytes;
+
   if (Platform.isAndroid) {
     await printViaAndroidUsb(deviceKey: deviceName, bytes: buffer);
     return;
