@@ -35,5 +35,17 @@ pos_backend/logs/
 **/macos/Flutter/ephemeral/
 **/linux/flutter/ephemeral/
 
+# JVM crash artefacts
+#
+# A Gradle daemon that runs out of memory writes a heap dump next to whatever
+# directory it was launched from — usually pos_frontend/android/. These are
+# hundreds of megabytes each and one of them (java_pid8456.hprof, 603 MB) was
+# committed and had to be stripped out of history: GitHub refuses any file over
+# 100 MB, so the whole branch stopped being pushable.
+*.hprof
+hs_err_pid*.log
+replay_pid*.log
+core.*
+
 # Local agent config
 .claude/
