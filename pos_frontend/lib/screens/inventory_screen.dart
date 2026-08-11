@@ -4,6 +4,7 @@ import '../constants/app_constants.dart';
 import '../models/category_model.dart';
 import '../models/product_model.dart';
 import '../services/category_service.dart';
+import '../services/product_lookup_service.dart';
 import '../services/product_service.dart';
 import '../widgets/app_dropdown.dart';
 import '../widgets/image_upload_field.dart';
@@ -43,7 +44,11 @@ class _InventoryScreenState extends State<InventoryScreen>
   final _formKey = GlobalKey<FormState>();
   final _nameCtrl = TextEditingController();
   final _subtitleCtrl = TextEditingController();
+  /// Doubles as the product's barcode value — the label carries the SKU and a
+  /// scan reads it straight back. There is no separate barcode field, because
+  /// there is no separate barcode.
   final _skuCtrl = TextEditingController();
+
   final _brandCtrl = TextEditingController();
   final _priceCtrl = TextEditingController();
 
@@ -459,6 +464,10 @@ class _InventoryScreenState extends State<InventoryScreen>
     setState(() => _isSavingProduct = false);
 
     if (res['success'] == true) {
+      // Scans are answered from a per-session cache. A price change, or a
+      // barcode moved from one product to another, has to invalidate it or the
+      // till would keep ringing up the copy taken before this edit.
+      ProductLookupService.instance.clearCache();
       _closeProductDrawer();
       _showSnackBar(
         res['message'] ??
@@ -673,6 +682,9 @@ class _InventoryScreenState extends State<InventoryScreen>
                 product.id,
               );
               if (res['success'] == true) {
+                // Otherwise a scan would keep resolving to the product that
+                // has just been removed from the catalogue.
+                ProductLookupService.instance.clearCache();
                 _showSnackBar('Product deleted successfully');
                 _fetchData(page: _currentPage);
               } else {
@@ -1868,14 +1880,14 @@ class _InventoryScreenState extends State<InventoryScreen>
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              _drawerLabel('SKU (Optional)'),
+                              _drawerLabel('SKU / Barcode (Optional)'),
                               TextFormField(
                                 controller: _skuCtrl,
                                 style: GoogleFonts.inter(
                                   fontSize: 14,
                                   color: AppConstants.posTextDark,
                                 ),
-                                decoration: _drawerInputDeco('CHL-MB-001'),
+                                decoration: _drawerInputDeco('CHK-BUR-001'),
                               ),
                             ],
                           ),
@@ -1898,6 +1910,22 @@ class _InventoryScreenState extends State<InventoryScreen>
                           ),
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 4),
+
+                    // No separate barcode field: the SKU is the barcode. The
+                    // note is here rather than under the field so it sits below
+                    // the whole row and does not squeeze the two inputs.
+                    Text(
+                      'The SKU is this product\'s barcode — the printed label '
+                      'carries it and a scan reads it back. It must be unique. '
+                      'A product with no SKU can still be sold, it just cannot '
+                      'be scanned.',
+                      style: GoogleFonts.inter(
+                        fontSize: 11.5,
+                        color: AppConstants.posTextLight,
+                        height: 1.4,
+                      ),
                     ),
                     const SizedBox(height: 18),
 

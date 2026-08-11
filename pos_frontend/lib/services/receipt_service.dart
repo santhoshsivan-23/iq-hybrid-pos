@@ -193,13 +193,11 @@ class ReceiptService {
     final orderId = AppConstants.parseInt(order['id']);
     if (orderId <= 0) return null;
 
-    // Checked before claiming: a site with the Kitchen Receipt role switched
-    // off must not consume the claim, or the first terminal to see the order
-    // would permanently mark it printed and a later Kitchen In — after someone
-    // turns the role back on — would produce nothing.
-    final kitchenPrinter = await PrinterService.instance
-        .printerForRole(ReceiptRole.kitchenReceipt);
-    if (kitchenPrinter == null) return null;
+    // Checked before claiming: a site with no printer taking kitchen tickets
+    // must not consume the claim, or the first terminal to see the order would
+    // permanently mark it printed and a later Kitchen In — after someone
+    // switches a printer back on — would produce nothing.
+    if (!await PrinterService.instance.hasKitchenPrinter()) return null;
 
     if (!await OrderService.instance.claimKitchenPrint(orderId)) return null;
 
@@ -211,7 +209,11 @@ class ReceiptService {
         businessName: resolvedName,
         order: ReceiptOrder.fromOrderMap(full),
         items: ReceiptData.itemsFromOrderMap(full),
-        paperSize: kitchenPrinter.paperSize,
+        // A placeholder: the ticket goes to every printer set to take one, and
+        // each stamps its own width on the way out (sendReceiptToPrinter).
+        // Naming one printer's paper size here would be wrong the moment a
+        // second printer with a different roll is switched on.
+        paperSize: PaperSize.mm80,
         document: PrintDocument.kitchenTicket,
       ),
     );
@@ -260,9 +262,6 @@ class ReceiptService {
     try {
       final full = await fetchFullOrder(order);
       final resolvedName = businessName ?? await resolveBusinessName();
-      final kitchenPrinter = await PrinterService.instance
-          .printerForRole(ReceiptRole.kitchenReceipt);
-      final paperSize = kitchenPrinter?.paperSize ?? PaperSize.mm80;
 
       // One ticket, two sections. The additions and the cancellations belong on
       // the same piece of paper: they are opposite instructions carrying the
@@ -278,7 +277,9 @@ class ReceiptService {
           // with no headings — exactly the paper the pass has always been
           // handed.
           kitchenAmendment: !batch.delta.isFirstSend,
-          paperSize: paperSize,
+          // Each printer stamps its own roll width on the way out, so naming
+          // one here would be wrong as soon as a second one is switched on.
+          paperSize: PaperSize.mm80,
           document: PrintDocument.kitchenTicket,
         ),
       );

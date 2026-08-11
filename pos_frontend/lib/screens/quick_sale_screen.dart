@@ -4,6 +4,7 @@ import '../constants/app_constants.dart';
 import '../models/category_model.dart';
 import '../models/product_model.dart';
 import '../models/product_modifier_model.dart';
+import '../services/barcode_cart_mixin.dart';
 import '../services/category_service.dart';
 import '../services/product_service.dart';
 import '../services/settings_service.dart';
@@ -69,7 +70,8 @@ class QuickSaleScreen extends StatefulWidget {
   State<QuickSaleScreen> createState() => _QuickSaleScreenState();
 }
 
-class _QuickSaleScreenState extends State<QuickSaleScreen> {
+class _QuickSaleScreenState extends State<QuickSaleScreen>
+    with BarcodeScanCartMixin<QuickSaleScreen> {
   bool _isLoading = true;
   List<CategoryModel> _categories = [];
   List<ProductModel> _allProducts = [];
@@ -92,6 +94,48 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
   void initState() {
     super.initState();
     _fetchBackendData();
+    startBarcodeScanning();
+  }
+
+  @override
+  void dispose() {
+    stopBarcodeScanning();
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  // ── BARCODE SCANNING ────────────────────────────────
+  //
+  // Quick Sale has no "open the cart" step, so every scan is actionable and
+  // `canAcceptScan` keeps its default.
+
+  /// Routed through the same handler a tap on a product card uses, so a
+  /// scanned dish with modifiers still opens the modifier popup and a second
+  /// scan of the same item raises the quantity on the existing line.
+  @override
+  void addScannedProductToCart(ProductModel product) =>
+      _onProductCardTapped(product);
+
+  @override
+  TextEditingController? get scanSearchController => _searchCtrl;
+
+  @override
+  void onScanSearchQueryChanged(String query) {
+    if (!mounted) return;
+    setState(() => _searchQuery = query);
+  }
+
+  @override
+  void showScanMessage(String message, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor:
+            isError ? AppConstants.posRed : AppConstants.posGreenDark,
+        duration: const Duration(seconds: 3),
+      ),
+    );
   }
 
   Future<void> _fetchBackendData() async {
@@ -501,12 +545,6 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
         },
       ),
     );
-  }
-
-  @override
-  void dispose() {
-    _searchCtrl.dispose();
-    super.dispose();
   }
 
   // ══════════════════════════════════════════════════

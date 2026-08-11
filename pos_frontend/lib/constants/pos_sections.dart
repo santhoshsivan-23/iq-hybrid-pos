@@ -15,6 +15,7 @@ enum PosSection {
   inventory,
   categories,
   analysis,
+  barcodeScanner,
   printers,
   account,
   settings,
@@ -42,6 +43,8 @@ extension PosSectionInfo on PosSection {
         return 'Category';
       case PosSection.analysis:
         return 'Analysis';
+      case PosSection.barcodeScanner:
+        return 'Barcode Scanner';
       case PosSection.printers:
         return 'Printers';
       case PosSection.account:
@@ -71,6 +74,8 @@ extension PosSectionInfo on PosSection {
         return Icons.category_rounded;
       case PosSection.analysis:
         return Icons.analytics_rounded;
+      case PosSection.barcodeScanner:
+        return Icons.qr_code_scanner_rounded;
       case PosSection.printers:
         return Icons.print_rounded;
       case PosSection.account:
@@ -91,7 +96,11 @@ const List<PosSection> kSidebarPrimarySections = [
 ];
 
 /// Secondary sections, pinned to the bottom of the sidebar in a tinted group.
+///
+/// Barcode Scanner sits directly above Printers: both are hardware the till is
+/// attached to, and they are set up together when a counter is first built.
 const List<PosSection> kSidebarBottomSections = [
+  PosSection.barcodeScanner,
   PosSection.printers,
   PosSection.account,
 ];

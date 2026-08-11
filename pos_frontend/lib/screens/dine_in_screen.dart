@@ -7,6 +7,7 @@ import '../constants/app_constants.dart';
 import '../models/category_model.dart';
 import '../models/floor_table_model.dart';
 import '../models/product_model.dart';
+import '../services/barcode_cart_mixin.dart';
 import '../services/category_service.dart';
 import '../services/floor_table_service.dart';
 import '../widgets/category_selector.dart';
@@ -173,7 +174,8 @@ class DineInScreen extends StatefulWidget {
   State<DineInScreen> createState() => _DineInScreenState();
 }
 
-class _DineInScreenState extends State<DineInScreen> {
+class _DineInScreenState extends State<DineInScreen>
+    with BarcodeScanCartMixin<DineInScreen> {
   bool _isLoading = true;
 
   // Floors & Tables — the table selection view picks a floor and shows that
@@ -214,14 +216,52 @@ class _DineInScreenState extends State<DineInScreen> {
     // refetched on this screen's own actions, so the table stayed green on the
     // counter until someone changed floors or reopened the screen.
     _orderSub = SocketService.instance.onOrderChanged.listen(_onLiveOrder);
+
+    startBarcodeScanning();
   }
 
   @override
   void dispose() {
+    stopBarcodeScanning();
     _orderSub?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
+
+  // ── BARCODE SCANNING ─────────────────────────────────────────
+  //
+  // Unlike Quick Sale, Dine-In has a step before the cart exists: a scan made
+  // while the floor plan is showing has no table to go to.
+
+  /// False on the table grid. Scanning there is answered with a message rather
+  /// than dropped, because a silently ignored scan reads as broken hardware.
+  @override
+  bool get canAcceptScan => _cartTable != null;
+
+  @override
+  String get scanRejectedMessage =>
+      'Open a table before scanning — a scanned item needs a cart to go into.';
+
+  /// Routed through the same handler a tap on a product card uses, so a scanned
+  /// dish with modifiers still opens the modifier popup, a combo still follows
+  /// the combo flow, and a second scan of the same item raises the quantity on
+  /// the existing line instead of adding a duplicate row.
+  @override
+  void addScannedProductToCart(ProductModel product) =>
+      _onProductCardTapped(product);
+
+  @override
+  TextEditingController? get scanSearchController => _searchCtrl;
+
+  @override
+  void onScanSearchQueryChanged(String query) {
+    if (!mounted) return;
+    setState(() => _searchQuery = query);
+  }
+
+  @override
+  void showScanMessage(String message, {bool isError = false}) =>
+      _showSnackBar(message, isError: isError);
 
   /// Repaints the floor plan when a dine-in order lands from another terminal.
   ///

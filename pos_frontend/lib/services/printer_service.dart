@@ -30,7 +30,14 @@ class PrinterService {
 
   static const String _prefsKey = 'printer_settings';
   static const String _prefsNextIdKey = 'printer_settings_next_id';
+
+  /// Where the old one-printer-per-document routing table lives. Read once by
+  /// [_ensureMigrated], never written.
   static const String _prefsRoutingKey = 'receipt_routing';
+
+  /// Set once the routing table has been folded into per-printer flags, so the
+  /// migration cannot run a second time and overwrite a deliberate change.
+  static const String _prefsMigratedKey = 'printer_receipt_flags_migrated';
 
   /// Fetches uploaded logos. Overridable for tests; defaults to a plain client.
   http.Client client = http.Client();
@@ -319,8 +326,21 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     return next;
   }
 
+  /// In-flight migration, so two concurrent reads cannot both decide it has
+  /// not run yet and stamp the printers twice.
+  Future<void>? _migration;
+
+  Future<void> _migrateOnce() => _migration ??= _ensureMigrated();
+
+  /// Forgets that the migration has run. Only for tests, which reseed
+  /// SharedPreferences between cases and would otherwise inherit the first
+  /// case's answer through this singleton.
+  @visibleForTesting
+  void resetMigrationCache() => _migration = null;
+
   /// `printers:list` — ORDER BY is_default DESC, printer_name.
   Future<List<PrinterSettings>> list() async {
+    await _migrateOnce();
     final printers = await _readAll();
     printers.sort((a, b) {
       if (a.isDefault != b.isDefault) return a.isDefault ? -1 : 1;
@@ -330,6 +350,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
   }
 
   Future<PrinterSettings?> getById(int id) async {
+    await _migrateOnce();
     for (final p in await _readAll()) {
       if (p.id == id) return p;
     }
@@ -480,9 +501,10 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       phoneNumber: phoneNumber,
       isDefault: printers[idx].isDefault,
       isEnabled: printers[idx].isEnabled,
-      // Preserved rather than reset: the kitchen toggle lives on the printer
-      // list, not in this form, so an edit here must not silently undo it.
-      printKitchenTicket: printers[idx].printKitchenTicket,
+      // Preserved rather than reset: both receipt toggles live on the printer
+      // row, not in this form, so an edit here must not silently undo them.
+      orderReceiptEnabled: printers[idx].orderReceiptEnabled,
+      kitchenReceiptEnabled: printers[idx].kitchenReceiptEnabled,
     );
     await _writeAll(printers);
     return const PrintResult(success: true);
@@ -524,143 +546,129 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     return const PrintResult(success: true);
   }
 
-  // ── RECEIPT ROUTING ───────────────────────────────────────────
-  //
-  // Which printer prints which document, and whether it prints at all. Two
-  // independent roles: the customer receipt and the kitchen ticket. Every
-  // combination is reachable, both off included — folding them into one switch
-  // is what made turning off receipt paper also silence the kitchen.
-
-  /// Where each document currently goes.
+  /// Turns one receipt type on or off for one printer.
   ///
-  /// The first read on an installation that predates routing derives an answer
-  /// from the printers already configured and saves it, so an upgrade keeps
-  /// printing what it was printing without anyone opening the screen.
-  Future<ReceiptRouting> getRouting() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_prefsRoutingKey);
-
-    if (raw != null && raw.isNotEmpty) {
-      try {
-        return ReceiptRouting.fromJson(
-            jsonDecode(raw) as Map<String, dynamic>);
-      } catch (_) {
-        // Corrupt storage falls through to the migration below rather than to
-        // "nothing prints", which is the one outcome nobody would diagnose.
-      }
-    }
-
-    final migrated = await _routingFromExistingPrinters();
-    await saveRouting(migrated);
-    return migrated;
-  }
-
-  /// Reads the old per-printer flags as a routing table.
-  ///
-  /// `is_default` (falling back to the first enabled printer) is where receipts
-  /// used to go, and `print_kitchen_ticket` is where tickets used to go. Both
-  /// roles come up enabled: a site that was printing before an upgrade must not
-  /// go quiet because of one.
-  Future<ReceiptRouting> _routingFromExistingPrinters() async {
+  /// Writes only the named printer's own row, which is what makes the toggles
+  /// independent: a site with ten printers has ten pairs of switches, and
+  /// changing Printer 1 cannot reach Printer 2. The other receipt type on the
+  /// same printer is left alone too.
+  Future<PrintResult> setPrinterRole(
+    int id,
+    ReceiptRole role,
+    bool enabled,
+  ) async {
     final printers = await _readAll();
-    if (printers.isEmpty) return const ReceiptRouting();
-
-    final byName = [...printers]
-      ..sort((a, b) => a.printerName.compareTo(b.printerName));
-
-    PrinterSettings? receiptPrinter;
-    for (final p in byName) {
-      if (p.isDefault && p.isEnabled) {
-        receiptPrinter = p;
-        break;
-      }
+    final idx = printers.indexWhere((p) => p.id == id);
+    if (idx < 0) {
+      return const PrintResult(success: false, error: 'Printer not found.');
     }
-    receiptPrinter ??= byName.where((p) => p.isEnabled).firstOrNull;
 
-    final kitchenPrinter = byName
-            .where((p) => p.isEnabled && p.printKitchenTicket)
-            .firstOrNull ??
-        receiptPrinter;
-
-    return ReceiptRouting(
-      orderReceiptEnabled: true,
-      orderReceiptPrinterId: receiptPrinter?.id,
-      kitchenReceiptEnabled: true,
-      kitchenReceiptPrinterId: kitchenPrinter?.id,
-    );
-  }
-
-  Future<void> saveRouting(ReceiptRouting routing) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefsRoutingKey, jsonEncode(routing.toJson()));
-  }
-
-  /// Turns one role on or off, leaving the other exactly as it was.
-  Future<PrintResult> setRoleEnabled(ReceiptRole role, bool enabled) async {
-    final routing = await getRouting();
-    await saveRouting(routing.withRole(role, enabled: enabled));
+    printers[idx] = printers[idx].withRole(role, enabled);
+    await _writeAll(printers);
     return const PrintResult(success: true);
   }
 
-  /// Assigns a printer to a role. A null [printerId] clears the assignment,
-  /// which leaves the role on but with nothing to print to.
-  Future<PrintResult> setRolePrinter(ReceiptRole role, int? printerId) async {
-    final routing = await getRouting();
-    await saveRouting(routing.withRole(
-      role,
-      printerId: printerId,
-      clearPrinter: printerId == null,
-    ));
-    return const PrintResult(success: true);
-  }
+  // ── RECEIPT ROLES ─────────────────────────────────────────────
+  //
+  // Which printers take which document. Every printer answers for itself, so
+  // any number of them can take a document, one each, or none — and a printer
+  // with both switches off stays configured and simply receives nothing.
 
-  /// The printer a role would print to right now, or null when it would print
-  /// nothing.
+  /// Every printer that will actually put paper out for [role], in list order.
   ///
-  /// Null covers four situations that are all "do not print", and the caller
-  /// does not need to tell them apart: the role is switched off, no printer is
-  /// assigned, the assigned printer has been deleted, or it is switched off as
-  /// a device. [describeRole] is what spells the difference out for a person.
-  Future<PrinterSettings?> printerForRole(ReceiptRole role) async {
-    final routing = await getRouting();
-    if (!routing.enabledFor(role)) return null;
-
-    final id = routing.printerIdFor(role);
-    if (id == null) return null;
-
-    final printer = await getById(id);
-    if (printer == null || !printer.isEnabled) return null;
-    return printer;
+  /// Empty means the document prints nowhere, which is a legitimate setup and
+  /// not an error. A printer switched off as a device is excluded here rather
+  /// than at each call site.
+  Future<List<PrinterSettings>> printersForRole(ReceiptRole role) async {
+    final printers = await list();
+    return printers.where((p) => p.printsNow(role)).toList();
   }
 
-  /// Whether [role] will actually put paper out.
+  /// Whether [role] will put paper out anywhere.
   Future<bool> isRoleActive(ReceiptRole role) async =>
-      (await printerForRole(role)) != null;
+      (await printersForRole(role)).isNotEmpty;
 
-  /// Why a role is or is not printing, phrased for the person configuring it.
+  /// Why a document is or is not printing, phrased for the person configuring
+  /// it.
+  ///
+  /// Distinguishes the two ways of printing nothing that look identical from
+  /// the outside: no printer is set to take this document at all, versus every
+  /// printer that was is currently switched off. The first is a decision, the
+  /// second is usually a machine somebody forgot to turn back on.
   Future<String> describeRole(ReceiptRole role) async {
-    final routing = await getRouting();
-    if (!routing.enabledFor(role)) return 'Off — nothing will print.';
+    final printers = await list();
+    if (printers.isEmpty) return 'No printers are set up.';
 
-    final id = routing.printerIdFor(role);
-    if (id == null) return 'On, but no printer is selected.';
+    final active = printers.where((p) => p.printsNow(role)).toList();
+    if (active.isNotEmpty) {
+      return 'Printing to ${active.map((p) => p.printerName).join(', ')}.';
+    }
 
-    final printer = await getById(id);
-    if (printer == null) {
-      return 'On, but the selected printer no longer exists.';
+    final inactive = printers.where((p) => p.prints(role)).toList();
+    if (inactive.isNotEmpty) {
+      return 'Off — ${inactive.map((p) => p.printerName).join(', ')} '
+          '${inactive.length == 1 ? 'is' : 'are'} inactive.';
     }
-    if (!printer.isEnabled) {
-      return 'On, but ${printer.printerName} is inactive.';
-    }
-    return 'Printing to ${printer.printerName}.';
+    return 'Off — no printer is set to print this.';
   }
 
   /// True when at least one enabled printer will take a kitchen ticket.
-  ///
-  /// Now a question about the kitchen role rather than about any printer's own
-  /// flag. Kept under its old name because every caller asks it for the same
-  /// reason: stay quiet rather than promise paper that will not appear.
   Future<bool> hasKitchenPrinter() => isRoleActive(ReceiptRole.kitchenReceipt);
+
+  // ── MIGRATION ─────────────────────────────────────────────────
+
+  /// Folds the old one-printer-per-document routing table into per-printer
+  /// flags, exactly once.
+  ///
+  /// Skipping this and letting the defaults stand would be a visible
+  /// regression: every printer defaults to taking both documents, so a site
+  /// that had receipts pointed at the counter and tickets at the pass would
+  /// wake up printing both on both. The stored routing is the only record of
+  /// what those tills were actually doing, so it is read and stamped on.
+  ///
+  /// An install with no routing table has nothing to preserve and keeps the
+  /// defaults, which is also what a brand-new printer gets.
+  Future<void> _ensureMigrated() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(_prefsMigratedKey) ?? false) return;
+
+    // Written before the work, not after: a migration that throws halfway
+    // would otherwise run again on the next launch and stamp its half-applied
+    // result over whatever the operator had since corrected.
+    await prefs.setBool(_prefsMigratedKey, true);
+
+    final raw = prefs.getString(_prefsRoutingKey);
+    if (raw == null || raw.isEmpty) return;
+
+    final LegacyReceiptRouting routing;
+    try {
+      routing =
+          LegacyReceiptRouting.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    } catch (_) {
+      // Corrupt routing leaves the defaults in place — both documents on every
+      // printer. Too much paper is recoverable in a way that silently printing
+      // nothing is not.
+      return;
+    }
+
+    final printers = await _readAll();
+    if (printers.isEmpty) return;
+
+    for (var i = 0; i < printers.length; i++) {
+      final printer = printers[i];
+      printers[i] = printer.copyWith(
+        orderReceiptEnabled:
+            routing.routedTo(ReceiptRole.orderReceipt, printer.id),
+        kitchenReceiptEnabled:
+            routing.routedTo(ReceiptRole.kitchenReceipt, printer.id),
+      );
+    }
+    await _writeAll(printers);
+
+    // The routing table has been consumed. Removing it stops a later read
+    // finding a stale copy and makes it obvious the flags are now the truth.
+    await prefs.remove(_prefsRoutingKey);
+  }
 
   // ── PRINTING ──────────────────────────────────────────────────
 
@@ -757,20 +765,20 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     }
   }
 
-  /// `printers:printReceipt` — sends a job to the printer its document is
-  /// routed to.
+  /// `printers:printReceipt` — sends a job to every printer set to take its
+  /// document.
   ///
   /// Dispatches on [ReceiptData.document], so a caller that only knows it is
-  /// holding a receipt or a ticket never has to know where either one goes.
-  /// Both roles are configured independently; either can be off without
-  /// affecting the other.
+  /// holding a receipt or a ticket never has to know which machines take
+  /// either. The two documents are configured independently on every printer;
+  /// either can be off anywhere without affecting the other.
   Future<PrintResult> printReceipt(ReceiptData receiptData) {
     return receiptData.document == PrintDocument.kitchenTicket
         ? printKitchenReceipt(receiptData)
         : printOrderReceipt(receiptData);
   }
 
-  /// The customer's copy, to whichever printer the Order Receipt role names.
+  /// The customer's copy, to every printer with Order Receipt switched on.
   Future<PrintResult> printOrderReceipt(ReceiptData receiptData) {
     return _printForRole(
       ReceiptRole.orderReceipt,
@@ -778,7 +786,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     );
   }
 
-  /// The kitchen's copy, to whichever printer the Kitchen Receipt role names.
+  /// The kitchen's copy, to every printer with Kitchen Receipt switched on.
   Future<PrintResult> printKitchenReceipt(ReceiptData receiptData) {
     return _printForRole(
       ReceiptRole.kitchenReceipt,
@@ -786,66 +794,109 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     );
   }
 
-  /// One document, one printer, one attempt.
+  /// One document, every printer configured for it, one attempt each.
   ///
-  /// A role that is switched off or has no usable printer returns a failure
-  /// carrying the reason rather than throwing — the callers are order flows,
-  /// and none of them should abort a sale because paper did not come out.
+  /// Each printer is attempted on its own and a failure is recorded rather
+  /// than thrown. That is the whole point of the loop: a pass printer that is
+  /// offline, jammed or unplugged must not stop the counter printer from
+  /// producing the customer's receipt, and neither must abort the sale that
+  /// triggered them — the callers are order flows.
+  ///
+  /// Succeeds when at least one printer took the job. Callers use that to
+  /// decide whether the document reached paper at all; the error text names
+  /// every machine that did not, so a half-failure is still diagnosable.
   Future<PrintResult> _printForRole(
     ReceiptRole role,
     ReceiptData receiptData,
   ) async {
-    final printer = await printerForRole(role);
-    if (printer == null) {
+    final printers = await printersForRole(role);
+    if (printers.isEmpty) {
       return PrintResult(success: false, error: await describeRole(role));
     }
 
-    try {
-      // Built explicitly (not via copyWith) because the printer's own branding
-      // must replace these fields even when it defines none — the same
-      // unconditional override the JS spread performs.
-      final logoBytes = await readLogoBytes(printer.storeLogoPath);
-      final payload = ReceiptData(
-        businessName: receiptData.businessName,
-        logoBytes: logoBytes,
-        addrLine1: printer.addrLine1,
-        addrLine2: printer.addrLine2,
-        addrLine3: printer.addrLine3,
-        addrLine4: printer.addrLine4,
-        phoneNumber: printer.phoneNumber,
-        order: receiptData.order,
-        items: receiptData.items,
-        paperSize: receiptData.paperSize,
-        document: receiptData.document,
-        voidedItems: receiptData.voidedItems,
-        kitchenAmendment: receiptData.kitchenAmendment,
-      );
-      await sendReceiptToPrinter(printer, payload);
-      return PrintResult(success: true, printerName: printer.printerName);
-    } catch (err) {
+    final printed = <String>[];
+    final failures = <String>[];
+
+    // Sequential, not concurrent. Two USB jobs racing into the Windows spooler
+    // is how interleaved ESC/POS bytes produce two unreadable receipts, and a
+    // second printer starting a moment later costs nobody anything.
+    for (final printer in printers) {
+      try {
+        // Built explicitly (not via copyWith) because the printer's own
+        // branding must replace these fields even when it defines none — the
+        // same unconditional override the JS spread performs. Rebuilt per
+        // printer, so each machine stamps its own logo and address.
+        final logoBytes = await readLogoBytes(printer.storeLogoPath);
+        final payload = ReceiptData(
+          businessName: receiptData.businessName,
+          logoBytes: logoBytes,
+          addrLine1: printer.addrLine1,
+          addrLine2: printer.addrLine2,
+          addrLine3: printer.addrLine3,
+          addrLine4: printer.addrLine4,
+          phoneNumber: printer.phoneNumber,
+          order: receiptData.order,
+          items: receiptData.items,
+          paperSize: receiptData.paperSize,
+          document: receiptData.document,
+          voidedItems: receiptData.voidedItems,
+          kitchenAmendment: receiptData.kitchenAmendment,
+        );
+        await sendReceiptToPrinter(printer, payload);
+        printed.add(printer.printerName);
+      } catch (err) {
+        failures.add('${printer.printerName}: ${_message(err)}');
+      }
+    }
+
+    if (printed.isEmpty) {
       return PrintResult(
         success: false,
-        error: 'Printing failed on ${printer.printerName}: ${_message(err)}',
+        error: 'Printing failed on ${failures.join('; ')}',
       );
     }
+
+    return PrintResult(
+      success: true,
+      printerName: printed.join(', '),
+      // Carried even on success: the counter got its receipt, but somebody
+      // still needs to know the pass printer did not answer.
+      error: failures.isEmpty ? null : 'Printing failed on ${failures.join('; ')}',
+    );
   }
 
-  /// Test print for a role rather than for a printer.
+  /// Test print for a document rather than for a printer.
   ///
-  /// The question being asked from the routing screen is "will an order receipt
-  /// come out of the right machine", and answering it through the role is what
-  /// makes the test cover the routing as well as the cable. A role that is off
-  /// says so instead of quietly printing anyway.
+  /// Sends the matching sample to every machine that document is switched on
+  /// for, which is what proves the configuration and not just one cable. A
+  /// document no printer takes says so instead of quietly printing anyway.
   Future<PrintResult> testPrintRole(ReceiptRole role) async {
-    final printer = await printerForRole(role);
-    if (printer == null) {
+    final printers = await printersForRole(role);
+    if (printers.isEmpty) {
       return PrintResult(success: false, error: await describeRole(role));
     }
-    return testPrint(
-      printer.id,
-      document: role == ReceiptRole.kitchenReceipt
-          ? PrintDocument.kitchenTicket
-          : PrintDocument.receipt,
+
+    final document = role == ReceiptRole.kitchenReceipt
+        ? PrintDocument.kitchenTicket
+        : PrintDocument.receipt;
+
+    final failures = <String>[];
+    var anySucceeded = false;
+    for (final printer in printers) {
+      final result = await testPrint(printer.id, document: document);
+      if (result.success) {
+        anySucceeded = true;
+      } else {
+        failures.add('${printer.printerName}: ${result.error ?? 'failed'}');
+      }
+    }
+
+    if (!anySucceeded) {
+      return PrintResult(success: false, error: failures.join('; '));
+    }
+    return PrintResult(
+      success: true,
+      error: failures.isEmpty ? null : failures.join('; '),
     );
   }
 

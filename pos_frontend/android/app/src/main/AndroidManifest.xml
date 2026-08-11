@@ -3,10 +3,46 @@
          declares this too, which is why debug builds work without it here. -->
     <uses-permission android:name="android.permission.INTERNET"/>
 
-    <!-- Receipt printers are driven over USB host. Not required: the same build
-         runs on tablets with no OTG port, where LAN printers are used instead,
-         and marking it required would hide the app from those devices on Play. -->
+    <!-- Receipt printers and USB barcode scanners are both driven over USB
+         host. Not required: the same build runs on tablets with no OTG port,
+         where LAN printers are used instead, and marking it required would
+         hide the app from those devices on Play. -->
     <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
+
+    <!-- ── Bluetooth barcode scanners ──────────────────────────────────────
+         A Bluetooth scanner pairs with the device and presents itself as a
+         keyboard, so the POS needs to see the paired-device list to name it
+         and report whether it is connected.
+
+         Split by API level because Android 12 (API 31) replaced the old
+         install-time pair with two runtime permissions. Both sets are declared
+         and each is capped so a device only ever asks for the ones its own
+         version uses — leaving the legacy pair uncapped makes Play reject the
+         upload on a modern target. -->
+    <uses-permission android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30"/>
+
+    <!-- Android 12+. CONNECT covers listing bonded devices and reading their
+         names; SCAN covers discovering a scanner that has not been paired yet.
+         `neverForLocation` states the app does not derive the user's position
+         from Bluetooth results, which is what lets SCAN be granted on Android
+         12+ without also holding a location permission. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation"/>
+
+    <!-- Android 11 and below could not discover a Bluetooth device without a
+         location permission. Capped so newer devices never see the prompt —
+         asking a cashier for location access to pair a barcode gun is the kind
+         of request that gets an install cancelled. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="30"/>
+
+    <!-- Not required, for the same reason as USB host: a counter terminal with
+         no Bluetooth radio still runs the POS with a USB scanner. -->
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false"/>
 
     <application
         android:label="flutter_frontend"

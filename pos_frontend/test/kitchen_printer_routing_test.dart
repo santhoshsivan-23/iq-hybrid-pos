@@ -9,24 +9,30 @@ import 'package:flutter_frontend/models/receipt_routing_model.dart';
 import 'package:flutter_frontend/services/printer_service.dart';
 
 // ══════════════════════════════════════════════════════
-//  RECEIPT ROUTING
+//  PER-PRINTER RECEIPT TOGGLES
 //
-//  Two documents, two independent switches. The combination table below is the
-//  point of the whole thing: every one of the four is reachable, and turning
-//  one off never touches the other. They used to be one per-printer flag, which
-//  is how switching a printer off for the night also silenced the kitchen.
+//  Every printer carries its own Order Receipt and Kitchen Receipt switch, so
+//  a site with N printers has N independent pairs. The combination table is
+//  the point of the whole thing: all four states are reachable on every
+//  machine, changing one printer never touches another, and a document goes to
+//  every printer set to take it rather than to one nominated winner.
 // ══════════════════════════════════════════════════════
 
 /// Seeds the printer list the service reads from SharedPreferences.
 void seedPrinters(
   List<Map<String, dynamic>> rows, {
-  Map<String, dynamic>? routing,
+  Map<String, dynamic>? legacyRouting,
+  bool migrated = true,
 }) {
   SharedPreferences.setMockInitialValues({
     'printer_settings': jsonEncode(rows),
     'printer_settings_next_id': rows.length,
-    if (routing != null) 'receipt_routing': jsonEncode(routing),
+    if (legacyRouting != null) 'receipt_routing': jsonEncode(legacyRouting),
+    // Most cases are about behaviour after the upgrade, so the migration is
+    // marked done by default and only the migration group opts back in.
+    if (migrated) 'printer_receipt_flags_migrated': true,
   });
+  PrinterService.instance.resetMigrationCache();
 }
 
 Map<String, dynamic> printerRow({
@@ -34,7 +40,8 @@ Map<String, dynamic> printerRow({
   required String name,
   bool enabled = true,
   bool isDefault = false,
-  Object? kitchen = 1,
+  bool order = true,
+  bool kitchen = true,
 }) =>
     {
       'id': id,
@@ -43,10 +50,11 @@ Map<String, dynamic> printerRow({
       'paper_size': 'mm80',
       'is_default': isDefault ? 1 : 0,
       'is_enabled': enabled ? 1 : 0,
-      if (kitchen != null) 'print_kitchen_ticket': kitchen,
+      'order_receipt_enabled': order ? 1 : 0,
+      'kitchen_receipt_enabled': kitchen ? 1 : 0,
     };
 
-Map<String, dynamic> routingJson({
+Map<String, dynamic> legacyRoutingJson({
   bool order = true,
   int? orderPrinter,
   bool kitchen = true,
@@ -70,175 +78,213 @@ ReceiptData _doc(PrintDocument document) => ReceiptData(
       document: document,
     );
 
-void main() {
-  group('ReceiptRouting', () {
-    test('changing one role leaves the other untouched', () {
-      const both = ReceiptRouting(
-        orderReceiptEnabled: true,
-        orderReceiptPrinterId: 1,
-        kitchenReceiptEnabled: true,
-        kitchenReceiptPrinterId: 2,
-      );
+Future<List<String>> namesFor(ReceiptRole role) async =>
+    (await PrinterService.instance.printersForRole(role))
+        .map((p) => p.printerName)
+        .toList();
 
-      final kitchenOff =
-          both.withRole(ReceiptRole.kitchenReceipt, enabled: false);
+void main() {
+  group('PrinterSettings receipt flags', () {
+    test('the two switches are independent of each other', () {
+      const both = PrinterSettings(id: 1, printerName: 'Counter');
+
+      final kitchenOff = both.withRole(ReceiptRole.kitchenReceipt, false);
 
       expect(kitchenOff.kitchenReceiptEnabled, isFalse);
       // The whole reason these are two settings.
       expect(kitchenOff.orderReceiptEnabled, isTrue);
-      expect(kitchenOff.orderReceiptPrinterId, 1);
-      // Turning a role off must not forget which printer it was pointed at, or
-      // switching it back on becomes a reconfiguration.
-      expect(kitchenOff.kitchenReceiptPrinterId, 2);
     });
 
-    test('a printer can be cleared without turning the role off', () {
-      const routing = ReceiptRouting(orderReceiptPrinterId: 1);
-      final cleared =
-          routing.withRole(ReceiptRole.orderReceipt, clearPrinter: true);
+    test('a new printer takes both documents', () {
+      // The documented default for Add Printer.
+      const fresh = PrinterSettings(id: 1, printerName: 'Counter');
+      expect(fresh.prints(ReceiptRole.orderReceipt), isTrue);
+      expect(fresh.prints(ReceiptRole.kitchenReceipt), isTrue);
+    });
 
-      expect(cleared.orderReceiptPrinterId, isNull);
-      expect(cleared.orderReceiptEnabled, isTrue);
+    test('printsNow separates "switched off" from "prints nothing"', () {
+      const inactive = PrinterSettings(
+        id: 1,
+        printerName: 'Counter',
+        isEnabled: false,
+      );
+
+      // Still configured for both — the configuration is not lost.
+      expect(inactive.prints(ReceiptRole.orderReceipt), isTrue);
+      // ...but nothing comes out while the machine is off.
+      expect(inactive.printsNow(ReceiptRole.orderReceipt), isFalse);
     });
 
     test('survives a round trip through storage', () {
-      const routing = ReceiptRouting(
+      const configured = PrinterSettings(
+        id: 2,
+        printerName: 'Pass',
         orderReceiptEnabled: false,
-        orderReceiptPrinterId: 7,
         kitchenReceiptEnabled: true,
-        kitchenReceiptPrinterId: 9,
       );
 
-      final restored = ReceiptRouting.fromJson(routing.toJson());
-
+      final restored = PrinterSettings.fromJson(configured.toJson());
       expect(restored.orderReceiptEnabled, isFalse);
-      expect(restored.orderReceiptPrinterId, 7);
       expect(restored.kitchenReceiptEnabled, isTrue);
-      expect(restored.kitchenReceiptPrinterId, 9);
+    });
+
+    test('a printer predating the toggles takes both', () {
+      final legacy = PrinterSettings.fromJson(const {
+        'id': 1,
+        'printer_name': 'Counter',
+        'is_enabled': 1,
+      });
+
+      expect(legacy.orderReceiptEnabled, isTrue);
+      expect(legacy.kitchenReceiptEnabled, isTrue);
+    });
+
+    test('the old print_kitchen_ticket flag still means what it meant', () {
+      // Somebody deliberately excluded this machine from the kitchen. The
+      // upgrade must not undo that.
+      final legacy = PrinterSettings.fromJson(const {
+        'id': 1,
+        'printer_name': 'Counter',
+        'is_enabled': 1,
+        'print_kitchen_ticket': 0,
+      });
+
+      expect(legacy.kitchenReceiptEnabled, isFalse);
+      expect(legacy.orderReceiptEnabled, isTrue);
     });
   });
 
-  group('migration from the old per-printer flags', () {
-    test('receipts follow the default printer, tickets the kitchen flag',
-        () async {
-      seedPrinters([
-        printerRow(id: 1, name: 'Counter', isDefault: true, kitchen: 0),
-        printerRow(id: 2, name: 'Pass', kitchen: 1),
-      ]);
-
-      final routing = await PrinterService.instance.getRouting();
-
-      expect(routing.orderReceiptPrinterId, 1);
-      expect(routing.kitchenReceiptPrinterId, 2);
-      // A site that was printing before the upgrade must not go quiet because
-      // of it.
-      expect(routing.orderReceiptEnabled, isTrue);
-      expect(routing.kitchenReceiptEnabled, isTrue);
-    });
-
-    test('falls back to the first enabled printer when none is default',
-        () async {
-      seedPrinters([
-        printerRow(id: 1, name: 'Zeta', kitchen: 0),
-        printerRow(id: 2, name: 'Alpha', kitchen: 0),
-      ]);
-
-      final routing = await PrinterService.instance.getRouting();
-
-      // Sorted by name, matching how the list has always been ordered.
-      expect(routing.orderReceiptPrinterId, 2);
-      // Nothing claimed the kitchen, so it lands on the receipt printer rather
-      // than nowhere — one printer doing both is the common small setup.
-      expect(routing.kitchenReceiptPrinterId, 2);
-    });
-
-    test('an install with no printers migrates to no assignment', () async {
-      seedPrinters([]);
-
-      final routing = await PrinterService.instance.getRouting();
-
-      expect(routing.orderReceiptPrinterId, isNull);
-      expect(routing.kitchenReceiptPrinterId, isNull);
-    });
-
-    test('runs once — a saved routing is never re-derived', () async {
-      seedPrinters(
-        [printerRow(id: 1, name: 'Counter', isDefault: true)],
-        routing: routingJson(order: false, orderPrinter: null),
-      );
-
-      final routing = await PrinterService.instance.getRouting();
-
-      // Deliberately switched off. Re-migrating would turn it back on every
-      // launch, which is the kind of bug nobody reports because it looks like
-      // somebody else changed the setting.
-      expect(routing.orderReceiptEnabled, isFalse);
-      expect(routing.orderReceiptPrinterId, isNull);
-    });
-  });
-
-  group('the four combinations', () {
-    // Both roles pointed at real, active printers; only the switches vary.
-    Future<void> seedBoth({required bool order, required bool kitchen}) async {
+  group('migration from the routing table', () {
+    test('each printer inherits exactly what it was printing', () async {
+      // Receipts went to the counter, tickets to the pass. After the upgrade
+      // that has to still be true — not both documents on both machines.
       seedPrinters(
         [
           printerRow(id: 1, name: 'Counter'),
           printerRow(id: 2, name: 'Pass'),
         ],
-        routing: routingJson(
-          order: order,
+        legacyRouting: legacyRoutingJson(orderPrinter: 1, kitchenPrinter: 2),
+        migrated: false,
+      );
+
+      expect(await namesFor(ReceiptRole.orderReceipt), ['Counter']);
+      expect(await namesFor(ReceiptRole.kitchenReceipt), ['Pass']);
+    });
+
+    test('a document that was switched off stays off everywhere', () async {
+      seedPrinters(
+        [
+          printerRow(id: 1, name: 'Counter'),
+          printerRow(id: 2, name: 'Pass'),
+        ],
+        legacyRouting: legacyRoutingJson(
+          order: false,
           orderPrinter: 1,
-          kitchen: kitchen,
           kitchenPrinter: 2,
         ),
+        migrated: false,
       );
+
+      expect(await namesFor(ReceiptRole.orderReceipt), isEmpty);
+      expect(await namesFor(ReceiptRole.kitchenReceipt), ['Pass']);
+    });
+
+    test('one printer doing both keeps doing both', () async {
+      seedPrinters(
+        [printerRow(id: 1, name: 'Only printer')],
+        legacyRouting: legacyRoutingJson(orderPrinter: 1, kitchenPrinter: 1),
+        migrated: false,
+      );
+
+      expect(await namesFor(ReceiptRole.orderReceipt), ['Only printer']);
+      expect(await namesFor(ReceiptRole.kitchenReceipt), ['Only printer']);
+    });
+
+    test('an install with no routing table keeps the defaults', () async {
+      // Nothing to preserve, so both documents on every printer — the same
+      // state a freshly added printer is in.
+      seedPrinters(
+        [printerRow(id: 1, name: 'Counter')],
+        migrated: false,
+      );
+
+      expect(await namesFor(ReceiptRole.orderReceipt), ['Counter']);
+      expect(await namesFor(ReceiptRole.kitchenReceipt), ['Counter']);
+    });
+
+    test('runs once — a later change is never re-stamped', () async {
+      seedPrinters(
+        // Somebody has since switched the counter on for kitchen tickets too.
+        [printerRow(id: 1, name: 'Counter'), printerRow(id: 2, name: 'Pass')],
+        legacyRouting: legacyRoutingJson(orderPrinter: 1, kitchenPrinter: 2),
+        migrated: true,
+      );
+
+      // Re-migrating would take that back every launch, which is the kind of
+      // bug nobody reports because it looks like somebody else changed it.
+      expect(await namesFor(ReceiptRole.kitchenReceipt), ['Counter', 'Pass']);
+    });
+
+    test('the consumed routing table is removed', () async {
+      seedPrinters(
+        [printerRow(id: 1, name: 'Counter')],
+        legacyRouting: legacyRoutingJson(orderPrinter: 1, kitchenPrinter: 1),
+        migrated: false,
+      );
+
+      await PrinterService.instance.list();
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('receipt_routing'), isNull);
+    });
+  });
+
+  group('the four combinations, per printer', () {
+    Future<void> seedOne({
+      required bool order,
+      required bool kitchen,
+    }) async {
+      seedPrinters([
+        printerRow(id: 1, name: 'Counter', order: order, kitchen: kitchen),
+      ]);
     }
 
-    test('ON / ON — both roles resolve a printer', () async {
-      await seedBoth(order: true, kitchen: true);
+    test('ON / ON — both documents print', () async {
+      await seedOne(order: true, kitchen: true);
 
-      final service = PrinterService.instance;
-      expect(await service.isRoleActive(ReceiptRole.orderReceipt), isTrue);
-      expect(await service.isRoleActive(ReceiptRole.kitchenReceipt), isTrue);
-      expect(
-        (await service.printerForRole(ReceiptRole.orderReceipt))?.printerName,
-        'Counter',
-      );
-      expect(
-        (await service.printerForRole(ReceiptRole.kitchenReceipt))?.printerName,
-        'Pass',
-      );
+      expect(await namesFor(ReceiptRole.orderReceipt), ['Counter']);
+      expect(await namesFor(ReceiptRole.kitchenReceipt), ['Counter']);
     });
 
     test('ON / OFF — the receipt prints, the kitchen does not', () async {
-      await seedBoth(order: true, kitchen: false);
+      await seedOne(order: true, kitchen: false);
 
-      final service = PrinterService.instance;
-      expect(await service.isRoleActive(ReceiptRole.orderReceipt), isTrue);
-      expect(await service.isRoleActive(ReceiptRole.kitchenReceipt), isFalse);
-      // Not "no printer available" — the kitchen printer is right there and
-      // perfectly healthy. It must not be called at all.
-      expect(await service.printerForRole(ReceiptRole.kitchenReceipt), isNull);
+      expect(await namesFor(ReceiptRole.orderReceipt), ['Counter']);
+      // Not "no printer available" — the printer is right there and perfectly
+      // healthy. It must not be handed the ticket at all.
+      expect(await namesFor(ReceiptRole.kitchenReceipt), isEmpty);
     });
 
     test('OFF / ON — the kitchen prints, the receipt does not', () async {
-      await seedBoth(order: false, kitchen: true);
+      await seedOne(order: false, kitchen: true);
 
-      final service = PrinterService.instance;
-      expect(await service.isRoleActive(ReceiptRole.orderReceipt), isFalse);
-      expect(await service.isRoleActive(ReceiptRole.kitchenReceipt), isTrue);
+      expect(await namesFor(ReceiptRole.orderReceipt), isEmpty);
+      expect(await namesFor(ReceiptRole.kitchenReceipt), ['Counter']);
     });
 
-    test('OFF / OFF — nothing prints', () async {
-      await seedBoth(order: false, kitchen: false);
+    test('OFF / OFF — the printer stays configured and receives nothing',
+        () async {
+      await seedOne(order: false, kitchen: false);
 
-      final service = PrinterService.instance;
-      expect(await service.isRoleActive(ReceiptRole.orderReceipt), isFalse);
-      expect(await service.isRoleActive(ReceiptRole.kitchenReceipt), isFalse);
+      expect(await namesFor(ReceiptRole.orderReceipt), isEmpty);
+      expect(await namesFor(ReceiptRole.kitchenReceipt), isEmpty);
+      // Still on the list: it was disabled for receipts, not deleted.
+      expect((await PrinterService.instance.list()).length, 1);
     });
 
-    test('a role that is off refuses the job rather than printing', () async {
-      await seedBoth(order: true, kitchen: false);
+    test('a document nothing prints refuses the job rather than printing',
+        () async {
+      await seedOne(order: true, kitchen: false);
 
       final ticket = await PrinterService.instance
           .printKitchenReceipt(_doc(PrintDocument.kitchenTicket));
@@ -248,151 +294,239 @@ void main() {
     });
   });
 
-  group('what makes a role inactive', () {
-    test('no printer selected', () async {
-      seedPrinters(
-        [printerRow(id: 1, name: 'Counter')],
-        routing: routingJson(orderPrinter: null, kitchenPrinter: 1),
-      );
+  group('four printers, four configurations, one order', () {
+    // The worked example from the spec: every combination side by side.
+    Future<void> seedFour() async {
+      seedPrinters([
+        printerRow(id: 1, name: 'P1', order: true, kitchen: false),
+        printerRow(id: 2, name: 'P2', order: false, kitchen: true),
+        printerRow(id: 3, name: 'P3', order: true, kitchen: true),
+        printerRow(id: 4, name: 'P4', order: false, kitchen: false),
+      ]);
+    }
 
-      expect(
-        await PrinterService.instance.isRoleActive(ReceiptRole.orderReceipt),
-        isFalse,
-      );
-      expect(
-        await PrinterService.instance.describeRole(ReceiptRole.orderReceipt),
-        contains('no printer is selected'),
-      );
+    test('the receipt fans out to every printer set to take one', () async {
+      await seedFour();
+      expect(await namesFor(ReceiptRole.orderReceipt), ['P1', 'P3']);
     });
 
-    test('the selected printer was deleted', () async {
-      seedPrinters(
-        [printerRow(id: 1, name: 'Counter')],
-        routing: routingJson(orderPrinter: 99, kitchenPrinter: 1),
-      );
-
-      expect(
-        await PrinterService.instance.isRoleActive(ReceiptRole.orderReceipt),
-        isFalse,
-      );
-      expect(
-        await PrinterService.instance.describeRole(ReceiptRole.orderReceipt),
-        contains('no longer exists'),
-      );
+    test('the ticket fans out independently', () async {
+      await seedFour();
+      expect(await namesFor(ReceiptRole.kitchenReceipt), ['P2', 'P3']);
     });
 
-    test('the selected printer is switched off as a device', () async {
-      // The device switch overrides the routing: a printer nobody has turned on
-      // prints nothing, whatever it has been assigned.
-      seedPrinters(
-        [printerRow(id: 1, name: 'Counter', enabled: false)],
-        routing: routingJson(orderPrinter: 1, kitchenPrinter: 1),
+    test('the printer with both off appears in neither list', () async {
+      await seedFour();
+      expect(await namesFor(ReceiptRole.orderReceipt), isNot(contains('P4')));
+      expect(await namesFor(ReceiptRole.kitchenReceipt), isNot(contains('P4')));
+    });
+
+    test('ten printers all take the receipt when all are set to', () async {
+      // No fixed limit: the list is whatever is configured.
+      seedPrinters([
+        for (var i = 1; i <= 10; i++)
+          printerRow(id: i, name: 'P${i.toString().padLeft(2, '0')}'),
+      ]);
+
+      expect((await namesFor(ReceiptRole.orderReceipt)).length, 10);
+      expect((await namesFor(ReceiptRole.kitchenReceipt)).length, 10);
+    });
+  });
+
+  group('setPrinterRole', () {
+    test('writes only the named printer', () async {
+      seedPrinters([
+        printerRow(id: 1, name: 'Counter'),
+        printerRow(id: 2, name: 'Pass'),
+      ]);
+
+      await PrinterService.instance
+          .setPrinterRole(1, ReceiptRole.orderReceipt, false);
+
+      // Printer 2 is untouched — the independence the setting exists for.
+      expect(await namesFor(ReceiptRole.orderReceipt), ['Pass']);
+      expect(await namesFor(ReceiptRole.kitchenReceipt), ['Counter', 'Pass']);
+    });
+
+    test('writes only the named document', () async {
+      seedPrinters([printerRow(id: 1, name: 'Counter')]);
+
+      await PrinterService.instance
+          .setPrinterRole(1, ReceiptRole.kitchenReceipt, false);
+
+      expect(await namesFor(ReceiptRole.orderReceipt), ['Counter']);
+      expect(await namesFor(ReceiptRole.kitchenReceipt), isEmpty);
+    });
+
+    test('survives a reload', () async {
+      seedPrinters([printerRow(id: 1, name: 'Counter')]);
+
+      await PrinterService.instance
+          .setPrinterRole(1, ReceiptRole.kitchenReceipt, false);
+
+      // Read back through storage, which is what a restart does.
+      final reloaded = await PrinterService.instance.getById(1);
+      expect(reloaded!.kitchenReceiptEnabled, isFalse);
+    });
+
+    test('an unknown printer is reported, not silently ignored', () async {
+      seedPrinters([printerRow(id: 1, name: 'Counter')]);
+
+      final result = await PrinterService.instance
+          .setPrinterRole(99, ReceiptRole.orderReceipt, false);
+
+      expect(result.success, isFalse);
+    });
+  });
+
+  group('deleting and editing', () {
+    test('a deleted printer stops receiving its documents', () async {
+      seedPrinters([
+        printerRow(id: 1, name: 'Counter'),
+        printerRow(id: 2, name: 'Pass'),
+      ]);
+
+      await PrinterService.instance.delete(2);
+
+      expect(await namesFor(ReceiptRole.orderReceipt), ['Counter']);
+      // And the survivor is entirely unaffected.
+      expect(await namesFor(ReceiptRole.kitchenReceipt), ['Counter']);
+    });
+
+    test('editing a printer does not reset its toggles', () async {
+      // The toggles live on the row, not in the edit form, so an unrelated
+      // correction — a changed IP, a new logo — must not silently undo them.
+      seedPrinters([printerRow(id: 1, name: 'Counter', kitchen: false)]);
+
+      await PrinterService.instance.update(
+        id: 1,
+        printerName: 'Counter renamed',
+        connectionType: 'usb',
       );
 
-      expect(
-        await PrinterService.instance.isRoleActive(ReceiptRole.orderReceipt),
-        isFalse,
+      final reloaded = await PrinterService.instance.getById(1);
+      expect(reloaded!.printerName, 'Counter renamed');
+      expect(reloaded.kitchenReceiptEnabled, isFalse);
+      expect(reloaded.orderReceiptEnabled, isTrue);
+    });
+
+    test('a newly created printer takes both documents', () async {
+      seedPrinters([]);
+
+      await PrinterService.instance.create(
+        printerName: 'Fresh',
+        connectionType: 'usb',
       );
+
+      expect(await namesFor(ReceiptRole.orderReceipt), ['Fresh']);
+      expect(await namesFor(ReceiptRole.kitchenReceipt), ['Fresh']);
+    });
+  });
+
+  group('the device switch overrides both toggles', () {
+    test('an inactive printer prints neither document', () async {
+      seedPrinters([printerRow(id: 1, name: 'Counter', enabled: false)]);
+
+      expect(await namesFor(ReceiptRole.orderReceipt), isEmpty);
+      expect(await namesFor(ReceiptRole.kitchenReceipt), isEmpty);
+    });
+
+    test('and its configuration is kept for when it comes back', () async {
+      seedPrinters([
+        printerRow(id: 1, name: 'Counter', enabled: false, kitchen: false),
+      ]);
+
+      final printer = await PrinterService.instance.getById(1);
+      expect(printer!.orderReceiptEnabled, isTrue);
+      expect(printer.kitchenReceiptEnabled, isFalse);
+    });
+
+    test('one printer going inactive leaves the others printing', () async {
+      seedPrinters([
+        printerRow(id: 1, name: 'Counter'),
+        printerRow(id: 2, name: 'Pass'),
+      ]);
+
+      await PrinterService.instance.toggleEnabled(2, false);
+
+      expect(await namesFor(ReceiptRole.orderReceipt), ['Counter']);
+      expect(await namesFor(ReceiptRole.kitchenReceipt), ['Counter']);
+    });
+  });
+
+  group('describeRole', () {
+    test('names every printer a document is going to', () async {
+      seedPrinters([
+        printerRow(id: 1, name: 'Counter'),
+        printerRow(id: 2, name: 'Pass'),
+      ]);
+
+      final text =
+          await PrinterService.instance.describeRole(ReceiptRole.orderReceipt);
+      expect(text, contains('Counter'));
+      expect(text, contains('Pass'));
+    });
+
+    test('distinguishes "nobody takes this" from "they are switched off"',
+        () async {
+      seedPrinters([printerRow(id: 1, name: 'Counter', order: false)]);
+      expect(
+        await PrinterService.instance.describeRole(ReceiptRole.orderReceipt),
+        contains('no printer is set to print this'),
+      );
+
+      seedPrinters([printerRow(id: 1, name: 'Counter', enabled: false)]);
       expect(
         await PrinterService.instance.describeRole(ReceiptRole.orderReceipt),
         contains('inactive'),
       );
     });
 
-    test('a healthy assignment says where it is printing', () async {
-      seedPrinters(
-        [printerRow(id: 1, name: 'Counter')],
-        routing: routingJson(orderPrinter: 1, kitchenPrinter: 1),
-      );
-
+    test('says so when there are no printers at all', () async {
+      seedPrinters([]);
       expect(
         await PrinterService.instance.describeRole(ReceiptRole.orderReceipt),
-        contains('Counter'),
+        contains('No printers'),
       );
     });
   });
 
   group('printReceipt dispatch', () {
     test('routes by document, so callers never name a printer', () async {
-      // The receipt role is off and the kitchen role is on. A single call for
-      // each document has to land on opposite answers with no other input.
-      seedPrinters(
-        [printerRow(id: 1, name: 'Pass')],
-        routing: routingJson(
-          order: false,
-          orderPrinter: 1,
-          kitchen: true,
-          kitchenPrinter: 1,
-        ),
-      );
+      // One printer, taking tickets only. A single call for each document has
+      // to land on opposite answers with no other input.
+      seedPrinters([
+        printerRow(id: 1, name: 'Pass', order: false, kitchen: true),
+      ]);
 
       final receipt = await PrinterService.instance
           .printReceipt(_doc(PrintDocument.receipt));
       expect(receipt.success, isFalse);
       expect(receipt.error, contains('Off'));
 
-      // The kitchen role is on and pointed at a real printer, so this gets as
-      // far as the hardware — which is absent under test, hence the failure. It
-      // is the message that distinguishes the two: a refusal never reaches a
-      // printer name.
+      // The kitchen document has a real printer, so this gets as far as the
+      // hardware — which is absent under test, hence the failure. It is the
+      // message that distinguishes the two: a refusal never reaches a printer.
       final ticket = await PrinterService.instance
           .printReceipt(_doc(PrintDocument.kitchenTicket));
       expect(ticket.error ?? '', isNot(contains('Off')));
-    });
-  });
-
-  group('setRoleEnabled and setRolePrinter', () {
-    test('each writes only its own role', () async {
-      seedPrinters(
-        [printerRow(id: 1, name: 'Counter'), printerRow(id: 2, name: 'Pass')],
-        routing: routingJson(orderPrinter: 1, kitchenPrinter: 2),
-      );
-
-      await PrinterService.instance
-          .setRoleEnabled(ReceiptRole.orderReceipt, false);
-      await PrinterService.instance
-          .setRolePrinter(ReceiptRole.kitchenReceipt, 1);
-
-      final routing = await PrinterService.instance.getRouting();
-      expect(routing.orderReceiptEnabled, isFalse);
-      expect(routing.orderReceiptPrinterId, 1);
-      expect(routing.kitchenReceiptEnabled, isTrue);
-      expect(routing.kitchenReceiptPrinterId, 1);
+      expect(ticket.error ?? '', contains('Pass'));
     });
 
-    test('both roles can share one printer', () async {
-      // The common small setup: one machine behind the counter doing both.
-      seedPrinters(
-        [printerRow(id: 1, name: 'Only printer')],
-        routing: routingJson(orderPrinter: 1, kitchenPrinter: 1),
-      );
+    test('an unreachable printer is reported per machine', () async {
+      // Both fail under test — no hardware — but the point is that both were
+      // attempted rather than the first failure aborting the second.
+      seedPrinters([
+        printerRow(id: 1, name: 'Counter'),
+        printerRow(id: 2, name: 'Pass'),
+      ]);
 
-      final service = PrinterService.instance;
-      expect(await service.isRoleActive(ReceiptRole.orderReceipt), isTrue);
-      expect(await service.isRoleActive(ReceiptRole.kitchenReceipt), isTrue);
-    });
-  });
+      final receipt = await PrinterService.instance
+          .printReceipt(_doc(PrintDocument.receipt));
 
-  group('PrinterSettings.printKitchenTicket', () {
-    // Kept for the migration above to read. Nothing routes on it any more.
-    test('defaults to true when the key predates the setting', () {
-      final legacy = PrinterSettings.fromJson(const {
-        'id': 1,
-        'printer_name': 'Counter',
-        'is_enabled': 1,
-      });
-
-      expect(legacy.printKitchenTicket, isTrue);
-    });
-
-    test('survives a round trip through storage', () {
-      const off = PrinterSettings(
-        id: 2,
-        printerName: 'Counter',
-        printKitchenTicket: false,
-      );
-
-      expect(PrinterSettings.fromJson(off.toJson()).printKitchenTicket, isFalse);
+      expect(receipt.success, isFalse);
+      expect(receipt.error, contains('Counter'));
+      expect(receipt.error, contains('Pass'));
     });
   });
 }

@@ -6,7 +6,21 @@ class ProductModel {
   final String? subtitle;
   final int? categoryId;
   final String? categoryName;
+  /// The shop's own code for this product — and the value its barcode carries.
+  ///
+  /// One string does both jobs: a label is generated from the SKU, a scan
+  /// reads the SKU back, and the lookup matches on it. Nothing generates a
+  /// separate number and nothing rewrites the SKU to make it scannable.
   final String? sku;
+
+  /// A manufacturer's number stored against this product before the SKU became
+  /// the barcode.
+  ///
+  /// Legacy: nothing writes it any more and no form shows it. It is still read
+  /// so that a product set up under the old scheme keeps scanning — see
+  /// [scanCode], which prefers the SKU and falls back to this.
+  final String? barcode;
+
   final String? brand;
   final double price;
   final String status;
@@ -31,6 +45,7 @@ class ProductModel {
     this.categoryId,
     this.categoryName,
     this.sku,
+    this.barcode,
     this.brand,
     required this.price,
     this.status = 'Active',
@@ -55,6 +70,7 @@ class ProductModel {
           : null,
       categoryName: json['category_name'] as String?,
       sku: json['sku'] as String?,
+      barcode: json['barcode']?.toString(),
       brand: json['brand'] as String?,
       price: json['price'] != null
           ? (json['price'] is num
@@ -90,6 +106,7 @@ class ProductModel {
       'category_id': categoryId,
       'category_name': categoryName,
       'sku': sku,
+      'barcode': barcode,
       'brand': brand,
       'price': price,
       'status': status,
@@ -112,6 +129,26 @@ class ProductModel {
   /// Both conditions in one place so no ordering screen can check availability
   /// and forget the Inactive case, or the other way round.
   bool get isSellable => isActive && isInStock;
+
+  /// The value this product's barcode carries, and the value a scan of it
+  /// comes back as.
+  ///
+  /// The SKU, whenever there is one. [barcode] is the fallback for products
+  /// set up before the SKU became the barcode; it is never preferred, because
+  /// the SKU is what every label printed from now on will hold.
+  ///
+  /// Null means the product cannot be scanned at all — give it a SKU.
+  String? get scanCode {
+    final code = sku?.trim();
+    if (code != null && code.isNotEmpty) return code;
+
+    final legacy = barcode?.trim();
+    if (legacy != null && legacy.isNotEmpty) return legacy;
+    return null;
+  }
+
+  /// Whether a scanner can find this product.
+  bool get isScannable => scanCode != null;
 
   bool get isNormal => productType == 'normal';
   bool get isModifier => productType == 'modifier';

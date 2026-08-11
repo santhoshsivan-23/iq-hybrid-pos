@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../constants/app_constants.dart';
 import '../constants/pos_sections.dart';
+import '../services/barcode_scanner_service.dart';
 import '../services/socket_service.dart';
 import '../widgets/app_header.dart';
 import '../widgets/sidebar_widget.dart';
+import '../screens/barcode_scanner_screen.dart';
 import '../screens/quick_sale_screen.dart';
 import '../screens/inventory_screen.dart';
 import '../screens/category_screen.dart';
@@ -55,6 +57,13 @@ class _MainScreenState extends State<MainScreen> {
   void initState() {
     super.initState();
     _orderSub = SocketService.instance.onOrderCreated.listen(_onLiveOrder);
+
+    // Started from the shell rather than from `main()`: this installs a
+    // keyboard handler, and over the login screen every keystroke belongs to a
+    // password field. Started here rather than from the Barcode Scanner screen
+    // because a scan has to reach an open Dine-In or Quick Sale cart whether or
+    // not anyone has visited the settings screen this session.
+    BarcodeScannerService.instance.start();
   }
 
   @override
@@ -113,6 +122,8 @@ class _MainScreenState extends State<MainScreen> {
         return const CategoryScreen();
       case PosSection.analysis:
         return const AnalyticsDashboardScreen();
+      case PosSection.barcodeScanner:
+        return BarcodeScannerScreen(onMenuToggle: _toggleSidebar);
       case PosSection.printers:
         return PrintersScreen(onMenuToggle: _toggleSidebar);
       case PosSection.account:
