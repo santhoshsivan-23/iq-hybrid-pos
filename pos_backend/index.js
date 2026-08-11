@@ -20,6 +20,7 @@ const userRoutes = require('./routes/userRoutes');
 const {
   ensureDashboardSchema,
   ensureTerminalPortalSchema,
+  ensureLicenseSchema,
 } = require('./config/ensureSchema');
 
 const app = express();
@@ -78,4 +79,5 @@ server.listen(PORT, async () => {
   console.log(`🖥️  Terminal portal on http://localhost:${PORT}/portal`);
   await ensureDashboardSchema();
   await ensureTerminalPortalSchema();
+  await ensureLicenseSchema();
 });

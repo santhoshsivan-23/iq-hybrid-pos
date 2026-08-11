@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Devices that make Android offer to open the POS when they are attached.
+
+  Class 7 is the USB printer class and covers any conforming receipt printer.
+  The vendor entries below it are the thermal printer makers whose units
+  announce themselves as vendor-specific (0xFF) instead; they are listed one by
+  one rather than matched by class so that plugging in a phone or a card reader
+  does not prompt for this app. Keep this list in step with PRINTER_VENDOR_IDS
+  in UsbPrinterChannel.kt.
+-->
+<resources>
+    <usb-device class="7" />
+
+    <usb-device vendor-id="1208" />  <!-- 0x04b8 Epson -->
+    <usb-device vendor-id="1305" />  <!-- 0x0519 Star Micronics -->
+    <usb-device vendor-id="5380" />  <!-- 0x1504 Bixolon -->
+    <usb-device vendor-id="7568" />  <!-- 0x1d90 Citizen -->
+    <usb-device vendor-id="3540" />  <!-- 0x0dd4 Custom / Bematech -->
+    <usb-device vendor-id="1046" />  <!-- 0x0416 Winbond — Xprinter, generic -->
+    <usb-device vendor-id="1155" />  <!-- 0x0483 STMicro — generic ESC/POS -->
+    <usb-device vendor-id="8401" />  <!-- 0x20d1 Rongta -->
+    <usb-device vendor-id="26728" /> <!-- 0x6868 Zjiang / Goojprt -->
+    <usb-device vendor-id="4070" />  <!-- 0x0fe6 ICS Advent — POS58 -->
+    <usb-device vendor-id="10473" /> <!-- 0x28e9 GD32 — generic ESC/POS -->
+</resources>

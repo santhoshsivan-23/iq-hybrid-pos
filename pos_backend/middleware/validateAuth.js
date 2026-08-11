@@ -4,6 +4,9 @@
 
 const REGISTER_FIELDS = [
   'company_name',
+  // The person the license is issued to. Shown on the admin console's approval
+  // card, so it is required rather than inferred from the company name.
+  'owner_name',
   'username',
   'email',
   'phone',

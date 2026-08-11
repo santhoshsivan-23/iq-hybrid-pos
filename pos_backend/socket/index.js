@@ -17,9 +17,16 @@ require('dotenv').config();
 
 let io = null;
 
-/** Room name for a business. Keep it in one place so joins and emits agree. */
+/**
+ * Room name for a business. Keep it in one place so joins and emits agree.
+ *
+ * Normalised here rather than at the call sites: the join reads the id from a
+ * JWT (where it may be a number) and the emit from the database (where it is a
+ * string), and a room whose name differs by a type or a stray space delivers
+ * to nobody while looking perfectly correct in the logs.
+ */
 function businessRoom(businessId) {
-  return `business:${businessId}`;
+  return `business:${String(businessId).trim()}`;
 }
 
 /**
@@ -125,7 +132,7 @@ function init(httpServer) {
  */
 function emitToBusiness(businessId, event, payload) {
   if (!io || businessId === undefined || businessId === null) return false;
-  io.to(businessRoom(String(businessId))).emit(event, payload);
+  io.to(businessRoom(businessId)).emit(event, payload);
   return true;
 }
 
@@ -133,7 +140,7 @@ function emitToBusiness(businessId, event, payload) {
 function connectedTerminals(businessId) {
   if (!io) return [];
 
-  const room = io.sockets.adapter.rooms.get(businessRoom(String(businessId)));
+  const room = io.sockets.adapter.rooms.get(businessRoom(businessId));
   if (!room) return [];
 
   return [...room]

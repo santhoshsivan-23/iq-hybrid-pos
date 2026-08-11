@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/floor_table_service.dart';
 import '../services/order_service.dart';
 import '../services/receipt_service.dart';
+import '../services/socket_service.dart';
 
 // ══════════════════════════════════════════════════════
 //  KITCHEN IN ORDERS SCREEN
@@ -29,14 +32,53 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
   List<dynamic> _orders    = [];
   final Set<int> _completingIds  = {};  // Track which orders are being processed
 
+  StreamSubscription<OrderEvent>? _orderSub;
+
+  /// Set when a live order lands while a completion is in flight. The refresh
+  /// is deferred rather than dropped: an order that arrives during the two
+  /// seconds a card takes to complete is exactly the one the kitchen must not
+  /// miss.
+  bool _refreshQueued = false;
+
   @override
   void initState() {
     super.initState();
     _fetchKitchenOrders();
+
+    // This board used to fetch once and never again, so a Dine-In order sent
+    // from a handheld sat on the server until someone reopened the screen —
+    // the kitchen was the last part of the restaurant to learn about the food
+    // it was supposed to be cooking. The Quick Sale board next door has watched
+    // the live feed all along; this is the same treatment.
+    _orderSub = SocketService.instance.onOrderChanged.listen(_onLiveOrder);
   }
 
-  Future<void> _fetchKitchenOrders() async {
-    setState(() => _isLoading = true);
+  @override
+  void dispose() {
+    _orderSub?.cancel();
+    super.dispose();
+  }
+
+  void _onLiveOrder(OrderEvent event) {
+    if (!mounted) return;
+    // Quick Sales belong to the Kitchen In (T) board, not this one.
+    if (!event.isDineIn) return;
+
+    // A refetch mid-completion would resurrect the card the optimistic removal
+    // has just taken off the board, before the server has committed the status.
+    if (_completingIds.isNotEmpty) {
+      _refreshQueued = true;
+      return;
+    }
+
+    _fetchKitchenOrders(showSpinner: false);
+  }
+
+  /// [showSpinner] is false for a socket-driven refresh: blanking the board to
+  /// a spinner every time another terminal rings an order would make it
+  /// unreadable during a rush.
+  Future<void> _fetchKitchenOrders({bool showSpinner = true}) async {
+    if (showSpinner) setState(() => _isLoading = true);
     final res = await OrderService.instance.getKitchenInOrders();
     if (!mounted) return;
     setState(() {
@@ -84,10 +126,19 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
       });
 
       _showSnackBar('Order completed! Table is now available.');
+      _flushQueuedRefresh();
     } else {
       setState(() => _completingIds.remove(orderId));
       _showSnackBar(res['message'] ?? 'Failed to complete order', isError: true);
+      _flushQueuedRefresh();
     }
+  }
+
+  /// Runs a refresh that arrived while a completion held the board.
+  void _flushQueuedRefresh() {
+    if (_completingIds.isNotEmpty || !_refreshQueued) return;
+    _refreshQueued = false;
+    _fetchKitchenOrders(showSpinner: false);
   }
 
   void _showSnackBar(String message, {bool isError = false}) {

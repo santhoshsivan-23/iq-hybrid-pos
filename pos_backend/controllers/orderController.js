@@ -76,6 +76,32 @@ async function createOrder(req, res) {
       });
     }
 
+    // The tenant this order belongs to, taken from the session in preference to
+    // the body.
+    //
+    // `business_id` is a random 3-digit key assigned at registration, but every
+    // client sends a hardcoded '100'. For any business that is not literally
+    // 100 that one wrong value broke real-time sync in two separate places, and
+    // both failed silently:
+    //
+    //   • resolveTerminal looks the terminal up by (id, business_id), so it
+    //     matched nothing and the order was written with no terminal_id, name
+    //     or type. The Kitchen In (T) board filters on terminal_type = 'Sub',
+    //     so a Quick Sale rung on a handheld never appeared on it at all.
+    //   • The broadcast below went to room `business:100` while every terminal
+    //     had joined the room for its real business_id, so no terminal ever
+    //     received `order.created` — nothing refreshed, no kitchen ticket
+    //     auto-printed, and the only way to see the order was a manual reload.
+    //
+    // Reads are unaffected: getOrders does not scope by business, which is why
+    // a manual refresh always did find the order and hid this until now.
+    //
+    // The body is still honoured for the anonymous callers these routes have
+    // always accepted, which have no session to read.
+    const businessId = req.user && req.user.business_id
+      ? String(req.user.business_id).trim()
+      : String(business_id).trim();
+
     const subtotalVal   = parseFloat(subtotal)        || 0;
     const discountVal   = parseFloat(discount_value)  || 0;
     const discountAmt   = parseFloat(discount_amount) || 0;
@@ -104,7 +130,7 @@ async function createOrder(req, res) {
 
     // Who placed this, and from where. `req.user` is set by attachUser when the
     // client sent a token; both stay null for the older unauthenticated callers.
-    const terminal = await resolveTerminal(terminal_id, business_id);
+    const terminal = await resolveTerminal(terminal_id, businessId);
     const termId   = terminal ? terminal.id : null;
     const termName = terminal ? terminal.terminal_name : null;
     const termType = terminal ? terminal.terminal_type : null;
@@ -164,7 +190,7 @@ async function createOrder(req, res) {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           finalOrderNum,
-          String(business_id).trim(),
+          businessId,
           subtotalVal,
           discount_type,
           discountVal,
@@ -233,10 +259,10 @@ async function createOrder(req, res) {
     // turn a saved order into an error for the terminal that placed it.
     const isUpdate = !!existingOrderId;
     try {
-      emitToBusiness(business_id, isUpdate ? 'order.updated' : 'order.created', {
+      emitToBusiness(businessId, isUpdate ? 'order.updated' : 'order.created', {
         order_id:      orderId,
         order_number:  finalOrderNum,
-        business_id:   String(business_id).trim(),
+        business_id:   businessId,
         terminal_id:   termId,
         terminal_name: termName,
         terminal_type: termType,

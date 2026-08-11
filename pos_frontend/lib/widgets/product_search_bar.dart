@@ -123,6 +123,7 @@ class _ProductSearchBarState extends State<ProductSearchBar> {
                         height: 1.25,
                         color: AppConstants.posTextDark,
                       ),
+                      cursorColor: AppConstants.posGreen,
                       decoration: InputDecoration(
                         isCollapsed: true,
                         hintText: widget.hintText,
@@ -132,6 +133,15 @@ class _ProductSearchBarState extends State<ProductSearchBar> {
                           color: AppConstants.posTextLight,
                         ),
                         border: InputBorder.none,
+                        // The app-wide InputDecorationTheme is filled with the
+                        // dark-theme `inputFill`; left inherited it paints a
+                        // black box inside this white pill. The pill itself is
+                        // the surface, so the field draws nothing of its own.
+                        filled: false,
+                        fillColor: Colors.transparent,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        contentPadding: EdgeInsets.zero,
                       ),
                     ),
                   ),

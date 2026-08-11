@@ -76,6 +76,15 @@ class _TableCartState {
   activeOrderId; // Existing KitchenIn order id for this table (null if new)
   String?
   activeOrderNumber; // Order number of that order — printed on the receipt
+
+  /// Whether this cart holds changes the server has not seen.
+  ///
+  /// Set by every edit made on this screen and cleared when the cart is loaded
+  /// from an order. It is what lets a live update from a handheld refresh an
+  /// open table without discarding a line the cashier is part-way through
+  /// ringing — "is the cart empty" cannot tell those apart, because a cart
+  /// loaded from an existing order is not empty either.
+  bool hasLocalEdits = false;
 }
 
 // ══════════════════════════════════════════════════════
@@ -141,15 +150,38 @@ class _DineInScreenState extends State<DineInScreen> {
 
   /// Repaints the floor plan when a dine-in order lands from another terminal.
   ///
-  /// Only the table list is refetched. The open cart, the catalogue and the
-  /// selected category are all left alone: an order arriving for table 6 must
-  /// not disturb the cashier halfway through ringing table 2.
+  /// The catalogue and the selected category are left alone: an order arriving
+  /// for table 6 must not disturb the cashier halfway through ringing table 2.
+  ///
+  /// The open cart is the one exception. When the order that just landed is for
+  /// the very table on screen, what the cashier is looking at is now out of
+  /// date — a waiter has added a round to it from a handheld — so that table's
+  /// items are reloaded. Leaving it would be worse than stale: the next save
+  /// from this screen rewrites the order from the cart, so the round the
+  /// handheld sent would be silently deleted.
   void _onLiveOrder(OrderEvent event) {
     if (!mounted) return;
     if (!event.isDineIn) return;
 
     final floor = _selectedFloor;
     if (floor != null) _loadTablesForFloor(floor.id);
+
+    final open = _cartTable;
+    if (open != null && event.tableId == open.id) {
+      _reloadOpenTableCart(open);
+    }
+  }
+
+  /// Pulls the open table's order again after it changed on the server.
+  ///
+  /// Skipped while this terminal has unsaved edits in that cart: those are
+  /// keystrokes the cashier has made and the server has never seen, and
+  /// replacing them with the server's copy would throw them away. The floor
+  /// plan still repaints, so the table is visibly Reserved either way.
+  Future<void> _reloadOpenTableCart(TableModel table) async {
+    if (_stateFor(table.id).hasLocalEdits) return;
+
+    await _openTableCart(table, reopenIfClosed: false);
   }
 
   // ── HELPERS ──────────────────────────────────────────────────
@@ -228,12 +260,20 @@ class _DineInScreenState extends State<DineInScreen> {
   }
 
   /// When a table is tapped: check for active KitchenIn order and open cart.
-  Future<void> _openTableCart(TableModel table) async {
+  ///
+  /// [reopenIfClosed] is false when this is a background refresh rather than a
+  /// tap. The fetch takes a moment, and a cashier who closes the cart during it
+  /// must not have it spring back open under them.
+  Future<void> _openTableCart(
+    TableModel table, {
+    bool reopenIfClosed = true,
+  }) async {
     // Load existing KitchenIn order for this table (if any)
     final existing = await OrderService.instance.getActiveOrderForTable(
       table.id,
     );
     if (!mounted) return;
+    if (!reopenIfClosed && _cartTable?.id != table.id) return;
 
     final state = _stateFor(table.id);
 
@@ -289,6 +329,10 @@ class _DineInScreenState extends State<DineInScreen> {
       state.discountValue = AppConstants.parseDouble(
         existing['discount_value'],
       );
+
+      // This cart is now exactly the server's copy, so a later live update for
+      // this table is free to replace it.
+      state.hasLocalEdits = false;
     }
 
     setState(() => _cartTable = table);
@@ -318,7 +362,9 @@ class _DineInScreenState extends State<DineInScreen> {
     // dish that sells out while an order is open cannot be topped up.
     if (!product.isSellable) return;
     setState(() {
-      final items = _stateFor(_cartTable!.id).items;
+      final state = _stateFor(_cartTable!.id);
+      state.hasLocalEdits = true;
+      final items = state.items;
 
       // Build the line this tap would create, then look for one that already
       // matches it. Comparing signatures rather than product ids is what keeps
@@ -624,23 +670,32 @@ class _DineInScreenState extends State<DineInScreen> {
   void _incrementLine(_DineInCartItem item) {
     if (_cartTable == null) return;
     if (!item.product.isSellable) return;
-    setState(() => item.quantity++);
+    setState(() {
+      _stateFor(_cartTable!.id).hasLocalEdits = true;
+      item.quantity++;
+    });
   }
 
   void _decrementLine(_DineInCartItem item) {
     if (_cartTable == null) return;
     setState(() {
+      final state = _stateFor(_cartTable!.id);
+      state.hasLocalEdits = true;
       if (item.quantity > 1) {
         item.quantity--;
       } else {
-        _stateFor(_cartTable!.id).items.remove(item);
+        state.items.remove(item);
       }
     });
   }
 
   void _removeLine(_DineInCartItem item) {
     if (_cartTable == null) return;
-    setState(() => _stateFor(_cartTable!.id).items.remove(item));
+    setState(() {
+      final state = _stateFor(_cartTable!.id);
+      state.hasLocalEdits = true;
+      state.items.remove(item);
+    });
   }
 
   /// Quantity badge on a product card: the total across every configuration of
@@ -716,7 +771,6 @@ class _DineInScreenState extends State<DineInScreen> {
 
     // Always create a fresh KitchenIn order (captures latest items + prices)
     final res = await OrderService.instance.placeOrder(
-      businessId: '100',
       items: itemsPayload,
       subtotal: _subtotal,
       discountType: cartState.discountType,
@@ -987,7 +1041,6 @@ class _DineInScreenState extends State<DineInScreen> {
       }).toList();
 
       res = await OrderService.instance.placeOrder(
-        businessId: '100',
         items: itemsPayload,
         subtotal: _subtotal,
         discountType: cartState.discountType,
@@ -2075,6 +2128,7 @@ class _DineInScreenState extends State<DineInScreen> {
                 if (_currentCart.isNotEmpty)
                   GestureDetector(
                     onTap: () => setState(() {
+                      cartState.hasLocalEdits = true;
                       cartState.items.clear();
                       cartState.discountType = 'none';
                       cartState.discountValue = 0.0;

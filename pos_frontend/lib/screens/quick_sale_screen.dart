@@ -1707,7 +1707,6 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
     }).toList();
 
     final res = await OrderService.instance.placeOrder(
-      businessId: '100',
       items: itemsPayload,
       subtotal: _subtotal,
       discountType: _discountType,
@@ -1753,6 +1752,21 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
       // Only a completed order prints. Pending orders are printed later,
       // when they are completed from Sales History.
       if (isComplete) {
+        // Complete puts out both copies — the kitchen ticket for the pass and
+        // the order receipt for the customer. Without the first one the kitchen
+        // never sees an order the customer has already been charged for.
+        //
+        // Claim-guarded inside printKitchenTicket, so a Quick Sale the Kitchen
+        // In (T) board already sent through does not produce a second ticket;
+        // that is what makes calling it unconditionally safe here.
+        final completedId = AppConstants.parseInt(res['order_id']);
+        if (completedId > 0) {
+          await ReceiptService.printKitchenTicket(
+            order: {'id': completedId, 'order_number': orderNum},
+          );
+          if (!mounted) return;
+        }
+
         final businessName = await ReceiptService.resolveBusinessName();
         if (!mounted) return;
         await showReceiptPreview(
@@ -1828,7 +1842,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
               const SizedBox(height: 6),
               Text(
                 isComplete
-                    ? 'Order saved and receipt sent to the printer.'
+                    ? 'Order saved. Kitchen ticket and order receipt sent to the printer.'
                     : 'Order saved as pending. The receipt prints when you complete it from Sales History.',
                 style: GoogleFonts.inter(
                   color: AppConstants.posTextMedium,

@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
 import '../models/printer_settings_model.dart';
 import '../models/receipt_model.dart';
+import '../printing/android_usb_printer.dart';
 import '../printing/esc_pos.dart';
 import '../printing/lan_printer.dart';
 import '../printing/usb_printer.dart';
@@ -29,40 +30,109 @@ class PrinterService {
   static const String _prefsKey = 'printer_settings';
   static const String _prefsNextIdKey = 'printer_settings_next_id';
 
+  /// Fetches uploaded logos. Overridable for tests; defaults to a plain client.
+  http.Client client = http.Client();
+
   Directory? _logosDir;
 
   // ── STORE LOGO FILE HELPERS ───────────────────────────────────
 
   /// Returns the directory used to store store logos, creating it on demand.
+  ///
+  /// Only the path is cached, never the fact that it exists: app storage can be
+  /// cleared underneath a running app, and a cache that skipped the check would
+  /// hand back a directory that is gone — so the next logo save would fail with
+  /// the same "no such file or directory" it is meant to prevent.
   Future<Directory> getStoreLogosDir() async {
-    if (_logosDir != null) return _logosDir!;
-    final base = await getApplicationSupportDirectory();
-    final dir = Directory('${base.path}${Platform.pathSeparator}store-logos');
+    var dir = _logosDir;
+    if (dir == null) {
+      final base = await getApplicationSupportDirectory();
+      dir = Directory('${base.path}${Platform.pathSeparator}store-logos');
+      _logosDir = dir;
+    }
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
-    _logosDir = dir;
     return dir;
   }
 
-  /// Copies a source image file into the app's store-logos directory so it can
-  /// be reloaded on later launches. Returns the new stable filename, or the
-  /// original filename unchanged if the file is already inside the logos dir.
-  Future<String?> copyLogoToAppDir(String? srcPath) async {
-    if (srcPath == null || srcPath.isEmpty) return null;
+  /// Brings a picked logo into the app's store-logos directory so it can be
+  /// reloaded on later launches. Returns the stable filename inside that
+  /// directory, or the filename unchanged if the file is already there.
+  ///
+  /// [src] is whatever [pickLogo] handed back, which is not always a local
+  /// path: only Windows drives a native file dialog, and every other platform
+  /// — Android included — uploads the image and gets a backend URL. Copying a
+  /// URL with `File.copy` is what produced
+  /// `PathNotFoundException … path = 'http://…/uploads/product-….png'`, so a
+  /// remote source is downloaded rather than copied.
+  ///
+  /// Falls back to returning the URL itself when the download fails: the logo
+  /// still renders (both [readLogoBytes] and the ESC/POS rasteriser fetch
+  /// remote logos), it just costs a request each time instead of being local.
+  Future<String?> copyLogoToAppDir(String? src) async {
+    if (src == null || src.isEmpty) return null;
+
+    // Web has no filesystem to copy into, and readLogoBytes fetches remote
+    // logos directly — so the URL is already the storable form there.
+    if (kIsWeb) return src;
+
     final logosDir = await getStoreLogosDir();
 
+    if (_isRemote(src)) {
+      final bytes = await _fetchBytes(src);
+      if (bytes == null || bytes.isEmpty) return src;
+      final name = _newLogoName(Uri.tryParse(src)?.path ?? src);
+      final dest = '${logosDir.path}${Platform.pathSeparator}$name';
+      await File(dest).writeAsBytes(bytes, flush: true);
+      return name;
+    }
+
     // If already in our dir, just return the filename
-    final normalisedSrc = File(srcPath).absolute.path;
+    final normalisedSrc = File(src).absolute.path;
     if (normalisedSrc.startsWith(logosDir.absolute.path)) {
       return _basename(normalisedSrc);
     }
 
-    final ext = _extension(srcPath).isNotEmpty ? _extension(srcPath) : '.png';
-    final name = 'logo-${DateTime.now().millisecondsSinceEpoch}$ext';
+    final name = _newLogoName(src);
     final dest = '${logosDir.path}${Platform.pathSeparator}$name';
-    await File(srcPath).copy(dest);
+    await File(src).copy(dest);
     return name; // relative filename inside store-logos
+  }
+
+  /// Normalises the form's logo value into what gets persisted on the printer.
+  ///
+  /// The form can hand back four things — null (logo removed), a filename
+  /// already inside store-logos (edit with the logo untouched), an absolute
+  /// path (Windows file dialog) or a backend URL (every other platform). Only
+  /// the last two need bringing local, and running the first two through
+  /// [copyLogoToAppDir] is what made `create` throw where `update` did not.
+  Future<String?> _resolveLogoForSave(String? storeLogo) async {
+    if (storeLogo == null || storeLogo.trim().isEmpty) return null;
+    final value = storeLogo.trim();
+
+    if (!kIsWeb && !_isRemote(value) && !_isAbsolute(value)) {
+      return value; // already a store-logos filename
+    }
+    return copyLogoToAppDir(value);
+  }
+
+  static String _newLogoName(String source) {
+    final ext = _extension(source).isNotEmpty ? _extension(source) : '.png';
+    return 'logo-${DateTime.now().millisecondsSinceEpoch}$ext';
+  }
+
+  /// GETs [url] and returns its bytes, or null when it cannot be fetched.
+  Future<Uint8List?> _fetchBytes(String url) async {
+    try {
+      final response = await client
+          .get(Uri.parse(url), headers: AppConstants.apiHeaders)
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200) return null;
+      return response.bodyBytes;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Reads the raw bytes of a logo from an absolute path or a store-logos
@@ -74,17 +144,7 @@ class PrinterService {
     // An uploaded logo is stored as the URL the backend serves it from, which
     // is the only form the web build can produce — and the only one it can
     // read back, since there is no local filesystem there.
-    if (_isRemote(filePath)) {
-      try {
-        final response = await http
-            .get(Uri.parse(filePath), headers: AppConstants.apiHeaders)
-            .timeout(const Duration(seconds: 15));
-        if (response.statusCode != 200) return null;
-        return response.bodyBytes;
-      } catch (_) {
-        return null;
-      }
-    }
+    if (_isRemote(filePath)) return _fetchBytes(filePath);
 
     // Web has no filesystem, so a stored path can only be a leftover from a
     // desktop install; reading it would throw rather than return null.
@@ -107,8 +167,28 @@ class PrinterService {
 
   // ── SYSTEM PRINTER DISCOVERY ──────────────────────────────────
 
-  /// `printers:getSystemPrinters` — enumerates OS-installed printers.
+  /// `printers:getSystemPrinters` — every USB printer this device can print to.
+  ///
+  /// Windows answers from the spooler's installed-printer list. Android has no
+  /// spooler, so the USB bus is enumerated directly — a printer on the end of
+  /// an OTG cable is detected with no driver to install and nothing to set up
+  /// first. Any other platform has neither and returns nothing, which shows the
+  /// form's "no printers detected" note rather than an empty dropdown.
   Future<List<SystemPrinter>> getSystemPrinters() async {
+    if (kIsWeb) return [];
+
+    if (Platform.isAndroid) {
+      final devices = await listAndroidUsbPrinters();
+      return devices
+          .map((d) => SystemPrinter(
+                // The vendor:product key is what gets saved, so the printer
+                // still resolves after a replug reassigns its device id.
+                name: d.deviceKey,
+                displayName: d.displayName,
+              ))
+          .toList();
+    }
+
     if (!Platform.isWindows) return [];
     try {
       final result = await Process.run(
@@ -277,6 +357,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     String? businessName,
     required String printerName,
     required String connectionType,
+    String? usbDeviceKey,
     String? ipAddress,
     int? port,
     String? paperSize,
@@ -301,9 +382,8 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     }
 
     try {
-      // Copy logo into app data dir and store only the filename
-      final logoFilename =
-          storeLogo != null ? await copyLogoToAppDir(storeLogo) : null;
+      // Bring the logo into the app data dir and store only the filename.
+      final logoFilename = await _resolveLogoForSave(storeLogo);
 
       final printers = await _readAll();
       printers.add(PrinterSettings(
@@ -311,6 +391,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         businessName: businessName ?? '',
         printerName: printerName.trim(),
         connectionType: connectionType,
+        usbDeviceKey: connectionType == 'usb' ? usbDeviceKey : null,
         ipAddress: connectionType == 'lan' ? ipAddress : null,
         port: connectionType == 'lan' ? port : null,
         paperSize: paperSize ?? PaperSize.mm80,
@@ -336,6 +417,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     String? businessName,
     required String printerName,
     required String connectionType,
+    String? usbDeviceKey,
     String? ipAddress,
     int? port,
     String? paperSize,
@@ -359,17 +441,15 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
           error: 'IP address and port are required for LAN printers.');
     }
 
-    // storeLogo coming from the form could be:
-    //   - null       → user removed the logo
-    //   - a filename → unchanged (already in app dir)
-    //   - an abs path→ newly picked file, copy it
-    String? logoFilename;
-    if (storeLogo == null || storeLogo.isEmpty) {
-      logoFilename = null;
-    } else if (_isAbsolute(storeLogo)) {
-      logoFilename = await copyLogoToAppDir(storeLogo);
-    } else {
-      logoFilename = storeLogo;
+    // Same four shapes as on create — null, a store-logos filename, an
+    // absolute path or a backend URL. Reported rather than thrown: an
+    // unreadable image must not take the rest of the edit down with it.
+    final String? logoFilename;
+    try {
+      logoFilename = await _resolveLogoForSave(storeLogo);
+    } catch (err) {
+      return PrintResult(
+          success: false, error: 'Could not save the logo: ${_message(err)}');
     }
 
     final printers = await _readAll();
@@ -386,6 +466,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       businessName: businessName ?? '',
       printerName: printerName.trim(),
       connectionType: connectionType,
+      usbDeviceKey: connectionType == 'usb' ? usbDeviceKey : null,
       ipAddress: connectionType == 'lan' ? ipAddress : null,
       port: connectionType == 'lan' ? port : null,
       paperSize: paperSize ?? PaperSize.mm80,
@@ -480,7 +561,10 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       await sendToLanPrinter(printer.ipAddress, printer.port, buffer);
     } else {
       await printViaUsb(
-        deviceName: printer.printerName,
+        // The name is what the operator reads; the key is what the platform
+        // answers to. They are the same string on Windows and on anything
+        // saved before the two were split, hence the fallback.
+        deviceName: printer.usbDeviceKey ?? printer.printerName,
         receipt: payload,
       );
     }

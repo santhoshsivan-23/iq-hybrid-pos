@@ -198,6 +198,19 @@ class PosService {
 
   // ── Orders ────────────────────────────────────────
 
+  /// The tenant this handheld belongs to.
+  ///
+  /// Was hardcoded to '100'. business_id is a random 3-digit key assigned at
+  /// registration, so on any other business that value resolved to no terminal
+  /// and no socket room: the order saved, but the counter never heard about it
+  /// and the kitchen ticket never printed. The server now prefers the session's
+  /// id; this stops sending a wrong one alongside it.
+  Future<String> _resolveBusinessId() async {
+    final user = await AuthService.instance.getStoredUser();
+    final id = user?.businessId.trim() ?? '';
+    return id.isEmpty ? '100' : id;
+  }
+
   /// Sends an order to the backend.
   ///
   /// Only `terminal_id` is sent for the terminal — the server resolves its name
@@ -209,7 +222,7 @@ class PosService {
     required List<CartItem> items,
     required String orderType,
     required String orderStatus,
-    String businessId = '100',
+    String? businessId,
     double taxPercentage = 5.0,
     int? floorId,
     String? floorName,
@@ -248,7 +261,7 @@ class PosService {
             uri,
             headers: await AuthService.instance.authHeaders(json: true),
             body: jsonEncode({
-              'business_id': businessId,
+              'business_id': businessId ?? await _resolveBusinessId(),
               'terminal_id': _terminal?.id,
               'items': items.map((i) => i.toOrderItem()).toList(),
               'subtotal': subtotal,

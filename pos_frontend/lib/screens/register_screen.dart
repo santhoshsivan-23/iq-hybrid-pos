@@ -4,6 +4,7 @@ import '../constants/app_constants.dart';
 import '../services/auth_service.dart';
 import '../widgets/custom_text_field.dart';
 import '../widgets/primary_button.dart';
+import 'registration_pending_screen.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -17,6 +18,7 @@ class _RegisterScreenState extends State<RegisterScreen>
   final _formKey = GlobalKey<FormState>();
 
   final _companyCtrl = TextEditingController();
+  final _ownerCtrl = TextEditingController();
   final _usernameCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
   final _phoneCtrl = TextEditingController();
@@ -66,6 +68,7 @@ class _RegisterScreenState extends State<RegisterScreen>
   void dispose() {
     _animController.dispose();
     _companyCtrl.dispose();
+    _ownerCtrl.dispose();
     _usernameCtrl.dispose();
     _emailCtrl.dispose();
     _phoneCtrl.dispose();
@@ -88,6 +91,7 @@ class _RegisterScreenState extends State<RegisterScreen>
 
     final result = await AuthService.instance.register(
       companyName: _companyCtrl.text.trim(),
+      ownerName: _ownerCtrl.text.trim(),
       username: _usernameCtrl.text.trim(),
       email: _emailCtrl.text.trim(),
       phone: _phoneCtrl.text.trim(),
@@ -99,39 +103,34 @@ class _RegisterScreenState extends State<RegisterScreen>
     if (!mounted) return;
     setState(() => _isLoading = false);
 
+    // A submitted registration is not an account yet, so this does not lead
+    // back to the login form — it leads to the screen that holds the Customer
+    // ID and tracks the approval.
     if (result['success'] == true) {
-      final user = result['user'] as Map<String, dynamic>;
-      final businessId = user['business_id'] as String;
+      final customerId = result['customer_id']?.toString() ?? '';
 
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: AppConstants.posGreen,
-          behavior: SnackBarBehavior.floating,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          margin: const EdgeInsets.all(16),
-          content: Row(
-            children: [
-              const Icon(Icons.check_circle_rounded,
-                  color: Colors.white, size: 20),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Account created! Business ID: $businessId',
-                  style: GoogleFonts.inter(
-                      color: Colors.white, fontWeight: FontWeight.w600),
-                ),
-              ),
-            ],
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(
+          builder: (_) => RegistrationPendingScreen(
+            customerId: customerId,
+            businessName: _companyCtrl.text.trim(),
           ),
-          duration: const Duration(seconds: 3),
         ),
       );
-
-      await Future.delayed(const Duration(milliseconds: 1200));
+    } else if (result['code'] == 'REGISTRATION_PENDING' &&
+        result['customer_id'] != null) {
+      // These details were already submitted and are still waiting. Show the
+      // existing request rather than an error the customer can do nothing about.
       if (!mounted) return;
-      Navigator.of(context).pushReplacementNamed('/login');
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(
+          builder: (_) => RegistrationPendingScreen(
+            customerId: result['customer_id'].toString(),
+            businessName: _companyCtrl.text.trim(),
+          ),
+        ),
+      );
     } else {
       setState(() => _errorMessage = result['message'] as String?);
     }
@@ -207,7 +206,7 @@ class _RegisterScreenState extends State<RegisterScreen>
         ),
         const SizedBox(height: 6),
         Text(
-          'Set up your POS business account',
+          'Register your business for POS access',
           style: GoogleFonts.inter(
             fontSize: 14.5,
             color: AppConstants.posTextMedium,
@@ -245,17 +244,34 @@ class _RegisterScreenState extends State<RegisterScreen>
             // ── Business Information ──
             _sectionLabel('Business Information', Icons.storefront_rounded),
             const SizedBox(height: 16),
-            CustomTextField(
-              label: 'Company Name',
-              hint: 'e.g. Acme Retail Inc.',
-              controller: _companyCtrl,
-              prefixIcon: Icons.storefront_rounded,
-              validator: (v) {
-                if (v == null || v.trim().isEmpty) {
-                  return 'Company name is required';
-                }
-                return null;
-              },
+            _fieldRow(
+              CustomTextField(
+                label: 'Company Name',
+                hint: 'e.g. Acme Retail Inc.',
+                controller: _companyCtrl,
+                prefixIcon: Icons.storefront_rounded,
+                validator: (v) {
+                  if (v == null || v.trim().isEmpty) {
+                    return 'Company name is required';
+                  }
+                  return null;
+                },
+              ),
+              // The person the license is issued to. Shown on the approval card
+              // in the admin console, so it is asked for rather than guessed
+              // from the company name.
+              CustomTextField(
+                label: 'Owner Name',
+                hint: 'Full name of the business owner',
+                controller: _ownerCtrl,
+                prefixIcon: Icons.badge_outlined,
+                validator: (v) {
+                  if (v == null || v.trim().isEmpty) {
+                    return 'Owner name is required';
+                  }
+                  return null;
+                },
+              ),
             ),
             const SizedBox(height: 18),
             _buildIndustryDropdown(),
@@ -350,8 +366,8 @@ class _RegisterScreenState extends State<RegisterScreen>
 
             const SizedBox(height: 28),
             PrimaryButton(
-              text: 'Create Account',
-              icon: Icons.person_add_alt_1_rounded,
+              text: 'Submit Registration',
+              icon: Icons.send_rounded,
               isLoading: _isLoading,
               onPressed: _handleRegister,
             ),
@@ -509,8 +525,8 @@ class _RegisterScreenState extends State<RegisterScreen>
     );
   }
 
-  /// What the system fills in for you — stated up front so the missing Business
-  /// ID and Role fields don't read as an oversight.
+  /// What happens after Submit — said up front, because a registration that
+  /// does not immediately let you in would otherwise read as a failure.
   Widget _buildInfoPanel() {
     return Container(
       padding: const EdgeInsets.all(14),
@@ -521,9 +537,17 @@ class _RegisterScreenState extends State<RegisterScreen>
       ),
       child: Column(
         children: [
-          _infoLine('Your Business ID is generated automatically on registration.'),
+          _infoLine(
+            'A permanent Customer ID is issued to you on submission — keep it '
+            'for approvals and license renewals.',
+          ),
           const SizedBox(height: 8),
-          _infoLine('Your role is set to Admin by default.'),
+          _infoLine(
+            'Your registration is reviewed by an administrator. You can sign in '
+            'once it has been approved.',
+          ),
+          const SizedBox(height: 8),
+          _infoLine('This first account becomes the Admin for your business.'),
         ],
       ),
     );

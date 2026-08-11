@@ -11,6 +11,14 @@ class OrderEvent {
   final int? terminalId;
   final String terminalName;
   final String orderType;
+
+  /// The dine-in table this order is for, when it has one.
+  ///
+  /// Carried alongside the name because that is what screens actually key on —
+  /// two floors may both have a "Table 1", and refreshing the wrong one is
+  /// indistinguishable from not refreshing at all.
+  final int? tableId;
+
   final String? tableName;
   final String? customerName;
   final String? username;
@@ -24,6 +32,7 @@ class OrderEvent {
     required this.terminalId,
     required this.terminalName,
     required this.orderType,
+    required this.tableId,
     required this.tableName,
     required this.customerName,
     required this.username,
@@ -51,6 +60,9 @@ class OrderEvent {
           : AppConstants.parseInt(json['terminal_id']),
       terminalName: json['terminal_name']?.toString() ?? 'Unknown terminal',
       orderType: json['order_type']?.toString() ?? 'QuickSale',
+      tableId: json['table_id'] == null
+          ? null
+          : AppConstants.parseInt(json['table_id']),
       tableName: json['table_name']?.toString(),
       customerName: json['customer_name']?.toString(),
       username: json['username']?.toString(),
