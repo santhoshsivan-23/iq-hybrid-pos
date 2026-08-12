@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'constants/app_constants.dart';
@@ -10,6 +12,7 @@ import 'services/kitchen_auto_print.dart';
 import 'services/notification_center.dart';
 import 'services/socket_service.dart';
 import 'services/terminal_service.dart';
+import 'state/product_catalog.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -37,6 +40,12 @@ void main() async {
     // Same reason, for the header's bell: an order landing while the cashier
     // is in Inventory still has to show up in the list when they come back.
     await NotificationCenter.instance.start();
+
+    // Deliberately not awaited. The stored catalogue is read while the first
+    // frame is drawn, so Quick Sale opens onto a menu instead of a spinner —
+    // but a slow disk, or an empty cache that has to download 5,000 products,
+    // must never be the thing standing between the cashier and a running till.
+    unawaited(ProductCatalog.instance.ensureLoaded());
   }
 
   runApp(POSApp(initialRoute: initialRoute));

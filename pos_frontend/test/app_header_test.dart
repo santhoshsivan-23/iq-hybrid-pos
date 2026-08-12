@@ -4,8 +4,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_frontend/constants/app_constants.dart';
 import 'package:flutter_frontend/constants/pos_sections.dart';
+import 'package:flutter_frontend/data/product_cache.dart';
+import 'package:flutter_frontend/data/product_repository.dart';
 import 'package:flutter_frontend/models/user_model.dart';
+import 'package:flutter_frontend/state/product_catalog.dart';
 import 'package:flutter_frontend/widgets/app_header.dart';
+import 'package:flutter_frontend/widgets/refresh_products_button.dart';
 import 'package:flutter_frontend/widgets/sidebar_widget.dart';
 
 const _user = UserModel(
@@ -56,6 +60,10 @@ void main() {
       AppConstants.prefToken: 'test-token',
       AppConstants.prefUser: _user.toJsonString(),
     });
+    // Logging out erases the stored product catalogue. These tests are about
+    // the header, so the store is swapped for the in-memory one rather than
+    // letting a sign-out reach a real database file.
+    ProductRepository.instance.cache = InMemoryProductCache();
   });
 
   group('AppHeader', () {
@@ -78,6 +86,41 @@ void main() {
       // Clock: "TUE 11:34:32" over "21/07/2026".
       expect(find.textContaining(RegExp(r'^[A-Z]{3} \d{2}:\d{2}:\d{2}$')), findsOneWidget);
       expect(find.textContaining(RegExp(r'^\d{2}/\d{2}/\d{4}$')), findsOneWidget);
+    });
+
+    testWidgets('carries one Refresh button, immediately left of the clock',
+        (tester) async {
+      await _pumpHeader(tester);
+
+      expect(find.byType(RefreshProductsButton), findsOneWidget);
+      expect(find.text('Refresh'), findsOneWidget);
+
+      final refresh = tester.getRect(find.byType(RefreshProductsButton));
+      final clock = tester.getRect(
+        find.textContaining(RegExp(r'^[A-Z]{3} \d{2}:\d{2}:\d{2}$')),
+      );
+
+      // Left of the date and time, with nothing but the gap and the clock
+      // card's own padding between them.
+      expect(refresh.right, lessThanOrEqualTo(clock.left));
+      expect(clock.left - refresh.right, lessThan(40));
+    });
+
+    testWidgets('Refresh is enabled and idle when no sync is running',
+        (tester) async {
+      await _pumpHeader(tester);
+
+      expect(ProductCatalog.instance.isRefreshing, isFalse);
+      expect(find.text('Refreshing…'), findsNothing);
+      expect(
+        tester.widget<InkWell>(
+          find.descendant(
+            of: find.byType(RefreshProductsButton),
+            matching: find.byType(InkWell),
+          ),
+        ).onTap,
+        isNotNull,
+      );
     });
 
     testWidgets('Settings dropdown lists exactly the header-only sections',
@@ -123,6 +166,8 @@ void main() {
       // Labels and clock give way; the actions stay reachable as icons.
       expect(find.text('Settings'), findsNothing);
       expect(find.text('Logout'), findsNothing);
+      expect(find.text('Refresh'), findsNothing);
+      expect(find.byIcon(Icons.refresh_rounded), findsOneWidget);
       expect(find.byIcon(Icons.settings_outlined), findsOneWidget);
       expect(find.byIcon(Icons.logout_rounded), findsOneWidget);
       expect(find.byIcon(Icons.account_circle_outlined), findsOneWidget);

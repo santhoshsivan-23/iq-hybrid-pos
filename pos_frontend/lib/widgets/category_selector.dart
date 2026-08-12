@@ -2,6 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/category_model.dart';
+import '../state/product_catalog.dart' show kAllCategories;
+
+// The sentinel lives with the shared product state, which is what filters on
+// it. Re-exported so every screen that already imports this file for the two
+// widgets keeps getting the constant with them.
+export '../state/product_catalog.dart' show kAllCategories;
 
 // ══════════════════════════════════════════════════════
 //  CATEGORY SELECTION
@@ -11,9 +17,6 @@ import '../models/category_model.dart';
 //    • CategoryCardsRow       — scrollable cards with arrows
 //  Both speak in category names, with 'All' meaning no filter.
 // ══════════════════════════════════════════════════════
-
-/// Sentinel used by both widgets for the unfiltered option.
-const String kAllCategories = 'All';
 
 /// Ordered option list: 'All' followed by every category name.
 List<String> categoryOptions(List<CategoryModel> categories) {

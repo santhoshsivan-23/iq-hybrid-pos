@@ -227,15 +227,13 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     if (!mounted) return;
     setState(() => _exporting = false);
 
-    // Cancelling the save dialog is a decision, not a failure — saying nothing
-    // is the correct response to it.
-    if (result.cancelled) return;
-
     if (result.error != null) {
       _toast(result.error!, isError: true);
       return;
     }
 
+    // The full path is quoted back because "where did it go" is the first
+    // question after an export, and there is no save dialog to have answered it.
     _toast(
       'Exported ${result.exported.length} label(s) across ${result.pages} '
       'page${result.pages == 1 ? '' : 's'} to ${result.path}.'

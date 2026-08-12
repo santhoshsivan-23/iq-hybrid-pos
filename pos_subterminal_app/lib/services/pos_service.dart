@@ -37,6 +37,34 @@ class ActiveTableOrder {
   bool get hasOrder => order != null;
 }
 
+/// One page of products, or the reason there is none.
+class ProductPageFetch {
+  final List<ProductModel> products;
+  final int totalPages;
+  final String? error;
+
+  const ProductPageFetch.ok(this.products, {this.totalPages = 1})
+      : error = null;
+
+  const ProductPageFetch.failed(String this.error)
+      : products = const [],
+        totalPages = 1;
+
+  bool get failed => error != null;
+}
+
+/// The category list, or the reason there is none.
+class CategoryFetch {
+  final List<CategoryModel> categories;
+  final String? error;
+
+  const CategoryFetch.ok(this.categories) : error = null;
+
+  const CategoryFetch.failed(String this.error) : categories = const [];
+
+  bool get failed => error != null;
+}
+
 class PosService {
   PosService._();
   static final PosService instance = PosService._();
@@ -120,8 +148,14 @@ class PosService {
   }
 
   // ── Catalogue ─────────────────────────────────────
+  //
+  // Both of these report failure rather than swallowing it into an empty list.
+  // They used to return `[]` for "the wifi dropped" and for "this shop sells
+  // nothing" alike, which was survivable while every screen refetched on open.
+  // It is not survivable now that the answers are *stored*: a refresh that
+  // failed would overwrite a working catalogue with nothing.
 
-  Future<List<CategoryModel>> fetchCategories() async {
+  Future<CategoryFetch> fetchCategories() async {
     try {
       final uri =
           Uri.parse('${AppConstants.baseUrl}/api/categories?all=true&limit=200');
@@ -129,42 +163,68 @@ class PosService {
           .get(uri, headers: AppConstants.apiHeaders)
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] != true) return [];
+      if (body['success'] != true) {
+        return CategoryFetch.failed(
+          body['message']?.toString() ?? 'Could not load categories.',
+        );
+      }
 
-      return (body['categories'] as List<dynamic>? ?? [])
-          .map((e) => CategoryModel.fromJson(e as Map<String, dynamic>))
-          .where((c) => c.isActive)
-          .toList();
+      return CategoryFetch.ok(
+        (body['categories'] as List<dynamic>? ?? [])
+            .map((e) => CategoryModel.fromJson(e as Map<String, dynamic>))
+            .where((c) => c.isActive)
+            .toList(),
+      );
     } catch (_) {
-      return [];
+      return CategoryFetch.failed('Could not reach the server.');
     }
   }
 
-  /// Products for the ordering grid, active ones only — a waiter must not be
-  /// able to add a discontinued item to a ticket.
-  Future<List<ProductModel>> fetchProducts({
-    String search = '',
-    int? categoryId,
+  /// One page of the product catalogue, active items only — a waiter must not
+  /// be able to add a discontinued item to a ticket.
+  ///
+  /// Paged rather than "the first 200 and hope": a shop with 5,000 products had
+  /// 4,800 of them simply unreachable from this handset. The repository walks
+  /// the pages to the end and stores the result.
+  ///
+  /// [updatedSince] asks for only what changed — the delta sync the local
+  /// catalogue is built for. The endpoint ignores it today; see
+  /// `ProductRepository.deltaSyncEnabled`.
+  Future<ProductPageFetch> fetchProductPage({
+    int page = 1,
+    int limit = 500,
+    DateTime? updatedSince,
   }) async {
     try {
+      final since = updatedSince == null
+          ? ''
+          : '&updated_since=${Uri.encodeComponent(updatedSince.toUtc().toIso8601String())}';
       final uri = Uri.parse(
         '${AppConstants.baseUrl}/api/products'
-        '?page=1&limit=200&status=Active'
-        '&search=${Uri.encodeComponent(search)}'
-        '&category_id=${categoryId ?? ''}',
+        '?page=$page&limit=$limit&status=Active$since',
       );
       final response = await client
           .get(uri, headers: AppConstants.apiHeaders)
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 20));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] != true) return [];
+      if (body['success'] != true) {
+        return ProductPageFetch.failed(
+          body['message']?.toString() ?? 'Could not load products.',
+        );
+      }
 
-      return (body['products'] as List<dynamic>? ?? [])
-          .map((e) => ProductModel.fromJson(e as Map<String, dynamic>))
-          .where((p) => p.isActive)
-          .toList();
+      final pagination = body['pagination'];
+      return ProductPageFetch.ok(
+        (body['products'] as List<dynamic>? ?? [])
+            .map((e) => ProductModel.fromJson(e as Map<String, dynamic>))
+            .where((p) => p.isActive)
+            .toList(),
+        totalPages: pagination is Map
+            ? (int.tryParse('${pagination['totalPages']}') ?? 1)
+            : 1,
+      );
     } catch (_) {
-      return [];
+      return ProductPageFetch.failed('Could not reach the server.');
     }
   }
 

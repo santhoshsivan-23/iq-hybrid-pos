@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/pos_service.dart';
+import '../widgets/refresh_products_button.dart';
 import 'order_composer_screen.dart';
 
 /// Walk-up orders with no table.
@@ -59,6 +60,10 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
         title: Text('Quick Sale',
             style:
                 GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800)),
+        // Reachable from here too: the catalogue this syncs is what the
+        // composer opens onto, and a waiter told about a new special should not
+        // have to start an order to be able to pull it down.
+        actions: const [RefreshProductsButton()],
       ),
       body: Center(
         child: Padding(

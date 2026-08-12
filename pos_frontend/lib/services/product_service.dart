@@ -18,16 +18,26 @@ class ProductService {
   http.Client client = http.Client();
 
   // ── Get Products ──
+  ///
+  /// [updatedSince] asks the server for only the products changed since a given
+  /// moment — the delta sync the local catalogue is built to use. The endpoint
+  /// does not honour it yet and ignores the extra parameter, so nothing passes
+  /// it: `ProductRepository.deltaSyncEnabled` is the one switch that turns the
+  /// whole path on, once the backend answers it.
   Future<Map<String, dynamic>> getProducts({
     int page = 1,
     int limit = 40,
     String search = '',
     String status = '',
     String categoryId = '',
+    DateTime? updatedSince,
   }) async {
     try {
+      final since = updatedSince == null
+          ? ''
+          : '&updated_since=${Uri.encodeComponent(updatedSince.toUtc().toIso8601String())}';
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/products?page=$page&limit=$limit&search=${Uri.encodeComponent(search)}&status=$status&category_id=$categoryId',
+        '${AppConstants.baseUrl}/api/products?page=$page&limit=$limit&search=${Uri.encodeComponent(search)}&status=$status&category_id=$categoryId$since',
       );
 
       final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));

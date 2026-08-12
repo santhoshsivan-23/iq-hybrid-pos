@@ -4,7 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../constants/app_constants.dart';
+import '../data/product_repository.dart';
 import '../models/product_model.dart';
+import 'auth_service.dart';
 
 // ══════════════════════════════════════════════════════
 //  PRODUCT LOOKUP SERVICE
@@ -13,10 +15,23 @@ import '../models/product_model.dart';
 //
 //      scan barcode
 //           ↓
-//      products WHERE sku = <scanned>
+//      local SQLite catalogue, for the signed-in business
 //           ↓
-//      found? ── yes ──▶ product (name, SKU, price, stock)
-//           └── no  ──▶ Product Not Found
+//      found? ── yes ──▶ product, no request made
+//           └── no  ──▶ products WHERE sku = <scanned>   (the API)
+//                            ↓
+//                       found? ── yes ──▶ product (name, SKU, price, stock)
+//                            └── no  ──▶ Product Not Found
+//
+//  The device is asked first because it already knows. The catalogue is synced
+//  to SQLite and kept up to date by every edit, so the row a scan needs is
+//  almost always on disk — and reading it there turns a scan from a round trip
+//  into a single indexed query. On a counter whose connection has dropped, it
+//  is the difference between ringing an item up and a six-second timeout.
+//
+//  The API is not removed by that, it is demoted: a product added on another
+//  till since this one last synced is not on this device, and the server is the
+//  only thing that can say so. Only the server may answer "no such product".
 //
 //  The scanned value *is* the SKU: a label is generated from the product's SKU
 //  and carries nothing else, so the string that comes back off the scanner is
@@ -64,6 +79,28 @@ class ProductLookupService {
   @visibleForTesting
   http.Client client = http.Client();
 
+  /// The local catalogue a scan is resolved against before the network.
+  @visibleForTesting
+  ProductRepository repository = ProductRepository.instance;
+
+  /// Whose catalogue to search — the business signed in on this till.
+  ///
+  /// Resolved the same way the product catalogue resolves it, so a scan reads
+  /// the rows that sync wrote rather than a bucket of its own. An empty string
+  /// is a valid key: it is what a device that has not signed in yet stores
+  /// under.
+  ///
+  /// Overridable so a test can name a business without a signed-in session.
+  @visibleForTesting
+  Future<String> Function() resolveBusinessId = () async {
+    try {
+      final user = await AuthService.instance.getStoredUser();
+      return user?.businessId.trim() ?? '';
+    } catch (_) {
+      return '';
+    }
+  };
+
   /// Barcodes resolved during this session.
   ///
   /// A cashier scanning six of the same bottle should cost one request, not
@@ -85,6 +122,15 @@ class ProductLookupService {
 
     final cached = _cache[code];
     if (cached != null) return BarcodeLookupResult.found(cached);
+
+    // The device first. A synced till holds the product already, and reading it
+    // from SQLite is what keeps a scan instant — and what keeps it working at
+    // all when the counter's connection is down.
+    final local = await _findLocally(code);
+    if (local != null) {
+      _cache[code] = local;
+      return BarcodeLookupResult.found(local);
+    }
 
     try {
       final uri = Uri.parse(
@@ -120,6 +166,22 @@ class ProductLookupService {
       return const BarcodeLookupResult.failed(
         'Could not reach the server to look up that barcode.',
       );
+    }
+  }
+
+  /// The signed-in business's stored catalogue, asked for one code.
+  ///
+  /// Never throws and never blocks the scan: anything that goes wrong here —
+  /// unreadable credentials, a cache that cannot open, a platform with no
+  /// SQLite at all — comes back null, and the lookup carries on to the API
+  /// exactly as it did before this step existed.
+  Future<ProductModel?> _findLocally(String code) async {
+    try {
+      final businessId = await resolveBusinessId();
+      return await repository.findCachedByScanCode(businessId, code);
+    } catch (error) {
+      debugPrint('Local barcode lookup unavailable: $error');
+      return null;
     }
   }
 

@@ -8,13 +8,12 @@ import '../models/category_model.dart';
 import '../models/floor_table_model.dart';
 import '../models/product_model.dart';
 import '../services/barcode_cart_mixin.dart';
-import '../services/category_service.dart';
 import '../services/floor_table_service.dart';
+import '../state/product_catalog.dart';
 import '../widgets/category_selector.dart';
 import '../widgets/out_of_stock_overlay.dart';
 import '../widgets/product_search_bar.dart';
 import '../services/order_service.dart';
-import '../services/product_service.dart';
 import '../services/settings_service.dart';
 import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
@@ -191,12 +190,18 @@ class _DineInScreenState extends State<DineInScreen>
   // Per-table cart state, keyed by table_id
   final Map<int, _TableCartState> _tableCartMap = {};
 
-  // Categories & Products
-  List<CategoryModel> _categories = [];
-  List<ProductModel> _allProducts = [];
-  String _selectedCategoryName = 'All';
+  // Categories & Products — the shared catalogue, not this screen's own copy.
+  //
+  // Both this and Quick Sale used to fetch the menu in `initState`, so every
+  // move between them re-downloaded it. Both now read the one catalogue and
+  // neither of them calls the product API at all.
+  final ProductCatalog _catalog = ProductCatalog.instance;
+
+  String _selectedCategoryName = kAllCategories;
   final TextEditingController _searchCtrl = TextEditingController();
   String _searchQuery = '';
+
+  List<CategoryModel> get _categories => _catalog.categories;
 
   // Global tax (same  // Tax from settings
   double _taxPercentage = 5.0;
@@ -209,6 +214,10 @@ class _DineInScreenState extends State<DineInScreen>
   @override
   void initState() {
     super.initState();
+    _catalog.addListener(_onCatalogChanged);
+    // Cache-first, and a no-op once the catalogue is loaded. Arriving here from
+    // Quick Sale issues no product request.
+    _catalog.ensureLoaded();
     _fetchDineInData();
 
     // A waiter seating a table from the handheld sets it Reserved on the
@@ -222,10 +231,15 @@ class _DineInScreenState extends State<DineInScreen>
 
   @override
   void dispose() {
+    _catalog.removeListener(_onCatalogChanged);
     stopBarcodeScanning();
     _orderSub?.cancel();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _onCatalogChanged() {
+    if (mounted) setState(() {});
   }
 
   // ── BARCODE SCANNING ─────────────────────────────────────────
@@ -333,17 +347,17 @@ class _DineInScreenState extends State<DineInScreen>
 
   // ── DATA FETCH ───────────────────────────────────────────────
 
+  /// The floor plan and this screen's settings.
+  ///
+  /// Products are deliberately absent: they come from the shared catalogue,
+  /// which `initState` has already asked for. Floors and tables stay here
+  /// because they are this screen's own data and change as tables are seated.
   Future<void> _fetchDineInData() async {
     setState(() => _isLoading = true);
 
     final tax = await SettingsService.instance.getTaxPercentage();
     final cols = await SettingsService.instance.getProductGridColumns();
     final floorRes = await FloorTableService.instance.getFloors();
-    final catRes = await CategoryService.instance.getCategories(all: true);
-    final prodRes = await ProductService.instance.getProducts(
-      limit: 100,
-      status: 'Active',
-    );
 
     if (!mounted) return;
 
@@ -352,12 +366,6 @@ class _DineInScreenState extends State<DineInScreen>
       _gridColumns = cols;
       _floors = floorRes['success'] == true
           ? floorRes['floors'] as List<FloorModel>
-          : [];
-      _categories = catRes['success'] == true
-          ? catRes['categories'] as List<CategoryModel>
-          : [];
-      _allProducts = prodRes['success'] == true
-          ? prodRes['products'] as List<ProductModel>
           : [];
       if (_floors.isNotEmpty) _selectedFloor = _floors.first;
       _isLoading = false;
@@ -411,13 +419,9 @@ class _DineInScreenState extends State<DineInScreen>
         final price = AppConstants.parseDouble(oi['price']);
         final qty = AppConstants.parseInt(oi['quantity'], 1);
 
-        // Find matching product, or create a stub
-        ProductModel? match;
-        try {
-          match = _allProducts.firstWhere((p) => p.id == productId);
-        } catch (_) {
-          match = null;
-        }
+        // Find matching product, or create a stub. The catalogue answers this
+        // from an id map rather than by walking 5,000 products per order line.
+        final match = productId == null ? null : _catalog.productById(productId);
 
         if (match != null) {
           state.items.add(
@@ -1429,25 +1433,13 @@ class _DineInScreenState extends State<DineInScreen>
 
   // ── FILTERED PRODUCTS ────────────────────────────────────────
 
-  List<ProductModel> get _filteredProducts {
-    // Inactive products are off the menu entirely — they are discontinued, not
-    // temporarily unavailable. Out-of-stock ones stay visible but greyed out,
-    // so staff can see the dish exists and tell a customer it has sold out.
-    final available = _allProducts.where((p) => p.isActive);
-
-    Iterable<ProductModel> list = _selectedCategoryName == 'All'
-        ? available
-        : available.where((p) => p.categoryName == _selectedCategoryName);
-    if (_searchQuery.trim().isNotEmpty) {
-      final q = _searchQuery.toLowerCase();
-      list = list.where(
-        (p) =>
-            p.name.toLowerCase().contains(q) ||
-            (p.sku?.toLowerCase().contains(q) ?? false),
-      );
-    }
-    return list.toList();
-  }
+  /// Filtered against the shared catalogue's in-memory index — local, never a
+  /// request, and shared with Quick Sale so both grids agree on what a search
+  /// matches.
+  List<ProductModel> get _filteredProducts => _catalog.filter(
+    categoryName: _selectedCategoryName,
+    query: _searchQuery,
+  );
 
   // ══════════════════════════════════════════════════
   //  BUILD
@@ -1458,7 +1450,10 @@ class _DineInScreenState extends State<DineInScreen>
   /// lives in the cart panel, which also carries the way back.
   @override
   Widget build(BuildContext context) {
-    if (_isLoading) {
+    // The catalogue only blocks the screen when there is genuinely nothing to
+    // show. A Refresh running over an existing menu leaves the tables and the
+    // product grid up, with progress shown in the header button.
+    if (_isLoading || _catalog.isInitialLoading) {
       return Container(
         color: AppConstants.posBackground,
         child: const Center(
@@ -1492,15 +1487,8 @@ class _DineInScreenState extends State<DineInScreen>
   }
 
   /// Product count per category name, for the category cards and popup.
-  Map<String, int> get _categoryCounts {
-    final counts = <String, int>{kAllCategories: _allProducts.length};
-    for (final category in _categories) {
-      counts[category.name] = _allProducts
-          .where((p) => p.categoryName == category.name)
-          .length;
-    }
-    return counts;
-  }
+  /// Precomputed by the catalogue rather than recounted here on every frame.
+  Map<String, int> get _categoryCounts => _catalog.categoryCounts;
 
   // ══════════════════════════════════════════════════
   //  FLOOR CHIPS — table selection view only
@@ -2019,9 +2007,16 @@ class _DineInScreenState extends State<DineInScreen>
   Widget _buildProductGrid() {
     final products = _filteredProducts;
     if (products.isEmpty) {
+      // An empty catalogue plus an error is a load that failed, not a shop with
+      // nothing to sell — and the two send staff looking for different problems.
+      final failed = _catalog.products.isEmpty && _catalog.lastError != null;
+
       return Center(
         child: Text(
-          'No products found',
+          failed
+              ? 'Could not load products.\nUse Refresh in the header to try again.'
+              : 'No products found',
+          textAlign: TextAlign.center,
           style: GoogleFonts.inter(color: AppConstants.posTextLight),
         ),
       );

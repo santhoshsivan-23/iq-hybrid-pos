@@ -44,6 +44,15 @@
          no Bluetooth radio still runs the POS with a USB scanner. -->
     <uses-feature android:name="android.hardware.bluetooth" android:required="false"/>
 
+    <!-- Exported barcode sheets go to Downloads/IQ POS/Barcode PDF, where the
+         File Manager can find them. Android 10 and up reach that folder through
+         MediaStore, which needs no permission at all — this is only for the
+         older devices that write the file directly, which is why it is capped
+         at API 28. Left uncapped it would be a storage permission a modern
+         device prompts for and never uses. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28"/>
+
     <application
         android:label="flutter_frontend"
         android:name="${applicationName}"

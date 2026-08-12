@@ -6,6 +6,7 @@ import '../models/product_model.dart';
 import '../services/category_service.dart';
 import '../services/product_lookup_service.dart';
 import '../services/product_service.dart';
+import '../state/product_catalog.dart';
 import '../widgets/app_dropdown.dart';
 import '../widgets/image_upload_field.dart';
 
@@ -468,6 +469,22 @@ class _InventoryScreenState extends State<InventoryScreen>
       // barcode moved from one product to another, has to invalidate it or the
       // till would keep ringing up the copy taken before this edit.
       ProductLookupService.instance.clearCache();
+
+      // The shared catalogue is corrected from the row the server just
+      // confirmed — SQLite and the ordering screens both, without a request
+      // between them. Applied from the response rather than the form, so a
+      // value the server adjusted is what the till ends up selling at.
+      final saved = res['product'];
+      if (saved is Map) {
+        ProductCatalog.instance.saveProduct(
+          ProductModel.fromJson(Map<String, dynamic>.from(saved)),
+        );
+      } else {
+        // No row came back, so there is nothing to apply. Fall back to a
+        // re-sync the next time an ordering screen opens.
+        ProductCatalog.instance.markStale();
+      }
+
       _closeProductDrawer();
       _showSnackBar(
         res['message'] ??
@@ -513,6 +530,15 @@ class _InventoryScreenState extends State<InventoryScreen>
           if (index >= 0) _products[index] = updated;
         }
       });
+
+      // "Sold out" is the edit the floor needs fastest, so it goes straight
+      // through to the cache and the ordering screens rather than waiting for
+      // the next time one of them is opened.
+      if (updated != null) {
+        ProductCatalog.instance.saveProduct(updated);
+      } else {
+        ProductCatalog.instance.markStale();
+      }
 
       _showSnackBar(
         updated != null && updated.isOutOfStock
@@ -683,8 +709,10 @@ class _InventoryScreenState extends State<InventoryScreen>
               );
               if (res['success'] == true) {
                 // Otherwise a scan would keep resolving to the product that
-                // has just been removed from the catalogue.
+                // has just been removed from the catalogue — and the ordering
+                // screens would keep offering it for sale.
                 ProductLookupService.instance.clearCache();
+                ProductCatalog.instance.removeProduct(product.id);
                 _showSnackBar('Product deleted successfully');
                 _fetchData(page: _currentPage);
               } else {

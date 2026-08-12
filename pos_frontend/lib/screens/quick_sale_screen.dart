@@ -5,9 +5,8 @@ import '../models/category_model.dart';
 import '../models/product_model.dart';
 import '../models/product_modifier_model.dart';
 import '../services/barcode_cart_mixin.dart';
-import '../services/category_service.dart';
-import '../services/product_service.dart';
 import '../services/settings_service.dart';
+import '../state/product_catalog.dart';
 import '../utils/cart_signature.dart';
 import '../widgets/cart_line_total.dart';
 import '../widgets/category_selector.dart';
@@ -72,13 +71,24 @@ class QuickSaleScreen extends StatefulWidget {
 
 class _QuickSaleScreenState extends State<QuickSaleScreen>
     with BarcodeScanCartMixin<QuickSaleScreen> {
-  bool _isLoading = true;
-  List<CategoryModel> _categories = [];
-  List<ProductModel> _allProducts = [];
-  String _selectedCategoryName = 'All';
+  /// The menu comes from the shared catalogue, not from this screen.
+  ///
+  /// This used to hold `_allProducts` and fetch them in `initState`, which is
+  /// why moving to Dine-In and back re-downloaded the whole thing. Now the
+  /// screen subscribes and draws whatever the catalogue currently holds.
+  final ProductCatalog _catalog = ProductCatalog.instance;
+
+  /// Tax and column count, which are this screen's own settings rather than
+  /// catalogue data. Tracked separately so a slow settings read cannot hold the
+  /// products back, and a catalogue refresh cannot re-trigger a settings read.
+  bool _settingsLoaded = false;
+
+  String _selectedCategoryName = kAllCategories;
   final List<_CartItem> _cart = [];
   final TextEditingController _searchCtrl = TextEditingController();
   String _searchQuery = '';
+
+  List<CategoryModel> get _categories => _catalog.categories;
 
   // Configurable Grid Columns (3, 4, 5, 6, 7 per row)
   int _gridColumns = 4;
@@ -93,15 +103,24 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   @override
   void initState() {
     super.initState();
-    _fetchBackendData();
+    _catalog.addListener(_onCatalogChanged);
+    // Cache-first, and a no-op once the catalogue is loaded. Navigating here
+    // from Dine-In issues no request at all.
+    _catalog.ensureLoaded();
+    _loadScreenSettings();
     startBarcodeScanning();
   }
 
   @override
   void dispose() {
+    _catalog.removeListener(_onCatalogChanged);
     stopBarcodeScanning();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _onCatalogChanged() {
+    if (mounted) setState(() {});
   }
 
   // ── BARCODE SCANNING ────────────────────────────────
@@ -138,53 +157,28 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     );
   }
 
-  Future<void> _fetchBackendData() async {
-    setState(() => _isLoading = true);
+  Future<void> _loadScreenSettings() async {
     final tax = await SettingsService.instance.getTaxPercentage();
     final cols = await SettingsService.instance.getProductGridColumns();
-    final catRes = await CategoryService.instance.getCategories(all: true);
-    final prodRes = await ProductService.instance.getProducts(
-      limit: 100,
-      status: 'Active',
-    );
 
     if (!mounted) return;
 
     setState(() {
       _taxPercentage = tax;
       _gridColumns = cols;
-      _categories = catRes['success'] == true
-          ? catRes['categories'] as List<CategoryModel>
-          : [];
-      _allProducts = prodRes['success'] == true
-          ? prodRes['products'] as List<ProductModel>
-          : [];
-      _isLoading = false;
+      _settingsLoaded = true;
     });
   }
 
   // ── COMPUTED TOTALS ──────────────────────────────────────────
 
-  List<ProductModel> get _filteredProducts {
-    // Inactive products are off the menu entirely — they are discontinued, not
-    // temporarily unavailable. Out-of-stock ones stay visible but greyed out,
-    // so staff can see the dish exists and tell a customer it has sold out.
-    final available = _allProducts.where((p) => p.isActive);
-
-    Iterable<ProductModel> list = _selectedCategoryName == 'All'
-        ? available
-        : available.where((p) => p.categoryName == _selectedCategoryName);
-
-    if (_searchQuery.trim().isNotEmpty) {
-      final q = _searchQuery.toLowerCase();
-      list = list.where(
-        (p) =>
-            p.name.toLowerCase().contains(q) ||
-            (p.sku?.toLowerCase().contains(q) ?? false),
-      );
-    }
-    return list.toList();
-  }
+  /// Filtering happens against the shared catalogue's in-memory index, never
+  /// over the network — a shop with 5,000 products would otherwise pay a round
+  /// trip per keystroke.
+  List<ProductModel> get _filteredProducts => _catalog.filter(
+    categoryName: _selectedCategoryName,
+    query: _searchQuery,
+  );
 
   double get _subtotal => _cart.fold(0.0, (s, i) => s + i.total);
 
@@ -555,7 +549,10 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   /// filter, search, category tabs, product grid — with the cart alongside.
   @override
   Widget build(BuildContext context) {
-    if (_isLoading) {
+    // Only a genuinely empty screen gets the spinner. A Refresh running over a
+    // catalogue that is already here leaves the menu on screen and shows its
+    // progress in the header button instead.
+    if (!_settingsLoaded || _catalog.isInitialLoading) {
       return Container(
         color: AppConstants.posBackground,
         child: const Center(
@@ -622,16 +619,9 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   //  PRODUCT GRID
   // ══════════════════════════════════════════════════
 
-  /// Product count per category name, for the dropdown's badges.
-  Map<String, int> get _categoryCounts {
-    final counts = <String, int>{kAllCategories: _allProducts.length};
-    for (final category in _categories) {
-      counts[category.name] = _allProducts
-          .where((p) => p.categoryName == category.name)
-          .length;
-    }
-    return counts;
-  }
+  /// Product count per category name, for the dropdown's badges. Precomputed
+  /// by the catalogue rather than recounted here on every frame.
+  Map<String, int> get _categoryCounts => _catalog.categoryCounts;
 
   /// Square cards at every column count.
   static const double _childAspectRatio = 1.0;
@@ -650,23 +640,38 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   Widget _buildProductGrid() {
     final products = _filteredProducts;
     if (products.isEmpty) {
+      // An empty catalogue plus an error is a load that failed, not a shop with
+      // nothing to sell. Saying "No products found" to a cashier whose network
+      // is down sends them looking for the wrong problem.
+      final failed = _catalog.products.isEmpty && _catalog.lastError != null;
+
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(
-              Icons.search_off_rounded,
+            Icon(
+              failed ? Icons.cloud_off_rounded : Icons.search_off_rounded,
               size: 48,
-              color: Color(0xFF9CA3AF),
+              color: const Color(0xFF9CA3AF),
             ),
             const SizedBox(height: 12),
             Text(
-              'No products found',
+              failed ? 'Could not load products' : 'No products found',
               style: GoogleFonts.inter(
                 fontSize: 15,
                 color: AppConstants.posTextLight,
               ),
             ),
+            if (failed) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Use Refresh in the header to try again.',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  color: AppConstants.posTextLight,
+                ),
+              ),
+            ],
           ],
         ),
       );

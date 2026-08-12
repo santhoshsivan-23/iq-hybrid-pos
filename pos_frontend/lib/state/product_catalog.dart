@@ -1,0 +1,540 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../data/product_cache.dart';
+import '../data/product_repository.dart';
+import '../models/category_model.dart';
+import '../models/product_model.dart';
+import '../services/auth_service.dart';
+import '../services/product_lookup_service.dart';
+
+// ══════════════════════════════════════════════════════
+//  PRODUCT CATALOGUE  —  the shared product state
+//
+//                    Quick Sale ──┐
+//                                 ├──▶ ProductCatalog ──▶ ProductRepository
+//                    Dine-In ─────┘         │                     │
+//                                           │              Local Product DB
+//                                    notifyListeners
+//
+//  One catalogue for the whole POS, loaded once. Both ordering screens read
+//  from it and neither talks to the product API, which is what makes walking
+//  Quick Sale → Dine-In → Quick Sale cost nothing: the data is already here,
+//  and a screen mounting is not an event that fetches anything.
+//
+//  The split with the database underneath is deliberate. The database is where
+//  the catalogue *lives* — it survives the app closing. This is what the app is
+//  *using* — the products currently on screen, and the notification that they
+//  changed. Neither can do the other's job.
+// ══════════════════════════════════════════════════════
+
+/// The pseudo-category meaning "no category filter".
+///
+/// A filter value, not a category anyone created. Re-exported by
+/// `widgets/category_selector.dart`, so the tabs, the popup and the ViewModel
+/// are all comparing against one string rather than three copies of 'All'.
+const String kAllCategories = 'All';
+
+enum ProductCatalogStatus {
+  /// Nothing has asked for it yet.
+  idle,
+
+  /// A first load is in flight — the cache read, or the download that follows
+  /// when the cache turns out to be empty.
+  loading,
+
+  /// There are products to show. Not the same as "fresh": a catalogue read off
+  /// disk at start-up is ready before the server has been spoken to at all.
+  ready,
+}
+
+class ProductCatalog extends ChangeNotifier {
+  ProductCatalog._();
+  static final ProductCatalog instance = ProductCatalog._();
+
+  /// Overridable for tests.
+  @visibleForTesting
+  ProductRepository repository = ProductRepository.instance;
+
+  /// How the catalogue learns which restaurant it belongs to.
+  ///
+  /// Overridable so a test can name a business without standing up a signed-in
+  /// session. An empty string is a valid key — it is what a device that has not
+  /// signed in yet caches under, and it keeps that state from colliding with
+  /// any real business.
+  @visibleForTesting
+  Future<String> Function() resolveBusinessId = () async {
+    try {
+      final user = await AuthService.instance.getStoredUser();
+      return user?.businessId.trim() ?? '';
+    } catch (_) {
+      // Unreadable storage is not a reason to refuse to load a menu. The empty
+      // key is its own bucket, so nothing cached under it can be mistaken for a
+      // real business's catalogue.
+      return '';
+    }
+  };
+
+  // ── State ───────────────────────────────────────────────────
+
+  /// The business whose catalogue is currently loaded.
+  String _businessId = '';
+
+  List<ProductModel> _products = const [];
+  List<ProductModel> _menu = const [];
+  List<CategoryModel> _categories = const [];
+  Map<String, int> _categoryCounts = const {};
+  Map<int, ProductModel> _byId = const {};
+
+  /// Lowercased search text per entry of [_menu], in the same order. See
+  /// [productSearchText].
+  List<String> _haystacks = const [];
+
+  ProductCatalogStatus _status = ProductCatalogStatus.idle;
+  bool _isRefreshing = false;
+  String? _lastError;
+  DateTime? _lastSyncedAt;
+
+  /// Set when something outside changed the catalogue — a product edited in
+  /// Inventory, say. The next screen to ask for the catalogue re-syncs in the
+  /// background instead of serving an answer already known to be out of date.
+  bool _isStale = false;
+
+  /// The in-flight first load, so two screens mounting at once share one.
+  Future<void>? _initialLoad;
+
+  /// A stored catalogue being erased in the background. See [clear].
+  Future<void>? _pendingWipe;
+
+  // ── Reads ───────────────────────────────────────────────────
+
+  /// Everything cached, Inactive products included.
+  List<ProductModel> get products => _products;
+
+  /// What the ordering screens sell from — Active products only.
+  ///
+  /// Inactive ones are off the menu entirely: they are discontinued, not
+  /// temporarily unavailable. Out-of-stock products stay in here and are greyed
+  /// out by the grid, so staff can still see the dish exists and tell a
+  /// customer it has sold out.
+  List<ProductModel> get menuProducts => _menu;
+
+  List<CategoryModel> get categories => _categories;
+
+  /// Menu-product count per category name, plus `'All'`.
+  ///
+  /// Precomputed because the screens read it from `build`, and recounting 5,000
+  /// products against 20 categories on every frame is 100,000 comparisons for a
+  /// number that only changes when the catalogue does.
+  Map<String, int> get categoryCounts => _categoryCounts;
+
+  ProductCatalogStatus get status => _status;
+
+  /// Whether there is nothing to draw yet.
+  ///
+  /// The distinction the ordering screens need: this is the only state that
+  /// earns a spinner. A refresh over an existing catalogue is *not* one — the
+  /// products stay on screen while it runs.
+  bool get isInitialLoading =>
+      _status != ProductCatalogStatus.ready && _products.isEmpty;
+
+  /// Whether a sync is running. Drives the header button's disabled and
+  /// "Refreshing…" state.
+  bool get isRefreshing => _isRefreshing;
+
+  /// Why the last sync failed, if it did. Cleared by the next success.
+  String? get lastError => _lastError;
+
+  /// When the server was last read successfully — restored from the cache on a
+  /// cold start. Null means never, on this device.
+  DateTime? get lastSyncedAt => _lastSyncedAt;
+
+  ProductModel? productById(int id) => _byId[id];
+
+  /// The business whose catalogue is loaded. Empty before the first load.
+  String get businessId => _businessId;
+
+  // ── Loading ─────────────────────────────────────────────────
+
+  /// Makes sure there is a catalogue for the signed-in business, without
+  /// insisting it is a fresh one.
+  ///
+  /// Called by every screen that shows products, on every mount. What it does
+  /// on the second and later calls is the point of this whole file: nothing.
+  ///
+  ///     already loaded ──▶ return, no request
+  ///     cache has rows ──▶ publish them, no request
+  ///     cache is empty ──▶ download, store, publish
+  Future<void> ensureLoaded() {
+    if (_status == ProductCatalogStatus.ready) {
+      // Loaded — but something may have edited the catalogue since. That is the
+      // one case a mount is allowed to reach the network, and it does so behind
+      // the products already on screen.
+      if (_isStale && !_isRefreshing) {
+        _isStale = false;
+        unawaited(refresh());
+      }
+      return Future.value();
+    }
+
+    return _initialLoad ??= _load();
+  }
+
+  Future<void> _load() async {
+    _status = ProductCatalogStatus.loading;
+    notifyListeners();
+
+    try {
+      // A sign-out may still be erasing the previous business's catalogue. Wait
+      // it out rather than racing it, or this load could read rows that are
+      // about to be — or have half been — deleted.
+      await _pendingWipe;
+
+      _businessId = await resolveBusinessId();
+
+      // Same business as last time → what is on disk is theirs, and this reads
+      // it. A different one → `loadFromCache` has already dropped the previous
+      // restaurant's rows on the way past, so this comes back empty and the
+      // sync below fetches the new business's menu instead.
+      final cached = await repository.loadFromCache(_businessId);
+
+      if (cached.isNotEmpty) {
+        // The restart case: on screen from disk, with no request made and none
+        // waited for. Refreshing from here is the cashier's decision, not a
+        // cost the POS imposes on every launch.
+        _publish(
+          products: cached.products,
+          categories: cached.categories,
+          syncedAt: cached.syncedAt,
+        );
+        _status = ProductCatalogStatus.ready;
+        _isStale = false;
+        notifyListeners();
+        return;
+      }
+
+      // Nothing stored — first run on this device, or straight after a sign-out.
+      await _sync();
+    } finally {
+      _initialLoad = null;
+    }
+  }
+
+  /// Forces a server read: the header's Refresh button.
+  ///
+  /// Returns whether it worked, so the caller can say so. Returns false
+  /// immediately if a sync is already running — two presses of Refresh must not
+  /// become two downloads of 5,000 products.
+  Future<bool> refresh() async {
+    if (_isRefreshing) return false;
+    return _sync();
+  }
+
+  Future<bool> _sync() async {
+    _isRefreshing = true;
+    _lastError = null;
+    notifyListeners();
+
+    try {
+      // Resolved every time rather than trusted from the last load: Refresh can
+      // be pressed on a device that has since been signed into by someone else,
+      // and the catalogue it fetches must be stored under whoever is signed in
+      // *now*.
+      _businessId = await resolveBusinessId();
+
+      final result = await repository.sync(
+        businessId: _businessId,
+        since: _lastSyncedAt,
+      );
+
+      if (!result.success) {
+        // Everything already loaded stays exactly where it is. A till that
+        // blanked its menu because the network dropped would be unusable at the
+        // precise moment that is hardest to fix.
+        _lastError = result.message ?? 'Unable to refresh products.';
+
+        // Ready even when there is nothing to show. The attempt is over, and a
+        // screen left on its spinner would be waiting for something that is
+        // never coming — the failed *first* load on a device with an empty
+        // cache is exactly that case. An empty grid carrying [lastError] is the
+        // honest answer, and it is one a cashier can act on.
+        _status = ProductCatalogStatus.ready;
+        return false;
+      }
+
+      _publish(
+        products: result.products,
+        categories: result.categories,
+        syncedAt: result.syncedAt,
+      );
+      _lastError = null;
+      _status = ProductCatalogStatus.ready;
+      _isStale = false;
+
+      // Scans are answered from a per-session cache of their own. A price, or a
+      // barcode moved to another product, has to invalidate it — otherwise the
+      // till keeps ringing up the copy taken before this sync.
+      ProductLookupService.instance.clearCache();
+      return true;
+    } finally {
+      _isRefreshing = false;
+      notifyListeners();
+    }
+  }
+
+  /// Marks the catalogue known-out-of-date without fetching anything.
+  ///
+  /// The fallback for an edit whose result the server did not hand back. The
+  /// change is picked up the next time an ordering screen opens, rather than by
+  /// re-downloading the whole catalogue the instant someone changes one price.
+  void markStale() {
+    _isStale = true;
+  }
+
+  // ── Write-through: one product or category at a time ────────
+  //
+  //      Inventory / Category screen
+  //              ↓
+  //          Product API          ← the server is still the authority
+  //              ↓
+  //      ProductCatalog.upsert…   ← SQLite and shared state, from its answer
+  //              ↓
+  //      Quick Sale + Dine-In     ← updated without a request between them
+  //
+  // Applied from the row the server returned, never from what was typed into
+  // the form. A rejected or adjusted write then leaves the till showing what
+  // was actually stored rather than what someone hoped to store.
+
+  /// Adds or replaces one product, everywhere.
+  Future<void> saveProduct(ProductModel product) async {
+    final byId = {for (final p in _products) p.id: p};
+    byId[product.id] = product;
+
+    _republish(products: byId.values.toList(growable: false));
+    await repository.saveProduct(_businessId, product);
+  }
+
+  /// Removes one product, everywhere.
+  Future<void> removeProduct(int id) async {
+    if (!_byId.containsKey(id)) return;
+
+    _republish(
+      products: _products.where((p) => p.id != id).toList(growable: false),
+    );
+    await repository.deleteProduct(_businessId, id);
+  }
+
+  /// Adds or replaces one category, everywhere.
+  ///
+  /// A rename also has to reach the products filed under it: the ordering
+  /// screens group by `categoryName`, so a product still carrying the old name
+  /// would drop out of every tab until the next full refresh.
+  Future<void> saveCategory(CategoryModel category) async {
+    final byId = {for (final c in _categories) c.id: c};
+    final previous = byId[category.id];
+    byId[category.id] = category;
+
+    final renamed = previous != null && previous.name != category.name;
+    final touched = <ProductModel>[];
+    final products = renamed
+        ? _products.map((product) {
+            if (product.categoryId != category.id) return product;
+            final moved = _withCategory(product, category.id, category.name);
+            touched.add(moved);
+            return moved;
+          }).toList(growable: false)
+        : _products;
+
+    _republish(products: products, categories: byId.values.toList(growable: false));
+
+    await repository.saveCategory(_businessId, category);
+    if (touched.isNotEmpty) {
+      await repository.saveProducts(_businessId, touched);
+    }
+  }
+
+  /// Removes one category, everywhere, and unfiles the products that were in it.
+  ///
+  /// Mirrors the server, where `products.category_id` is `ON DELETE SET NULL`:
+  /// those products still exist and are still sellable, they simply have no
+  /// category. Leaving them pointing at a category that is gone would show a
+  /// tab that filters to nothing.
+  Future<void> removeCategory(int id) async {
+    final orphaned = <ProductModel>[];
+    final products = _products.map((product) {
+      if (product.categoryId != id) return product;
+      final loose = _withCategory(product, null, null);
+      orphaned.add(loose);
+      return loose;
+    }).toList(growable: false);
+
+    _republish(
+      products: products,
+      categories: _categories.where((c) => c.id != id).toList(growable: false),
+    );
+
+    await repository.deleteCategory(_businessId, id, orphaned);
+  }
+
+  /// The same product, filed under a different category.
+  ///
+  /// Through JSON because [ProductModel] has no `copyWith`, and a hand-written
+  /// one here would be a second place to forget a field when the model grows.
+  static ProductModel _withCategory(
+    ProductModel product,
+    int? categoryId,
+    String? categoryName,
+  ) {
+    return ProductModel.fromJson({
+      ...product.toJson(),
+      'category_id': categoryId,
+      'category_name': categoryName,
+    });
+  }
+
+  /// Publishes an edit to the in-memory state and tells the screens.
+  ///
+  /// Deliberately does not touch [_lastSyncedAt]: a local edit is not a sync,
+  /// and letting it move the watermark would make a future delta sync skip
+  /// everything the server changed in between.
+  void _republish({
+    List<ProductModel>? products,
+    List<CategoryModel>? categories,
+  }) {
+    _publish(
+      products: products ?? _products,
+      categories: categories ?? _categories,
+      syncedAt: _lastSyncedAt,
+    );
+    notifyListeners();
+  }
+
+  /// Forgets the loaded catalogue, leaving the stored one alone.
+  ///
+  /// This is what signing out does. The rows on disk are stamped with the
+  /// business they belong to, so isolation is already guaranteed at the next
+  /// load — dropping them here as well would only punish the common case, where
+  /// the same restaurant signs back in and should open onto a menu rather than
+  /// a download.
+  ///
+  /// Whoever signs in next gets a fresh decision: same business, and the cache
+  /// answers; different business, and [ProductRepository.loadFromCache] removes
+  /// this one's rows before reading.
+  void endSession() {
+    _resetMemory();
+    notifyListeners();
+  }
+
+  /// Drops everything, in memory and on disk, for every business.
+  ///
+  /// The in-memory half happens here and now; erasing the stored copy is left
+  /// running and remembered in [_pendingWipe], which the next load waits on, so
+  /// nothing sits on a spinner while a database is emptied and no later read
+  /// races the erase.
+  Future<void> clear() async {
+    _pendingWipe = repository.clearCache();
+    _resetMemory();
+    notifyListeners();
+  }
+
+  void _resetMemory() {
+    _products = const [];
+    _menu = const [];
+    _categories = const [];
+    _categoryCounts = const {};
+    _byId = const {};
+    _haystacks = const [];
+    _businessId = '';
+    _status = ProductCatalogStatus.idle;
+    _isRefreshing = false;
+    _isStale = false;
+    _lastError = null;
+    _lastSyncedAt = null;
+    _initialLoad = null;
+    _filterKey = null;
+    _filterResult = const [];
+  }
+
+  void _publish({
+    required List<ProductModel> products,
+    required List<CategoryModel> categories,
+    DateTime? syncedAt,
+  }) {
+    _products = List.unmodifiable(products);
+    _categories = List.unmodifiable(categories);
+    _lastSyncedAt = syncedAt ?? _lastSyncedAt;
+
+    final menu = products.where((p) => p.isActive).toList(growable: false);
+    _menu = List.unmodifiable(menu);
+    _haystacks = List.unmodifiable(menu.map(productSearchText));
+    _byId = Map.unmodifiable({for (final p in products) p.id: p});
+
+    final counts = <String, int>{kAllCategories: menu.length};
+    for (final category in categories) {
+      counts[category.name] = 0;
+    }
+    for (final product in menu) {
+      final name = product.categoryName;
+      if (name == null) continue;
+      counts[name] = (counts[name] ?? 0) + 1;
+    }
+    _categoryCounts = Map.unmodifiable(counts);
+
+    // Anything memoised was computed against the catalogue this just replaced.
+    _filterKey = null;
+    _filterResult = const [];
+  }
+
+  // ── Search and filtering ────────────────────────────────────
+
+  String? _filterKey;
+  List<ProductModel> _filterResult = const [];
+
+  /// The menu products matching a category and a search box, as the grid should
+  /// show them.
+  ///
+  /// Local, never a request — a shop with 5,000 products would otherwise put a
+  /// round trip behind every character typed. The last answer is kept, because
+  /// both screens call this straight from `build`, and a rebuild caused by
+  /// something else entirely (a cart line, the clock) must not re-scan the
+  /// catalogue to produce a list it already has.
+  List<ProductModel> filter({
+    String categoryName = kAllCategories,
+    String query = '',
+  }) {
+    final trimmed = query.trim().toLowerCase();
+    final key = '$categoryName $trimmed';
+    if (_filterKey == key) return _filterResult;
+
+    final all = categoryName == kAllCategories;
+    final result = <ProductModel>[];
+
+    for (var i = 0; i < _menu.length; i++) {
+      final product = _menu[i];
+      if (!all && product.categoryName != categoryName) continue;
+      if (trimmed.isNotEmpty && !_haystacks[i].contains(trimmed)) continue;
+      result.add(product);
+    }
+
+    _filterKey = key;
+    _filterResult = List.unmodifiable(result);
+    return _filterResult;
+  }
+
+  /// Puts the catalogue back to a just-started state.
+  ///
+  /// Only for tests: this is a singleton, so without it one test's catalogue
+  /// would answer the next one's first load and no request would be made.
+  ///
+  /// Unlike [clear] this waits for the wipe to finish. A test's `setUp` runs
+  /// outside the fake clock its body runs under, so a wipe left in flight would
+  /// be a future the test can never complete — and the first load, which waits
+  /// on it, would hang rather than fetch.
+  @visibleForTesting
+  Future<void> resetForTests() async {
+    await clear();
+    await _pendingWipe;
+    _pendingWipe = null;
+  }
+}
