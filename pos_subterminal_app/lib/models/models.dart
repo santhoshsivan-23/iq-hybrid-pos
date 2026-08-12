@@ -119,6 +119,14 @@ class CategoryModel {
         status: json['status']?.toString() ?? 'Active',
       );
 
+  /// The inverse of [CategoryModel.fromJson], so a category can be written to
+  /// the local catalogue and read back as the same object.
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'status': status,
+      };
+
   bool get isActive => status == 'Active';
 }
 
@@ -145,6 +153,13 @@ class ProductModifierModel {
         name: json['name']?.toString() ?? '',
         price: AppConstants.parseDouble(json['price']),
       );
+
+  Map<String, dynamic> toJson() => {
+        if (id != null) 'id': id,
+        if (productId != null) 'product_id': productId,
+        'name': name,
+        'price': price,
+      };
 }
 
 class ProductModel {
@@ -153,6 +168,15 @@ class ProductModel {
   final String? subtitle;
   final int? categoryId;
   final String? categoryName;
+
+  /// The shop's own code for this product.
+  ///
+  /// Read but never shown. It is here because the product search used to run on
+  /// the server, whose `LIKE` covered the SKU as well as the name — now that the
+  /// search is answered from the local catalogue, dropping this field would
+  /// quietly stop a waiter finding an item by its code.
+  final String? sku;
+
   final double price;
   final String status;
 
@@ -176,6 +200,7 @@ class ProductModel {
     this.subtitle,
     this.categoryId,
     this.categoryName,
+    this.sku,
     required this.price,
     this.status = 'Active',
     this.stockStatus = 'InStock',
@@ -193,6 +218,7 @@ class ProductModel {
             ? null
             : AppConstants.parseInt(json['category_id']),
         categoryName: json['category_name']?.toString(),
+        sku: json['sku']?.toString(),
         price: AppConstants.parseDouble(json['price']),
         status: json['status']?.toString() ?? 'Active',
         // Products predating availability come back null; "unknown" reads as
@@ -212,6 +238,27 @@ class ProductModel {
                 .toList()
             : const [],
       );
+
+  /// The inverse of [ProductModel.fromJson].
+  ///
+  /// Written whole into the local catalogue so a product comes back off disk
+  /// exactly as the API sent it — modifiers and combo contents included, which
+  /// are what decide whether a restored line is the same dish to the kitchen.
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'subtitle': subtitle,
+        'category_id': categoryId,
+        'category_name': categoryName,
+        'sku': sku,
+        'price': price,
+        'status': status,
+        'stock_status': stockStatus,
+        'image_url': imageUrl,
+        'product_type': productType,
+        'modifiers': modifiers.map((m) => m.toJson()).toList(),
+        'combo_items': comboItems.map((c) => c.toJson()).toList(),
+      };
 
   bool get isActive => status == 'Active';
   bool get isOutOfStock => stockStatus == 'OutOfStock';

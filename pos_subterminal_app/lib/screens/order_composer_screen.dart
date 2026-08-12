@@ -1,11 +1,11 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/models.dart';
-import '../services/pos_service.dart';
+import '../state/product_catalog.dart';
 import '../utils/kitchen_delta.dart';
 import '../widgets/out_of_stock_overlay.dart';
+import '../widgets/refresh_products_button.dart';
 
 /// The order-building screen, shared by Dining and Quick Sale.
 ///
@@ -70,12 +70,26 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   final TextEditingController _customerCtrl = TextEditingController();
 
-  List<CategoryModel> _categories = [];
-  List<ProductModel> _products = [];
-  int? _selectedCategoryId;
-  bool _isLoading = true;
+  /// The menu comes from the shared catalogue, not from this screen.
+  ///
+  /// This used to fetch categories and products in `initState`, and refetch the
+  /// products on every category chip and every debounced keystroke — so a
+  /// waiter opening eight tables downloaded the menu eight times, and typing
+  /// "chi" cost a round trip before anything appeared. All three are now local.
+  final ProductCatalog _catalog = ProductCatalog.instance;
+
+  int? _selectedCategoryId = kAllCategories;
   bool _isSubmitting = false;
-  Timer? _searchDebounce;
+
+  /// Whether the existing order has been read into the cart yet.
+  ///
+  /// A stored line is only a product id until there is a catalogue to look it
+  /// up in, so hydration waits for one — see [_hydrateWhenReady].
+  bool _hydrated = false;
+
+  List<CategoryModel> get _categories => _catalog.categories;
+  List<ProductModel> get _products =>
+      _catalog.filter(categoryId: _selectedCategoryId, query: _searchCtrl.text);
 
   /// What the kitchen has already been told about this table, by
   /// [CartItem.kitchenKey]. Empty for a fresh table and for every quick sale.
@@ -86,44 +100,45 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   @override
   void initState() {
     super.initState();
-    _loadCatalogue();
+    _catalog.addListener(_onCatalogChanged);
+    // Cache-first, and a no-op once the catalogue is loaded. Opening a second
+    // table issues no product request at all.
+    _catalog.ensureLoaded();
+    _hydrateWhenReady();
   }
 
   @override
   void dispose() {
-    _searchDebounce?.cancel();
+    _catalog.removeListener(_onCatalogChanged);
     _searchCtrl.dispose();
     _customerCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _loadCatalogue() async {
-    setState(() => _isLoading = true);
-
-    final categories = await PosService.instance.fetchCategories();
-    final products = await PosService.instance.fetchProducts(
-      search: _searchCtrl.text.trim(),
-      categoryId: _selectedCategoryId,
-    );
-
+  void _onCatalogChanged() {
     if (!mounted) return;
-    setState(() {
-      _categories = categories;
-      _products = products;
-      _isLoading = false;
-      // Hydrated here rather than in initState because a stored line is only a
-      // product id until the catalogue exists to look it up in. This is the
-      // first load, so no search or category filter has narrowed the list yet.
-      _hydrateFromExistingOrder(products);
-    });
+    setState(_hydrateWhenReady);
+  }
+
+  /// Loads the table's open order into the cart, once there is a catalogue.
+  ///
+  /// Hydration has to happen against the *whole* catalogue rather than a
+  /// filtered view, so it reads `_catalog.productById` rather than the grid's
+  /// current contents — a waiter who reopened a table with a category chip
+  /// still selected would otherwise get stub lines for everything outside it.
+  void _hydrateWhenReady() {
+    if (_hydrated) return;
+    if (_catalog.status != ProductCatalogStatus.ready) return;
+    _hydrated = true;
+    _hydrateFromExistingOrder();
   }
 
   /// Loads the table's open order into the cart.
   ///
-  /// Called inside the same setState as the catalogue, so the screen never
-  /// renders an empty cart for a table that has one — a waiter who saw "0
-  /// items" for a seated table would reasonably start the order again.
-  void _hydrateFromExistingOrder(List<ProductModel> catalogue) {
+  /// Called inside the same setState as the catalogue arriving, so the screen
+  /// never renders an empty cart for a table that has one — a waiter who saw
+  /// "0 items" for a seated table would reasonably start the order again.
+  void _hydrateFromExistingOrder() {
     final order = widget.existingOrder;
     if (order == null) return;
 
@@ -143,9 +158,9 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
       final quantity = AppConstants.parseInt(line['quantity']);
       if (quantity <= 0) continue;
 
-      final matches = catalogue.where((p) => p.id == productId);
+      final match = productId == null ? null : _catalog.productById(productId);
 
-      if (matches.isEmpty) {
+      if (match == null) {
         // A dish that has since left the catalogue is still on the table and
         // still has to be cookable. The stored name already carries its
         // sub-lines, so it round-trips unchanged with no modifiers attached.
@@ -162,12 +177,11 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
         continue;
       }
 
-      final product = matches.first;
       _cart.add(
         CartItem(
-          product: product,
+          product: match,
           quantity: quantity,
-          selectedModifiers: _modifiersFromStoredName(product, storedName),
+          selectedModifiers: _modifiersFromStoredName(match, storedName),
         ),
       );
     }
@@ -217,24 +231,14 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
     return restored;
   }
 
-  Future<void> _reloadProducts() async {
-    setState(() => _isLoading = true);
-    final products = await PosService.instance.fetchProducts(
-      search: _searchCtrl.text.trim(),
-      categoryId: _selectedCategoryId,
-    );
-    if (!mounted) return;
-    setState(() {
-      _products = products;
-      _isLoading = false;
-    });
-  }
-
-  void _onSearchChanged(String _) {
-    // Debounced so a fast typist does not fire a request per keystroke.
-    _searchDebounce?.cancel();
-    _searchDebounce = Timer(const Duration(milliseconds: 350), _reloadProducts);
-  }
+  /// Redraws the grid against the catalogue already in memory.
+  ///
+  /// No debounce, because there is nothing to debounce any more: this used to
+  /// fire a request per keystroke and wait 350ms to avoid firing several, which
+  /// meant the grid lagged a third of a second behind the waiter's thumb even
+  /// when the answer was three items long. Filtering 5,000 cached products is
+  /// one pass over a prebuilt index, so it can simply happen per character.
+  void _onSearchChanged(String _) => setState(() {});
 
   // ── Cart ──────────────────────────────────────────
 
@@ -620,6 +624,8 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
             ),
           ],
         ),
+        // Same button, same corner, on every screen the catalogue reaches.
+        actions: const [RefreshProductsButton()],
       ),
       body: Column(
         children: [
@@ -654,10 +660,7 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
               : IconButton(
                   icon: const Icon(Icons.close_rounded, size: 18),
                   color: AppConstants.textLight,
-                  onPressed: () {
-                    _searchCtrl.clear();
-                    _reloadProducts();
-                  },
+                  onPressed: () => setState(_searchCtrl.clear),
                 ),
           filled: true,
           fillColor: AppConstants.surface,
@@ -706,10 +709,7 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
     return ChoiceChip(
       label: Text(label),
       selected: selected,
-      onSelected: (_) {
-        setState(() => _selectedCategoryId = id);
-        _reloadProducts();
-      },
+      onSelected: (_) => setState(() => _selectedCategoryId = id),
       showCheckmark: false,
       labelStyle: GoogleFonts.inter(
         fontSize: 12.5,
@@ -726,13 +726,17 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   }
 
   Widget _buildProductGrid() {
-    if (_isLoading) {
+    // Only a genuinely empty screen gets the spinner. A Refresh running over a
+    // catalogue that is already here leaves the menu up and shows its progress
+    // in the app bar button instead.
+    if (_catalog.isInitialLoading) {
       return const Center(
         child: CircularProgressIndicator(color: AppConstants.green),
       );
     }
 
-    if (_products.isEmpty) {
+    final products = _products;
+    if (products.isEmpty) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -753,9 +757,14 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
             ),
             const SizedBox(height: 5),
             Text(
-              _searchCtrl.text.isEmpty
-                  ? 'Nothing is active in this category.'
-                  : 'Nothing matches "${_searchCtrl.text.trim()}".',
+              // An empty catalogue plus an error is a load that failed, not a
+              // shop with nothing to sell — and the two send a waiter looking
+              // for different problems.
+              _catalog.products.isEmpty && _catalog.lastError != null
+                  ? 'Could not load products. Tap ↻ to try again.'
+                  : _searchCtrl.text.isEmpty
+                      ? 'Nothing is active in this category.'
+                      : 'Nothing matches "${_searchCtrl.text.trim()}".',
               style: GoogleFonts.inter(
                 fontSize: 13,
                 color: AppConstants.textMedium,
@@ -774,8 +783,8 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
         mainAxisSpacing: 11,
         childAspectRatio: 0.86,
       ),
-      itemCount: _products.length,
-      itemBuilder: (_, index) => _buildProductCard(_products[index]),
+      itemCount: products.length,
+      itemBuilder: (_, index) => _buildProductCard(products[index]),
     );
   }
 

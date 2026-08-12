@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/models.dart';
 import '../services/pos_service.dart';
+import '../widgets/refresh_products_button.dart';
 import 'order_composer_screen.dart';
 
 /// Floor plan for waiters: pick a floor, pick a table, build the order.
@@ -135,13 +136,11 @@ class _DiningScreenState extends State<DiningScreen> {
         title: Text('Dining',
             style: GoogleFonts.inter(
                 fontSize: 18, fontWeight: FontWeight.w800)),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: _loadFloors,
-            tooltip: 'Refresh',
-          ),
-        ],
+        // One refresh affordance, not two. This bar already had a button for
+        // reloading the floor plan; rather than sit a second refresh icon next
+        // to it, the same press now syncs the product catalogue and reloads the
+        // floors — which is what "refresh" plainly means on this screen.
+        actions: [RefreshProductsButton(alsoRefresh: _loadFloors)],
       ),
       body: Column(
         children: [

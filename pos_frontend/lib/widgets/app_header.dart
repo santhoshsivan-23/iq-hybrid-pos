@@ -10,6 +10,7 @@ import '../services/notification_center.dart';
 import '../services/session.dart';
 import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
+import 'refresh_products_button.dart';
 
 // ══════════════════════════════════════════════════════
 //  FIXED APP HEADER
@@ -152,6 +153,11 @@ class _AppHeaderState extends State<AppHeader> {
               const SizedBox(width: 10),
               _buildLiveBadge(showLabel: showLabels),
               const Spacer(),
+              // Immediately left of the date and time, and present on every
+              // section rather than inside Quick Sale or Dine-In: the catalogue
+              // it syncs is shared by both, so there is one button for it.
+              RefreshProductsButton(showLabel: showLabels),
+              const SizedBox(width: 10),
               if (showClock) ...[
                 _buildClock(),
                 const SizedBox(width: 12),

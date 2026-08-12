@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/category_model.dart';
 import '../services/category_service.dart';
+import '../state/product_catalog.dart';
 import '../widgets/app_dropdown.dart';
 
 class CategoryScreen extends StatefulWidget {
@@ -257,6 +258,21 @@ class _CategoryScreenState extends State<CategoryScreen> {
                       if (ctx.mounted) Navigator.pop(ctx);
 
                       if (res['success'] == true) {
+                        // Straight through to SQLite and the shared state, from
+                        // the row the server returned. The ordering screens'
+                        // category tabs pick it up without a request — and a
+                        // rename also re-files the products under it.
+                        final saved = res['category'];
+                        if (saved is Map) {
+                          ProductCatalog.instance.saveCategory(
+                            CategoryModel.fromJson(
+                              Map<String, dynamic>.from(saved),
+                            ),
+                          );
+                        } else {
+                          ProductCatalog.instance.markStale();
+                        }
+
                         _showSnackBar(
                           res['message'] ??
                               (isEditing ? 'Category updated!' : 'Category added successfully!'),
@@ -318,6 +334,11 @@ class _CategoryScreenState extends State<CategoryScreen> {
 
               final res = await CategoryService.instance.deleteCategory(category.id);
               if (res['success'] == true) {
+                // The server sets `products.category_id` to NULL for anything
+                // filed here; the catalogue applies the same rule locally, so
+                // those dishes stay sellable and the tab stops offering a
+                // filter that would match nothing.
+                ProductCatalog.instance.removeCategory(category.id);
                 _showSnackBar('Category deleted successfully');
                 _fetchCategories(page: _currentPage);
               } else {

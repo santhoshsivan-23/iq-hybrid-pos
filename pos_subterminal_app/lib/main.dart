@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'constants/app_constants.dart';
@@ -6,6 +8,7 @@ import 'screens/login_screen.dart';
 import 'screens/terminal_selection_screen.dart';
 import 'services/auth_service.dart';
 import 'services/pos_service.dart';
+import 'state/product_catalog.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -23,6 +26,13 @@ Future<void> main() async {
     initialRoute = '/terminal';
   } else {
     initialRoute = '/home';
+
+    // Deliberately not awaited. The stored catalogue is read while the first
+    // frame is drawn, so the first table a waiter opens shows a menu instead of
+    // a spinner — but a slow disk, or an empty cache that has to download 5,000
+    // products over the restaurant's wifi, must never stand between a waiter
+    // and a running app.
+    unawaited(ProductCatalog.instance.ensureLoaded());
   }
 
   runApp(MobilePosApp(initialRoute: initialRoute));
