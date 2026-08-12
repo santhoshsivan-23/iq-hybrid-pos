@@ -247,6 +247,45 @@ class SqliteProductCache implements ProductCache {
   }
 
   @override
+  Future<ProductModel?> findByScanCode(String businessId, String code) async {
+    final wanted = code.trim();
+    if (wanted.isEmpty) return null;
+
+    await open();
+    final db = _db;
+    if (db == null) return _fallback.findByScanCode(businessId, wanted);
+
+    try {
+      // Two matches in one statement, ordered so the SKU wins a tie — the same
+      // rule the server applies, so a scan resolves to the same product whether
+      // it was answered from here or from the API.
+      //
+      // COLLATE NOCASE because a Code 39 label only carries upper case: a SKU
+      // stored as `chk-bur-001` comes back off the gun as `CHK-BUR-001`, and an
+      // exact comparison would send a scan to the network for a product that is
+      // already on the device. It costs the index on (business_id, sku), whose
+      // collation is binary — so `business_id` still narrows the scan to this
+      // business's rows, and only those are compared.
+      //
+      // Raw rather than `query` because the tie-breaker is a bound value inside
+      // ORDER BY, which `whereArgs` cannot reach.
+      final rows = await db.rawQuery(
+        'SELECT payload FROM products '
+        ' WHERE business_id = ? '
+        '   AND (sku = ? COLLATE NOCASE OR barcode = ? COLLATE NOCASE) '
+        ' ORDER BY (sku = ? COLLATE NOCASE) DESC, id ASC '
+        ' LIMIT 1',
+        [businessId, wanted, wanted, wanted],
+      );
+      if (rows.isEmpty) return null;
+      return _decodeProduct(rows.first['payload']);
+    } catch (error) {
+      debugPrint('Product cache scan lookup failed: $error');
+      return null;
+    }
+  }
+
+  @override
   Future<void> retainOnly(String businessId) async {
     await open();
     final db = _db;

@@ -37,6 +37,14 @@ class MainActivity : FlutterActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             ScannerChannel.METHOD_CHANNEL
         ).setMethodCallHandler(scanner)
+
+        // Exported barcode sheets, which have to land where the File Manager
+        // will show them. Application context again: writing a file needs
+        // nothing from the activity, and holding one would outlive a rotation.
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            FileExportChannel.METHOD_CHANNEL
+        ).setMethodCallHandler(FileExportChannel(applicationContext))
     }
 
     private var scannerChannel: ScannerChannel? = null

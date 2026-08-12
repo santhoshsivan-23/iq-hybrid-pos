@@ -89,6 +89,18 @@ abstract class ProductCache {
   /// has never been synced on this device.
   Future<CachedCatalog> read(String businessId);
 
+  /// The one product this business stores under a scanned code, or null.
+  ///
+  /// The scan path's read, kept apart from [read] on purpose: resolving a
+  /// barcode by pulling 5,000 rows off disk and decoding every payload to look
+  /// at one column would put the whole catalogue between the cashier's hand and
+  /// the bag. This is a single indexed row instead.
+  ///
+  /// Matches the server: `sku` first, the legacy `barcode` column only after it
+  /// misses, so a till answers a scan with the same product whether the answer
+  /// came from here or from the API.
+  Future<ProductModel?> findByScanCode(String businessId, String code);
+
   /// Drops every business's rows except this one.
   ///
   /// Called before a read, so a till that has changed hands is not merely
@@ -158,6 +170,35 @@ class InMemoryProductCache implements ProductCache {
   @override
   Future<CachedCatalog> read(String businessId) async =>
       _byBusiness[businessId] ?? const CachedCatalog.empty();
+
+  @override
+  Future<ProductModel?> findByScanCode(String businessId, String code) async {
+    final wanted = code.trim();
+    if (wanted.isEmpty) return null;
+
+    final products = (await read(businessId)).products;
+    // Two passes rather than one, so a product whose *legacy* barcode happens
+    // to equal another product's SKU cannot win the tie — the same precedence
+    // the server's `ORDER BY (sku = ?) DESC` gives.
+    for (final product in products) {
+      if (_sameCode(product.sku, wanted)) return product;
+    }
+    for (final product in products) {
+      if (_sameCode(product.barcode, wanted)) return product;
+    }
+    return null;
+  }
+
+  /// Case-insensitively, and ignoring the whitespace a scanner can append.
+  ///
+  /// Code 39 carries uppercase only, so a SKU stored in lower case comes back
+  /// off the gun in upper case; matching exactly would send that scan to the
+  /// network for a product this device already has.
+  static bool _sameCode(String? stored, String wanted) {
+    final value = stored?.trim();
+    if (value == null || value.isEmpty) return false;
+    return value.toLowerCase() == wanted.toLowerCase();
+  }
 
   @override
   Future<void> retainOnly(String businessId) async {

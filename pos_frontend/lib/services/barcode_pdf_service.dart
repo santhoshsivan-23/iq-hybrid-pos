@@ -1,14 +1,12 @@
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
-import 'package:file_picker/file_picker.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../models/product_model.dart';
 import '../widgets/barcode_view.dart';
+import 'export_storage.dart';
 
 // ══════════════════════════════════════════════════════
 //  BARCODE PDF EXPORT
@@ -21,7 +19,7 @@ import '../widgets/barcode_view.dart';
 //            ↓
 //      more than 10 → more pages, last one part-filled
 //            ↓
-//      save to disk
+//      save into IQ POS/Barcode PDF
 //
 //  Independent of printing in both directions: exporting does not need a
 //  printer configured, does not consult one, and cannot be affected by a
@@ -35,7 +33,8 @@ const int _columns = 2;
 
 /// What an export produced.
 class BarcodeExportResult {
-  /// Where the file was written, or null when nothing was written.
+  /// Where the file was written — the full path inside `IQ POS/Barcode PDF` —
+  /// or null when nothing was written.
   final String? path;
 
   /// Products included in the PDF.
@@ -46,11 +45,8 @@ class BarcodeExportResult {
 
   final int pages;
 
-  /// Set when the export failed or the operator cancelled the save dialog.
+  /// Set when the export failed.
   final String? error;
-
-  /// True when the operator backed out rather than anything going wrong.
-  final bool cancelled;
 
   const BarcodeExportResult({
     this.path,
@@ -58,7 +54,6 @@ class BarcodeExportResult {
     this.skipped = const [],
     this.pages = 0,
     this.error,
-    this.cancelled = false,
   });
 
   bool get success => path != null && error == null;
@@ -209,11 +204,14 @@ class BarcodePdfService {
     );
   }
 
-  /// Builds the PDF and writes it where the operator chooses.
+  /// Builds the PDF and files it under `IQ POS/Barcode PDF`.
   ///
-  /// Windows and the other desktops get a native Save dialog. Android has no
-  /// equivalent for a plain file, so the PDF lands in the app's documents
-  /// directory and the path is reported back — which is what the caller shows.
+  /// Always that folder, on every platform, created on the first export and
+  /// reused afterwards — see [ExportStorage] for where it sits on each. There
+  /// is no Save dialog: an operator printing labels for a delivery should find
+  /// this run's sheet beside the last one, which is not something "wherever the
+  /// dialog happened to be pointing" can promise. The full path is reported
+  /// back, and it is what the screen shows.
   Future<BarcodeExportResult> exportToFile(List<ProductModel> products) async {
     if (products.isEmpty) {
       return const BarcodeExportResult(
@@ -246,23 +244,14 @@ class BarcodePdfService {
     }
 
     final pages = (good.length / kLabelsPerPage).ceil();
-    final filename =
-        'barcodes-${DateTime.now().toIso8601String().split('T').first}.pdf';
 
     try {
-      final path = await _write(bytes, filename);
-      if (path == null) {
-        // Cancelled, not failed. Reported apart so the screen stays quiet
-        // instead of showing an error for something the operator chose.
-        return BarcodeExportResult(
-          exported: good,
-          skipped: bad,
-          pages: pages,
-          cancelled: true,
-        );
-      }
+      final saved = await ExportStorage.instance.saveBarcodePdf(
+        bytes: bytes,
+        fileName: fileName(DateTime.now()),
+      );
       return BarcodeExportResult(
-        path: path,
+        path: saved.path,
         exported: good,
         skipped: bad,
         pages: pages,
@@ -275,31 +264,18 @@ class BarcodePdfService {
     }
   }
 
-  /// Returns the path written, or null when the operator cancelled.
-  Future<String?> _write(Uint8List bytes, String filename) async {
-    if (!kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
-      final path = await FilePicker.saveFile(
-        dialogTitle: 'Save barcode labels',
-        fileName: filename,
-        type: FileType.custom,
-        allowedExtensions: const ['pdf'],
-        bytes: bytes,
-      );
-      if (path == null) return null;
-
-      // On desktop `saveFile` returns the chosen path but does not always
-      // write the bytes itself, so the write is done here. Harmless when the
-      // platform already wrote them — the content is identical.
-      final file = File(path);
-      if (!await file.exists() || await file.length() != bytes.length) {
-        await file.writeAsBytes(bytes, flush: true);
-      }
-      return path;
-    }
-
-    final dir = await getApplicationDocumentsDirectory();
-    final path = '${dir.path}${Platform.pathSeparator}$filename';
-    await File(path).writeAsBytes(bytes, flush: true);
-    return path;
+  /// What one export is called.
+  ///
+  /// Down to the second, not just the date. The file now goes to a fixed folder
+  /// rather than a name the operator confirms in a dialog, so two runs on the
+  /// same day would otherwise have the second silently replace the first — and
+  /// on Android, where MediaStore renames a collision instead, leave a stray
+  /// `barcodes-2026-08-12 (1).pdf` that says nothing about which run it was.
+  @visibleForTesting
+  static String fileName(DateTime at) {
+    String two(int value) => value.toString().padLeft(2, '0');
+    final date = '${at.year}-${two(at.month)}-${two(at.day)}';
+    final time = '${two(at.hour)}${two(at.minute)}${two(at.second)}';
+    return 'barcodes-$date-$time.pdf';
   }
 }

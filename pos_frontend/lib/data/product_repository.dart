@@ -125,6 +125,19 @@ class ProductRepository {
     return read ?? const CachedCatalog.empty();
   }
 
+  /// Resolves a scanned code against what this device already has. No network.
+  ///
+  /// The first step of every scan: a till that has synced its catalogue holds
+  /// the answer already, and going to the server for it would put a round trip
+  /// — and, on a counter whose connection has dropped, a six-second timeout —
+  /// between the item leaving the cashier's hand and reaching the bag.
+  ///
+  /// Null covers both "this business has no such code" and "the cache could not
+  /// answer". Neither is a verdict: the caller falls through to the API, which
+  /// is the only thing allowed to say a product does not exist.
+  Future<ProductModel?> findCachedByScanCode(String businessId, String code) =>
+      _guard(() => cache.findByScanCode(businessId, code), 'scan lookup');
+
   /// Whether the catalogue will survive a restart on this device.
   bool get isCachePersistent => cache.isPersistent;
 
