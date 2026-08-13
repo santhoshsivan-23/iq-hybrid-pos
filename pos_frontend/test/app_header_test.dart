@@ -73,7 +73,7 @@ void main() {
       await _pumpHeader(tester);
 
       expect(find.text('IQ POS'), findsOneWidget);
-      expect(find.byIcon(Icons.point_of_sale_rounded), findsOneWidget);
+      expect(find.byType(Image), findsOneWidget);
       // The old branding is gone from the shell entirely.
       expect(find.text('CHILI POS'), findsNothing);
     });

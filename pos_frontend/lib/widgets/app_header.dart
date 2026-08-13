@@ -511,17 +511,27 @@ class _AppHeaderState extends State<AppHeader> {
           width: 42,
           height: 42,
           decoration: BoxDecoration(
-            color: AppConstants.posGreen,
+            color: AppConstants.posGreenLight,
             borderRadius: BorderRadius.circular(11),
+            border: Border.all(color: AppConstants.posGreen, width: 1.5),
             boxShadow: [
               BoxShadow(
-                color: AppConstants.posGreen.withValues(alpha: 0.28),
+                color: AppConstants.posGreen.withValues(alpha: 0.15),
                 blurRadius: 8,
                 offset: const Offset(0, 2),
               ),
             ],
           ),
-          child: const Icon(Icons.point_of_sale_rounded, size: 23, color: Colors.white),
+          child: Center(
+            child: FractionallySizedBox(
+              widthFactor: 0.8,
+              heightFactor: 0.8,
+              child: Image.asset(
+                'assets/images/IQ.png',
+                fit: BoxFit.contain,
+              ),
+            ),
+          ),
         ),
         if (showWordmark) ...[
           const SizedBox(width: 11),

@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -15,21 +16,23 @@ void main() {
     await TerminalService.instance.clearTerminal();
   });
 
-  testWidgets('an unauthenticated launch lands on login',
+  testWidgets('an unauthenticated launch lands on login with IQ logo',
       (WidgetTester tester) async {
     await tester.pumpWidget(const POSApp(initialRoute: '/login'));
     await tester.pump();
 
     expect(find.byType(LoginScreen), findsOneWidget);
+    expect(find.byType(Image), findsOneWidget);
     expect(find.text('Sign In'), findsOneWidget);
   });
 
-  testWidgets('a session without a terminal lands on the picker',
+  testWidgets('a session without a terminal lands on the picker with IQ logo',
       (WidgetTester tester) async {
     await tester.pumpWidget(const POSApp(initialRoute: '/terminal'));
     await tester.pump();
 
     expect(find.byType(TerminalSelectionScreen), findsOneWidget);
+    expect(find.byType(Image), findsOneWidget);
     expect(find.text('Select Your Terminal'), findsOneWidget);
   });
 

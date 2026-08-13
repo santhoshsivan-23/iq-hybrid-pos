@@ -50,3 +50,4 @@ flutter:
   assets:
     # Played on the Primary terminal when a Sub terminal sends in an order.
     - assets/sounds/
+    - assets/images/
