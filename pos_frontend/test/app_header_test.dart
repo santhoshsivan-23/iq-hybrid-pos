@@ -300,5 +300,72 @@ void main() {
       expect(find.text('CHILI POS'), findsNothing);
       expect(find.text('🌶️'), findsNothing);
     });
+
+    testWidgets('carries Grid/List toggle card with MENU text removed',
+        (tester) async {
+      bool toggledToGrid = false;
+      bool toggledToList = false;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Row(
+              children: [
+                SidebarWidget(
+                  selectedSection: PosSection.quickSale,
+                  isListView: true,
+                  primarySections: kSidebarPrimarySections,
+                  bottomSections: kSidebarBottomSections,
+                  onSectionSelected: (_) {},
+                  onToggleToList: () => toggledToList = true,
+                  onToggleToGrid: () => toggledToGrid = true,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('MENU'), findsNothing);
+      expect(find.byIcon(Icons.grid_view_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.view_list_rounded), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.grid_view_rounded));
+      expect(toggledToGrid, isTrue);
+
+      await tester.tap(find.byIcon(Icons.view_list_rounded));
+      expect(toggledToList, isTrue);
+    });
+
+    testWidgets('shows list icon to expand menu when in grid mode',
+        (tester) async {
+      bool toggledToList = false;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Row(
+              children: [
+                SidebarWidget(
+                  selectedSection: PosSection.quickSale,
+                  isListView: false,
+                  primarySections: kSidebarPrimarySections,
+                  bottomSections: kSidebarBottomSections,
+                  onSectionSelected: (_) {},
+                  onToggleToList: () => toggledToList = true,
+                  onToggleToGrid: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byIcon(Icons.view_list_rounded), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.view_list_rounded));
+      expect(toggledToList, isTrue);
+    });
   });
 }
