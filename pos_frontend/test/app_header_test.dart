@@ -6,7 +6,9 @@ import 'package:flutter_frontend/constants/app_constants.dart';
 import 'package:flutter_frontend/constants/pos_sections.dart';
 import 'package:flutter_frontend/data/product_cache.dart';
 import 'package:flutter_frontend/data/product_repository.dart';
+import 'package:flutter_frontend/models/terminal_model.dart';
 import 'package:flutter_frontend/models/user_model.dart';
+import 'package:flutter_frontend/services/terminal_service.dart';
 import 'package:flutter_frontend/state/product_catalog.dart';
 import 'package:flutter_frontend/widgets/app_header.dart';
 import 'package:flutter_frontend/widgets/refresh_products_button.dart';
@@ -83,8 +85,8 @@ void main() {
       expect(find.text('Logout'), findsOneWidget);
       expect(find.byIcon(Icons.account_circle_outlined), findsOneWidget);
 
-      // Clock: "TUE 11:34:32" over "21/07/2026".
-      expect(find.textContaining(RegExp(r'^[A-Z]{3} \d{2}:\d{2}:\d{2}$')), findsOneWidget);
+      // Clock: "TUE 11:34:32 AM" over "21/07/2026".
+      expect(find.textContaining(RegExp(r'^[A-Z]{3} \d{2}:\d{2}:\d{2} (AM|PM)$')), findsOneWidget);
       expect(find.textContaining(RegExp(r'^\d{2}/\d{2}/\d{4}$')), findsOneWidget);
     });
 
@@ -97,7 +99,7 @@ void main() {
 
       final refresh = tester.getRect(find.byType(RefreshProductsButton));
       final clock = tester.getRect(
-        find.textContaining(RegExp(r'^[A-Z]{3} \d{2}:\d{2}:\d{2}$')),
+        find.textContaining(RegExp(r'^[A-Z]{3} \d{2}:\d{2}:\d{2} (AM|PM)$')),
       );
 
       // Left of the date and time, with nothing but the gap and the clock
@@ -173,7 +175,29 @@ void main() {
       expect(find.byIcon(Icons.account_circle_outlined), findsOneWidget);
     });
 
-    testWidgets('profile dropdown shows the signed-in user', (tester) async {
+    testWidgets('header no longer carries terminal badge or live badge',
+        (tester) async {
+      await _pumpHeader(tester);
+
+      expect(find.text('Live'), findsNothing);
+      expect(find.text('Offline'), findsNothing);
+      expect(find.text('PRIMARY'), findsNothing);
+      expect(find.text('SUB'), findsNothing);
+    });
+
+    testWidgets('profile dropdown shows the signed-in user and terminal name',
+        (tester) async {
+      await TerminalService.instance.selectTerminal(
+        const TerminalModel(
+          id: 1,
+          businessId: '100',
+          terminalName: 'Front Counter',
+          terminalCode: 'POS-01',
+          terminalType: 'Primary',
+          status: 'Active',
+        ),
+      );
+
       await _pumpHeader(tester);
 
       await tester.tap(find.byIcon(Icons.account_circle_outlined));
@@ -183,6 +207,7 @@ void main() {
       expect(find.text('Admin'), findsOneWidget);
       expect(find.text('Chili Restaurant'), findsOneWidget);
       expect(find.text('sarah@chili.test'), findsOneWidget);
+      expect(find.text('Terminal: Front Counter'), findsOneWidget);
     });
   });
 

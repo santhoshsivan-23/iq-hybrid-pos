@@ -225,7 +225,7 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                   style: GoogleFonts.robotoMono(
                       fontSize: 11.5,
                       height: 1.5,
-                      color: AppConstants.posTextDark),
+                      color: Colors.black),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -250,7 +250,7 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                           style: GoogleFonts.robotoMono(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w700,
-                              color: AppConstants.posTextDark)),
+                              color: Colors.black)),
 
                       // Address & phone lines
                       for (final line in addrLines)
@@ -258,7 +258,7 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                             textAlign: TextAlign.center,
                             style: GoogleFonts.robotoMono(
                                 fontSize: 10,
-                                color: AppConstants.posTextMedium)),
+                                color: Colors.black87)),
 
                       _sep(),
 
@@ -269,18 +269,24 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                           Text('Date: $formattedDate',
                               style: GoogleFonts.robotoMono(
                                   fontSize: 10,
-                                  color: AppConstants.posTextMedium)),
+                                  fontWeight: FontWeight.w500,
+                                  color: Colors.black87)),
                           Text('Time: $formattedTime',
                               style: GoogleFonts.robotoMono(
                                   fontSize: 10,
-                                  color: AppConstants.posTextMedium)),
+                                  fontWeight: FontWeight.w500,
+                                  color: Colors.black87)),
                         ],
                       ),
 
                       _sep(),
 
                       Text(order.orderNumber ?? '',
-                          textAlign: TextAlign.center),
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.robotoMono(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.black)),
 
                       _sep(),
 
@@ -289,7 +295,7 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                           style: GoogleFonts.robotoMono(
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
-                              color: AppConstants.posTextDark)),
+                              color: Colors.black)),
 
                       _sep(),
 
@@ -312,10 +318,21 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                               child: Text('${item.quantity}×',
                                   style: GoogleFonts.robotoMono(
                                       fontSize: 11.5,
-                                      color: AppConstants.posTextMedium)),
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.black87)),
                             ),
-                            Expanded(child: Text(item.name)),
-                            Text(formatCurrency(item.lineTotal)),
+                            Expanded(
+                              child: Text(item.name,
+                                  style: GoogleFonts.robotoMono(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.black)),
+                            ),
+                            Text(formatCurrency(item.lineTotal),
+                                style: GoogleFonts.robotoMono(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.black)),
                           ],
                         ),
                         for (final ci in item.comboItems)
@@ -349,12 +366,12 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                           style: GoogleFonts.robotoMono(
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
-                              color: AppConstants.posTextDark)),
+                              color: Colors.black)),
                       const SizedBox(height: 4),
                       Text('Powered by IQ POS',
                           textAlign: TextAlign.center,
                           style: GoogleFonts.robotoMono(
-                              fontSize: 9, color: AppConstants.posTextLight)),
+                              fontSize: 9, color: Colors.black54)),
                     ],
                   ),
                 ),
@@ -397,15 +414,17 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
         textAlign: alignRight ? TextAlign.right : TextAlign.left,
         style: GoogleFonts.robotoMono(
             fontSize: 9.5,
-            fontWeight: FontWeight.w600,
-            color: AppConstants.posTextMedium),
+            fontWeight: FontWeight.w700,
+            color: Colors.black87),
       );
 
   Widget _subLine(String name) => Padding(
         padding: const EdgeInsets.only(left: 40),
         child: Text('↳ $name',
             style: GoogleFonts.robotoMono(
-                fontSize: 10.5, color: AppConstants.posTextMedium)),
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+                color: Colors.black87)),
       );
 
   Widget _totalRow(String label, String value, {bool bold = false}) => Row(
@@ -414,17 +433,13 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
           Text(label,
               style: GoogleFonts.robotoMono(
                   fontSize: 11.5,
-                  fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
-                  color: bold
-                      ? AppConstants.posTextDark
-                      : AppConstants.posTextMedium)),
+                  fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
+                  color: bold ? Colors.black : Colors.black87)),
           Text(value,
               style: GoogleFonts.robotoMono(
                   fontSize: 11.5,
-                  fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
-                  color: bold
-                      ? AppConstants.posTextDark
-                      : AppConstants.posTextMedium)),
+                  fontWeight: bold ? FontWeight.w700 : FontWeight.w600,
+                  color: bold ? Colors.black : Colors.black87)),
         ],
       );
 }

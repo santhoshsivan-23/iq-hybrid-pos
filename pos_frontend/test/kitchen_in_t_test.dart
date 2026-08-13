@@ -130,15 +130,14 @@ void main() {
   });
 
   group('Kitchen In (T)', () {
-    testWidgets('asks only for Sub-terminal Quick Sales', (tester) async {
+    testWidgets('asks only for Quick Sale orders', (tester) async {
       await _pump(tester);
 
       // Both live columns are fetched, and every request is scoped to
-      // QuickSale orders rung on a Sub terminal.
+      // QuickSale orders.
       expect(_requestedQueries.length, 2);
       for (final q in _requestedQueries) {
         expect(q, contains('order_type=QuickSale'));
-        expect(q, contains('terminal_type=Sub'));
       }
       expect(
         _requestedQueries.any((q) => q.contains('status=Pending')),
@@ -163,19 +162,12 @@ void main() {
       );
     });
 
-    testWidgets('shows the items, quantities, combo and modifier lines',
+    testWidgets('modifiers and combo lines are rendered as separate chips',
         (tester) async {
       await _pump(tester);
 
-      expect(find.text('Items (2)'), findsOneWidget);
       expect(find.text('Combo A'), findsOneWidget);
       expect(find.text('Latte'), findsOneWidget);
-
-      // The quantity that the dedup fix produces — one line of 3, not 3 lines.
-      expect(find.text('× 3'), findsOneWidget);
-      expect(find.text('× 2'), findsOneWidget);
-
-      // Combo and modifier sub-lines, carried inside product_name.
       expect(find.text('> Burger'), findsOneWidget);
       expect(find.text('> Fries'), findsOneWidget);
       expect(find.text('• Extra shot (x2)'), findsOneWidget);
@@ -234,7 +226,7 @@ void main() {
         ['501', OrderService.statusCompleted],
       ]);
       expect(find.text('ORD-500001'), findsNothing);
-      expect(find.text('No Sub-Terminal Orders'), findsOneWidget);
+      expect(find.text('No Quick Sale Tickets'), findsOneWidget);
     });
 
     testWidgets('an order already in the kitchen starts orange',

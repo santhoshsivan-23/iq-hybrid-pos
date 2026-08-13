@@ -51,7 +51,8 @@ async function getAnalyticsData(req, res) {
         COUNT(CASE WHEN order_status IN ('Cancelled', 'Canceled') THEN 1 END) as cancelled_orders,
         COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN grand_total ELSE 0 END), 0) as total_revenue,
         COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN subtotal ELSE 0 END), 0) as total_sales,
-        COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN discount_amount ELSE 0 END), 0) as total_discount
+        COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN discount_amount ELSE 0 END), 0) as total_discount,
+        COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN tax_amount ELSE 0 END), 0) as total_tax
       FROM orders
       WHERE created_at >= ? AND created_at <= ?`,
       [startDateTime, endDateTime]
@@ -65,6 +66,7 @@ async function getAnalyticsData(req, res) {
       total_revenue: 0,
       total_sales: 0,
       total_discount: 0,
+      total_tax: 0,
     };
 
     const totalOrders = parseInt(summary.total_orders, 10) || 0;
@@ -73,6 +75,7 @@ async function getAnalyticsData(req, res) {
     const cancelledOrders = parseInt(summary.cancelled_orders, 10) || 0;
     const totalSales = parseFloat(summary.total_sales) || 0;
     const totalDiscount = parseFloat(summary.total_discount) || 0;
+    const totalTax = parseFloat(summary.total_tax) || 0;
     const netSales = parseFloat((totalSales - totalDiscount).toFixed(2));
     const totalRevenue = netSales; // Net Sales is the true net revenue after discount
 
@@ -226,6 +229,7 @@ async function getAnalyticsData(req, res) {
         revenue_growth: revenueGrowth,
         total_sales: totalSales,
         total_discount: totalDiscount,
+        total_tax: totalTax,
         net_sales: netSales,
       },
       daily_data: dailyData,

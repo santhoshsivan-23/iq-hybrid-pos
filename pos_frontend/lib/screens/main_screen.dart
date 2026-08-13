@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../constants/app_constants.dart';
 import '../constants/pos_sections.dart';
+import '../models/user_model.dart';
+import '../services/auth_service.dart';
 import '../services/barcode_scanner_service.dart';
 import '../services/socket_service.dart';
 import '../widgets/app_header.dart';
@@ -44,6 +46,8 @@ class _MainScreenState extends State<MainScreen> {
   /// the refresh here instead of every screen needing its own socket listener.
   int _liveOrderRevision = 0;
 
+  UserModel? _currentUser;
+
   /// Subscribed here directly.
   ///
   /// This used to arrive through the alert-card overlay that wrapped the shell,
@@ -56,6 +60,7 @@ class _MainScreenState extends State<MainScreen> {
   @override
   void initState() {
     super.initState();
+    _loadUser();
     _orderSub = SocketService.instance.onOrderCreated.listen(_onLiveOrder);
 
     // Started from the shell rather than from `main()`: this installs a
@@ -64,6 +69,11 @@ class _MainScreenState extends State<MainScreen> {
     // because a scan has to reach an open Dine-In or Quick Sale cart whether or
     // not anyone has visited the settings screen this session.
     BarcodeScannerService.instance.start();
+  }
+
+  Future<void> _loadUser() async {
+    final user = await AuthService.instance.getStoredUser();
+    if (mounted) setState(() => _currentUser = user);
   }
 
   @override
@@ -84,6 +94,14 @@ class _MainScreenState extends State<MainScreen> {
   void _selectSection(PosSection section) {
     if (_selectedSection == section) return;
     setState(() => _selectedSection = section);
+  }
+
+  List<PosSection> get _bottomSections {
+    final isAdmin = _currentUser?.isAdmin ?? false;
+    if (isAdmin) {
+      return kSidebarBottomSections;
+    }
+    return kSidebarBottomSections.where((s) => s != PosSection.account).toList();
   }
 
   Widget _buildContent() {
@@ -127,6 +145,10 @@ class _MainScreenState extends State<MainScreen> {
       case PosSection.printers:
         return PrintersScreen(onMenuToggle: _toggleSidebar);
       case PosSection.account:
+        final isAdmin = _currentUser?.isAdmin ?? false;
+        if (!isAdmin) {
+          return const QuickSaleScreen();
+        }
         return const AccountScreen();
       case PosSection.settings:
         return const SettingsScreen();
@@ -151,7 +173,7 @@ class _MainScreenState extends State<MainScreen> {
                   selectedSection: _selectedSection,
                   isListView: _isListView,
                   primarySections: kSidebarPrimarySections,
-                  bottomSections: kSidebarBottomSections,
+                  bottomSections: _bottomSections,
                   onSectionSelected: _selectSection,
                   onToggleToList: () => setState(() => _isListView = true),
                   onToggleToGrid: () => setState(() => _isListView = false),
