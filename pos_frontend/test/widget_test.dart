@@ -16,11 +16,13 @@ void main() {
     await TerminalService.instance.clearTerminal();
   });
 
-  testWidgets('an unauthenticated launch lands on login with IQ logo',
+  testWidgets('an unauthenticated launch lands on login with IQ logo and title',
       (WidgetTester tester) async {
     await tester.pumpWidget(const POSApp(initialRoute: '/login'));
     await tester.pump();
 
+    final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(app.title, 'IQ Pos');
     expect(find.byType(LoginScreen), findsOneWidget);
     expect(find.byType(Image), findsOneWidget);
     expect(find.text('Sign In'), findsOneWidget);

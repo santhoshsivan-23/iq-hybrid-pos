@@ -1962,7 +1962,7 @@ class _DineInScreenState extends State<DineInScreen>
       children: [
         // Menu section: 75% width.
         Expanded(
-          flex: 75,
+          flex: 60,
           child: Container(
             color: AppConstants.posBackground,
             child: Column(
@@ -1976,7 +1976,7 @@ class _DineInScreenState extends State<DineInScreen>
         ),
         // Cart section: 35% width.
         Expanded(
-          flex: 35,
+          flex: 40,
           child: _buildCartPanel(),
         ),
       ],

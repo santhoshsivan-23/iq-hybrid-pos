@@ -1900,7 +1900,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                                   fontSize: 14,
                                   color: AppConstants.posTextDark,
                                 ),
-                                decoration: _drawerInputDeco('Chili POS'),
+                                decoration: _drawerInputDeco('IQ Pos'),
                               ),
                             ],
                           ),

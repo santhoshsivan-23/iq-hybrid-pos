@@ -54,7 +54,7 @@
         android:maxSdkVersion="28"/>
 
     <application
-        android:label="flutter_frontend"
+        android:label="IQ Pos"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

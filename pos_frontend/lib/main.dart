@@ -58,7 +58,7 @@ class POSApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'CHILI POS',
+      title: 'IQ Pos',
       debugShowCheckedModeBanner: false,
       theme: _buildTheme(),
       initialRoute: initialRoute,

@@ -565,7 +565,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       children: [
         // Menu section: 75% width.
         Expanded(
-          flex: 75,
+          flex: 60,
           child: Container(
             color: AppConstants.posBackground,
             child: Column(
@@ -579,7 +579,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         ),
         // Cart section: 35% width.
         Expanded(
-          flex: 35,
+          flex: 40,
           child: _buildCartPanel(),
         ),
       ],
