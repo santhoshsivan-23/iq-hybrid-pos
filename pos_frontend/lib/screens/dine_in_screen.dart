@@ -2687,10 +2687,10 @@ class _DineInScreenState extends State<DineInScreen>
               GestureDetector(
                 onTap: () => _removeLine(item),
                 child: const Padding(
-                  padding: EdgeInsets.only(left: 2),
+                  padding: EdgeInsets.only(left: 4),
                   child: Icon(
                     Icons.close_rounded,
-                    size: 15,
+                    size: 18,
                     color: AppConstants.posTextLight,
                   ),
                 ),

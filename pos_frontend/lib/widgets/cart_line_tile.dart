@@ -14,7 +14,7 @@ import '../utils/currency.dart';
 /// stepper and the total on the same x-positions for every row and every value.
 const double _kStepperWidth = 112;
 const double _kTotalWidth = 98;
-const double _kRemoveWidth = 26;
+const double _kRemoveWidth = 30;
 
 /// Digits that do not change width as the value changes.
 const List<FontFeature> _kTabular = [FontFeature.tabularFigures()];
@@ -100,7 +100,7 @@ class CartLineTile extends StatelessWidget {
                 width: _kRemoveWidth,
                 child: IconButton(
                   onPressed: onRemove,
-                  icon: const Icon(Icons.close_rounded, size: 15),
+                  icon: const Icon(Icons.close_rounded, size: 18),
                   color: AppConstants.posTextLight,
                   tooltip: 'Remove',
                   padding: EdgeInsets.zero,

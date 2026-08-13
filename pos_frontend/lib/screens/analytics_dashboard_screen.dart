@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../constants/app_constants.dart';
 import '../services/analytics_service.dart';
 import '../widgets/date_range_picker_popup.dart';
 
@@ -1137,10 +1138,10 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
 
   // ── Sales Summary Card ───────────────────────────────────────────
   Widget _buildSalesSummaryCard() {
-    final totalSales    = (_stats?['total_sales']    as num?)?.toDouble() ?? 0.0;
-    final totalDiscount = (_stats?['total_discount'] as num?)?.toDouble() ?? 0.0;
-    final totalTax      = (_stats?['total_tax']      as num?)?.toDouble() ?? 0.0;
-    final netSales      = (_stats?['net_sales']       as num?)?.toDouble() ?? 0.0;
+    final totalSales    = AppConstants.parseDouble(_stats?['total_sales']);
+    final totalDiscount = AppConstants.parseDouble(_stats?['total_discount']);
+    final totalTax      = AppConstants.parseDouble(_stats?['total_tax']);
+    final netSales      = AppConstants.parseDouble(_stats?['net_sales']);
 
     return Container(
       padding: const EdgeInsets.all(24),
