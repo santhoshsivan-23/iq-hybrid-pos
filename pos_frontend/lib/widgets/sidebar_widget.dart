@@ -78,8 +78,9 @@ class SidebarWidget extends StatelessWidget {
       ),
       child: Column(
         children: [
-          _buildHeader(),
-          const SizedBox(height: _gutter),
+          const SizedBox(height: 12),
+          _buildHeader(context),
+          const SizedBox(height: 6),
           Expanded(
             child: ListView(
               padding: _railInsets,
@@ -103,51 +104,25 @@ class SidebarWidget extends StatelessWidget {
 
   // ── Header ─────────────────────────────────────────
 
-  Widget _buildHeader() {
-    return Container(
-      height: 72,
-      decoration: const BoxDecoration(
-        color: AppConstants.posSurface,
-        border: Border(bottom: BorderSide(color: AppConstants.posBorder)),
-      ),
-      child: isListView ? _buildListHeader() : _buildIconHeader(),
-    );
+  Widget _buildHeader(BuildContext context) {
+    return isListView ? _buildListHeader(context) : _buildIconHeader();
   }
 
-  /// Branding lives in the fixed app header now, so this row only carries the
-  /// view toggles.
-  Widget _buildListHeader() {
+  /// In list view, the Grid/List toggle is rendered inside a 50%-width card
+  /// matching the options below, aligned to the left on the transparent sidebar background.
+  Widget _buildListHeader(BuildContext context) {
+    final availableWidth = _railWidth(context) - (_gutter + _rightGutter);
+    final cardWidth = availableWidth * 0.50;
+
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              'MENU',
-              style: GoogleFonts.inter(
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
-                color: AppConstants.posTextLight,
-                letterSpacing: 1.2,
-              ),
-            ),
-          ),
-          // Grid/icon view toggle
-          _toggleBtn(
-            icon: Icons.grid_view_rounded,
-            isActive: !isListView,
-            tooltip: 'Icon view',
-            onTap: onToggleToGrid,
-          ),
-          const SizedBox(width: 4),
-          // List view toggle
-          _toggleBtn(
-            icon: Icons.view_list_rounded,
-            isActive: isListView,
-            tooltip: 'List view',
-            onTap: onToggleToList,
-          ),
-        ],
+      padding: _railInsets,
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: SizedBox(
+          width: cardWidth,
+          height: 44,
+          child: _buildToggleCard(),
+        ),
       ),
     );
   }
@@ -180,6 +155,43 @@ class SidebarWidget extends StatelessWidget {
     );
   }
 
+  Widget _buildToggleCard() {
+    return Container(
+      decoration: BoxDecoration(
+        color: AppConstants.posSurface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: AppConstants.posBorder,
+          width: _NavCard._borderWidth,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.045),
+            blurRadius: 5,
+            offset: const Offset(0, 1),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        children: [
+          _toggleBtn(
+            icon: Icons.grid_view_rounded,
+            isActive: !isListView,
+            tooltip: 'Icon view',
+            onTap: onToggleToGrid,
+          ),
+          _toggleBtn(
+            icon: Icons.view_list_rounded,
+            isActive: isListView,
+            tooltip: 'List view',
+            onTap: onToggleToList,
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _toggleBtn({
     required IconData icon,
     required bool isActive,
@@ -194,16 +206,19 @@ class SidebarWidget extends StatelessWidget {
           onTap: onTap,
           child: AnimatedContainer(
             duration: _transition,
-            width: 28,
-            height: 28,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
             decoration: BoxDecoration(
               color: isActive ? AppConstants.posGreenLight : Colors.transparent,
-              borderRadius: BorderRadius.circular(7),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: isActive ? AppConstants.posGreenBorder : Colors.transparent,
+                width: 1,
+              ),
             ),
             child: Icon(
               icon,
-              size: 16,
-              color: isActive ? AppConstants.posGreen : const Color(0xFFBDBDBD),
+              size: 17,
+              color: isActive ? AppConstants.posGreen : const Color(0xFF9CA3AF),
             ),
           ),
         ),

@@ -51,7 +51,19 @@ async function getAnalyticsData(req, res) {
         COUNT(CASE WHEN order_status IN ('Cancelled', 'Canceled') THEN 1 END) as cancelled_orders,
         COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN grand_total ELSE 0 END), 0) as total_revenue,
         COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN subtotal ELSE 0 END), 0) as total_sales,
-        COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN discount_amount ELSE 0 END), 0) as total_discount
+        COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN discount_amount ELSE 0 END), 0) as total_discount,
+        COALESCE(SUM(
+          CASE 
+            WHEN order_status = 'Completed' THEN 
+              CASE 
+                WHEN tax_amount IS NOT NULL AND tax_amount > 0 THEN tax_amount
+                WHEN tax_percentage IS NOT NULL AND tax_percentage > 0 THEN ROUND((subtotal - COALESCE(discount_amount, 0)) * (tax_percentage / 100.0), 2)
+                WHEN grand_total > (subtotal - COALESCE(discount_amount, 0)) THEN ROUND(grand_total - (subtotal - COALESCE(discount_amount, 0)), 2)
+                ELSE 0
+              END
+            ELSE 0 
+          END
+        ), 0) as total_tax
       FROM orders
       WHERE created_at >= ? AND created_at <= ?`,
       [startDateTime, endDateTime]
@@ -65,6 +77,7 @@ async function getAnalyticsData(req, res) {
       total_revenue: 0,
       total_sales: 0,
       total_discount: 0,
+      total_tax: 0,
     };
 
     const totalOrders = parseInt(summary.total_orders, 10) || 0;
@@ -73,6 +86,7 @@ async function getAnalyticsData(req, res) {
     const cancelledOrders = parseInt(summary.cancelled_orders, 10) || 0;
     const totalSales = parseFloat(summary.total_sales) || 0;
     const totalDiscount = parseFloat(summary.total_discount) || 0;
+    const totalTax = parseFloat(summary.total_tax) || 0;
     const netSales = parseFloat((totalSales - totalDiscount).toFixed(2));
     const totalRevenue = netSales; // Net Sales is the true net revenue after discount
 
@@ -122,7 +136,19 @@ async function getAnalyticsData(req, res) {
         COUNT(CASE WHEN order_status = 'Completed' THEN 1 END) as completed_orders,
         COUNT(CASE WHEN order_status IN ('Pending', 'KitchenIn') THEN 1 END) as pending_orders,
         COUNT(CASE WHEN order_status IN ('Cancelled', 'Canceled') THEN 1 END) as cancelled_orders,
-        COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN (subtotal - discount_amount) ELSE 0 END), 0) as revenue
+        COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN (subtotal - discount_amount) ELSE 0 END), 0) as revenue,
+        COALESCE(SUM(
+          CASE 
+            WHEN order_status = 'Completed' THEN 
+              CASE 
+                WHEN tax_amount IS NOT NULL AND tax_amount > 0 THEN tax_amount
+                WHEN tax_percentage IS NOT NULL AND tax_percentage > 0 THEN ROUND((subtotal - COALESCE(discount_amount, 0)) * (tax_percentage / 100.0), 2)
+                WHEN grand_total > (subtotal - COALESCE(discount_amount, 0)) THEN ROUND(grand_total - (subtotal - COALESCE(discount_amount, 0)), 2)
+                ELSE 0
+              END
+            ELSE 0 
+          END
+        ), 0) as tax
       FROM orders
       WHERE created_at >= ? AND created_at <= ?
       GROUP BY DATE(created_at)
@@ -143,6 +169,7 @@ async function getAnalyticsData(req, res) {
         pending_orders: parseInt(row.pending_orders, 10) || 0,
         cancelled_orders: parseInt(row.cancelled_orders, 10) || 0,
         revenue: parseFloat(row.revenue) || 0,
+        tax: parseFloat(row.tax) || 0,
       };
     });
 
@@ -157,6 +184,7 @@ async function getAnalyticsData(req, res) {
         pending_orders: 0,
         cancelled_orders: 0,
         revenue: 0,
+        tax: 0,
       };
 
       dailyData.push({
@@ -164,6 +192,7 @@ async function getAnalyticsData(req, res) {
         day: getDayAbbr(dStr),
         formatted_date: getFormattedDisplayDate(dStr),
         revenue: dayData.revenue,
+        tax: dayData.tax || 0,
         total_orders: dayData.total_orders,
         completed_orders: dayData.completed_orders,
         pending_orders: dayData.pending_orders,
@@ -226,6 +255,7 @@ async function getAnalyticsData(req, res) {
         revenue_growth: revenueGrowth,
         total_sales: totalSales,
         total_discount: totalDiscount,
+        total_tax: totalTax,
         net_sales: netSales,
       },
       daily_data: dailyData,
@@ -301,15 +331,16 @@ async function seedSampleData(req, res) {
           itemsToInsert.push({ name: prod.name, price: prod.price, qty, lineTotal });
         }
 
-        const taxAmt = parseFloat((subtotal * 0.05).toFixed(2));
+        const taxRatePct = [0.0, 5.0, 7.0, 9.0, 12.0, 18.0][Math.floor(Math.random() * 6)];
+        const taxAmt = parseFloat(((subtotal) * (taxRatePct / 100.0)).toFixed(2));
         const grandTotal = parseFloat((subtotal + taxAmt).toFixed(2));
 
         const [insertRes] = await db.execute(
           `INSERT INTO orders 
             (order_number, business_id, subtotal, discount_type, discount_value, discount_amount,
              tax_percentage, tax_amount, grand_total, payment_status, order_status, order_type, created_at)
-           VALUES (?, '100', ?, 'none', 0, 0, 5.0, ?, ?, 'Paid', ?, 'QuickSale', ?)`,
-          [orderNum, subtotal, taxAmt, grandTotal, status, createdAt]
+           VALUES (?, '100', ?, 'none', 0, 0, ?, ?, ?, 'Paid', ?, 'QuickSale', ?)`,
+          [orderNum, subtotal, taxRatePct, taxAmt, grandTotal, status, createdAt]
         );
 
         const orderId = insertRes.insertId;

@@ -136,7 +136,7 @@ class ProductRepository {
   /// answer". Neither is a verdict: the caller falls through to the API, which
   /// is the only thing allowed to say a product does not exist.
   Future<ProductModel?> findCachedByScanCode(String businessId, String code) =>
-      _guard(() => cache.findByScanCode(businessId, code), 'scan lookup');
+      _guard<ProductModel?>(() => cache.findByScanCode(businessId, code), 'scan lookup');
 
   /// Whether the catalogue will survive a restart on this device.
   bool get isCachePersistent => cache.isPersistent;

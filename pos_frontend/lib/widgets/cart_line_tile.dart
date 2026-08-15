@@ -12,9 +12,9 @@ import '../utils/currency.dart';
 /// name column and the whole line jumps. Reserving constant space — plus
 /// tabular figures, so every digit is the same width — keeps the name, the
 /// stepper and the total on the same x-positions for every row and every value.
-const double _kStepperWidth = 104;
-const double _kTotalWidth = 92;
-const double _kRemoveWidth = 26;
+const double _kStepperWidth = 112;
+const double _kTotalWidth = 98;
+const double _kRemoveWidth = 30;
 
 /// Digits that do not change width as the value changes.
 const List<FontFeature> _kTabular = [FontFeature.tabularFigures()];
@@ -74,7 +74,7 @@ class CartLineTile extends StatelessWidget {
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: GoogleFonts.inter(
-                    fontSize: 13,
+                    fontSize: 14,
                     fontWeight: FontWeight.w700,
                     height: 1.25,
                     color: AppConstants.posTextDark,
@@ -100,7 +100,7 @@ class CartLineTile extends StatelessWidget {
                 width: _kRemoveWidth,
                 child: IconButton(
                   onPressed: onRemove,
-                  icon: const Icon(Icons.close_rounded, size: 15),
+                  icon: const Icon(Icons.close_rounded, size: 18),
                   color: AppConstants.posTextLight,
                   tooltip: 'Remove',
                   padding: EdgeInsets.zero,
@@ -131,12 +131,12 @@ class CartLineTile extends StatelessWidget {
         ),
         // Fixed width: without it the row shifts when the count reaches 10.
         SizedBox(
-          width: 34,
+          width: 36,
           child: Text(
             '$quantity',
             textAlign: TextAlign.center,
             style: GoogleFonts.inter(
-              fontSize: 13,
+              fontSize: 14,
               fontWeight: FontWeight.w700,
               color: AppConstants.posTextDark,
               fontFeatures: _kTabular,
@@ -163,13 +163,13 @@ class CartLineTile extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(7),
       child: Container(
-        width: 27,
-        height: 27,
+        width: 30,
+        height: 30,
         decoration: BoxDecoration(
           color: bg,
           borderRadius: BorderRadius.circular(7),
         ),
-        child: Icon(icon, size: 15, color: fg),
+        child: Icon(icon, size: 16, color: fg),
       ),
     );
   }
@@ -214,7 +214,7 @@ class _EditableTotal extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: GoogleFonts.inter(
-                  fontSize: 13,
+                  fontSize: 14,
                   fontWeight: FontWeight.w700,
                   color: AppConstants.posTextDark,
                   fontFeatures: _kTabular,
@@ -227,7 +227,7 @@ class _EditableTotal extends StatelessWidget {
             const SizedBox(width: 3),
             const Icon(
               Icons.edit_outlined,
-              size: 11,
+              size: 14,
               color: AppConstants.posTextLight,
             ),
           ],

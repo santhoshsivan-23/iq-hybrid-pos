@@ -563,9 +563,9 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
     return Row(
       children: [
-        // Menu section: its own search and category controls, so nothing here
-        // reaches across into the cart.
+        // Menu section: 75% width.
         Expanded(
+          flex: 60,
           child: Container(
             color: AppConstants.posBackground,
             child: Column(
@@ -577,7 +577,11 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
             ),
           ),
         ),
-        _buildCartPanel(),
+        // Cart section: 35% width.
+        Expanded(
+          flex: 40,
+          child: _buildCartPanel(),
+        ),
       ],
     );
   }
@@ -822,7 +826,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                             child: Text(
                               product.name,
                               style: GoogleFonts.inter(
-                                fontSize: compact ? 11 : 12,
+                                fontSize: compact ? 12 : 13.5,
                                 fontWeight: FontWeight.w700,
                                 color: AppConstants.posTextDark,
                                 height: 1.2,
@@ -943,7 +947,6 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
   Widget _buildCartPanel() {
     return Container(
-      width: 340,
       decoration: const BoxDecoration(
         color: Colors.white,
         border: Border(left: BorderSide(color: Color(0xFFF0F0F0))),
@@ -1182,7 +1185,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                 child: Text(
                   item.product.name,
                   style: GoogleFonts.inter(
-                    fontSize: 13,
+                    fontSize: 14,
                     fontWeight: FontWeight.w700,
                     color: AppConstants.posTextDark,
                   ),
@@ -1208,7 +1211,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                       '${item.quantity}',
                       textAlign: TextAlign.center,
                       style: GoogleFonts.inter(
-                        fontSize: 13,
+                        fontSize: 14,
                         fontWeight: FontWeight.w700,
                         color: AppConstants.posTextDark,
                       ),
@@ -1238,10 +1241,10 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
               GestureDetector(
                 onTap: () => _removeLine(item),
                 child: const Padding(
-                  padding: EdgeInsets.only(left: 2),
+                  padding: EdgeInsets.only(left: 4),
                   child: Icon(
                     Icons.close_rounded,
-                    size: 15,
+                    size: 18,
                     color: AppConstants.posTextLight,
                   ),
                 ),
@@ -1317,13 +1320,13 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        width: 26,
-        height: 26,
+        width: 30,
+        height: 30,
         decoration: BoxDecoration(
           color: bg,
-          borderRadius: BorderRadius.circular(6),
+          borderRadius: BorderRadius.circular(7),
         ),
-        child: Icon(icon, size: 14, color: iconColor),
+        child: Icon(icon, size: 16, color: iconColor),
       ),
     );
   }
@@ -1863,6 +1866,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                 style: GoogleFonts.inter(
                   fontWeight: FontWeight.w700,
                   fontSize: 15,
+                  color: Colors.black,
                 ),
               ),
               const SizedBox(height: 4),
@@ -1870,15 +1874,16 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                 'Type: Quick Sale  •  Status: ${isComplete ? 'Completed' : 'Pending'}',
                 style: GoogleFonts.inter(
                   fontSize: 13,
-                  color: AppConstants.posTextMedium,
+                  fontWeight: FontWeight.w500,
+                  color: Colors.black87,
                 ),
               ),
               const SizedBox(height: 8),
               Text(
                 'Grand Total: ${formatCurrency(paidTotal)}',
                 style: GoogleFonts.inter(
-                  color: AppConstants.posGreen,
-                  fontWeight: FontWeight.w700,
+                  color: AppConstants.posGreenDark,
+                  fontWeight: FontWeight.w800,
                   fontSize: 16,
                 ),
               ),
@@ -1888,8 +1893,9 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                     ? 'Order saved. Kitchen ticket and order receipt sent to the printer.'
                     : 'Order saved as pending. The receipt prints when you complete it from Sales History.',
                 style: GoogleFonts.inter(
-                  color: AppConstants.posTextMedium,
-                  fontSize: 12,
+                  color: Colors.black87,
+                  fontSize: 12.5,
+                  height: 1.4,
                 ),
               ),
             ],

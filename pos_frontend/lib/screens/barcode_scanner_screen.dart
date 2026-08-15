@@ -316,54 +316,78 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
   }
 
   Widget _buildHeader() {
-    return Row(
-      children: [
-        if (widget.onMenuToggle != null)
-          IconButton(
-            onPressed: widget.onMenuToggle,
-            icon: const Icon(Icons.menu_rounded, color: AppConstants.posTextDark),
-          ),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Barcode Scanner',
-                style: GoogleFonts.inter(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  color: AppConstants.posTextDark,
+    return _Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+        child: Row(
+          children: [
+            if (widget.onMenuToggle != null)
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: IconButton(
+                  onPressed: widget.onMenuToggle,
+                  icon: const Icon(Icons.menu_rounded, color: AppConstants.posTextDark),
                 ),
               ),
-              Text(
-                'Pick the scanner this till uses, then scan an item to check it '
-                'reaches the app and finds the right product.',
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  color: AppConstants.posTextMedium,
-                ),
+            Container(
+              width: 42,
+              height: 42,
+              margin: const EdgeInsets.only(right: 14),
+              decoration: BoxDecoration(
+                color: AppConstants.posGreenLight,
+                borderRadius: BorderRadius.circular(11),
               ),
-            ],
-          ),
+              child: const Icon(
+                Icons.qr_code_scanner_rounded,
+                size: 22,
+                color: AppConstants.posGreen,
+              ),
+            ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Barcode Scanner',
+                    style: GoogleFonts.inter(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      color: AppConstants.posTextDark,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Pick the scanner this till uses, then scan an item to check it '
+                    'reaches the app and finds the right product.',
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      color: AppConstants.posTextMedium,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 16),
+            // Print sits left of Export. Both open their own product picker and
+            // share nothing downstream — one drives a printer, the other writes a
+            // file, and neither can affect the other or any order printing.
+            _headerButton(
+              label: 'Print Barcode',
+              icon: Icons.print_rounded,
+              busy: _printing,
+              onPressed: _printing ? null : _openPrintPicker,
+            ),
+            const SizedBox(width: 10),
+            _headerButton(
+              label: 'Export Barcode',
+              icon: Icons.picture_as_pdf_rounded,
+              busy: _exporting,
+              filled: false,
+              onPressed: _exporting ? null : _openExportPicker,
+            ),
+          ],
         ),
-        // Print sits left of Export. Both open their own product picker and
-        // share nothing downstream — one drives a printer, the other writes a
-        // file, and neither can affect the other or any order printing.
-        _headerButton(
-          label: 'Print Barcode',
-          icon: Icons.print_rounded,
-          busy: _printing,
-          onPressed: _printing ? null : _openPrintPicker,
-        ),
-        const SizedBox(width: 10),
-        _headerButton(
-          label: 'Export Barcode',
-          icon: Icons.picture_as_pdf_rounded,
-          busy: _exporting,
-          filled: false,
-          onPressed: _exporting ? null : _openExportPicker,
-        ),
-      ],
+      ),
     );
   }
 

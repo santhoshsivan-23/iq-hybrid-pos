@@ -13,11 +13,11 @@ import '../utils/currency.dart';
 
 /// Fixed width of the total. The cart row must not reflow when a value grows,
 /// so the slot is a constant and the text scales down inside it instead.
-const double kCartLineTotalWidth = 92;
+const double kCartLineTotalWidth = 98;
 
 /// Fixed width of the quantity readout, for the same reason: 1 and 99 have to
 /// occupy the same space or every row jitters as staff tap +/-.
-const double kCartQtyWidth = 30;
+const double kCartQtyWidth = 32;
 
 class CartLineTotal extends StatelessWidget {
   /// Current line total — unit price times quantity.
@@ -40,7 +40,7 @@ class CartLineTotal extends StatelessWidget {
     required this.onTotalChanged,
     required this.productName,
     required this.quantity,
-    this.fontSize = 13,
+    this.fontSize = 14,
   });
 
   @override
@@ -59,7 +59,7 @@ class CartLineTotal extends StatelessWidget {
         },
         borderRadius: BorderRadius.circular(8),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.end,
             mainAxisSize: MainAxisSize.min,
@@ -82,11 +82,10 @@ class CartLineTotal extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 3),
-              // A small pencil is the only affordance that this figure is
-              // editable — without it the total reads as plain output.
-              Icon(
+              // A pencil affordance indicating this figure is editable.
+              const Icon(
                 Icons.edit_outlined,
-                size: 11,
+                size: 14,
                 color: AppConstants.posTextLight,
               ),
             ],

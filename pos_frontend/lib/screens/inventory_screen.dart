@@ -807,9 +807,7 @@ class _InventoryScreenState extends State<InventoryScreen>
       ),
       child: Row(
         children: [
-          // Flexible: the title block had no flex, so on a narrower window the
-          // long subtitle pushed the filter and Add button off the page.
-          Flexible(
+          Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
@@ -837,80 +835,50 @@ class _InventoryScreenState extends State<InventoryScreen>
               ],
             ),
           ),
-          const SizedBox(width: 16),
+          const SizedBox(width: 20),
 
-          // Status Filter Dropdown
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFFE5E7EB)),
-            ),
-            child: Row(
-              children: [
-                Text(
-                  'Show: ',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    color: AppConstants.posTextMedium,
-                  ),
-                ),
-                DropdownButtonHideUnderline(
-                  child: DropdownButton<String>(
-                    value: _selectedStatusFilter.isEmpty
-                        ? 'All'
-                        : _selectedStatusFilter,
-                    style: GoogleFonts.inter(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: AppConstants.posTextDark,
-                    ),
-                    items: const [
-                      DropdownMenuItem(value: 'All', child: Text('All Items')),
-                      DropdownMenuItem(
-                        value: 'Active',
-                        child: Text('Active Items'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'Inactive',
-                        child: Text('Inactive Items'),
-                      ),
-                    ],
-                    onChanged: (val) {
-                      setState(() {
-                        _selectedStatusFilter = (val == 'All' || val == null)
-                            ? ''
-                            : val;
-                      });
-                      _fetchData(page: 1);
-                    },
-                  ),
-                ),
-              ],
-            ),
+          // Status / Active Items Filter Dropdown Popup View
+          AppDropdown<String>(
+            value: _selectedStatusFilter.isEmpty ? 'All' : _selectedStatusFilter,
+            width: 165,
+            hint: 'All Items',
+            icon: Icons.tune_rounded,
+            items: const [
+              AppDropdownItem(value: 'All', label: 'All Items'),
+              AppDropdownItem(value: 'Active', label: 'Active Items'),
+              AppDropdownItem(value: 'Inactive', label: 'Inactive Items'),
+            ],
+            onChanged: (val) {
+              setState(() {
+                _selectedStatusFilter = (val == 'All') ? '' : val;
+              });
+              _fetchData(page: 1);
+            },
           ),
           const SizedBox(width: 14),
 
           // Add Product Button (Triggers Product Type Selection Dialog)
-          ElevatedButton.icon(
-            onPressed: _showProductTypeSelectionDialog,
-            icon: const Icon(Icons.add_rounded, size: 20, color: Colors.white),
-            label: Text(
-              'Add Product',
-              style: GoogleFonts.inter(
-                color: Colors.white,
-                fontWeight: FontWeight.w600,
-                fontSize: 14,
+          SizedBox(
+            height: 46,
+            child: ElevatedButton.icon(
+              onPressed: _showProductTypeSelectionDialog,
+              icon: const Icon(Icons.add_rounded, size: 20, color: Colors.white),
+              label: Text(
+                'Add Product',
+                style: GoogleFonts.inter(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 14,
+                ),
               ),
-            ),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppConstants.posGreen,
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppConstants.posGreen,
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                elevation: 0,
               ),
-              elevation: 0,
             ),
           ),
         ],
@@ -1932,7 +1900,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                                   fontSize: 14,
                                   color: AppConstants.posTextDark,
                                 ),
-                                decoration: _drawerInputDeco('Chili POS'),
+                                decoration: _drawerInputDeco('IQ Pos'),
                               ),
                             ],
                           ),

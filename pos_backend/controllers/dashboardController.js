@@ -63,7 +63,18 @@ async function fetchTotals(startDateTime, endDateTime) {
        COALESCE(SUM(CASE WHEN order_status = ? THEN subtotal        ELSE 0 END), 0) AS total_sales,
        COALESCE(SUM(CASE WHEN order_status = ? THEN grand_total     ELSE 0 END), 0) AS total_revenue,
        COALESCE(SUM(CASE WHEN order_status = ? THEN discount_amount ELSE 0 END), 0) AS total_discount,
-       COALESCE(SUM(CASE WHEN order_status = ? THEN tax_amount      ELSE 0 END), 0) AS total_tax
+       COALESCE(SUM(
+         CASE 
+           WHEN order_status = ? THEN 
+             CASE 
+               WHEN tax_amount IS NOT NULL AND tax_amount > 0 THEN tax_amount
+               WHEN tax_percentage IS NOT NULL AND tax_percentage > 0 THEN ROUND((subtotal - COALESCE(discount_amount, 0)) * (tax_percentage / 100.0), 2)
+               WHEN grand_total > (subtotal - COALESCE(discount_amount, 0)) THEN ROUND(grand_total - (subtotal - COALESCE(discount_amount, 0)), 2)
+               ELSE 0
+             END
+           ELSE 0 
+         END
+       ), 0) AS total_tax
      FROM orders
      WHERE created_at >= ? AND created_at <= ?`,
     [COMPLETED, COMPLETED, COMPLETED, COMPLETED, COMPLETED, startDateTime, endDateTime]

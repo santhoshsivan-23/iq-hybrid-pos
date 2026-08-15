@@ -191,9 +191,22 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
 
   // ── PENDING ORDER ACTIONS ─────────────────────────────────────
 
-  void _showPendingOrderActionsModal(Map<String, dynamic> order) {
-    final orderId  = AppConstants.parseInt(order['id']);
-    final orderNum = order['order_number'] as String? ?? 'ORD-0000';
+  Future<void> _showPendingOrderActionsModal(Map<String, dynamic> rawOrder) async {
+    final order = await ReceiptService.fetchFullOrder(rawOrder);
+    if (!mounted) return;
+
+    final orderId    = AppConstants.parseInt(order['id']);
+    final orderNum   = order['order_number'] as String? ?? 'ORD-0000';
+    final items      = order['items'] as List<dynamic>? ?? [];
+    final subtotal   = AppConstants.parseDouble(order['subtotal']);
+    final discount   = AppConstants.parseDouble(order['discount_amount']);
+    final taxAmount  = AppConstants.parseDouble(order['tax_amount']);
+    final taxPct     = AppConstants.parseDouble(order['tax_percentage']);
+    final grandTotal = AppConstants.parseDouble(order['grand_total']);
+    final createdAt  = order['created_at'] as String? ?? '';
+    final orderType  = order['order_type'] as String? ?? 'QuickSale';
+    final floorName  = order['floor_name'] as String?;
+    final tableName  = order['table_name'] as String?;
 
     showDialog(
       context: context,
@@ -208,89 +221,174 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               child: const Icon(Icons.pending_actions_rounded, color: Color(0xFF3B82F6), size: 20),
             ),
             const SizedBox(width: 10),
-            Text('Pending Order Actions', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16)),
+            Text('Pending Order — #$orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16, color: Colors.black)),
           ],
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Order: #$orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 14)),
-            const SizedBox(height: 6),
-            Text(
-              'Select an action for this pending order:',
-              style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
-            ),
-            const SizedBox(height: 16),
+        content: SizedBox(
+          width: 450,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  _statusBadge('Pending'),
+                  const Spacer(),
+                  Text(_formatDateTime(createdAt), style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w500, color: Colors.black87)),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                orderType == OrderService.typeDineIn
+                    ? 'Dine-In · ${floorName ?? '—'} · ${tableName ?? '—'}'
+                    : 'Quick Sale · Takeaway',
+                style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.black87),
+              ),
+              const SizedBox(height: 14),
+              if (items.isNotEmpty) ...[
+                Text('Items (${items.length}):', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 13, color: Colors.black)),
+                const SizedBox(height: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 180),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: items.length,
+                    itemBuilder: (_, i) {
+                      final it      = items[i] as Map<String, dynamic>;
+                      final rawName = it['product_name'] as String? ?? 'Product';
+                      final qty     = AppConstants.parseInt(it['quantity'], 1);
+                      final price   = AppConstants.parseDouble(it['price']);
+                      final total   = price * qty;
 
-            // Complete Order Button
-            //
-            // Completing a pending order is the moment its receipt is printed —
-            // pending orders are saved without printing (see Quick Sale).
-            GestureDetector(
-              onTap: () async {
-                Navigator.pop(ctx);
-                final res = await OrderService.instance.updateOrderStatus(orderId, OrderService.statusCompleted);
-                if (res['success'] == true && mounted) {
-                  _showSnackBar('Order #$orderNum marked as Completed.');
-                  await _printReceiptFor(order);
-                  if (!mounted) return;
-                  _fetchData();
-                }
-              },
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                decoration: BoxDecoration(
-                  color: AppConstants.posGreen,
-                  borderRadius: BorderRadius.circular(10),
+                      final nameLines = rawName.split('\n');
+                      final mainName  = nameLines.first;
+                      final subLines  = nameLines.skip(1).toList();
+
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    mainName,
+                                    style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black),
+                                  ),
+                                ),
+                                Text('x$qty', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.black87)),
+                                const SizedBox(width: 12),
+                                Text('\$${total.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black)),
+                              ],
+                            ),
+                            if (subLines.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(left: 8, top: 2),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: subLines.map((line) {
+                                    return Text(
+                                      line,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: Colors.black87,
+                                      ),
+                                    );
+                                  }).toList(),
+                                ),
+                              ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
                 ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                const Divider(height: 16),
+                _summaryRow('Subtotal', subtotal),
+                if (taxAmount > 0)
+                  _summaryRow(taxPct > 0 ? 'Tax (${_trimPct(taxPct)}%)' : 'Tax', taxAmount, prefix: '+ '),
+                if (discount > 0)
+                  _summaryRow('Discount', discount, prefix: '- '),
+                const SizedBox(height: 4),
+                Row(
                   children: [
-                    const Icon(Icons.check_circle_rounded, color: Colors.white, size: 18),
-                    const SizedBox(width: 8),
-                    Text('Complete Order', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+                    Text('Grand Total:', style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: Colors.black)),
+                    const Spacer(),
+                    Text('\$${grandTotal.toStringAsFixed(2)}',
+                        style: GoogleFonts.inter(fontSize: 17, fontWeight: FontWeight.w800, color: AppConstants.posGreen)),
                   ],
                 ),
-              ),
-            ),
-            const SizedBox(height: 10),
+                const SizedBox(height: 16),
+              ],
 
-            // Cancel Order Button
-            GestureDetector(
-              onTap: () async {
-                Navigator.pop(ctx);
-                final res = await OrderService.instance.updateOrderStatus(orderId, OrderService.statusCancelled);
-                if (res['success'] == true && mounted) {
-                  _showSnackBar('Order #$orderNum canceled.');
-                  _fetchData();
-                }
-              },
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                decoration: BoxDecoration(
-                  color: AppConstants.posRedLight,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppConstants.posRed.withValues(alpha: 0.3)),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(Icons.cancel_rounded, color: AppConstants.posRed, size: 18),
-                    const SizedBox(width: 8),
-                    Text('Cancel Order', style: GoogleFonts.inter(color: AppConstants.posRed, fontWeight: FontWeight.w700, fontSize: 13)),
-                  ],
+              // Complete Order Button
+              GestureDetector(
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final res = await OrderService.instance.updateOrderStatus(orderId, OrderService.statusCompleted);
+                  if (res['success'] == true && mounted) {
+                    _showSnackBar('Order #$orderNum marked as Completed.');
+                    await _printReceiptFor(order);
+                    if (!mounted) return;
+                    _fetchData();
+                  }
+                },
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  decoration: BoxDecoration(
+                    color: AppConstants.posGreen,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(Icons.check_circle_rounded, color: Colors.white, size: 18),
+                      const SizedBox(width: 8),
+                      Text('Complete Order', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
+              const SizedBox(height: 10),
+
+              // Cancel Order Button
+              GestureDetector(
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final res = await OrderService.instance.updateOrderStatus(orderId, OrderService.statusCancelled);
+                  if (res['success'] == true && mounted) {
+                    _showSnackBar('Order #$orderNum canceled.');
+                    _fetchData();
+                  }
+                },
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  decoration: BoxDecoration(
+                    color: AppConstants.posRedLight,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AppConstants.posRed.withValues(alpha: 0.3)),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(Icons.cancel_rounded, color: AppConstants.posRed, size: 18),
+                      const SizedBox(width: 8),
+                      Text('Cancel Order', style: GoogleFonts.inter(color: AppConstants.posRed, fontWeight: FontWeight.w700, fontSize: 13)),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: Text('Close', style: GoogleFonts.inter(color: AppConstants.posTextMedium)),
+            child: Text('Close', style: GoogleFonts.inter(color: Colors.black87, fontWeight: FontWeight.w600)),
           ),
         ],
       ),
@@ -334,7 +432,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
           children: [
             const Icon(Icons.receipt_long_rounded, color: AppConstants.posGreen, size: 22),
             const SizedBox(width: 10),
-            Text('Order Details — #$orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16)),
+            Text('Order Details — #$orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16, color: Colors.black)),
           ],
         ),
         content: SizedBox(
@@ -347,7 +445,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                 children: [
                   _statusBadge(status),
                   const Spacer(),
-                  Text(_formatDateTime(createdAt), style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextLight)),
+                  Text(_formatDateTime(createdAt), style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w500, color: Colors.black87)),
                 ],
               ),
               const SizedBox(height: 8),
@@ -355,10 +453,10 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                 orderType == OrderService.typeDineIn
                     ? 'Dine-In · ${floorName ?? '—'} · ${tableName ?? '—'}'
                     : 'Quick Sale · Takeaway',
-                style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+                style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.black87),
               ),
               const SizedBox(height: 14),
-              Text('Items (${items.length}):', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 13)),
+              Text('Items (${items.length}):', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 13, color: Colors.black)),
               const SizedBox(height: 8),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 220),
@@ -386,12 +484,12 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                               Expanded(
                                 child: Text(
                                   mainName,
-                                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black),
                                 ),
                               ),
-                              Text('x$qty', style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium)),
+                              Text('x$qty', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.black87)),
                               const SizedBox(width: 12),
-                              Text('\$${total.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700)),
+                              Text('\$${total.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black)),
                             ],
                           ),
                           if (subLines.isNotEmpty)
@@ -400,14 +498,12 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: subLines.map((line) {
-                                  final isCombo = line.trimLeft().startsWith('>');
-                                  final color = isCombo ? const Color(0xFFD97706) : const Color(0xFF8B5CF6);
                                   return Text(
                                     line,
                                     style: GoogleFonts.inter(
                                       fontSize: 11,
                                       fontWeight: FontWeight.w600,
-                                      color: color,
+                                      color: Colors.black87,
                                     ),
                                   );
                                 }).toList(),
@@ -430,7 +526,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               const SizedBox(height: 6),
               Row(
                 children: [
-                  Text('Grand Total:', style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w700)),
+                  Text('Grand Total:', style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w700, color: Colors.black)),
                   const Spacer(),
                   Text('\$${grandTotal.toStringAsFixed(2)}',
                       style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: AppConstants.posGreen)),
@@ -442,7 +538,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: Text('Close', style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontWeight: FontWeight.w600)),
+            child: Text('Close', style: GoogleFonts.inter(color: Colors.black87, fontWeight: FontWeight.w600)),
           ),
           ElevatedButton.icon(
             onPressed: () {
@@ -463,10 +559,10 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(
         children: [
-          Text(label, style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium)),
+          Text(label, style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w500, color: Colors.black87)),
           const Spacer(),
           Text('$prefix\$${value.toStringAsFixed(2)}',
-              style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextDark)),
+              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black)),
         ],
       ),
     );
@@ -719,49 +815,58 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
           Wrap(
             spacing: 12,
             runSpacing: 12,
-            crossAxisAlignment: WrapCrossAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.end,
             children: [
-              // Status Filter Button Popup
+              // 1. Status Filter Button Popup
               _buildStatusFilterDropdown(),
 
-              // One range field, opening the shared calendar.
+              // 2. Date Range Field
               _buildDateRangeField(),
 
-              // Apply Filter Button
-              ElevatedButton(
-                onPressed: _applyFilter,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppConstants.posGreen,
-                  padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  elevation: 0,
+              // 3. Apply Filter Button
+              SizedBox(
+                height: 46,
+                child: ElevatedButton(
+                  onPressed: _applyFilter,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppConstants.posGreen,
+                    padding: const EdgeInsets.symmetric(horizontal: 22),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    elevation: 0,
+                  ),
+                  child: Text('Apply Filter', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
                 ),
-                child: Text('Apply Filter', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
               ),
 
-              // Clear Filter Button
-              OutlinedButton(
-                onPressed: _clearFilter,
-                style: OutlinedButton.styleFrom(
-                  backgroundColor: const Color(0xFFF3F4F6),
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  side: const BorderSide(color: Color(0xFFE5E7EB)),
+              // 4. Clear Filter Button
+              SizedBox(
+                height: 46,
+                child: OutlinedButton(
+                  onPressed: _clearFilter,
+                  style: OutlinedButton.styleFrom(
+                    backgroundColor: const Color(0xFFF3F4F6),
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    side: const BorderSide(color: Color(0xFFE5E7EB)),
+                  ),
+                  child: Text('Clear Filter', style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontWeight: FontWeight.w600, fontSize: 13)),
                 ),
-                child: Text('Clear Filter', style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontWeight: FontWeight.w600, fontSize: 13)),
               ),
 
               // Delete Canceled Orders Button (ONLY visible when Canceled filter selected)
               if (showDeleteBtn)
-                ElevatedButton.icon(
-                  onPressed: _confirmDeleteCanceledOrders,
-                  icon: const Icon(Icons.delete_forever_rounded, size: 16, color: Colors.white),
-                  label: Text('Delete Canceled Orders', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppConstants.posRed,
-                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    elevation: 0,
+                SizedBox(
+                  height: 46,
+                  child: ElevatedButton.icon(
+                    onPressed: _confirmDeleteCanceledOrders,
+                    icon: const Icon(Icons.delete_forever_rounded, size: 16, color: Colors.white),
+                    label: Text('Delete Canceled Orders', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppConstants.posRed,
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      elevation: 0,
+                    ),
                   ),
                 ),
             ],

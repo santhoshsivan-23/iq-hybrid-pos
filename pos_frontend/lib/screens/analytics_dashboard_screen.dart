@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../constants/app_constants.dart';
 import '../services/analytics_service.dart';
 import '../widgets/date_range_picker_popup.dart';
 
@@ -291,16 +292,18 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
           ],
         ),
         Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             // Date Range Display Container
             InkWell(
               onTap: _selectDateRange,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(10),
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                height: 46,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
                 decoration: BoxDecoration(
                   color: Colors.white,
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(10),
                   border: Border.all(color: const Color(0xFFE2E8F0)),
                   boxShadow: [
                     BoxShadow(
@@ -311,6 +314,7 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                   ],
                 ),
                 child: Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     const Icon(
                       Icons.calendar_today_outlined,
@@ -320,6 +324,7 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                     const SizedBox(width: 10),
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
@@ -347,22 +352,25 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
             ),
             const SizedBox(width: 12),
             // Apply Filter Button
-            ElevatedButton(
-              onPressed: _loadAnalytics,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF10B981),
-                foregroundColor: Colors.white,
-                elevation: 0,
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+            SizedBox(
+              height: 46,
+              child: ElevatedButton(
+                onPressed: _loadAnalytics,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF10B981),
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
                 ),
-              ),
-              child: Text(
-                'Apply Filter',
-                style: GoogleFonts.inter(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
+                child: Text(
+                  'Apply Filter',
+                  style: GoogleFonts.inter(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ),
@@ -1050,12 +1058,15 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                     ),
                   ),
                   const SizedBox(width: 10),
-                  Text(
-                    'Product Sales Ranking',
-                    style: GoogleFonts.inter(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: const Color(0xFF334155),
+                  Expanded(
+                    child: Text(
+                      'Product Sales Ranking',
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: const Color(0xFF334155),
+                      ),
                     ),
                   ),
                 ],
@@ -1078,12 +1089,15 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                     ),
                   ),
                   const SizedBox(width: 10),
-                  Text(
-                    'Category Revenue Share',
-                    style: GoogleFonts.inter(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: const Color(0xFF334155),
+                  Expanded(
+                    child: Text(
+                      'Category Revenue Share',
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: const Color(0xFF334155),
+                      ),
                     ),
                   ),
                 ],
@@ -1124,9 +1138,10 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
 
   // ── Sales Summary Card ───────────────────────────────────────────
   Widget _buildSalesSummaryCard() {
-    final totalSales   = (_stats?['total_sales']    as num?)?.toDouble() ?? 0.0;
-    final totalDiscount = (_stats?['total_discount'] as num?)?.toDouble() ?? 0.0;
-    final netSales     = (_stats?['net_sales']       as num?)?.toDouble() ?? 0.0;
+    final totalSales    = AppConstants.parseDouble(_stats?['total_sales']);
+    final totalDiscount = AppConstants.parseDouble(_stats?['total_discount']);
+    final totalTax      = AppConstants.parseDouble(_stats?['total_tax']);
+    final netSales      = AppConstants.parseDouble(_stats?['net_sales']);
 
     return Container(
       padding: const EdgeInsets.all(24),
@@ -1203,7 +1218,7 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                 value: _formatCurrency(totalSales),
                 valueColor: const Color(0xFF0F172A),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
               // Total Discount row
               _buildSalesRow(
                 icon: Icons.local_offer_outlined,
@@ -1212,6 +1227,16 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                 label: 'Total Discount',
                 value: '- ${_formatCurrency(totalDiscount)}',
                 valueColor: const Color(0xFFD97706),
+              ),
+              const SizedBox(height: 14),
+              // Total Tax row (displayed below Discount)
+              _buildSalesRow(
+                icon: Icons.receipt_outlined,
+                iconBg: const Color(0xFFEFF6FF),
+                iconColor: const Color(0xFF3B82F6),
+                label: 'Total Tax',
+                value: '+ ${_formatCurrency(totalTax)}',
+                valueColor: const Color(0xFF2563EB),
               ),
             ],
           ),
@@ -1283,28 +1308,34 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Row(
-          children: [
-            Container(
-              width: 28,
-              height: 28,
-              decoration: BoxDecoration(
-                color: iconBg,
-                borderRadius: BorderRadius.circular(8),
+        Expanded(
+          child: Row(
+            children: [
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: iconBg,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Icon(icon, color: iconColor, size: 15),
               ),
-              child: Icon(icon, color: iconColor, size: 15),
-            ),
-            const SizedBox(width: 10),
-            Text(
-              label,
-              style: GoogleFonts.inter(
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: const Color(0xFF64748B),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Text(
+                  label,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: const Color(0xFF64748B),
+                  ),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
+        const SizedBox(width: 8),
         _isLoading
             ? Container(
                 height: 12,

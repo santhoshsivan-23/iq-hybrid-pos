@@ -78,10 +78,12 @@ class _AppHeaderState extends State<AppHeader> {
   }
 
   String get _timeText {
-    final h = _now.hour.toString().padLeft(2, '0');
+    final hour12 = _now.hour == 0 ? 12 : (_now.hour > 12 ? _now.hour - 12 : _now.hour);
+    final h = hour12.toString().padLeft(2, '0');
     final m = _now.minute.toString().padLeft(2, '0');
     final s = _now.second.toString().padLeft(2, '0');
-    return '${_weekdays[_now.weekday - 1]} $h:$m:$s';
+    final ampm = _now.hour >= 12 ? 'PM' : 'AM';
+    return '${_weekdays[_now.weekday - 1]} $h:$m:$s $ampm';
   }
 
   String get _dateText {
@@ -146,12 +148,6 @@ class _AppHeaderState extends State<AppHeader> {
           return Row(
             children: [
               _buildBranding(showWordmark: showLabels),
-              if (showLabels) ...[
-                const SizedBox(width: 14),
-                _buildTerminalBadge(),
-              ],
-              const SizedBox(width: 10),
-              _buildLiveBadge(showLabel: showLabels),
               const Spacer(),
               // Immediately left of the date and time, and present on every
               // section rather than inside Quick Sale or Dine-In: the catalogue
@@ -515,17 +511,27 @@ class _AppHeaderState extends State<AppHeader> {
           width: 42,
           height: 42,
           decoration: BoxDecoration(
-            color: AppConstants.posGreen,
+            color: AppConstants.posGreenLight,
             borderRadius: BorderRadius.circular(11),
+            border: Border.all(color: AppConstants.posGreen, width: 1.5),
             boxShadow: [
               BoxShadow(
-                color: AppConstants.posGreen.withValues(alpha: 0.28),
+                color: AppConstants.posGreen.withValues(alpha: 0.15),
                 blurRadius: 8,
                 offset: const Offset(0, 2),
               ),
             ],
           ),
-          child: const Icon(Icons.point_of_sale_rounded, size: 23, color: Colors.white),
+          child: Center(
+            child: FractionallySizedBox(
+              widthFactor: 0.8,
+              heightFactor: 0.8,
+              child: Image.asset(
+                'assets/images/IQ.png',
+                fit: BoxFit.contain,
+              ),
+            ),
+          ),
         ),
         if (showWordmark) ...[
           const SizedBox(width: 11),
@@ -780,6 +786,7 @@ class _AppHeaderState extends State<AppHeader> {
 
   Widget _buildProfileCard() {
     final user = _user;
+    final terminal = TerminalService.instance.current;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
@@ -846,13 +853,20 @@ class _AppHeaderState extends State<AppHeader> {
               ),
             ],
           ),
-          if (user != null) ...[
+          if (user != null || terminal != null) ...[
             const SizedBox(height: 14),
             const Divider(height: 1, color: AppConstants.posBorder),
             const SizedBox(height: 12),
-            _profileRow(Icons.business_rounded, user.companyName),
-            _profileRow(Icons.badge_outlined, 'Business ID: ${user.businessId}'),
-            _profileRow(Icons.email_outlined, user.email),
+            if (user != null) ...[
+              _profileRow(Icons.business_rounded, user.companyName),
+              _profileRow(Icons.badge_outlined, 'Business ID: ${user.businessId}'),
+              _profileRow(Icons.email_outlined, user.email),
+            ],
+            if (terminal != null)
+              _profileRow(
+                terminal.isPrimary ? Icons.point_of_sale_rounded : Icons.tablet_mac_rounded,
+                'Terminal: ${terminal.terminalName}',
+              ),
           ],
         ],
       ),

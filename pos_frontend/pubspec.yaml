@@ -1,5 +1,5 @@
 name: flutter_frontend
-description: "POS Flutter - Point of Sale Application"
+description: "IQ Pos - Point of Sale Application"
 publish_to: 'none'
 
 version: 1.0.0+1
@@ -50,3 +50,4 @@ flutter:
   assets:
     # Played on the Primary terminal when a Sub terminal sends in an order.
     - assets/sounds/
+    - assets/images/
