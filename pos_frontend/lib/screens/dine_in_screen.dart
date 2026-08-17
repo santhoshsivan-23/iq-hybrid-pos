@@ -2683,15 +2683,23 @@ class _DineInScreenState extends State<DineInScreen>
                 ),
               ),
 
+              const SizedBox(width: 6),
+
               // Remove
               GestureDetector(
                 onTap: () => _removeLine(item),
-                child: const Padding(
-                  padding: EdgeInsets.only(left: 4),
-                  child: Icon(
-                    Icons.close_rounded,
-                    size: 18,
-                    color: AppConstants.posTextLight,
+                child: Container(
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    color: AppConstants.posRedLight,
+                    borderRadius: BorderRadius.circular(7),
+                    border: Border.all(color: const Color(0xFFFBD5D5)),
+                  ),
+                  child: const Icon(
+                    Icons.delete_outline_rounded,
+                    size: 16,
+                    color: AppConstants.posRed,
                   ),
                 ),
               ),

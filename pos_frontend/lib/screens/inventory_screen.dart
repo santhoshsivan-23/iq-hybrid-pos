@@ -9,6 +9,7 @@ import '../services/product_service.dart';
 import '../state/product_catalog.dart';
 import '../widgets/app_dropdown.dart';
 import '../widgets/image_upload_field.dart';
+import '../widgets/custom_on_screen_keyboard.dart';
 
 class InventoryScreen extends StatefulWidget {
   const InventoryScreen({super.key});
@@ -37,6 +38,12 @@ class _InventoryScreenState extends State<InventoryScreen>
   late Animation<Offset> _drawerSlideAnim;
   bool _isDrawerOpen = false;
   ProductModel? _editingProduct;
+
+  // Left-Side Custom Keyboard State
+  bool _isKeyboardOpen = false;
+  TextEditingController? _activeInputCtrl;
+  String _activeInputLabel = '';
+  bool _isNumericKeyboard = false;
 
   // Product Type State ('normal' | 'modifier' | 'combo')
   String _currentProductType = 'normal';
@@ -70,6 +77,7 @@ class _InventoryScreenState extends State<InventoryScreen>
 
   // Combo Selection (for 'combo' product type)
   List<int> _selectedComboItemIds = [];
+  final _comboSearchCtrl = TextEditingController();
 
   @override
   void initState() {
@@ -95,6 +103,7 @@ class _InventoryScreenState extends State<InventoryScreen>
     _skuCtrl.dispose();
     _brandCtrl.dispose();
     _priceCtrl.dispose();
+    _comboSearchCtrl.dispose();
     _clearModifierControllers();
     super.dispose();
   }
@@ -126,6 +135,77 @@ class _InventoryScreenState extends State<InventoryScreen>
         _modPriceCtrls.removeAt(index);
       });
     }
+  }
+
+  void _activateKeyboard({
+    required TextEditingController controller,
+    required String label,
+    bool isNumeric = false,
+  }) {
+    setState(() {
+      _activeInputCtrl = controller;
+      _activeInputLabel = label;
+      _isNumericKeyboard = isNumeric;
+      _isKeyboardOpen = true;
+    });
+  }
+
+  List<_FormFieldItem> _getFormFieldsList() {
+    final list = <_FormFieldItem>[
+      _FormFieldItem(controller: _nameCtrl, label: 'Product Name', isNumeric: false),
+      _FormFieldItem(controller: _subtitleCtrl, label: 'Subtitle / Collection Name', isNumeric: false),
+      _FormFieldItem(controller: _priceCtrl, label: 'Base Price', isNumeric: true),
+    ];
+
+    if (_currentProductType == 'modifier') {
+      for (int i = 0; i < _modNameCtrls.length; i++) {
+        list.add(_FormFieldItem(
+          controller: _modNameCtrls[i],
+          label: 'Modifier ${i + 1} Name',
+          isNumeric: false,
+        ));
+        if (i < _modPriceCtrls.length) {
+          list.add(_FormFieldItem(
+            controller: _modPriceCtrls[i],
+            label: 'Modifier ${i + 1} Price',
+            isNumeric: true,
+          ));
+        }
+      }
+    }
+
+    list.add(_FormFieldItem(controller: _skuCtrl, label: 'SKU / Barcode', isNumeric: false));
+    list.add(_FormFieldItem(controller: _brandCtrl, label: 'Brand', isNumeric: false));
+
+    return list;
+  }
+
+  void _goToNextField() {
+    final fields = _getFormFieldsList();
+    if (fields.isEmpty) return;
+
+    int index = fields.indexWhere((f) => f.controller == _activeInputCtrl);
+    int nextIndex = (index + 1) % fields.length;
+    final nextField = fields[nextIndex];
+    _activateKeyboard(
+      controller: nextField.controller,
+      label: nextField.label,
+      isNumeric: nextField.isNumeric,
+    );
+  }
+
+  void _goToPrevField() {
+    final fields = _getFormFieldsList();
+    if (fields.isEmpty) return;
+
+    int index = fields.indexWhere((f) => f.controller == _activeInputCtrl);
+    int prevIndex = (index - 1 + fields.length) % fields.length;
+    final prevField = fields[prevIndex];
+    _activateKeyboard(
+      controller: prevField.controller,
+      label: prevField.label,
+      isNumeric: prevField.isNumeric,
+    );
   }
 
   Future<void> _fetchData({int page = 1}) async {
@@ -365,8 +445,13 @@ class _InventoryScreenState extends State<InventoryScreen>
             ? product.comboItems.map((c) => c.id).toList()
             : [];
       }
+      _comboSearchCtrl.clear();
 
       _isDrawerOpen = true;
+      _isKeyboardOpen = false;
+      _activeInputCtrl = null;
+      _activeInputLabel = '';
+      _isNumericKeyboard = false;
     });
     _drawerAnimCtrl.forward();
   }
@@ -376,7 +461,11 @@ class _InventoryScreenState extends State<InventoryScreen>
       if (mounted) {
         setState(() {
           _isDrawerOpen = false;
+          _isKeyboardOpen = false;
+          _activeInputCtrl = null;
+          _activeInputLabel = '';
           _editingProduct = null;
+          _comboSearchCtrl.clear();
           _clearModifierControllers();
           _selectedComboItemIds.clear();
         });
@@ -784,14 +873,65 @@ class _InventoryScreenState extends State<InventoryScreen>
               ),
             ),
 
-          // ── RIGHT SIDE SLIDE-OUT DRAWER FOR ADD / EDIT PRODUCT ──
-          Align(
-            alignment: Alignment.centerRight,
-            child: SlideTransition(
-              position: _drawerSlideAnim,
-              child: _buildRightSideDrawer(),
+          // ── DRAWER AND CUSTOM KEYBOARD ON THE LEFT ──
+          if (_isDrawerOpen)
+            Positioned.fill(
+              child: Builder(
+                builder: (context) {
+                  final screenWidth = MediaQuery.of(context).size.width;
+                  // Add/Edit Product section occupies ~40% width, keyboard occupies remaining ~60%
+                  final drawerWidth = (screenWidth * 0.40).clamp(380.0, 620.0);
+
+                  return Row(
+                    children: [
+                      // LEFT SIDE: Custom On-Screen Keyboard (Remaining ~60% space)
+                      Expanded(
+                        child: _isKeyboardOpen && _activeInputCtrl != null
+                            ? GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () {},
+                                child: Padding(
+                                  padding: const EdgeInsets.all(20),
+                                  child: Align(
+                                    alignment: Alignment.center,
+                                    child: ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 780,
+                                        maxHeight: 480,
+                                      ),
+                                      child: CustomOnScreenKeyboard(
+                                        controller: _activeInputCtrl!,
+                                        fieldLabel: _activeInputLabel,
+                                        isNumeric: _isNumericKeyboard,
+                                        keyHeight: 48.0,
+                                        onNext: _goToNextField,
+                                        onPrev: _goToPrevField,
+                                        onClose: () => setState(() => _isKeyboardOpen = false),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              )
+                            : GestureDetector(
+                                behavior: HitTestBehavior.translucent,
+                                onTap: _closeProductDrawer,
+                                child: const SizedBox.expand(),
+                              ),
+                      ),
+
+                      // RIGHT SIDE: Slide-out Drawer Form (~40% width)
+                      SizedBox(
+                        width: drawerWidth,
+                        child: SlideTransition(
+                          position: _drawerSlideAnim,
+                          child: _buildRightSideDrawer(drawerWidth),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -1254,6 +1394,38 @@ class _InventoryScreenState extends State<InventoryScreen>
                                               color: AppConstants.posTextMedium,
                                             ),
                                           ),
+                                        if (product.isModifier &&
+                                            product.modifiers.isNotEmpty) ...[
+                                          const SizedBox(height: 4),
+                                          Wrap(
+                                            spacing: 4,
+                                            runSpacing: 2,
+                                            children: product.modifiers.map((m) {
+                                              return Container(
+                                                padding: const EdgeInsets.symmetric(
+                                                  horizontal: 6,
+                                                  vertical: 2,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: const Color(0xFFF3F4F6),
+                                                  borderRadius:
+                                                      BorderRadius.circular(4),
+                                                  border: Border.all(
+                                                    color: const Color(0xFFE5E7EB),
+                                                  ),
+                                                ),
+                                                child: Text(
+                                                  '${m.name}: \$${m.price.toStringAsFixed(2)}',
+                                                  style: GoogleFonts.inter(
+                                                    fontSize: 10.5,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: Colors.black,
+                                                  ),
+                                                ),
+                                              );
+                                            }).toList(),
+                                          ),
+                                        ],
                                       ],
                                     ),
                                   ),
@@ -1551,7 +1723,7 @@ class _InventoryScreenState extends State<InventoryScreen>
   }
 
   // ── RIGHT SIDE SLIDE-OUT DRAWER PANEL ──
-  Widget _buildRightSideDrawer() {
+  Widget _buildRightSideDrawer([double? width]) {
     final isEditing = _editingProduct != null;
 
     String typeTitle = 'Normal Product';
@@ -1564,8 +1736,10 @@ class _InventoryScreenState extends State<InventoryScreen>
       typeColor = const Color(0xFFF59E0B);
     }
 
+    final effectiveWidth = width ?? (MediaQuery.of(context).size.width * 0.40).clamp(380.0, 620.0);
+
     return Container(
-      width: 520,
+      width: effectiveWidth,
       height: double.infinity,
       color: Colors.white,
       child: Column(
@@ -1592,39 +1766,43 @@ class _InventoryScreenState extends State<InventoryScreen>
                   ),
                 ),
                 const SizedBox(width: 14),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      isEditing ? 'Edit $typeTitle' : 'Add $typeTitle',
-                      style: GoogleFonts.inter(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        color: AppConstants.posTextDark,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: typeColor.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        typeTitle.toUpperCase(),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        isEditing ? 'Edit $typeTitle' : 'Add $typeTitle',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: GoogleFonts.inter(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w800,
-                          color: typeColor,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                          color: AppConstants.posTextDark,
                         ),
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 2),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: typeColor.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          typeTitle.toUpperCase(),
+                          style: GoogleFonts.inter(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            color: typeColor,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                const Spacer(),
                 IconButton(
                   onPressed: _closeProductDrawer,
                   icon: const Icon(
@@ -1657,11 +1835,21 @@ class _InventoryScreenState extends State<InventoryScreen>
                     _drawerLabel('Product Name *'),
                     TextFormField(
                       controller: _nameCtrl,
+                      keyboardType: TextInputType.none,
+                      showCursor: true,
+                      onTap: () => _activateKeyboard(
+                        controller: _nameCtrl,
+                        label: 'Product Name',
+                        isNumeric: false,
+                      ),
                       style: GoogleFonts.inter(
                         fontSize: 14,
                         color: AppConstants.posTextDark,
                       ),
-                      decoration: _drawerInputDeco('e.g. Deluxe Burger Combo'),
+                      decoration: _drawerInputDeco(
+                        'e.g. Deluxe Burger Combo',
+                        isActive: _activeInputCtrl == _nameCtrl && _isKeyboardOpen,
+                      ),
                       validator: (v) {
                         if (v == null || v.trim().isEmpty) {
                           return 'Product name is required';
@@ -1675,18 +1863,25 @@ class _InventoryScreenState extends State<InventoryScreen>
                     _drawerLabel('Subtitle / Collection Name'),
                     TextFormField(
                       controller: _subtitleCtrl,
+                      keyboardType: TextInputType.none,
+                      showCursor: true,
+                      onTap: () => _activateKeyboard(
+                        controller: _subtitleCtrl,
+                        label: 'Subtitle / Collection Name',
+                        isNumeric: false,
+                      ),
                       style: GoogleFonts.inter(
                         fontSize: 14,
                         color: AppConstants.posTextDark,
                       ),
                       decoration: _drawerInputDeco(
                         'e.g. Premium Artisan Collection',
+                        isActive: _activeInputCtrl == _subtitleCtrl && _isKeyboardOpen,
                       ),
                     ),
                     const SizedBox(height: 18),
 
-                    // Category (searchable — a shop can carry dozens, and
-                    // scrolling to one by eye is slower than typing it)
+                    // Category (searchable with on-screen keyboard)
                     _drawerLabel('Category *'),
                     AppDropdown<int>(
                       value: _selectedCategoryId,
@@ -1695,6 +1890,13 @@ class _InventoryScreenState extends State<InventoryScreen>
                       searchable: true,
                       searchHint: 'Search categories…',
                       emptyText: 'No category matches',
+                      onSearchInputTap: (ctrl, label) {
+                        _activateKeyboard(
+                          controller: ctrl,
+                          label: 'Search Category',
+                          isNumeric: false,
+                        );
+                      },
                       items: _allCategories
                           .map(
                             (cat) => AppDropdownItem<int>(
@@ -1712,14 +1914,22 @@ class _InventoryScreenState extends State<InventoryScreen>
                     _drawerLabel('Base Price (\$) *'),
                     TextFormField(
                       controller: _priceCtrl,
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
+                      keyboardType: TextInputType.none,
+                      showCursor: true,
+                      onTap: () => _activateKeyboard(
+                        controller: _priceCtrl,
+                        label: 'Base Price',
+                        isNumeric: true,
                       ),
                       style: GoogleFonts.inter(
                         fontSize: 14,
-                        color: AppConstants.posTextDark,
+                        color: Colors.black,
+                        fontWeight: FontWeight.w600,
                       ),
-                      decoration: _drawerInputDeco('0.00'),
+                      decoration: _drawerInputDeco(
+                        '0.00',
+                        isActive: _activeInputCtrl == _priceCtrl && _isKeyboardOpen,
+                      ),
                       validator: (v) {
                         if (v == null || v.trim().isEmpty) {
                           return 'Price required';
@@ -1739,15 +1949,16 @@ class _InventoryScreenState extends State<InventoryScreen>
                       const Divider(height: 32, color: Color(0xFFE5E7EB)),
                       Row(
                         children: [
-                          Text(
-                            'Product Modifiers *',
-                            style: GoogleFonts.inter(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              color: const Color(0xFF8B5CF6),
+                          Expanded(
+                            child: Text(
+                              'Product Modifiers *',
+                              style: GoogleFonts.inter(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                                color: const Color(0xFF8B5CF6),
+                              ),
                             ),
                           ),
-                          const Spacer(),
                           TextButton.icon(
                             onPressed: () => _addModifierRow(),
                             icon: const Icon(
@@ -1776,41 +1987,97 @@ class _InventoryScreenState extends State<InventoryScreen>
                       ),
                       const SizedBox(height: 14),
 
+                      // Column Headers for Modifier Rows
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              flex: 5,
+                              child: Text(
+                                'Modifier Name',
+                                style: GoogleFonts.inter(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.black,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              flex: 3,
+                              child: Text(
+                                'Modifier Price (\$) / Value',
+                                style: GoogleFonts.inter(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.black,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 36),
+                          ],
+                        ),
+                      ),
+
                       for (int i = 0; i < _modNameCtrls.length; i++) ...[
                         Row(
                           children: [
                             Expanded(
-                              flex: 3,
+                              flex: 5,
                               child: TextFormField(
                                 controller: _modNameCtrls[i],
-                                style: GoogleFonts.inter(fontSize: 13),
+                                keyboardType: TextInputType.none,
+                                showCursor: true,
+                                onTap: () => _activateKeyboard(
+                                  controller: _modNameCtrls[i],
+                                  label: 'Modifier ${i + 1} Name',
+                                  isNumeric: false,
+                                ),
+                                style: GoogleFonts.inter(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.black,
+                                ),
                                 decoration: _drawerInputDeco(
-                                  'Modifier Name (e.g. Extra Cheese)',
+                                  'Name (e.g. Extra Cheese)',
+                                  isActive: _activeInputCtrl == _modNameCtrls[i] && _isKeyboardOpen,
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 10),
+                            const SizedBox(width: 8),
                             Expanded(
-                              flex: 2,
+                              flex: 3,
                               child: TextFormField(
                                 controller: _modPriceCtrls[i],
-                                keyboardType:
-                                    const TextInputType.numberWithOptions(
-                                      decimal: true,
-                                    ),
-                                style: GoogleFonts.inter(fontSize: 13),
+                                keyboardType: TextInputType.none,
+                                showCursor: true,
+                                onTap: () => _activateKeyboard(
+                                  controller: _modPriceCtrls[i],
+                                  label: 'Modifier ${i + 1} Price',
+                                  isNumeric: true,
+                                ),
+                                style: GoogleFonts.inter(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.black,
+                                ),
                                 decoration: _drawerInputDeco(
-                                  'Price \$ (e.g. 1.50)',
+                                  '1.50',
+                                  isActive: _activeInputCtrl == _modPriceCtrls[i] && _isKeyboardOpen,
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 6),
+                            const SizedBox(width: 4),
                             IconButton(
                               onPressed: () => _removeModifierRow(i),
                               icon: const Icon(
                                 Icons.remove_circle_outline_rounded,
                                 color: AppConstants.posRed,
+                                size: 20,
                               ),
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
                               tooltip: 'Remove',
                             ),
                           ],
@@ -1820,52 +2087,8 @@ class _InventoryScreenState extends State<InventoryScreen>
                     ],
 
                     // IF COMBO PRODUCT
-                    if (_currentProductType == 'combo') ...[
-                      const Divider(height: 32, color: Color(0xFFE5E7EB)),
-                      Text(
-                        'Combo Product Items *',
-                        style: GoogleFonts.inter(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: const Color(0xFFF59E0B),
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Select Normal Products and Modifier Products that belong to this combo.',
-                        style: GoogleFonts.inter(
-                          fontSize: 12,
-                          color: AppConstants.posTextMedium,
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-
-                      // Section 1: Normal Products
-                      Text(
-                        'NORMAL PRODUCTS',
-                        style: GoogleFonts.inter(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          color: AppConstants.posTextMedium,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      _buildComboNormalProductsSelector(),
-
-                      const SizedBox(height: 18),
-
-                      // Section 2: Modifier Products
-                      Text(
-                        'MODIFIER PRODUCTS',
-                        style: GoogleFonts.inter(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          color: AppConstants.posTextMedium,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      _buildComboModifierProductsSelector(),
-                    ],
+                    if (_currentProductType == 'combo')
+                      _buildComboProductSection(),
 
                     const SizedBox(height: 18),
 
@@ -1879,11 +2102,21 @@ class _InventoryScreenState extends State<InventoryScreen>
                               _drawerLabel('SKU / Barcode (Optional)'),
                               TextFormField(
                                 controller: _skuCtrl,
+                                keyboardType: TextInputType.none,
+                                showCursor: true,
+                                onTap: () => _activateKeyboard(
+                                  controller: _skuCtrl,
+                                  label: 'SKU / Barcode',
+                                  isNumeric: false,
+                                ),
                                 style: GoogleFonts.inter(
                                   fontSize: 14,
                                   color: AppConstants.posTextDark,
                                 ),
-                                decoration: _drawerInputDeco('CHK-BUR-001'),
+                                decoration: _drawerInputDeco(
+                                  'CHK-BUR-001',
+                                  isActive: _activeInputCtrl == _skuCtrl && _isKeyboardOpen,
+                                ),
                               ),
                             ],
                           ),
@@ -1896,11 +2129,21 @@ class _InventoryScreenState extends State<InventoryScreen>
                               _drawerLabel('Brand (Optional)'),
                               TextFormField(
                                 controller: _brandCtrl,
+                                keyboardType: TextInputType.none,
+                                showCursor: true,
+                                onTap: () => _activateKeyboard(
+                                  controller: _brandCtrl,
+                                  label: 'Brand',
+                                  isNumeric: false,
+                                ),
                                 style: GoogleFonts.inter(
                                   fontSize: 14,
                                   color: AppConstants.posTextDark,
                                 ),
-                                decoration: _drawerInputDeco('IQ Pos'),
+                                decoration: _drawerInputDeco(
+                                  'IQ Pos',
+                                  isActive: _activeInputCtrl == _brandCtrl && _isKeyboardOpen,
+                                ),
                               ),
                             ],
                           ),
@@ -2005,216 +2248,527 @@ class _InventoryScreenState extends State<InventoryScreen>
     );
   }
 
-  Widget _buildComboNormalProductsSelector() {
-    final normalProds = _allAvailableProducts
-        .where((p) => p.isNormal && p.id != _editingProduct?.id)
-        .toList();
+  Widget _buildComboProductSection() {
+    final query = _comboSearchCtrl.text.trim().toLowerCase();
+    final matchingProds = query.isEmpty
+        ? <ProductModel>[]
+        : _allAvailableProducts.where((p) {
+            if (p.id == _editingProduct?.id) return false;
+            final matchesName = p.name.toLowerCase().contains(query);
+            final matchesSku =
+                p.sku != null && p.sku!.toLowerCase().contains(query);
+            final matchesCat = p.categoryName != null &&
+                p.categoryName!.toLowerCase().contains(query);
+            return matchesName || matchesSku || matchesCat;
+          }).toList();
 
-    if (normalProds.isEmpty) {
-      return Text(
-        'No normal products available',
-        style: GoogleFonts.inter(
-          fontSize: 12,
-          color: AppConstants.posTextMedium,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Divider(height: 32, color: Color(0xFFE5E7EB)),
+        Text(
+          'Combo Product Items *',
+          style: GoogleFonts.inter(
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+            color: const Color(0xFFF59E0B),
+          ),
         ),
-      );
-    }
+        const SizedBox(height: 4),
+        Text(
+          'Search and add Normal Products or Modifier Products to include in this combo.',
+          style: GoogleFonts.inter(
+            fontSize: 12,
+            color: AppConstants.posTextMedium,
+          ),
+        ),
+        const SizedBox(height: 14),
 
-    return Container(
-      decoration: BoxDecoration(
-        color: const Color(0xFFF9FAFB),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFE5E7EB)),
-      ),
-      child: Column(
-        children: normalProds.map((p) {
-          final isSelected = _selectedComboItemIds.contains(p.id);
-          return CheckboxListTile(
-            value: isSelected,
-            title: Text(
-              p.name,
-              style: GoogleFonts.inter(
+        // ── Search Product Field ──
+        Text(
+          'Search Product to Add',
+          style: GoogleFonts.inter(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: Colors.black,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Container(
+          decoration: BoxDecoration(
+            color: _activeInputCtrl == _comboSearchCtrl && _isKeyboardOpen
+                ? const Color(0xFFF0FDF4)
+                : const Color(0xFFF9FAFB),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: _activeInputCtrl == _comboSearchCtrl && _isKeyboardOpen
+                  ? AppConstants.posGreen
+                  : const Color(0xFFE5E7EB),
+              width: _activeInputCtrl == _comboSearchCtrl && _isKeyboardOpen
+                  ? 1.8
+                  : 1.0,
+            ),
+          ),
+          child: TextField(
+            controller: _comboSearchCtrl,
+            keyboardType: TextInputType.none,
+            showCursor: true,
+            onTap: () => _activateKeyboard(
+              controller: _comboSearchCtrl,
+              label: 'Search Combo Product',
+              isNumeric: false,
+            ),
+            onChanged: (_) => setState(() {}),
+            style: GoogleFonts.inter(
+              fontSize: 13,
+              color: Colors.black,
+              fontWeight: FontWeight.w600,
+            ),
+            decoration: InputDecoration(
+              isDense: true,
+              hintText: 'Search product by name or SKU (e.g. Apple)…',
+              hintStyle: GoogleFonts.inter(
                 fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: AppConstants.posTextDark,
+                color: AppConstants.posTextLight,
+              ),
+              prefixIcon: const Icon(
+                Icons.search_rounded,
+                size: 18,
+                color: AppConstants.posGreen,
+              ),
+              prefixIconConstraints: const BoxConstraints(
+                minWidth: 36,
+                minHeight: 36,
+              ),
+              suffixIcon: _comboSearchCtrl.text.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(
+                        Icons.clear_rounded,
+                        size: 16,
+                        color: AppConstants.posTextMedium,
+                      ),
+                      onPressed: () {
+                        setState(() => _comboSearchCtrl.clear());
+                      },
+                    )
+                  : null,
+              border: InputBorder.none,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 11,
               ),
             ),
-            subtitle: Text(
-              '\$${p.price.toStringAsFixed(2)} • ${p.categoryName ?? "General"}',
+          ),
+        ),
+
+        // ── Search Results Dropdown / Popup ──
+        if (query.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          if (matchingProds.isEmpty)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF9FAFB),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFE5E7EB)),
+              ),
+              alignment: Alignment.center,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.search_off_rounded,
+                    size: 26,
+                    color: Color(0xFF9CA3AF),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'No Products Found for "$query"',
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.black,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Try searching with a different product name or category',
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      color: AppConstants.posTextMedium,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            Container(
+              constraints: const BoxConstraints(maxHeight: 220),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppConstants.posGreen, width: 1.5),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x14000000),
+                    blurRadius: 10,
+                    offset: Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: ListView.separated(
+                shrinkWrap: true,
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                itemCount: matchingProds.length,
+                separatorBuilder: (_, __) =>
+                    const Divider(height: 1, color: Color(0xFFF0F0F0)),
+                itemBuilder: (context, idx) {
+                  final prod = matchingProds[idx];
+                  final isAlreadyAdded = _selectedComboItemIds.contains(prod.id);
+
+                  return ListTile(
+                    dense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 2,
+                    ),
+                    leading: Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF3F4F6),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        _getEmojiForProduct(prod.name),
+                        style: const TextStyle(fontSize: 16),
+                      ),
+                    ),
+                    title: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            prod.name,
+                            style: GoogleFonts.inter(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.black,
+                            ),
+                          ),
+                        ),
+                        if (prod.isModifier)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF3E8FF),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              'Modifier (${prod.modifiers.length})',
+                              style: GoogleFonts.inter(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: const Color(0xFF8B5CF6),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    subtitle: Text(
+                      '\$${prod.price.toStringAsFixed(2)} • ${prod.categoryName ?? "General"}',
+                      style: GoogleFonts.inter(
+                        fontSize: 11,
+                        color: AppConstants.posTextMedium,
+                      ),
+                    ),
+                    trailing: isAlreadyAdded
+                        ? Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppConstants.posGreenLight,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.check_rounded,
+                                  size: 14,
+                                  color: AppConstants.posGreen,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'Added',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppConstants.posGreen,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )
+                        : ElevatedButton.icon(
+                            onPressed: () {
+                              setState(() {
+                                if (!_selectedComboItemIds.contains(prod.id)) {
+                                  _selectedComboItemIds.add(prod.id);
+                                }
+                                _comboSearchCtrl.clear();
+                              });
+                            },
+                            icon: const Icon(
+                              Icons.add_rounded,
+                              size: 14,
+                              color: Colors.white,
+                            ),
+                            label: Text(
+                              'Add',
+                              style: GoogleFonts.inter(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppConstants.posGreen,
+                              elevation: 0,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
+                              ),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                            ),
+                          ),
+                    onTap: isAlreadyAdded
+                        ? null
+                        : () {
+                            setState(() {
+                              if (!_selectedComboItemIds.contains(prod.id)) {
+                                _selectedComboItemIds.add(prod.id);
+                              }
+                              _comboSearchCtrl.clear();
+                            });
+                          },
+                  );
+                },
+              ),
+            ),
+        ],
+
+        const SizedBox(height: 18),
+
+        // ── Currently Selected Combo Products List ──
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              'SELECTED COMBO ITEMS (${_selectedComboItemIds.length})',
               style: GoogleFonts.inter(
-                fontSize: 12,
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
                 color: AppConstants.posTextMedium,
               ),
             ),
-            activeColor: AppConstants.posGreen,
-            dense: true,
-            onChanged: (val) {
-              setState(() {
-                if (val == true) {
-                  if (!_selectedComboItemIds.contains(p.id)) {
-                    _selectedComboItemIds.add(p.id);
-                  }
-                } else {
-                  _selectedComboItemIds.remove(p.id);
-                }
-              });
-            },
-          );
-        }).toList(),
-      ),
-    );
-  }
-
-  Widget _buildComboModifierProductsSelector() {
-    final modProds = _allAvailableProducts
-        .where((p) => p.isModifier && p.id != _editingProduct?.id)
-        .toList();
-
-    if (modProds.isEmpty) {
-      return Text(
-        'No modifier products available. Create a Product with Modifiers first.',
-        style: GoogleFonts.inter(
-          fontSize: 12,
-          color: AppConstants.posTextMedium,
+            if (_selectedComboItemIds.isNotEmpty)
+              TextButton(
+                onPressed: () => setState(() => _selectedComboItemIds.clear()),
+                style: TextButton.styleFrom(
+                  padding: EdgeInsets.zero,
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: Text(
+                  'Clear All',
+                  style: GoogleFonts.inter(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posRed,
+                  ),
+                ),
+              ),
+          ],
         ),
-      );
-    }
+        const SizedBox(height: 8),
 
-    return Container(
-      decoration: BoxDecoration(
-        color: const Color(0xFFF9FAFB),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFE5E7EB)),
-      ),
-      child: Column(
-        children: modProds.map((p) {
-          final isSelected = _selectedComboItemIds.contains(p.id);
-          return Column(
-            children: [
-              CheckboxListTile(
-                value: isSelected,
-                title: Row(
-                  children: [
-                    Text(
-                      p.name,
-                      style: GoogleFonts.inter(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: AppConstants.posTextDark,
-                      ),
+        if (_selectedComboItemIds.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF9FAFB),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFE5E7EB)),
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              'No products added to this combo yet.\nSearch and select products using the search field above.',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.inter(
+                fontSize: 12,
+                color: AppConstants.posTextMedium,
+                height: 1.4,
+              ),
+            ),
+          )
+        else
+          Container(
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFE5E7EB)),
+            ),
+            child: Column(
+              children: _selectedComboItemIds.map((id) {
+                final prod = _allAvailableProducts.firstWhere(
+                  (p) => p.id == id,
+                  orElse: () => ProductModel(
+                    id: id,
+                    name: 'Product #$id',
+                    price: 0,
+                    status: 'Active',
+                  ),
+                );
+
+                return Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: const BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(color: Color(0xFFF0F0F0)),
                     ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF3E8FF),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        'Modifier Product',
-                        style: GoogleFonts.inter(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          color: const Color(0xFF8B5CF6),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 32,
+                        height: 32,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF3F4F6),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          _getEmojiForProduct(prod.name),
+                          style: const TextStyle(fontSize: 16),
                         ),
                       ),
-                    ),
-                  ],
-                ),
-                subtitle: Text(
-                  'Base: \$${p.price.toStringAsFixed(2)} • ${p.modifiers.length} modifiers available',
-                  style: GoogleFonts.inter(
-                    fontSize: 12,
-                    color: AppConstants.posTextMedium,
-                  ),
-                ),
-                activeColor: const Color(0xFF8B5CF6),
-                dense: true,
-                onChanged: (val) {
-                  setState(() {
-                    if (val == true) {
-                      if (!_selectedComboItemIds.contains(p.id)) {
-                        _selectedComboItemIds.add(p.id);
-                      }
-                    } else {
-                      _selectedComboItemIds.remove(p.id);
-                    }
-                  });
-                },
-              ),
-              // Show auto-selected modifiers box if selected
-              if (isSelected && p.modifiers.isNotEmpty)
-                Container(
-                  margin: const EdgeInsets.only(
-                    left: 48,
-                    right: 16,
-                    bottom: 12,
-                  ),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF3E8FF),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0xFFDDD6FE)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Icon(
-                            Icons.check_circle_rounded,
-                            size: 14,
-                            color: Color(0xFF8B5CF6),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            'All associated modifiers automatically selected:',
-                            style: GoogleFonts.inter(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: const Color(0xFF6B21A8),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    prod.name,
+                                    style: GoogleFonts.inter(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.black,
+                                    ),
+                                  ),
+                                ),
+                                if (prod.isModifier)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFF3E8FF),
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      'Modifier Product',
+                                      style: GoogleFonts.inter(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                        color: const Color(0xFF8B5CF6),
+                                      ),
+                                    ),
+                                  ),
+                              ],
                             ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: p.modifiers.map((m) {
-                          return Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(
-                                color: const Color(0xFFC4B5FD),
-                              ),
-                            ),
-                            child: Text(
-                              '${m.name} (+\$${m.price.toStringAsFixed(2)})',
+                            const SizedBox(height: 2),
+                            Text(
+                              '\$${prod.price.toStringAsFixed(2)} • ${prod.categoryName ?? "General"}',
                               style: GoogleFonts.inter(
                                 fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: const Color(0xFF581C87),
+                                color: AppConstants.posTextMedium,
                               ),
                             ),
-                          );
-                        }).toList(),
+                            if (prod.isModifier && prod.modifiers.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Wrap(
+                                spacing: 4,
+                                runSpacing: 2,
+                                children: prod.modifiers.map((m) {
+                                  return Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFF3F4F6),
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(
+                                        color: const Color(0xFFE5E7EB),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      '${m.name}: \$${m.price.toStringAsFixed(2)}',
+                                      style: GoogleFonts.inter(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
+                                        color: Colors.black,
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () {
+                          setState(() {
+                            _selectedComboItemIds.remove(id);
+                          });
+                        },
+                        icon: const Icon(
+                          Icons.delete_outline_rounded,
+                          size: 18,
+                          color: AppConstants.posRed,
+                        ),
+                        tooltip: 'Remove from combo',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 32,
+                          minHeight: 32,
+                        ),
                       ),
                     ],
                   ),
-                ),
-            ],
-          );
-        }).toList(),
-      ),
+                );
+              }).toList(),
+            ),
+          ),
+      ],
     );
   }
 
@@ -2232,7 +2786,7 @@ class _InventoryScreenState extends State<InventoryScreen>
     );
   }
 
-  InputDecoration _drawerInputDeco(String hint) {
+  InputDecoration _drawerInputDeco(String hint, {bool isActive = false}) {
     return InputDecoration(
       hintText: hint,
       hintStyle: GoogleFonts.inter(
@@ -2240,18 +2794,24 @@ class _InventoryScreenState extends State<InventoryScreen>
         color: AppConstants.posTextLight,
       ),
       filled: true,
-      fillColor: const Color(0xFFF9FAFB),
+      fillColor: isActive ? const Color(0xFFF0FDF4) : const Color(0xFFF9FAFB),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+        borderSide: BorderSide(
+          color: isActive ? AppConstants.posGreen : const Color(0xFFE5E7EB),
+          width: isActive ? 1.5 : 1.0,
+        ),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+        borderSide: BorderSide(
+          color: isActive ? AppConstants.posGreen : const Color(0xFFE5E7EB),
+          width: isActive ? 1.5 : 1.0,
+        ),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.5),
+        borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.8),
       ),
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
     );
@@ -2272,4 +2832,16 @@ class _InventoryScreenState extends State<InventoryScreen>
     if (n.contains('sushi')) return '🍣';
     return '🍔';
   }
+}
+
+class _FormFieldItem {
+  final TextEditingController controller;
+  final String label;
+  final bool isNumeric;
+
+  const _FormFieldItem({
+    required this.controller,
+    required this.label,
+    this.isNumeric = false,
+  });
 }

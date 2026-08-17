@@ -98,17 +98,22 @@ class CartLineTile extends StatelessWidget {
 
               SizedBox(
                 width: _kRemoveWidth,
-                child: IconButton(
-                  onPressed: onRemove,
-                  icon: const Icon(Icons.close_rounded, size: 18),
-                  color: AppConstants.posTextLight,
-                  tooltip: 'Remove',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: _kRemoveWidth,
-                    minHeight: _kRemoveWidth,
+                child: GestureDetector(
+                  onTap: onRemove,
+                  child: Container(
+                    width: _kRemoveWidth,
+                    height: _kRemoveWidth,
+                    decoration: BoxDecoration(
+                      color: AppConstants.posRedLight,
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(color: const Color(0xFFFBD5D5)),
+                    ),
+                    child: const Icon(
+                      Icons.delete_outline_rounded,
+                      size: 16,
+                      color: AppConstants.posRed,
+                    ),
                   ),
-                  visualDensity: VisualDensity.compact,
                 ),
               ),
             ],

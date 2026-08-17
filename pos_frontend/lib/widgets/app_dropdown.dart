@@ -57,6 +57,9 @@ class AppDropdown<T> extends StatefulWidget {
 
   final bool enabled;
 
+  /// Optional callback to connect on-screen custom keyboard instead of native keyboard.
+  final void Function(TextEditingController searchController, String searchLabel)? onSearchInputTap;
+
   const AppDropdown({
     super.key,
     required this.value,
@@ -70,6 +73,7 @@ class AppDropdown<T> extends StatefulWidget {
     this.maxVisibleItems = 5,
     this.emptyText = 'No matches',
     this.enabled = true,
+    this.onSearchInputTap,
   });
 
   @override
@@ -92,8 +96,21 @@ class _AppDropdownState<T> extends State<AppDropdown<T>> {
   static const double _searchBoxHeight = 52;
 
   @override
+  void initState() {
+    super.initState();
+    _searchCtrl.addListener(_onSearchCtrlChanged);
+  }
+
+  void _onSearchCtrlChanged() {
+    if (_entry != null) {
+      _entry?.markNeedsBuild();
+    }
+  }
+
+  @override
   void dispose() {
     _removeOverlay();
+    _searchCtrl.removeListener(_onSearchCtrlChanged);
     _searchCtrl.dispose();
     _searchFocus.dispose();
     _scrollCtrl.dispose();
@@ -136,10 +153,17 @@ class _AppDropdownState<T> extends State<AppDropdown<T>> {
     setState(() {});
 
     if (widget.searchable) {
-      // Typing should filter immediately, without a second tap into the box.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _searchFocus.requestFocus();
-      });
+      if (widget.onSearchInputTap != null) {
+        widget.onSearchInputTap!(
+          _searchCtrl,
+          widget.searchHint.isNotEmpty ? widget.searchHint : 'Search',
+        );
+      } else {
+        // Typing should filter immediately, without a second tap into the box.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _searchFocus.requestFocus();
+        });
+      }
     }
 
     // Jump straight to the current choice so a long list does not open at the
@@ -276,6 +300,18 @@ class _AppDropdownState<T> extends State<AppDropdown<T>> {
       child: TextField(
         controller: _searchCtrl,
         focusNode: _searchFocus,
+        keyboardType: widget.onSearchInputTap != null
+            ? TextInputType.none
+            : TextInputType.text,
+        showCursor: true,
+        onTap: () {
+          if (widget.onSearchInputTap != null) {
+            widget.onSearchInputTap!(
+              _searchCtrl,
+              widget.searchHint.isNotEmpty ? widget.searchHint : 'Search',
+            );
+          }
+        },
         // The overlay is built outside this widget's element, so it does not
         // rebuild from setState — the entry has to be marked dirty by hand.
         onChanged: (_) => _entry?.markNeedsBuild(),

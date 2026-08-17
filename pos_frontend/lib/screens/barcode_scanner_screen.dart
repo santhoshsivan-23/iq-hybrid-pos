@@ -271,14 +271,14 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     return Container(
       color: AppConstants.posBackground,
       child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _buildHeader(),
-            const SizedBox(height: 20),
+            const SizedBox(height: 12),
             _buildDevicesCard(),
-            const SizedBox(height: 20),
+            const SizedBox(height: 12),
             LayoutBuilder(
               builder: (context, constraints) {
                 // Below this the two panes would each be too narrow to read a
@@ -289,7 +289,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       _buildScannedProductCard(),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 12),
                       _buildSearchCard(),
                     ],
                   );
@@ -303,7 +303,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(child: _buildScannedProductCard()),
-                    const SizedBox(width: 16),
+                    const SizedBox(width: 12),
                     Expanded(child: _buildSearchCard()),
                   ],
                 );
@@ -318,7 +318,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
   Widget _buildHeader() {
     return _Card(
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+        padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
         child: Row(
           children: [
             if (widget.onMenuToggle != null)
@@ -330,16 +330,16 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
                 ),
               ),
             Container(
-              width: 42,
-              height: 42,
-              margin: const EdgeInsets.only(right: 14),
+              width: 38,
+              height: 38,
+              margin: const EdgeInsets.only(right: 12),
               decoration: BoxDecoration(
                 color: AppConstants.posGreenLight,
-                borderRadius: BorderRadius.circular(11),
+                borderRadius: BorderRadius.circular(10),
               ),
               child: const Icon(
                 Icons.qr_code_scanner_rounded,
-                size: 22,
+                size: 20,
                 color: AppConstants.posGreen,
               ),
             ),
@@ -350,7 +350,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
                   Text(
                     'Barcode Scanner',
                     style: GoogleFonts.inter(
-                      fontSize: 18,
+                      fontSize: 17,
                       fontWeight: FontWeight.w800,
                       color: AppConstants.posTextDark,
                     ),
@@ -360,14 +360,14 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
                     'Pick the scanner this till uses, then scan an item to check it '
                     'reaches the app and finds the right product.',
                     style: GoogleFonts.inter(
-                      fontSize: 13,
+                      fontSize: 12.5,
                       color: AppConstants.posTextMedium,
                     ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(width: 16),
+            const SizedBox(width: 14),
             // Print sits left of Export. Both open their own product picker and
             // share nothing downstream — one drives a printer, the other writes a
             // file, and neither can affect the other or any order printing.
@@ -404,13 +404,13 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
             height: 16,
             child: CircularProgressIndicator(strokeWidth: 2),
           )
-        : Icon(icon, size: 17);
+        : Icon(icon, size: 16);
 
     final padding =
-        const EdgeInsets.symmetric(horizontal: 16, vertical: 15);
+        const EdgeInsets.symmetric(horizontal: 14, vertical: 10);
     final shape =
         RoundedRectangleBorder(borderRadius: BorderRadius.circular(10));
-    final text = GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700);
+    final text = GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.w700);
 
     if (filled) {
       return ElevatedButton.icon(
