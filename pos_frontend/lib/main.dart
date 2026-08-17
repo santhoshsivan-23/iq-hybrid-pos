@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'constants/app_constants.dart';
 import 'screens/login_screen.dart';
@@ -16,6 +17,11 @@ import 'state/product_catalog.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Enable immersive sticky full-screen mode when the app launches:
+  // Hides the Android status bar and navigation bar by default, while allowing
+  // them to temporarily appear via system edge-swipe gestures and auto-hide afterward.
+  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
 
   final isLoggedIn = await AuthService.instance.isLoggedIn();
   // Restore the terminal before the first frame: printing and the live order

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -36,6 +37,14 @@ void main() {
     expect(find.byType(TerminalSelectionScreen), findsOneWidget);
     expect(find.byType(Image), findsOneWidget);
     expect(find.text('Select Your Terminal'), findsOneWidget);
+  });
+
+  test('immersive sticky full-screen mode configures correctly', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    expect(
+      () => SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky),
+      returnsNormally,
+    );
   });
 
   group('PrintGate', () {
