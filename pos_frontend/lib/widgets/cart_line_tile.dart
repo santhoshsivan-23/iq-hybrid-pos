@@ -12,9 +12,9 @@ import '../utils/currency.dart';
 /// name column and the whole line jumps. Reserving constant space — plus
 /// tabular figures, so every digit is the same width — keeps the name, the
 /// stepper and the total on the same x-positions for every row and every value.
-const double _kStepperWidth = 112;
-const double _kTotalWidth = 98;
-const double _kRemoveWidth = 30;
+const double _kStepperWidth = 122;
+const double _kTotalWidth = 106;
+const double _kRemoveWidth = 34;
 
 /// Digits that do not change width as the value changes.
 const List<FontFeature> _kTabular = [FontFeature.tabularFigures()];
@@ -74,17 +74,17 @@ class CartLineTile extends StatelessWidget {
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: GoogleFonts.inter(
-                    fontSize: 14,
+                    fontSize: 15.5,
                     fontWeight: FontWeight.w700,
                     height: 1.25,
                     color: AppConstants.posTextDark,
                   ),
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
 
               SizedBox(width: _kStepperWidth, child: _stepper()),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
 
               SizedBox(
                 width: _kTotalWidth,
@@ -95,6 +95,7 @@ class CartLineTile extends StatelessWidget {
                   onChanged: onLineTotalChanged,
                 ),
               ),
+              const SizedBox(width: 6),
 
               SizedBox(
                 width: _kRemoveWidth,
@@ -105,12 +106,12 @@ class CartLineTile extends StatelessWidget {
                     height: _kRemoveWidth,
                     decoration: BoxDecoration(
                       color: AppConstants.posRedLight,
-                      borderRadius: BorderRadius.circular(7),
+                      borderRadius: BorderRadius.circular(8),
                       border: Border.all(color: const Color(0xFFFBD5D5)),
                     ),
                     child: const Icon(
                       Icons.delete_outline_rounded,
-                      size: 16,
+                      size: 18,
                       color: AppConstants.posRed,
                     ),
                   ),
@@ -136,13 +137,13 @@ class CartLineTile extends StatelessWidget {
         ),
         // Fixed width: without it the row shifts when the count reaches 10.
         SizedBox(
-          width: 36,
+          width: 38,
           child: Text(
             '$quantity',
             textAlign: TextAlign.center,
             style: GoogleFonts.inter(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
+              fontSize: 15,
+              fontWeight: FontWeight.w800,
               color: AppConstants.posTextDark,
               fontFeatures: _kTabular,
             ),
@@ -166,15 +167,15 @@ class CartLineTile extends StatelessWidget {
   ) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(7),
+      borderRadius: BorderRadius.circular(8),
       child: Container(
-        width: 30,
-        height: 30,
+        width: 34,
+        height: 34,
         decoration: BoxDecoration(
           color: bg,
-          borderRadius: BorderRadius.circular(7),
+          borderRadius: BorderRadius.circular(8),
         ),
-        child: Icon(icon, size: 16, color: fg),
+        child: Icon(icon, size: 18, color: fg),
       ),
     );
   }
