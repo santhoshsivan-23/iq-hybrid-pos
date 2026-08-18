@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../constants/app_constants.dart';
 import '../utils/currency.dart';
+import 'custom_numeric_keypad.dart';
 
 /// The tappable line total shown at the right of a cart row, plus the popup it
 /// opens for editing that total directly.
@@ -13,11 +13,11 @@ import '../utils/currency.dart';
 
 /// Fixed width of the total. The cart row must not reflow when a value grows,
 /// so the slot is a constant and the text scales down inside it instead.
-const double kCartLineTotalWidth = 98;
+const double kCartLineTotalWidth = 106;
 
 /// Fixed width of the quantity readout, for the same reason: 1 and 99 have to
 /// occupy the same space or every row jitters as staff tap +/-.
-const double kCartQtyWidth = 32;
+const double kCartQtyWidth = 36;
 
 class CartLineTotal extends StatelessWidget {
   /// Current line total — unit price times quantity.
@@ -40,7 +40,7 @@ class CartLineTotal extends StatelessWidget {
     required this.onTotalChanged,
     required this.productName,
     required this.quantity,
-    this.fontSize = 14,
+    this.fontSize = 15.5,
   });
 
   @override
@@ -59,7 +59,7 @@ class CartLineTotal extends StatelessWidget {
         },
         borderRadius: BorderRadius.circular(8),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.end,
             mainAxisSize: MainAxisSize.min,
@@ -81,11 +81,11 @@ class CartLineTotal extends StatelessWidget {
                   ),
                 ),
               ),
-              const SizedBox(width: 3),
+              const SizedBox(width: 4),
               // A pencil affordance indicating this figure is editable.
               const Icon(
                 Icons.edit_outlined,
-                size: 14,
+                size: 15,
                 color: AppConstants.posTextLight,
               ),
             ],
@@ -96,93 +96,362 @@ class CartLineTotal extends StatelessWidget {
   }
 }
 
-/// Opens the Price Update popup for one cart line.
+/// Opens the Price Update popup with split details & custom numeric keypad.
 ///
-/// Returns the new **line total**, or null if the user cancelled. The caller
-/// converts that back into a unit price; this dialog deliberately knows nothing
-/// about how the line is stored.
+/// Returns the new **line total**, or null if the user cancelled.
 Future<double?> showPriceUpdateDialog(
   BuildContext context, {
   required String productName,
   required int quantity,
   required double currentTotal,
 }) {
-  final controller = TextEditingController(
-    text: currentTotal.toStringAsFixed(2),
-  );
-  // Preselected so a tap-and-type overwrites, which is how this gets used at
-  // the counter — staff retype the figure rather than editing digits.
-  controller.selection = TextSelection(
-    baseOffset: 0,
-    extentOffset: controller.text.length,
-  );
-
-  String? error;
-
   return showDialog<double>(
     context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (context, setDlgState) {
-        final parsed = double.tryParse(controller.text.trim());
-        final derivedUnit = (parsed != null && quantity > 0)
-            ? parsed / quantity
-            : null;
+    builder: (ctx) => _PriceUpdateDialog(
+      productName: productName,
+      quantity: quantity,
+      currentTotal: currentTotal,
+    ),
+  );
+}
 
-        void submit() {
-          final value = double.tryParse(controller.text.trim());
-          if (value == null) {
-            setDlgState(() => error = 'Enter a valid amount');
-            return;
-          }
-          if (value < 0) {
-            setDlgState(() => error = 'Amount cannot be negative');
-            return;
-          }
-          Navigator.pop(ctx, value);
-        }
+class _PriceUpdateDialog extends StatefulWidget {
+  final String productName;
+  final int quantity;
+  final double currentTotal;
 
-        return AlertDialog(
-          backgroundColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
-          title: Row(
+  const _PriceUpdateDialog({
+    required this.productName,
+    required this.quantity,
+    required this.currentTotal,
+  });
+
+  @override
+  State<_PriceUpdateDialog> createState() => _PriceUpdateDialogState();
+}
+
+class _PriceUpdateDialogState extends State<_PriceUpdateDialog> {
+  late final TextEditingController _controller;
+  bool _isFirstInput = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(
+      text: widget.currentTotal.toStringAsFixed(2),
+    );
+    _controller.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: _controller.text.length,
+    );
+    _controller.addListener(_onControllerChanged);
+  }
+
+  void _onControllerChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_onControllerChanged);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onKeyPress(String key) {
+    setState(() {
+      _error = null;
+      _controller.text = CustomNumericKeypad.appendKey(
+        _controller.text,
+        key,
+        isFirstInput: _isFirstInput,
+        maxDecimalPlaces: 2,
+      );
+      _isFirstInput = false;
+    });
+  }
+
+  void _onBackspace() {
+    setState(() {
+      _error = null;
+      _controller.text = CustomNumericKeypad.handleBackspace(_controller.text);
+      _isFirstInput = false;
+    });
+  }
+
+  void _onClear() {
+    setState(() {
+      _error = null;
+      _controller.text = '';
+      _isFirstInput = false;
+    });
+  }
+
+  void _submit() {
+    final raw = _controller.text.trim();
+    if (raw.isEmpty) {
+      setState(() => _error = 'Enter a valid amount');
+      return;
+    }
+    final value = double.tryParse(raw);
+    if (value == null) {
+      setState(() => _error = 'Enter a valid amount');
+      return;
+    }
+    if (value < 0) {
+      setState(() => _error = 'Amount cannot be negative');
+      return;
+    }
+    Navigator.pop(context, value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final parsed = double.tryParse(_controller.text.trim());
+    final derivedUnit = (parsed != null && widget.quantity > 0)
+        ? parsed / widget.quantity
+        : null;
+
+    final qty = widget.quantity;
+
+    return Dialog(
+      backgroundColor: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(
+          maxWidth: 680,
+          maxHeight: 520,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFDCFCE7),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(
-                  Icons.sell_outlined,
-                  color: AppConstants.posGreen,
-                  size: 22,
-                ),
+              // Dialog Header
+              Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFDCFCE7),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(
+                      Icons.sell_outlined,
+                      color: AppConstants.posGreen,
+                      size: 22,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Update Price',
+                          style: GoogleFonts.inter(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                            color: AppConstants.posTextDark,
+                          ),
+                        ),
+                        Text(
+                          widget.productName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: AppConstants.posTextMedium,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded, color: AppConstants.posTextLight),
+                  ),
+                ],
               ),
-              const SizedBox(width: 12),
+              const SizedBox(height: 16),
+              const Divider(height: 1, color: Color(0xFFF3F4F6)),
+              const SizedBox(height: 16),
+
+              // Split Body: Left (Details & Display) | Right (Custom Keypad)
               Expanded(
-                child: Column(
+                child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      'Update Price',
-                      style: GoogleFonts.inter(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                        color: AppConstants.posTextDark,
+                    // ── LEFT SIDE ───────────────────────────
+                    Expanded(
+                      flex: 11,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Total for $qty ${qty == 1 ? 'item' : 'items'}',
+                            style: GoogleFonts.inter(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppConstants.posTextMedium,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          TextField(
+                            controller: _controller,
+                            autofocus: true,
+                            showCursor: true,
+                            keyboardType: TextInputType.none,
+                            onChanged: (_) => setState(() => _error = null),
+                            onSubmitted: (_) => _submit(),
+                            style: GoogleFonts.inter(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w800,
+                              color: AppConstants.posTextDark,
+                            ),
+                            decoration: InputDecoration(
+                              prefixText: '₹ ',
+                              prefixStyle: GoogleFonts.inter(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w800,
+                                color: AppConstants.posTextMedium,
+                              ),
+                              errorText: _error,
+                              filled: true,
+                              fillColor: const Color(0xFFF9FAFB),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 14,
+                              ),
+                              suffixIcon: _controller.text.isNotEmpty
+                                  ? IconButton(
+                                      icon: const Icon(Icons.cancel_rounded, size: 18, color: AppConstants.posTextLight),
+                                      onPressed: _onClear,
+                                    )
+                                  : null,
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: const BorderSide(
+                                  color: AppConstants.posGreen,
+                                  width: 1.6,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+
+                          // Calculation info box
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF9FAFB),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: const Color(0xFFF3F4F6)),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.info_outline_rounded,
+                                  size: 16,
+                                  color: AppConstants.posGreen,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    derivedUnit == null
+                                        ? 'Enter the new total for this line.'
+                                        : '${formatCurrency(derivedUnit)} each × $qty',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppConstants.posTextDark,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+
+                          const Spacer(),
+
+                          // Bottom actions
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              TextButton(
+                                onPressed: () => Navigator.of(context).pop(),
+                                child: Text(
+                                  'Cancel',
+                                  style: GoogleFonts.inter(
+                                    fontWeight: FontWeight.w600,
+                                    color: AppConstants.posTextMedium,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              ElevatedButton(
+                                onPressed: _submit,
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppConstants.posGreen,
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 22,
+                                    vertical: 12,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  elevation: 0,
+                                ),
+                                child: Text(
+                                  'Update',
+                                  style: GoogleFonts.inter(fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
                     ),
-                    Text(
-                      productName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.inter(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        color: AppConstants.posTextMedium,
+
+                    const SizedBox(width: 18),
+                    const VerticalDivider(width: 1, color: Color(0xFFE5E7EB)),
+                    const SizedBox(width: 18),
+
+                    // ── RIGHT SIDE (CUSTOM KEYPAD) ──────────
+                    Expanded(
+                      flex: 10,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Enter Price / Keypad',
+                            style: GoogleFonts.inter(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.posTextMedium,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          CustomNumericKeypad(
+                            onKeyPress: _onKeyPress,
+                            onBackspace: _onBackspace,
+                            onClear: _onClear,
+                            allowDecimal: true,
+                          ),
+                        ],
                       ),
                     ),
                   ],
@@ -190,127 +459,8 @@ Future<double?> showPriceUpdateDialog(
               ),
             ],
           ),
-          content: SizedBox(
-            width: 320,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Total for $quantity ${quantity == 1 ? 'item' : 'items'}',
-                  style: GoogleFonts.inter(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: AppConstants.posTextMedium,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: controller,
-                  autofocus: true,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  inputFormatters: [
-                    FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
-                  ],
-                  onChanged: (_) => setDlgState(() => error = null),
-                  onSubmitted: (_) => submit(),
-                  style: GoogleFonts.inter(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w800,
-                    color: AppConstants.posTextDark,
-                  ),
-                  decoration: InputDecoration(
-                    prefixText: '₹ ',
-                    prefixStyle: GoogleFonts.inter(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      color: AppConstants.posTextMedium,
-                    ),
-                    errorText: error,
-                    filled: true,
-                    fillColor: const Color(0xFFF9FAFB),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 14,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(
-                        color: AppConstants.posGreen,
-                        width: 1.6,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                // Editing the total is really a unit-price override, so show
-                // what each item will cost before the user commits to it.
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.info_outline_rounded,
-                      size: 14,
-                      color: AppConstants.posTextLight,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        derivedUnit == null
-                            ? 'Enter the new total for this line.'
-                            : '${formatCurrency(derivedUnit)} each × $quantity',
-                        style: GoogleFonts.inter(
-                          fontSize: 12,
-                          color: AppConstants.posTextMedium,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(
-                'Cancel',
-                style: GoogleFonts.inter(
-                  fontWeight: FontWeight.w600,
-                  color: AppConstants.posTextMedium,
-                ),
-              ),
-            ),
-            ElevatedButton(
-              onPressed: submit,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppConstants.posGreen,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 22,
-                  vertical: 12,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              child: Text(
-                'Update',
-                style: GoogleFonts.inter(fontWeight: FontWeight.w700),
-              ),
-            ),
-          ],
-        );
-      },
-    ),
-  );
+        ),
+      ),
+    );
+  }
 }

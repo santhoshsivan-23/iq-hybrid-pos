@@ -2329,7 +2329,7 @@ class _DineInScreenState extends State<DineInScreen>
                       Text(
                         table.tableName,
                         style: GoogleFonts.inter(
-                          fontSize: 14,
+                          fontSize: 15,
                           fontWeight: FontWeight.w800,
                           color: AppConstants.posGreen,
                         ),
@@ -2337,7 +2337,7 @@ class _DineInScreenState extends State<DineInScreen>
                       Text(
                         '${table.floorName ?? ""}  •  ID: #${table.id}',
                         style: GoogleFonts.inter(
-                          fontSize: 11,
+                          fontSize: 12,
                           color: AppConstants.posTextMedium,
                         ),
                       ),
@@ -2355,9 +2355,9 @@ class _DineInScreenState extends State<DineInScreen>
                     child: Text(
                       'Clear',
                       style: GoogleFonts.inter(
-                        fontSize: 12,
+                        fontSize: 12.5,
                         color: AppConstants.posRed,
-                        fontWeight: FontWeight.w500,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
@@ -2370,7 +2370,7 @@ class _DineInScreenState extends State<DineInScreen>
             child: _currentCart.isEmpty
                 ? _buildEmptyCart()
                 : ListView.separated(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    padding: const EdgeInsets.symmetric(vertical: 8),
                     itemCount: _currentCart.length,
                     separatorBuilder: (_, __) =>
                         const Divider(height: 1, color: Color(0xFFF8F8F8)),
@@ -2382,7 +2382,7 @@ class _DineInScreenState extends State<DineInScreen>
           if (_currentCart.isNotEmpty) ...[
             const Divider(height: 1, color: Color(0xFFF0F0F0)),
             Padding(
-              padding: const EdgeInsets.all(14),
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
               child: Column(
                 children: [
                   // formatCurrency throughout: the line totals above use it, so
@@ -2416,7 +2416,7 @@ class _DineInScreenState extends State<DineInScreen>
                   GestureDetector(
                     onTap: () => _openDiscountDialog(cartState),
                     child: Container(
-                      height: 40,
+                      height: 44,
                       decoration: BoxDecoration(
                         color: const Color(0xFFF3F4F6),
                         borderRadius: BorderRadius.circular(10),
@@ -2427,7 +2427,7 @@ class _DineInScreenState extends State<DineInScreen>
                         children: [
                           const Icon(
                             Icons.local_offer_outlined,
-                            size: 16,
+                            size: 18,
                             color: AppConstants.posGreen,
                           ),
                           const SizedBox(width: 6),
@@ -2436,7 +2436,7 @@ class _DineInScreenState extends State<DineInScreen>
                                 ? 'Discount: ${cartState.discountType == 'fixed' ? '\$' : ''}${cartState.discountValue.toStringAsFixed(1)}${cartState.discountType == 'percentage' ? '%' : ''}'
                                 : 'Add Discount',
                             style: GoogleFonts.inter(
-                              fontSize: 12,
+                              fontSize: 13,
                               fontWeight: FontWeight.w600,
                               color: AppConstants.posTextDark,
                             ),
@@ -2451,13 +2451,6 @@ class _DineInScreenState extends State<DineInScreen>
                   Row(
                     children: [
                       // Kitchen In
-                      //
-                      // Orange when the kitchen is owed something — a dish
-                      // added, a quantity changed either way, a line deleted —
-                      // and grey when it is not. That is the whole state of the
-                      // pass in one control: grey means the kitchen's copy
-                      // matches this cart, so there is nothing a press could
-                      // usefully print.
                       Expanded(
                         child: _buildKitchenInButton(
                           pending: cartState.hasPendingKitchenWork,
@@ -2469,7 +2462,7 @@ class _DineInScreenState extends State<DineInScreen>
                         child: GestureDetector(
                           onTap: _handleCompleteOrder,
                           child: Container(
-                            height: 46,
+                            height: 48,
                             decoration: BoxDecoration(
                               color: AppConstants.posGreen,
                               borderRadius: BorderRadius.circular(12),
@@ -2488,21 +2481,21 @@ class _DineInScreenState extends State<DineInScreen>
                               children: [
                                 const Icon(
                                   Icons.check_circle_rounded,
-                                  size: 18,
+                                  size: 19,
                                   color: Colors.white,
                                 ),
                                 const SizedBox(width: 6),
                                 Flexible(
                                   child: Text(
-                                  'Complete',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: GoogleFonts.inter(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                    color: Colors.white,
+                                    'Complete',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.inter(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
                                   ),
-                                ),
                                 ),
                               ],
                             ),
@@ -2534,7 +2527,7 @@ class _DineInScreenState extends State<DineInScreen>
       onTap: _handleKitchenIn,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
-        height: 46,
+        height: 48,
         decoration: BoxDecoration(
           color: background,
           borderRadius: BorderRadius.circular(12),
@@ -2553,7 +2546,7 @@ class _DineInScreenState extends State<DineInScreen>
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Icon(Icons.kitchen_rounded, size: 18, color: Colors.white),
+            const Icon(Icons.kitchen_rounded, size: 19, color: Colors.white),
             const SizedBox(width: 6),
             // Flexible: the label is 5px too wide for the cart panel once both
             // footer buttons render.
@@ -2563,7 +2556,7 @@ class _DineInScreenState extends State<DineInScreen>
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: GoogleFonts.inter(
-                  fontSize: 13,
+                  fontSize: 13.5,
                   fontWeight: FontWeight.w700,
                   color: Colors.white,
                 ),
@@ -2617,7 +2610,7 @@ class _DineInScreenState extends State<DineInScreen>
 
   Widget _buildCartItem(_DineInCartItem item) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2631,7 +2624,7 @@ class _DineInScreenState extends State<DineInScreen>
                 child: Text(
                   item.product.name,
                   style: GoogleFonts.inter(
-                    fontSize: 14,
+                    fontSize: 15.5,
                     fontWeight: FontWeight.w700,
                     color: AppConstants.posTextDark,
                   ),
@@ -2657,8 +2650,8 @@ class _DineInScreenState extends State<DineInScreen>
                       '${item.quantity}',
                       textAlign: TextAlign.center,
                       style: GoogleFonts.inter(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
                         color: AppConstants.posTextDark,
                       ),
                     ),
@@ -2683,15 +2676,23 @@ class _DineInScreenState extends State<DineInScreen>
                 ),
               ),
 
+              const SizedBox(width: 6),
+
               // Remove
               GestureDetector(
                 onTap: () => _removeLine(item),
-                child: const Padding(
-                  padding: EdgeInsets.only(left: 4),
-                  child: Icon(
-                    Icons.close_rounded,
+                child: Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: AppConstants.posRedLight,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFFBD5D5)),
+                  ),
+                  child: const Icon(
+                    Icons.delete_outline_rounded,
                     size: 18,
-                    color: AppConstants.posTextLight,
+                    color: AppConstants.posRed,
                   ),
                 ),
               ),
@@ -2710,7 +2711,7 @@ class _DineInScreenState extends State<DineInScreen>
                     child: Text(
                       '> ${c.name}',
                       style: GoogleFonts.inter(
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: FontWeight.w600,
                         color: const Color(0xFFD97706),
                       ),
@@ -2741,9 +2742,9 @@ class _DineInScreenState extends State<DineInScreen>
                         child: Text(
                           label,
                           style: GoogleFonts.inter(
-                            fontSize: 11,
+                            fontSize: 12,
                             fontWeight: FontWeight.w600,
-                            color: const Color(0xFF8B5CF6),
+                            color: Colors.black,
                           ),
                         ),
                       );
@@ -2761,13 +2762,13 @@ class _DineInScreenState extends State<DineInScreen>
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        width: 30,
-        height: 30,
+        width: 34,
+        height: 34,
         decoration: BoxDecoration(
           color: bg,
-          borderRadius: BorderRadius.circular(7),
+          borderRadius: BorderRadius.circular(8),
         ),
-        child: Icon(icon, size: 16, color: iconColor),
+        child: Icon(icon, size: 18, color: iconColor),
       ),
     );
   }
@@ -2783,7 +2784,7 @@ class _DineInScreenState extends State<DineInScreen>
         Text(
           label,
           style: GoogleFonts.inter(
-            fontSize: isTotal ? 15 : 13,
+            fontSize: isTotal ? 16 : 13.5,
             fontWeight: isTotal ? FontWeight.w700 : FontWeight.w400,
             color:
                 textColor ??
@@ -2796,7 +2797,7 @@ class _DineInScreenState extends State<DineInScreen>
         Text(
           value,
           style: GoogleFonts.inter(
-            fontSize: isTotal ? 17 : 13,
+            fontSize: isTotal ? 17.5 : 13.5,
             fontWeight: isTotal ? FontWeight.w800 : FontWeight.w600,
             color:
                 textColor ??

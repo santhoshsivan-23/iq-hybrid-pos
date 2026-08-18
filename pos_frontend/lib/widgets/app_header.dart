@@ -149,20 +149,17 @@ class _AppHeaderState extends State<AppHeader> {
             children: [
               _buildBranding(showWordmark: showLabels),
               const Spacer(),
-              // Immediately left of the date and time, and present on every
-              // section rather than inside Quick Sale or Dine-In: the catalogue
-              // it syncs is shared by both, so there is one button for it.
-              RefreshProductsButton(showLabel: showLabels),
-              const SizedBox(width: 10),
               if (showClock) ...[
                 _buildClock(),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
               ],
-              _buildNotificationBell(),
+              RefreshProductsButton(showLabel: showLabels),
               const SizedBox(width: 10),
               _buildSettingsMenu(showLabel: showLabels),
               const SizedBox(width: 10),
               _buildLogoutButton(showLabel: showLabels),
+              const SizedBox(width: 10),
+              _buildNotificationBell(),
               const SizedBox(width: 10),
               _buildProfileMenu(),
             ],

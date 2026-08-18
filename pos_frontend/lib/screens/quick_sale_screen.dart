@@ -16,6 +16,7 @@ import '../services/order_service.dart';
 import '../services/receipt_service.dart';
 import '../models/receipt_model.dart';
 import '../widgets/receipt_preview_dialog.dart';
+import '../widgets/discount_dialog.dart';
 
 // ══════════════════════════════════════════════════════
 //  CART ITEM MODEL
@@ -367,10 +368,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                                         mod.name,
                                         style: GoogleFonts.inter(
                                           fontSize: 14,
-                                          fontWeight: FontWeight.w600,
-                                          color: currentQty > 0
-                                              ? AppConstants.posTextDark
-                                              : AppConstants.posTextMedium,
+                                          fontWeight: FontWeight.w700,
+                                          color: Colors.black,
                                         ),
                                       ),
                                       Text(
@@ -979,7 +978,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                   child: Text(
                     'Quick Sale Cart',
                     style: GoogleFonts.inter(
-                      fontSize: 15,
+                      fontSize: 16,
                       fontWeight: FontWeight.w800,
                       color: AppConstants.posTextDark,
                     ),
@@ -998,8 +997,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                     child: Text(
                       'Clear All',
                       style: GoogleFonts.inter(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
                         color: AppConstants.posRed,
                       ),
                     ),
@@ -1014,7 +1013,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
             child: _cart.isEmpty
                 ? _buildEmptyCart()
                 : ListView.separated(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    padding: const EdgeInsets.symmetric(vertical: 8),
                     itemCount: _cart.length,
                     separatorBuilder: (_, __) =>
                         const Divider(height: 1, color: Color(0xFFF8F8F8)),
@@ -1026,27 +1025,27 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
           if (_cart.isNotEmpty) ...[
             const Divider(height: 1, color: Color(0xFFF0F0F0)),
             Padding(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
               child: Column(
                 children: [
                   // formatCurrency throughout: the line totals above use it, so
                   // the summary has to agree or one panel shows two currencies.
                   _totalRow('Sub Total', formatCurrency(_subtotal)),
                   if (_discountAmount > 0) ...[
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 5),
                     _totalRow(
                       'Discount (${_discountType == 'fixed' ? '₹' : ''}${_discountValue.toStringAsFixed(1)}${_discountType == 'percentage' ? '%' : ''})',
                       '-${formatCurrency(_discountAmount)}',
                       textColor: AppConstants.posRed,
                     ),
                   ],
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 5),
                   _totalRow(
                     'Tax (${_taxPercentage.toStringAsFixed(1)}%)',
                     formatCurrency(_taxAmount),
                   ),
                   const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 10),
+                    padding: EdgeInsets.symmetric(vertical: 8),
                     child: _DashedDivider(),
                   ),
                   _totalRow(
@@ -1054,13 +1053,13 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                     formatCurrency(_grandTotal),
                     isTotal: true,
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
 
                   // Discount button
                   GestureDetector(
                     onTap: _openDiscountDialog,
                     child: Container(
-                      height: 44,
+                      height: 46,
                       decoration: BoxDecoration(
                         color: const Color(0xFFF3F4F6),
                         borderRadius: BorderRadius.circular(12),
@@ -1071,16 +1070,16 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                         children: [
                           const Icon(
                             Icons.local_offer_outlined,
-                            size: 18,
+                            size: 19,
                             color: AppConstants.posGreen,
                           ),
                           const SizedBox(width: 8),
                           Text(
                             _discountType != 'none'
-                                ? 'Discount: ${_discountType == 'fixed' ? '\$' : ''}${_discountValue.toStringAsFixed(1)}${_discountType == 'percentage' ? '%' : ''}'
+                                ? 'Discount: ${_discountType == 'fixed' ? '₹' : ''}${_discountValue.toStringAsFixed(1)}${_discountType == 'percentage' ? '%' : ''}'
                                 : 'Add Discount',
                             style: GoogleFonts.inter(
-                              fontSize: 13,
+                              fontSize: 13.5,
                               fontWeight: FontWeight.w600,
                               color: AppConstants.posTextDark,
                             ),
@@ -1089,14 +1088,14 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                       ),
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
 
                   // Place Order button
                   GestureDetector(
                     onTap: _handlePlaceOrder,
                     child: Container(
                       width: double.infinity,
-                      height: 48,
+                      height: 50,
                       decoration: BoxDecoration(
                         color: AppConstants.posGreen,
                         borderRadius: BorderRadius.circular(12),
@@ -1112,7 +1111,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                         child: Text(
                           'Place Order',
                           style: GoogleFonts.inter(
-                            fontSize: 15,
+                            fontSize: 15.5,
                             fontWeight: FontWeight.w700,
                             color: Colors.white,
                           ),
@@ -1171,7 +1170,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
   Widget _buildCartItem(_CartItem item) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1185,7 +1184,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                 child: Text(
                   item.product.name,
                   style: GoogleFonts.inter(
-                    fontSize: 14,
+                    fontSize: 15.5,
                     fontWeight: FontWeight.w700,
                     color: AppConstants.posTextDark,
                   ),
@@ -1211,8 +1210,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                       '${item.quantity}',
                       textAlign: TextAlign.center,
                       style: GoogleFonts.inter(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
                         color: AppConstants.posTextDark,
                       ),
                     ),
@@ -1237,15 +1236,23 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                 ),
               ),
 
+              const SizedBox(width: 6),
+
               // Remove
               GestureDetector(
                 onTap: () => _removeLine(item),
-                child: const Padding(
-                  padding: EdgeInsets.only(left: 4),
-                  child: Icon(
-                    Icons.close_rounded,
+                child: Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: AppConstants.posRedLight,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFFBD5D5)),
+                  ),
+                  child: const Icon(
+                    Icons.delete_outline_rounded,
                     size: 18,
-                    color: AppConstants.posTextLight,
+                    color: AppConstants.posRed,
                   ),
                 ),
               ),
@@ -1264,7 +1271,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                     child: Text(
                       '> ${c.name}',
                       style: GoogleFonts.inter(
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: FontWeight.w600,
                         color: const Color(0xFFD97706),
                       ),
@@ -1279,25 +1286,31 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
             Builder(
               builder: (_) {
                 Map<String, int> modCounts = {};
+                Map<String, double> modPrices = {};
                 for (var m in item.selectedModifiers) {
                   modCounts[m.name] = (modCounts[m.name] ?? 0) + 1;
+                  modPrices[m.name] = m.price;
                 }
                 return Padding(
                   padding: const EdgeInsets.only(top: 4, left: 8),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: modCounts.entries.map((entry) {
+                      final price = modPrices[entry.key] ?? 0;
+                      final priceNote = price > 0
+                          ? ' (+${formatCurrency(price * entry.value)})'
+                          : '';
                       final label = entry.value > 1
-                          ? '• ${entry.key} (x${entry.value})'
-                          : '• ${entry.key}';
+                          ? '• ${entry.key} (x${entry.value})$priceNote'
+                          : '• ${entry.key}$priceNote';
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 2),
                         child: Text(
                           label,
                           style: GoogleFonts.inter(
-                            fontSize: 11,
+                            fontSize: 12,
                             fontWeight: FontWeight.w600,
-                            color: const Color(0xFF8B5CF6),
+                            color: Colors.black,
                           ),
                         ),
                       );
@@ -1320,13 +1333,13 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        width: 30,
-        height: 30,
+        width: 34,
+        height: 34,
         decoration: BoxDecoration(
           color: bg,
-          borderRadius: BorderRadius.circular(7),
+          borderRadius: BorderRadius.circular(8),
         ),
-        child: Icon(icon, size: 16, color: iconColor),
+        child: Icon(icon, size: 18, color: iconColor),
       ),
     );
   }
@@ -1342,7 +1355,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         Text(
           label,
           style: GoogleFonts.inter(
-            fontSize: isTotal ? 15 : 13,
+            fontSize: isTotal ? 16 : 13.5,
             fontWeight: isTotal ? FontWeight.w700 : FontWeight.w400,
             color:
                 textColor ??
@@ -1355,7 +1368,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         Text(
           value,
           style: GoogleFonts.inter(
-            fontSize: isTotal ? 17 : 13,
+            fontSize: isTotal ? 17.5 : 13.5,
             fontWeight: isTotal ? FontWeight.w800 : FontWeight.w600,
             color:
                 textColor ??
@@ -1370,131 +1383,25 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
   // ── DISCOUNT DIALOG ──────────────────────────────────────────
 
-  void _openDiscountDialog() {
-    String type = _discountType == 'none' ? 'fixed' : _discountType;
-    final ctrl = TextEditingController(
-      text: _discountValue > 0 ? _discountValue.toString() : '',
+  void _openDiscountDialog() async {
+    final result = await showDiscountDialog(
+      context,
+      currentType: _discountType,
+      currentValue: _discountValue,
+      subtotal: _subtotal,
     );
 
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDlgState) => AlertDialog(
-          backgroundColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
-          title: Text(
-            'Apply Discount',
-            style: GoogleFonts.inter(
-              fontWeight: FontWeight.w700,
-              color: AppConstants.posTextDark,
-            ),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: ChoiceChip(
-                      label: Text(
-                        'Fixed (\$)',
-                        style: GoogleFonts.inter(fontSize: 13),
-                      ),
-                      selected: type == 'fixed',
-                      selectedColor: AppConstants.posGreenLight,
-                      labelStyle: TextStyle(
-                        color: type == 'fixed'
-                            ? AppConstants.posGreen
-                            : AppConstants.posTextDark,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      onSelected: (_) => setDlgState(() => type = 'fixed'),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: ChoiceChip(
-                      label: Text(
-                        'Percentage (%)',
-                        style: GoogleFonts.inter(fontSize: 13),
-                      ),
-                      selected: type == 'percentage',
-                      selectedColor: AppConstants.posGreenLight,
-                      labelStyle: TextStyle(
-                        color: type == 'percentage'
-                            ? AppConstants.posGreen
-                            : AppConstants.posTextDark,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      onSelected: (_) => setDlgState(() => type = 'percentage'),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: ctrl,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                autofocus: true,
-                decoration: InputDecoration(
-                  labelText: type == 'fixed' ? 'Amount (\$)' : 'Percentage (%)',
-                  hintText: '0.00',
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: const BorderSide(color: AppConstants.posGreen),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                setState(() {
-                  _discountType = 'none';
-                  _discountValue = 0.0;
-                });
-                Navigator.pop(ctx);
-              },
-              child: Text(
-                'Remove Discount',
-                style: GoogleFonts.inter(color: AppConstants.posRed),
-              ),
-            ),
-            ElevatedButton(
-              onPressed: () {
-                final val = double.tryParse(ctrl.text.trim()) ?? 0.0;
-                setState(() {
-                  _discountType = val > 0 ? type : 'none';
-                  _discountValue = val;
-                });
-                Navigator.pop(ctx);
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppConstants.posGreen,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              child: Text(
-                'Apply',
-                style: GoogleFonts.inter(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
+    if (result != null) {
+      setState(() {
+        if (result.remove || result.type == 'none' || result.value <= 0) {
+          _discountType = 'none';
+          _discountValue = 0.0;
+        } else {
+          _discountType = result.type;
+          _discountValue = result.value;
+        }
+      });
+    }
   }
 
   // ── HANDLE PLACE ORDER (Saves order to backend) ───────────────

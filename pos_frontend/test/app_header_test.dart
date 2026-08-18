@@ -90,22 +90,32 @@ void main() {
       expect(find.textContaining(RegExp(r'^\d{2}/\d{2}/\d{4}$')), findsOneWidget);
     });
 
-    testWidgets('carries one Refresh button, immediately left of the clock',
+    testWidgets('positions header items in order: Date & Time -> Refresh -> Settings -> Logout -> Notification -> Profile',
         (tester) async {
       await _pumpHeader(tester);
 
       expect(find.byType(RefreshProductsButton), findsOneWidget);
       expect(find.text('Refresh'), findsOneWidget);
+      expect(find.text('Settings'), findsOneWidget);
+      expect(find.text('Logout'), findsOneWidget);
+      expect(find.byIcon(Icons.notifications_none_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.account_circle_outlined), findsOneWidget);
 
-      final refresh = tester.getRect(find.byType(RefreshProductsButton));
       final clock = tester.getRect(
         find.textContaining(RegExp(r'^[A-Z]{3} \d{2}:\d{2}:\d{2} (AM|PM)$')),
       );
+      final refresh = tester.getRect(find.byType(RefreshProductsButton));
+      final settings = tester.getRect(find.text('Settings'));
+      final logout = tester.getRect(find.text('Logout'));
+      final notification = tester.getRect(find.byIcon(Icons.notifications_none_rounded));
+      final profile = tester.getRect(find.byIcon(Icons.account_circle_outlined));
 
-      // Left of the date and time, with nothing but the gap and the clock
-      // card's own padding between them.
-      expect(refresh.right, lessThanOrEqualTo(clock.left));
-      expect(clock.left - refresh.right, lessThan(40));
+      // Order: Date & Time -> Refresh -> Settings -> Logout -> Notification Icon -> Profile Icon
+      expect(clock.right, lessThanOrEqualTo(refresh.left));
+      expect(refresh.right, lessThanOrEqualTo(settings.left));
+      expect(settings.right, lessThanOrEqualTo(logout.left));
+      expect(logout.right, lessThanOrEqualTo(notification.left));
+      expect(notification.right, lessThanOrEqualTo(profile.left));
     });
 
     testWidgets('Refresh is enabled and idle when no sync is running',

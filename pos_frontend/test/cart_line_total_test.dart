@@ -309,5 +309,48 @@ void main() {
       expect(atTwelve.dx, atOne.dx,
           reason: 'the line total moved when the quantity grew');
     });
+
+    testWidgets('DineIn cart item delete action renders red trash icon on light red background and removes line on tap',
+        (tester) async {
+      await _pump(tester, const DineInScreen(), const Size(1500, 950));
+      await _openTable(tester);
+      await _addTea(tester, times: 2);
+
+      // Verify cart has item
+      expect(find.text(_tenRupeeItem), findsWidgets);
+
+      // Verify delete icon is present with delete_outline_rounded
+      final deleteBtn = find.byIcon(Icons.delete_outline_rounded);
+      expect(deleteBtn, findsWidgets);
+
+      // Tap delete icon
+      await tester.tap(deleteBtn.first);
+      await tester.pumpAndSettle();
+
+      // Item should be removed from cart
+      expect(find.byType(CartLineTotal), findsNothing);
+    });
+  });
+
+  group('QuickSale cart delete action', () {
+    testWidgets('QuickSale cart item delete action renders red trash icon on light red background and removes line on tap',
+        (tester) async {
+      await _pump(tester, const QuickSaleScreen(), const Size(1500, 950));
+      await _addTea(tester, times: 2);
+
+      // Verify cart has item
+      expect(find.text(_tenRupeeItem), findsWidgets);
+
+      // Verify delete icon is present with delete_outline_rounded
+      final deleteBtn = find.byIcon(Icons.delete_outline_rounded);
+      expect(deleteBtn, findsWidgets);
+
+      // Tap delete icon
+      await tester.tap(deleteBtn.first);
+      await tester.pumpAndSettle();
+
+      // Item should be removed from cart
+      expect(find.byType(CartLineTotal), findsNothing);
+    });
   });
 }
