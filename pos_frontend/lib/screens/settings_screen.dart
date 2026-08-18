@@ -176,24 +176,47 @@ class _SettingsScreenState extends State<SettingsScreen> {
           children: [
             const Icon(Icons.domain_add_rounded, color: AppConstants.posGreen, size: 22),
             const SizedBox(width: 10),
-            Text('Create New Floor', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16)),
+            Text(
+              'Create New Floor',
+              style: GoogleFonts.inter(
+                fontWeight: FontWeight.w700,
+                fontSize: 16,
+                color: AppConstants.posTextDark,
+              ),
+            ),
           ],
         ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Enter floor name (e.g. Ground Floor, VIP Area, Outdoor):', style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium)),
+            Text(
+              'Enter floor name (e.g. Ground Floor, VIP Area, Outdoor):',
+              style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
+            ),
             const SizedBox(height: 10),
             TextFormField(
               controller: ctrl,
               autofocus: true,
-              style: GoogleFonts.inter(fontSize: 14),
+              style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark, fontWeight: FontWeight.w600),
               decoration: InputDecoration(
                 hintText: 'Floor name',
+                hintStyle: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextLight),
                 filled: true,
                 fillColor: const Color(0xFFF9FAFB),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: AppConstants.posBorderMedium),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: AppConstants.posBorderMedium),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.5),
+                ),
               ),
             ),
           ],
@@ -229,15 +252,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (ctx) => AlertDialog(
         backgroundColor: Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text('Edit Floor Name', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16)),
+        title: Text(
+          'Edit Floor Name',
+          style: GoogleFonts.inter(
+            fontWeight: FontWeight.w700,
+            fontSize: 16,
+            color: AppConstants.posTextDark,
+          ),
+        ),
         content: TextFormField(
           controller: ctrl,
-          style: GoogleFonts.inter(fontSize: 14),
+          style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark, fontWeight: FontWeight.w600),
           decoration: InputDecoration(
             hintText: 'Floor name',
+            hintStyle: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextLight),
             filled: true,
             fillColor: const Color(0xFFF9FAFB),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: AppConstants.posBorderMedium),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: AppConstants.posBorderMedium),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.5),
+            ),
           ),
         ),
         actions: [
@@ -270,8 +313,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (ctx) => AlertDialog(
         backgroundColor: Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text('Delete Floor', style: GoogleFonts.inter(fontWeight: FontWeight.w700)),
-        content: Text('Are you sure you want to delete floor "${floor.name}"? All tables under this floor will also be deleted.', style: GoogleFonts.inter(color: AppConstants.posTextMedium)),
+        title: Text(
+          'Delete Floor',
+          style: GoogleFonts.inter(
+            fontWeight: FontWeight.w700,
+            fontSize: 16,
+            color: AppConstants.posTextDark,
+          ),
+        ),
+        content: Text(
+          'Are you sure you want to delete floor "${floor.name}"? All tables under this floor will also be deleted.',
+          style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium))),
           ElevatedButton(
@@ -312,7 +365,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const Icon(Icons.table_restaurant_rounded, color: AppConstants.posGreen, size: 22),
             const SizedBox(width: 10),
             Expanded(
-              child: Text('Add Table to ${_selectedFloor!.name}', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16)),
+              child: Text(
+                'Add Table to ${_selectedFloor!.name}',
+                style: GoogleFonts.inter(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 16,
+                  color: AppConstants.posTextDark,
+                ),
+              ),
             ),
           ],
         ),
@@ -320,17 +380,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Enter Table Name / Number (e.g. Table 5, VIP 2):', style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium)),
+            Text(
+              'Enter Table Name / Number (e.g. Table 5, VIP 2):',
+              style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
+            ),
             const SizedBox(height: 10),
             TextFormField(
               controller: ctrl,
               autofocus: true,
-              style: GoogleFonts.inter(fontSize: 14),
+              style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark, fontWeight: FontWeight.w600),
               decoration: InputDecoration(
                 hintText: 'e.g. Table 5',
+                hintStyle: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextLight),
                 filled: true,
                 fillColor: const Color(0xFFF9FAFB),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: AppConstants.posBorderMedium),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: AppConstants.posBorderMedium),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.5),
+                ),
               ),
             ),
           ],
@@ -369,15 +445,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (ctx) => AlertDialog(
         backgroundColor: Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text('Edit Table Details', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16)),
+        title: Text(
+          'Edit Table Details',
+          style: GoogleFonts.inter(
+            fontWeight: FontWeight.w700,
+            fontSize: 16,
+            color: AppConstants.posTextDark,
+          ),
+        ),
         content: TextFormField(
           controller: ctrl,
-          style: GoogleFonts.inter(fontSize: 14),
+          style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark, fontWeight: FontWeight.w600),
           decoration: InputDecoration(
             hintText: 'Table name',
+            hintStyle: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextLight),
             filled: true,
             fillColor: const Color(0xFFF9FAFB),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: AppConstants.posBorderMedium),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: AppConstants.posBorderMedium),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.5),
+            ),
           ),
         ),
         actions: [
@@ -413,8 +509,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (ctx) => AlertDialog(
         backgroundColor: Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text('Delete Table', style: GoogleFonts.inter(fontWeight: FontWeight.w700)),
-        content: Text('Are you sure you want to delete table "${table.tableName}"?', style: GoogleFonts.inter(color: AppConstants.posTextMedium)),
+        title: Text(
+          'Delete Table',
+          style: GoogleFonts.inter(
+            fontWeight: FontWeight.w700,
+            fontSize: 16,
+            color: AppConstants.posTextDark,
+          ),
+        ),
+        content: Text(
+          'Are you sure you want to delete table "${table.tableName}"?',
+          style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium))),
           ElevatedButton(
@@ -1058,16 +1164,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   child: TextFormField(
                     controller: _taxCtrl,
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700),
+                    style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
                     // Keeps the Save button's enabled state in step with typing.
                     onChanged: (_) => setState(() => _taxFeedback = null),
                     decoration: InputDecoration(
                       labelText: 'Custom rate',
                       labelStyle: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
+                      floatingLabelStyle: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posGreenDark),
                       suffixText: '%',
+                      suffixStyle: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
                       filled: true,
                       fillColor: const Color(0xFFF9FAFB),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: const BorderSide(color: AppConstants.posBorderMedium),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: const BorderSide(color: AppConstants.posBorderMedium),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.5),
+                      ),
                     ),
                   ),
                 ),

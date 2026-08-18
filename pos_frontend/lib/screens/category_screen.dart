@@ -1,10 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/category_model.dart';
 import '../services/category_service.dart';
 import '../state/product_catalog.dart';
-import '../widgets/app_dropdown.dart';
 import '../widgets/category_dialog.dart';
 
 class CategoryScreen extends StatefulWidget {
@@ -27,39 +28,44 @@ class _CategoryScreenState extends State<CategoryScreen> {
   @override
   void initState() {
     super.initState();
-    _fetchCategories();
+    ProductCatalog.instance.addListener(_onCatalogChanged);
+    _loadCategoriesFromCatalog();
+    unawaited(ProductCatalog.instance.ensureLoaded());
   }
 
   @override
   void dispose() {
+    ProductCatalog.instance.removeListener(_onCatalogChanged);
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _fetchCategories({int page = 1}) async {
-    setState(() => _isLoading = true);
-
-    final res = await CategoryService.instance.getCategories(
-      page: page,
-      limit: _limit,
-      search: _searchQuery,
-    );
-
+  void _onCatalogChanged() {
     if (!mounted) return;
+    _loadCategoriesFromCatalog();
+  }
 
-    if (res['success'] == true) {
-      final pagination = res['pagination'] as Map<String, dynamic>? ?? {};
-      setState(() {
-        _categories = res['categories'] as List<CategoryModel>;
-        _currentPage = pagination['page'] as int? ?? page;
-        _totalPages = pagination['totalPages'] as int? ?? 1;
-        _totalCount = pagination['total'] as int? ?? _categories.length;
-        _isLoading = false;
-      });
-    } else {
-      setState(() => _isLoading = false);
-      _showSnackBar(res['message'] ?? 'Failed to load categories', isError: true);
-    }
+  void _loadCategoriesFromCatalog({int? page}) {
+    if (page != null) _currentPage = page;
+    final allCats = ProductCatalog.instance.categories;
+    final query = _searchQuery.trim().toLowerCase();
+    final filtered = query.isEmpty
+        ? allCats
+        : allCats.where((c) {
+            final name = c.name.toLowerCase();
+            final desc = (c.description ?? '').toLowerCase();
+            return name.contains(query) || desc.contains(query);
+          }).toList();
+
+    _totalCount = filtered.length;
+    _totalPages = (filtered.isEmpty ? 1 : ((filtered.length - 1) ~/ _limit) + 1);
+    if (_currentPage > _totalPages) _currentPage = _totalPages;
+    if (_currentPage < 1) _currentPage = 1;
+
+    final start = (_currentPage - 1) * _limit;
+    _categories = filtered.skip(start).take(_limit).toList();
+    _isLoading = ProductCatalog.instance.isInitialLoading;
+    setState(() {});
   }
 
   void _showSnackBar(String message, {bool isError = false}) {
@@ -81,7 +87,7 @@ class _CategoryScreenState extends State<CategoryScreen> {
     showCategoryDialog(
       context: context,
       category: category,
-      onCategorySaved: () => _fetchCategories(page: _currentPage),
+      onCategorySaved: () => _loadCategoriesFromCatalog(),
       showSnackBar: _showSnackBar,
     );
   }
@@ -113,13 +119,10 @@ class _CategoryScreenState extends State<CategoryScreen> {
 
               final res = await CategoryService.instance.deleteCategory(category.id);
               if (res['success'] == true) {
-                // The server sets `products.category_id` to NULL for anything
-                // filed here; the catalogue applies the same rule locally, so
-                // those dishes stay sellable and the tab stops offering a
-                // filter that would match nothing.
+                // Remove locally from SQLite & in-memory state and trigger refresh
                 ProductCatalog.instance.removeCategory(category.id);
+                unawaited(ProductCatalog.instance.refresh());
                 _showSnackBar('Category deleted successfully');
-                _fetchCategories(page: _currentPage);
               } else {
                 setState(() => _isLoading = false);
                 _showSnackBar(res['message'] ?? 'Failed to delete category', isError: true);
@@ -251,7 +254,7 @@ class _CategoryScreenState extends State<CategoryScreen> {
                     controller: _searchCtrl,
                     onChanged: (v) {
                       _searchQuery = v;
-                      _fetchCategories(page: 1);
+                      _loadCategoriesFromCatalog(page: 1);
                     },
                     style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
                     decoration: InputDecoration(
@@ -472,14 +475,14 @@ class _CategoryScreenState extends State<CategoryScreen> {
     return Row(
       children: [
         IconButton(
-          onPressed: _currentPage > 1 ? () => _fetchCategories(page: _currentPage - 1) : null,
+          onPressed: _currentPage > 1 ? () => _loadCategoriesFromCatalog(page: _currentPage - 1) : null,
           icon: const Icon(Icons.chevron_left_rounded),
           iconSize: 20,
         ),
         for (int p = 1; p <= _totalPages; p++) ...[
           if (p == 1 || p == _totalPages || (p >= _currentPage - 1 && p <= _currentPage + 1))
             GestureDetector(
-              onTap: () => _fetchCategories(page: p),
+              onTap: () => _loadCategoriesFromCatalog(page: p),
               child: Container(
                 margin: const EdgeInsets.symmetric(horizontal: 3),
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -503,7 +506,7 @@ class _CategoryScreenState extends State<CategoryScreen> {
         ],
         IconButton(
           onPressed:
-              _currentPage < _totalPages ? () => _fetchCategories(page: _currentPage + 1) : null,
+              _currentPage < _totalPages ? () => _loadCategoriesFromCatalog(page: _currentPage + 1) : null,
           icon: const Icon(Icons.chevron_right_rounded),
           iconSize: 20,
         ),

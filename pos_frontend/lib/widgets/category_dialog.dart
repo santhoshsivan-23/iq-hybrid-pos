@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
@@ -136,9 +138,10 @@ class _CategoryDialogState extends State<CategoryDialog> {
         ProductCatalog.instance.saveCategory(
           CategoryModel.fromJson(Map<String, dynamic>.from(saved)),
         );
-      } else {
-        ProductCatalog.instance.markStale();
       }
+      // Automatically trigger Header Refresh to fetch complete latest data,
+      // update SQLite DB, shared catalog state, and refresh all screens.
+      unawaited(ProductCatalog.instance.refresh());
 
       widget.showSnackBar(
         res['message'] ??

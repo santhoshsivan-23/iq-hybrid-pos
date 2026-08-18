@@ -271,14 +271,14 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     return Container(
       color: AppConstants.posBackground,
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _buildHeader(),
-            const SizedBox(height: 12),
+            const SizedBox(height: 16),
             _buildDevicesCard(),
-            const SizedBox(height: 12),
+            const SizedBox(height: 16),
             LayoutBuilder(
               builder: (context, constraints) {
                 // Below this the two panes would each be too narrow to read a
@@ -289,7 +289,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       _buildScannedProductCard(),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 16),
                       _buildSearchCard(),
                     ],
                   );
@@ -303,7 +303,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(child: _buildScannedProductCard()),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 16),
                     Expanded(child: _buildSearchCard()),
                   ],
                 );
@@ -316,78 +316,72 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
   }
 
   Widget _buildHeader() {
-    return _Card(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
-        child: Row(
-          children: [
-            if (widget.onMenuToggle != null)
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: IconButton(
-                  onPressed: widget.onMenuToggle,
-                  icon: const Icon(Icons.menu_rounded, color: AppConstants.posTextDark),
+    return Row(
+      children: [
+        if (widget.onMenuToggle != null)
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: IconButton(
+              onPressed: widget.onMenuToggle,
+              icon: const Icon(Icons.menu_rounded, color: AppConstants.posTextDark),
+            ),
+          ),
+        Container(
+          width: 40,
+          height: 40,
+          margin: const EdgeInsets.only(right: 12),
+          decoration: BoxDecoration(
+            color: AppConstants.posGreenLight,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: const Icon(
+            Icons.qr_code_scanner_rounded,
+            size: 22,
+            color: AppConstants.posGreen,
+          ),
+        ),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Barcode Scanner',
+                style: GoogleFonts.inter(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                  color: AppConstants.posTextDark,
                 ),
               ),
-            Container(
-              width: 38,
-              height: 38,
-              margin: const EdgeInsets.only(right: 12),
-              decoration: BoxDecoration(
-                color: AppConstants.posGreenLight,
-                borderRadius: BorderRadius.circular(10),
+              const SizedBox(height: 2),
+              Text(
+                'Pick the scanner this till uses, then scan an item to check it reaches the app and finds the right product.',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  color: AppConstants.posTextMedium,
+                ),
               ),
-              child: const Icon(
-                Icons.qr_code_scanner_rounded,
-                size: 20,
-                color: AppConstants.posGreen,
-              ),
-            ),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Barcode Scanner',
-                    style: GoogleFonts.inter(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w800,
-                      color: AppConstants.posTextDark,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'Pick the scanner this till uses, then scan an item to check it '
-                    'reaches the app and finds the right product.',
-                    style: GoogleFonts.inter(
-                      fontSize: 12.5,
-                      color: AppConstants.posTextMedium,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 14),
-            // Print sits left of Export. Both open their own product picker and
-            // share nothing downstream — one drives a printer, the other writes a
-            // file, and neither can affect the other or any order printing.
-            _headerButton(
-              label: 'Print Barcode',
-              icon: Icons.print_rounded,
-              busy: _printing,
-              onPressed: _printing ? null : _openPrintPicker,
-            ),
-            const SizedBox(width: 10),
-            _headerButton(
-              label: 'Export Barcode',
-              icon: Icons.picture_as_pdf_rounded,
-              busy: _exporting,
-              filled: false,
-              onPressed: _exporting ? null : _openExportPicker,
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
+        const SizedBox(width: 14),
+        // Print sits left of Export. Both open their own product picker and
+        // share nothing downstream — one drives a printer, the other writes a
+        // file, and neither can affect the other or any order printing.
+        _headerButton(
+          label: 'Print Barcode',
+          icon: Icons.print_rounded,
+          busy: _printing,
+          onPressed: _printing ? null : _openPrintPicker,
+        ),
+        const SizedBox(width: 10),
+        _headerButton(
+          label: 'Export Barcode',
+          icon: Icons.picture_as_pdf_rounded,
+          busy: _exporting,
+          filled: false,
+          onPressed: _exporting ? null : _openExportPicker,
+        ),
+      ],
     );
   }
 
@@ -787,7 +781,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
           child: TextField(
             controller: _manualCtrl,
             onSubmitted: _submitManual,
-            style: GoogleFonts.inter(fontSize: 13.5),
+            style: GoogleFonts.inter(fontSize: 13.5, color: AppConstants.posTextDark, fontWeight: FontWeight.w500),
             decoration: InputDecoration(
               isDense: true,
               filled: true,
@@ -869,7 +863,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
           TextField(
             controller: _searchCtrl,
             onChanged: (v) => setState(() => _searchQuery = v),
-            style: GoogleFonts.inter(fontSize: 13.5),
+            style: GoogleFonts.inter(fontSize: 13.5, color: AppConstants.posTextDark, fontWeight: FontWeight.w500),
             decoration: InputDecoration(
               isDense: true,
               filled: true,

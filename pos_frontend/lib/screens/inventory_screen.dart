@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
@@ -82,6 +84,7 @@ class _InventoryScreenState extends State<InventoryScreen>
   @override
   void initState() {
     super.initState();
+    ProductCatalog.instance.addListener(_onCatalogChanged);
     _drawerAnimCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 300),
@@ -91,11 +94,13 @@ class _InventoryScreenState extends State<InventoryScreen>
           CurvedAnimation(parent: _drawerAnimCtrl, curve: Curves.easeInOut),
         );
 
-    _fetchData();
+    _loadDataFromCatalog();
+    unawaited(ProductCatalog.instance.ensureLoaded());
   }
 
   @override
   void dispose() {
+    ProductCatalog.instance.removeListener(_onCatalogChanged);
     _drawerAnimCtrl.dispose();
     _searchCtrl.dispose();
     _nameCtrl.dispose();
@@ -208,45 +213,57 @@ class _InventoryScreenState extends State<InventoryScreen>
     );
   }
 
-  Future<void> _fetchData({int page = 1}) async {
-    setState(() => _isLoading = true);
+  void _onCatalogChanged() {
+    if (!mounted) return;
+    _loadDataFromCatalog();
+  }
 
-    // Fetch categories for product dropdown picker
-    final catRes = await CategoryService.instance.getCategories(all: true);
-    if (catRes['success'] == true) {
-      _allCategories = catRes['categories'] as List<CategoryModel>;
-    }
+  void _loadDataFromCatalog({int? page}) {
+    if (page != null) _currentPage = page;
+    final allProds = ProductCatalog.instance.products;
+    final allCats = ProductCatalog.instance.categories;
 
-    // Fetch paginated products (40/page default, latest first)
-    final res = await ProductService.instance.getProducts(
-      page: page,
-      limit: _limit,
-      search: _searchQuery,
-      status: _selectedStatusFilter,
+    _allCategories = allCats;
+    _allAvailableProducts = allProds;
+
+    final query = _searchQuery.trim().toLowerCase();
+    final statusFilter = _selectedStatusFilter.trim().toLowerCase();
+
+    final filtered = allProds.where((p) {
+      if (statusFilter.isNotEmpty && p.status.toLowerCase() != statusFilter) {
+        return false;
+      }
+      if (query.isNotEmpty) {
+        final name = p.name.toLowerCase();
+        final sku = (p.sku ?? '').toLowerCase();
+        final brand = (p.brand ?? '').toLowerCase();
+        final subtitle = (p.subtitle ?? '').toLowerCase();
+        if (!name.contains(query) &&
+            !sku.contains(query) &&
+            !brand.contains(query) &&
+            !subtitle.contains(query)) {
+          return false;
+        }
+      }
+      return true;
+    }).toList();
+
+    _totalCount = filtered.length;
+    _totalPages = (filtered.isEmpty ? 1 : ((filtered.length - 1) ~/ _limit) + 1);
+    if (_currentPage > _totalPages) _currentPage = _totalPages;
+    if (_currentPage < 1) _currentPage = 1;
+
+    final start = (_currentPage - 1) * _limit;
+    _products = filtered.skip(start).take(_limit).toList();
+
+    _stats = InventoryStats(
+      totalProducts: allProds.length,
+      totalCategories: allCats.length,
+      activeItems: allProds.where((p) => p.isActive).length,
     );
 
-    // Fetch all products for combo selection
-    final allProdsRes = await ProductService.instance.getProducts(limit: 200);
-    if (allProdsRes['success'] == true) {
-      _allAvailableProducts = allProdsRes['products'] as List<ProductModel>;
-    }
-
-    if (!mounted) return;
-
-    if (res['success'] == true) {
-      final pagination = res['pagination'] as Map<String, dynamic>? ?? {};
-      setState(() {
-        _products = res['products'] as List<ProductModel>;
-        _stats = res['stats'] as InventoryStats;
-        _currentPage = pagination['page'] as int? ?? page;
-        _totalPages = pagination['totalPages'] as int? ?? 1;
-        _totalCount = pagination['total'] as int? ?? _products.length;
-        _isLoading = false;
-      });
-    } else {
-      setState(() => _isLoading = false);
-      _showSnackBar(res['message'] ?? 'Failed to load products', isError: true);
-    }
+    _isLoading = ProductCatalog.instance.isInitialLoading;
+    setState(() {});
   }
 
   void _showSnackBar(String message, {bool isError = false}) {
@@ -561,18 +578,16 @@ class _InventoryScreenState extends State<InventoryScreen>
 
       // The shared catalogue is corrected from the row the server just
       // confirmed — SQLite and the ordering screens both, without a request
-      // between them. Applied from the response rather than the form, so a
-      // value the server adjusted is what the till ends up selling at.
+      // between them.
       final saved = res['product'];
       if (saved is Map) {
         ProductCatalog.instance.saveProduct(
           ProductModel.fromJson(Map<String, dynamic>.from(saved)),
         );
-      } else {
-        // No row came back, so there is nothing to apply. Fall back to a
-        // re-sync the next time an ordering screen opens.
-        ProductCatalog.instance.markStale();
       }
+      // Automatically trigger Header Refresh to fetch complete latest data,
+      // update SQLite DB, shared catalog state, and refresh all screens.
+      unawaited(ProductCatalog.instance.refresh());
 
       _closeProductDrawer();
       _showSnackBar(
@@ -581,7 +596,6 @@ class _InventoryScreenState extends State<InventoryScreen>
                 ? 'Product updated successfully!'
                 : 'Product added successfully!'),
       );
-      _fetchData(page: _currentPage);
     } else {
       _showSnackBar(res['message'] ?? 'Failed to save product', isError: true);
     }
@@ -621,13 +635,11 @@ class _InventoryScreenState extends State<InventoryScreen>
       });
 
       // "Sold out" is the edit the floor needs fastest, so it goes straight
-      // through to the cache and the ordering screens rather than waiting for
-      // the next time one of them is opened.
+      // through to the cache and the ordering screens immediately.
       if (updated != null) {
         ProductCatalog.instance.saveProduct(updated);
-      } else {
-        ProductCatalog.instance.markStale();
       }
+      unawaited(ProductCatalog.instance.refresh());
 
       _showSnackBar(
         updated != null && updated.isOutOfStock
@@ -802,8 +814,8 @@ class _InventoryScreenState extends State<InventoryScreen>
                 // screens would keep offering it for sale.
                 ProductLookupService.instance.clearCache();
                 ProductCatalog.instance.removeProduct(product.id);
+                unawaited(ProductCatalog.instance.refresh());
                 _showSnackBar('Product deleted successfully');
-                _fetchData(page: _currentPage);
               } else {
                 setState(() => _isLoading = false);
                 _showSnackBar(
@@ -992,7 +1004,7 @@ class _InventoryScreenState extends State<InventoryScreen>
               setState(() {
                 _selectedStatusFilter = (val == 'All') ? '' : val;
               });
-              _fetchData(page: 1);
+              _loadDataFromCatalog(page: 1);
             },
           ),
           const SizedBox(width: 14),
@@ -1194,7 +1206,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                   height: 40,
                   child: TextField(
                     controller: _searchCtrl,
-                    style: GoogleFonts.inter(fontSize: 13),
+                    style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextDark),
                     decoration: InputDecoration(
                       hintText: 'Search product or SKU...',
                       hintStyle: GoogleFonts.inter(
@@ -1218,9 +1230,13 @@ class _InventoryScreenState extends State<InventoryScreen>
                         borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
                       ),
                     ),
+                    onChanged: (val) {
+                      _searchQuery = val;
+                      _loadDataFromCatalog(page: 1);
+                    },
                     onSubmitted: (val) {
                       _searchQuery = val;
-                      _fetchData(page: 1);
+                      _loadDataFromCatalog(page: 1);
                     },
                   ),
                 ),
@@ -1668,7 +1684,7 @@ class _InventoryScreenState extends State<InventoryScreen>
       children: [
         IconButton(
           onPressed: _currentPage > 1
-              ? () => _fetchData(page: _currentPage - 1)
+              ? () => _loadDataFromCatalog(page: _currentPage - 1)
               : null,
           icon: const Icon(Icons.chevron_left_rounded),
           iconSize: 20,
@@ -1678,7 +1694,7 @@ class _InventoryScreenState extends State<InventoryScreen>
               p == _totalPages ||
               (p >= _currentPage - 1 && p <= _currentPage + 1))
             GestureDetector(
-              onTap: () => _fetchData(page: p),
+              onTap: () => _loadDataFromCatalog(page: p),
               child: Container(
                 margin: const EdgeInsets.symmetric(horizontal: 3),
                 padding: const EdgeInsets.symmetric(
@@ -1692,8 +1708,8 @@ class _InventoryScreenState extends State<InventoryScreen>
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(
                     color: p == _currentPage
-                        ? AppConstants.posGreen
-                        : const Color(0xFFE5E7EB),
+                      ? AppConstants.posGreen
+                      : const Color(0xFFE5E7EB),
                   ),
                 ),
                 child: Text(
@@ -1713,7 +1729,7 @@ class _InventoryScreenState extends State<InventoryScreen>
         ],
         IconButton(
           onPressed: _currentPage < _totalPages
-              ? () => _fetchData(page: _currentPage + 1)
+              ? () => _loadDataFromCatalog(page: _currentPage + 1)
               : null,
           icon: const Icon(Icons.chevron_right_rounded),
           iconSize: 20,

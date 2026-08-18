@@ -61,7 +61,7 @@ class CategoryService {
   }) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/categories');
-      final response = await http
+      final response = await client
           .post(
             uri,
             headers: AppConstants.jsonHeaders,
@@ -92,7 +92,7 @@ class CategoryService {
   }) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/categories/$id');
-      final response = await http
+      final response = await client
           .put(
             uri,
             headers: AppConstants.jsonHeaders,
@@ -118,7 +118,7 @@ class CategoryService {
   Future<Map<String, dynamic>> deleteCategory(int id) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/categories/$id');
-      final response = await http.delete(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final response = await client.delete(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
     } catch (e) {
