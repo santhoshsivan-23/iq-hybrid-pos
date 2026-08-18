@@ -270,118 +270,120 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
   Widget build(BuildContext context) {
     return Container(
       color: AppConstants.posBackground,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _buildHeader(),
-            const SizedBox(height: 16),
-            _buildDevicesCard(),
-            const SizedBox(height: 16),
-            LayoutBuilder(
-              builder: (context, constraints) {
-                // Below this the two panes would each be too narrow to read a
-                // product name in, so they stack instead of shrinking.
-                final stacked = constraints.maxWidth < 860;
-                if (stacked) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _buildScannedProductCard(),
-                      const SizedBox(height: 16),
-                      _buildSearchCard(),
-                    ],
-                  );
-                }
-                // Each column takes its own height rather than being matched
-                // to the taller one. Matching them needs IntrinsicHeight, and
-                // the search results are a lazy ListView, which cannot report
-                // an intrinsic height at all — asking for one throws the
-                // moment a search returns anything.
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(child: _buildScannedProductCard()),
-                    const SizedBox(width: 16),
-                    Expanded(child: _buildSearchCard()),
-                  ],
-                );
-              },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildHeader(),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(28, 0, 28, 28),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildDevicesCard(),
+                  const SizedBox(height: 20),
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      // Below this the two panes would each be too narrow to read a
+                      // product name in, so they stack instead of shrinking.
+                      final stacked = constraints.maxWidth < 860;
+                      if (stacked) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _buildScannedProductCard(),
+                            const SizedBox(height: 16),
+                            _buildSearchCard(),
+                          ],
+                        );
+                      }
+                      // Each column takes its own height rather than being matched
+                      // to the taller one. Matching them needs IntrinsicHeight, and
+                      // the search results are a lazy ListView, which cannot report
+                      // an intrinsic height at all — asking for one throws the
+                      // moment a search returns anything.
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: _buildScannedProductCard()),
+                          const SizedBox(width: 16),
+                          Expanded(child: _buildSearchCard()),
+                        ],
+                      );
+                    },
+                  ),
+                ],
+              ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildHeader() {
-    return Row(
-      children: [
-        if (widget.onMenuToggle != null)
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: IconButton(
-              onPressed: widget.onMenuToggle,
-              icon: const Icon(Icons.menu_rounded, color: AppConstants.posTextDark),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
+      color: AppConstants.posBackground,
+      child: Row(
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            margin: const EdgeInsets.only(right: 12),
+            decoration: BoxDecoration(
+              color: AppConstants.posGreenLight,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Icon(
+              Icons.qr_code_scanner_rounded,
+              size: 22,
+              color: AppConstants.posGreen,
             ),
           ),
-        Container(
-          width: 40,
-          height: 40,
-          margin: const EdgeInsets.only(right: 12),
-          decoration: BoxDecoration(
-            color: AppConstants.posGreenLight,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: const Icon(
-            Icons.qr_code_scanner_rounded,
-            size: 22,
-            color: AppConstants.posGreen,
-          ),
-        ),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Barcode Scanner',
-                style: GoogleFonts.inter(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  color: AppConstants.posTextDark,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Barcode Scanner',
+                  style: GoogleFonts.inter(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    color: AppConstants.posTextDark,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                'Pick the scanner this till uses, then scan an item to check it reaches the app and finds the right product.',
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  color: AppConstants.posTextMedium,
+                const SizedBox(height: 2),
+                Text(
+                  'Pick the scanner this till uses, then scan an item to check it reaches the app and finds the right product.',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    color: AppConstants.posTextMedium,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-        const SizedBox(width: 14),
-        // Print sits left of Export. Both open their own product picker and
-        // share nothing downstream — one drives a printer, the other writes a
-        // file, and neither can affect the other or any order printing.
-        _headerButton(
-          label: 'Print Barcode',
-          icon: Icons.print_rounded,
-          busy: _printing,
-          onPressed: _printing ? null : _openPrintPicker,
-        ),
-        const SizedBox(width: 10),
-        _headerButton(
-          label: 'Export Barcode',
-          icon: Icons.picture_as_pdf_rounded,
-          busy: _exporting,
-          filled: false,
-          onPressed: _exporting ? null : _openExportPicker,
-        ),
-      ],
+          const SizedBox(width: 14),
+          // Print sits left of Export. Both open their own product picker and
+          // share nothing downstream — one drives a printer, the other writes a
+          // file, and neither can affect the other or any order printing.
+          _headerButton(
+            label: 'Print Barcode',
+            icon: Icons.print_rounded,
+            busy: _printing,
+            onPressed: _printing ? null : _openPrintPicker,
+          ),
+          const SizedBox(width: 10),
+          _headerButton(
+            label: 'Export Barcode',
+            icon: Icons.picture_as_pdf_rounded,
+            busy: _exporting,
+            filled: false,
+            onPressed: _exporting ? null : _openExportPicker,
+          ),
+        ],
+      ),
     );
   }
 
