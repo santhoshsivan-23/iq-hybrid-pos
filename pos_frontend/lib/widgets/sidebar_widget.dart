@@ -108,21 +108,13 @@ class SidebarWidget extends StatelessWidget {
     return isListView ? _buildListHeader(context) : _buildIconHeader();
   }
 
-  /// In list view, the Grid/List toggle is rendered inside a 50%-width card
-  /// matching the options below, aligned to the left on the transparent sidebar background.
+  /// In list view, the Grid/List toggle is rendered directly without any background card/container.
   Widget _buildListHeader(BuildContext context) {
-    final availableWidth = _railWidth(context) - (_gutter + _rightGutter);
-    final cardWidth = availableWidth * 0.50;
-
     return Padding(
       padding: _railInsets,
       child: Align(
         alignment: Alignment.centerLeft,
-        child: SizedBox(
-          width: cardWidth,
-          height: 44,
-          child: _buildToggleCard(),
-        ),
+        child: _buildToggleCard(),
       ),
     );
   }
@@ -135,18 +127,13 @@ class SidebarWidget extends StatelessWidget {
           cursor: SystemMouseCursors.click,
           child: GestureDetector(
             onTap: onToggleToList,
-            child: Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                color: AppConstants.posGreenLight,
-                borderRadius: BorderRadius.circular(9),
-                border: Border.all(color: AppConstants.posGreenBorder),
-              ),
-              child: const Icon(
+            behavior: HitTestBehavior.opaque,
+            child: const Padding(
+              padding: EdgeInsets.all(8),
+              child: Icon(
                 Icons.view_list_rounded,
-                size: 18,
-                color: AppConstants.posGreen,
+                size: 20,
+                color: AppConstants.posTextMedium,
               ),
             ),
           ),
@@ -156,39 +143,23 @@ class SidebarWidget extends StatelessWidget {
   }
 
   Widget _buildToggleCard() {
-    return Container(
-      decoration: BoxDecoration(
-        color: AppConstants.posSurface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: AppConstants.posBorder,
-          width: _NavCard._borderWidth,
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _toggleBtn(
+          icon: Icons.grid_view_rounded,
+          isActive: !isListView,
+          tooltip: 'Icon view',
+          onTap: onToggleToGrid,
         ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.045),
-            blurRadius: 5,
-            offset: const Offset(0, 1),
-          ),
-        ],
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: [
-          _toggleBtn(
-            icon: Icons.grid_view_rounded,
-            isActive: !isListView,
-            tooltip: 'Icon view',
-            onTap: onToggleToGrid,
-          ),
-          _toggleBtn(
-            icon: Icons.view_list_rounded,
-            isActive: isListView,
-            tooltip: 'List view',
-            onTap: onToggleToList,
-          ),
-        ],
-      ),
+        const SizedBox(width: 8),
+        _toggleBtn(
+          icon: Icons.view_list_rounded,
+          isActive: isListView,
+          tooltip: 'List view',
+          onTap: onToggleToList,
+        ),
+      ],
     );
   }
 
@@ -204,20 +175,12 @@ class SidebarWidget extends StatelessWidget {
         cursor: SystemMouseCursors.click,
         child: GestureDetector(
           onTap: onTap,
-          child: AnimatedContainer(
-            duration: _transition,
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-            decoration: BoxDecoration(
-              color: isActive ? AppConstants.posGreenLight : Colors.transparent,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: isActive ? AppConstants.posGreenBorder : Colors.transparent,
-                width: 1,
-              ),
-            ),
+          behavior: HitTestBehavior.opaque,
+          child: Padding(
+            padding: const EdgeInsets.all(6),
             child: Icon(
               icon,
-              size: 17,
+              size: 20,
               color: isActive ? AppConstants.posGreen : const Color(0xFF9CA3AF),
             ),
           ),

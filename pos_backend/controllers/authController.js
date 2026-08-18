@@ -191,7 +191,7 @@ async function register(req, res) {
         customer_id: waiting ? conflict.record.customerId : undefined,
         message: waiting
           ? `${label} already has a registration awaiting admin approval ` +
-            `(Customer ID: ${conflict.record.customerId}).`
+          `(Customer ID: ${conflict.record.customerId}).`
           : `${label} is already registered.`,
       });
     }
@@ -299,7 +299,7 @@ function expiredResponse(res, user, license) {
     success: false,
     code: 'LICENSE_EXPIRED',
     message:
-      'License Expired. Please send a renewal request to continue using the POS.',
+      'License Expired. Please send a renewal request to continue using the POS Admin Panel.',
     can_renew: isAdmin,
     renewal_status: license.renewalStatus,
     customer_id: license.customerId || user.customer_id || null,

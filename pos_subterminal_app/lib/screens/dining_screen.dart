@@ -3,7 +3,6 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/models.dart';
 import '../services/pos_service.dart';
-import '../widgets/refresh_products_button.dart';
 import 'order_composer_screen.dart';
 
 /// Floor plan for waiters: pick a floor, pick a table, build the order.
@@ -97,8 +96,6 @@ class _DiningScreenState extends State<DiningScreen> {
           onSubmit: (items, customer) => PosService.instance.placeOrder(
             items: items,
             orderType: PosService.typeDineIn,
-            // KitchenIn, not Pending: the ticket is for the kitchen to cook
-            // now. The counter marks it Completed when the bill is settled.
             orderStatus: PosService.statusKitchenIn,
             floorId: table.floorId,
             floorName: _selectedFloor?.name,
@@ -136,11 +133,7 @@ class _DiningScreenState extends State<DiningScreen> {
         title: Text('Dining',
             style: GoogleFonts.inter(
                 fontSize: 18, fontWeight: FontWeight.w800)),
-        // One refresh affordance, not two. This bar already had a button for
-        // reloading the floor plan; rather than sit a second refresh icon next
-        // to it, the same press now syncs the product catalogue and reloads the
-        // floors — which is what "refresh" plainly means on this screen.
-        actions: [RefreshProductsButton(alsoRefresh: _loadFloors)],
+        actions: [_TableRefreshCard(onRefresh: _loadFloors)],
       ),
       body: Column(
         children: [
@@ -309,6 +302,102 @@ class _DiningScreenState extends State<DiningScreen> {
                     color: AppConstants.textMedium,
                     height: 1.5)),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TableRefreshCard extends StatefulWidget {
+  final Future<void> Function() onRefresh;
+
+  const _TableRefreshCard({required this.onRefresh});
+
+  @override
+  State<_TableRefreshCard> createState() => _TableRefreshCardState();
+}
+
+class _TableRefreshCardState extends State<_TableRefreshCard>
+    with SingleTickerProviderStateMixin {
+  bool _isBusy = false;
+  late final AnimationController _spin = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 800),
+  );
+
+  @override
+  void dispose() {
+    _spin.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleRefresh() async {
+    if (_isBusy) return;
+    setState(() => _isBusy = true);
+    _spin.repeat();
+
+    try {
+      await widget.onRefresh();
+    } finally {
+      if (mounted) {
+        _spin.stop();
+        _spin.reset();
+        setState(() => _isBusy = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.only(right: 14),
+        child: Tooltip(
+          message: _isBusy ? 'Refreshing tables…' : 'Refresh tables',
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: _isBusy ? null : _handleRefresh,
+              borderRadius: BorderRadius.circular(10),
+              child: Ink(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: AppConstants.surface,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFE5E7EB)),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.04),
+                      blurRadius: 4,
+                      offset: const Offset(0, 1),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    RotationTransition(
+                      turns: _spin,
+                      child: Icon(
+                        Icons.refresh_rounded,
+                        size: 17,
+                        color: _isBusy ? AppConstants.green : AppConstants.textDark,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      'Refresh',
+                      style: GoogleFonts.inter(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: _isBusy ? AppConstants.green : AppConstants.textDark,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );

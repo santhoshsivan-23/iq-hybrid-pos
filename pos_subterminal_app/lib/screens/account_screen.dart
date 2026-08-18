@@ -5,6 +5,7 @@ import '../models/models.dart';
 import '../services/auth_service.dart';
 import '../services/pos_service.dart';
 import '../services/session.dart';
+import '../widgets/refresh_products_button.dart';
 
 /// Who is signed in, which terminal this is, and the way out.
 ///
@@ -81,11 +82,14 @@ class _AccountScreenState extends State<AccountScreen> {
         title: Text('Account',
             style:
                 GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800)),
+        actions: const [RefreshProductsButton()],
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
         children: [
           _buildProfileCard(),
+          const SizedBox(height: 14),
+          _buildProductSyncCard(),
           const SizedBox(height: 14),
           if (terminal != null) _buildTerminalCard(terminal),
           const SizedBox(height: 14),
@@ -155,6 +159,62 @@ class _AccountScreenState extends State<AccountScreen> {
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildProductSyncCard() {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppConstants.surface,
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: AppConstants.green.withValues(alpha: 0.11),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: const Icon(
+              Icons.restaurant_menu_rounded,
+              color: AppConstants.green,
+              size: 20,
+            ),
+          ),
+          const SizedBox(width: 13),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Product Catalogue',
+                  style: GoogleFonts.inter(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.textDark,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Sync products & categories with main POS',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    color: AppConstants.textMedium,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          const RefreshProductsButton(),
         ],
       ),
     );
