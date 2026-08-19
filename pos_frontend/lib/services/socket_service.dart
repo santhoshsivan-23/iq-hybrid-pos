@@ -88,6 +88,56 @@ class OrderEvent {
   }
 }
 
+// ─────────────────────────────────────────────────────────────
+//  KITCHEN TICKET EVENT
+//  Represents a push from the backend's kitchen_ticket_* events.
+//  Lifecycle is independent of POS order_status.
+// ─────────────────────────────────────────────────────────────
+
+class KitchenTicketEvent {
+  final int ticketId;
+  final int orderId;
+  final String orderNumber;
+  final String orderType;      // 'DineIn' | 'QuickSale'
+  final int? tableId;
+  final String? tableName;
+  final String? customerName;
+
+  /// 'KitchenIn' | 'Ready' | 'Closed'
+  final String kitchenTicketStatus;
+  final DateTime receivedAt;
+
+  const KitchenTicketEvent({
+    required this.ticketId,
+    required this.orderId,
+    required this.orderNumber,
+    required this.orderType,
+    required this.tableId,
+    required this.tableName,
+    required this.customerName,
+    required this.kitchenTicketStatus,
+    required this.receivedAt,
+  });
+
+  bool get isDineIn => orderType == 'DineIn';
+
+  factory KitchenTicketEvent.fromJson(Map<String, dynamic> json) {
+    return KitchenTicketEvent(
+      ticketId:             AppConstants.parseInt(json['ticket_id']),
+      orderId:              AppConstants.parseInt(json['order_id']),
+      orderNumber:          json['order_number']?.toString() ?? '',
+      orderType:            json['order_type']?.toString() ?? 'QuickSale',
+      tableId:              json['table_id'] == null
+                              ? null
+                              : AppConstants.parseInt(json['table_id']),
+      tableName:            json['table_name']?.toString(),
+      customerName:         json['customer_name']?.toString(),
+      kitchenTicketStatus:  json['kitchen_ticket_status']?.toString() ?? 'KitchenIn',
+      receivedAt:           DateTime.now(),
+    );
+  }
+}
+
 /// Keeps one authenticated Socket.IO connection open for the whole app.
 ///
 /// Only the Primary terminal acts on the order stream, but every terminal
@@ -103,7 +153,13 @@ class SocketService {
 
   final _orderCreatedCtrl = StreamController<OrderEvent>.broadcast();
   final _orderChangedCtrl = StreamController<OrderEvent>.broadcast();
-  final _connectionCtrl = StreamController<bool>.broadcast();
+  final _connectionCtrl   = StreamController<bool>.broadcast();
+
+  // ── Kitchen-ticket streams ────────────────────────────────
+  // Additive — the existing order streams above are untouched.
+  final _ticketCreatedCtrl = StreamController<KitchenTicketEvent>.broadcast();
+  final _ticketReadyCtrl   = StreamController<KitchenTicketEvent>.broadcast();
+  final _ticketClosedCtrl  = StreamController<KitchenTicketEvent>.broadcast();
 
   /// Orders rung up elsewhere in the business. Events from this device's own
   /// terminal are filtered out — the screen that placed the order already knows.
@@ -122,6 +178,18 @@ class SocketService {
 
   /// Connection state, for the header's live/offline indicator.
   Stream<bool> get onConnectionChange => _connectionCtrl.stream;
+
+  // ── Kitchen-ticket streams ────────────────────────────────
+
+  /// A new kitchen ticket was created (fired immediately after an order is
+  /// placed). The ticket starts at KitchenIn status.
+  Stream<KitchenTicketEvent> get onTicketCreated => _ticketCreatedCtrl.stream;
+
+  /// Kitchen staff tapped Ready — the ticket moved KitchenIn → Ready.
+  Stream<KitchenTicketEvent> get onTicketReady => _ticketReadyCtrl.stream;
+
+  /// Kitchen staff closed the ticket — remove it from all KDS/ODS boards.
+  Stream<KitchenTicketEvent> get onTicketClosed => _ticketClosedCtrl.stream;
 
   bool _connected = false;
   bool get isConnected => _connected;
@@ -207,6 +275,22 @@ class SocketService {
       if (event != null) _orderChangedCtrl.add(event);
     });
 
+    // ── Kitchen-ticket events (additive — order events above untouched) ───
+    socket.on('kitchen_ticket_created', (data) {
+      final event = _parseTicket(data);
+      if (event != null) _ticketCreatedCtrl.add(event);
+    });
+
+    socket.on('kitchen_ticket_ready', (data) {
+      final event = _parseTicket(data);
+      if (event != null) _ticketReadyCtrl.add(event);
+    });
+
+    socket.on('kitchen_ticket_closed', (data) {
+      final event = _parseTicket(data);
+      if (event != null) _ticketClosedCtrl.add(event);
+    });
+
     _socket = socket;
   }
 
@@ -214,6 +298,12 @@ class SocketService {
   static OrderEvent? _parseOrder(dynamic data) {
     if (data is! Map) return null;
     return OrderEvent.fromJson(Map<String, dynamic>.from(data));
+  }
+
+  /// Decodes a kitchen-ticket broadcast payload.
+  static KitchenTicketEvent? _parseTicket(dynamic data) {
+    if (data is! Map) return null;
+    return KitchenTicketEvent.fromJson(Map<String, dynamic>.from(data));
   }
 
   Future<void> disconnect() async {

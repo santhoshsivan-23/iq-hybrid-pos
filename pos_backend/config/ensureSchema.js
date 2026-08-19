@@ -312,6 +312,49 @@ async function ensureKitchenDeltaSchema() {
   }
 }
 
+/**
+ * Kitchen-display ticket table.
+ *
+ * Separate from orders.order_status: a POS-completed order can still
+ * have a KitchenIn ticket until kitchen staff close it. Created here
+ * as well as in db/kitchen_tickets_schema.sql (idempotent).
+ */
+async function ensureKitchenTicketsSchema() {
+  try {
+    if (!(await tableExists('kitchen_tickets'))) {
+      await db.query(`
+        CREATE TABLE kitchen_tickets (
+          id                    INT AUTO_INCREMENT PRIMARY KEY,
+          order_id              INT          NOT NULL,
+          order_number          VARCHAR(20)  NOT NULL,
+          order_type            ENUM('QuickSale','DineIn') NOT NULL DEFAULT 'QuickSale',
+          business_id           CHAR(3)      NOT NULL,
+          table_id              INT          NULL,
+          table_name            VARCHAR(100) NULL,
+          customer_name         VARCHAR(150) NULL,
+          kitchen_ticket_status ENUM('KitchenIn','Ready','Closed')
+                                NOT NULL DEFAULT 'KitchenIn',
+          items                 LONGTEXT     NULL,
+          created_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                                ON UPDATE CURRENT_TIMESTAMP,
+          KEY idx_kitchen_tickets_order    (order_id),
+          KEY idx_kitchen_tickets_business (business_id),
+          KEY idx_kitchen_tickets_status   (kitchen_ticket_status),
+          KEY idx_kitchen_tickets_type     (order_type),
+          CONSTRAINT fk_kitchen_tickets_order
+            FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+        )
+      `);
+      console.log('🛠️  Created table kitchen_tickets');
+    } else {
+      await ensureColumn('kitchen_tickets', 'items', 'LONGTEXT NULL');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureKitchenTicketsSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -319,4 +362,5 @@ module.exports = {
   ensureTerminalPortalSchema,
   ensureLicenseSchema,
   ensureKitchenDeltaSchema,
+  ensureKitchenTicketsSchema,
 };

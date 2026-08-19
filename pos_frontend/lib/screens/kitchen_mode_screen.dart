@@ -3,21 +3,20 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
-import '../services/floor_table_service.dart';
 import '../services/order_service.dart';
-import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
 import '../utils/currency.dart';
+import 'ods_screen.dart';
 
-// ══════════════════════════════════════════════════════
+// â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 //  KITCHEN MODE (FULL-SCREEN KDS)
 //
 //  Dedicated full-screen Kitchen Display System view providing
 //  three switchable tabs:
-//    1. Dine In   — active Dine-In orders (Kitchen In status)
-//    2. Quick Sale — active Quick Sale tickets (Pending & Kitchen In)
-//    3. Both      — unified queue combining Dine In & Quick Sale
-// ══════════════════════════════════════════════════════
+//    1. Dine In   â€” active Dine-In orders (Kitchen In status)
+//    2. Quick Sale â€” active Quick Sale tickets (Pending & Kitchen In)
+//    3. Both      â€” unified queue combining Dine In & Quick Sale
+// â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
 enum KitchenModeTab {
   dineIn,
@@ -28,14 +27,18 @@ enum KitchenModeTab {
 /// Violet accent for pending quick sale orders
 const Color _kPendingAccent = Color(0xFF8B5CF6);
 const Color _kPendingBg     = Color(0xFFF3E8FF);
-const Color _kPendingBorder = Color(0xFFE9D5FF);
-const Color _kPendingDeep   = Color(0xFF5B21B6);
 
 /// Amber accent for kitchen-in orders
 const Color _kKitchenAccent = Color(0xFFF59E0B);
 const Color _kKitchenBg     = Color(0xFFFFF7ED);
 const Color _kKitchenBorder = Color(0xFFFFE0A3);
 const Color _kKitchenDeep   = Color(0xFF92400E);
+
+/// Green accent for ready tickets
+const Color _kReadyAccent   = Color(0xFF10B981);
+const Color _kReadyBg       = Color(0xFFECFDF5);
+const Color _kReadyBorder   = Color(0xFFA7F3D0);
+const Color _kReadyDeep     = Color(0xFF065F46);
 
 /// Indigo accent for Dine In type badges
 const Color _kDineInAccent  = Color(0xFF6366F1);
@@ -60,11 +63,14 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
   List<dynamic> _dineInOrders    = [];
   List<dynamic> _quickSaleOrders = [];
 
-  /// In-flight writes / busy trackers to prevent double-clicks
-  final Set<int> _completingIds = {};
-  final Set<int> _busyIds       = {};
+  /// In-flight writes — prevents double-tap on action buttons.
+  /// Keyed by ticket_id (not order_id) because tickets are the unit of work.
+  final Set<int> _busyIds = {};
 
   StreamSubscription<OrderEvent>? _orderSub;
+  StreamSubscription<KitchenTicketEvent>? _createdSub;
+  StreamSubscription<KitchenTicketEvent>? _readySub;
+  StreamSubscription<KitchenTicketEvent>? _closedSub;
   bool _refreshQueued = false;
 
   @override
@@ -73,19 +79,25 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     _activeTab = widget.initialTab;
     _fetchAllOrders();
 
-    _orderSub = SocketService.instance.onOrderChanged.listen(_onLiveOrder);
+    _orderSub   = SocketService.instance.onOrderChanged.listen((_) => _onLiveEvent());
+    _createdSub = SocketService.instance.onTicketCreated.listen((_) => _onLiveEvent());
+    _readySub   = SocketService.instance.onTicketReady.listen((_) => _onLiveEvent());
+    _closedSub  = SocketService.instance.onTicketClosed.listen((_) => _onLiveEvent());
   }
 
   @override
   void dispose() {
     _orderSub?.cancel();
+    _createdSub?.cancel();
+    _readySub?.cancel();
+    _closedSub?.cancel();
     super.dispose();
   }
 
-  void _onLiveOrder(OrderEvent event) {
+  void _onLiveEvent() {
     if (!mounted) return;
 
-    if (_completingIds.isNotEmpty || _busyIds.isNotEmpty) {
+    if (_busyIds.isNotEmpty) {
       _refreshQueued = true;
       return;
     }
@@ -97,56 +109,56 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     if (showSpinner) setState(() => _isLoading = true);
 
     try {
+      // Kitchen Mode fetches all non-closed tickets (KitchenIn + Ready)
       final results = await Future.wait([
-        OrderService.instance.getKitchenInOrders(),
-        OrderService.instance.getQuickSaleOrders(status: OrderService.statusPending),
-        OrderService.instance.getQuickSaleOrders(status: OrderService.statusKitchenIn),
+        OrderService.instance.getKitchenTickets(orderType: 'DineIn'),
+        OrderService.instance.getKitchenTickets(orderType: 'QuickSale'),
       ]);
 
       if (!mounted) return;
 
-      final dineInRes    = results[0];
-      final qsPendingRes = results[1];
-      final qsKitchenRes = results[2];
+      final dineInRes = results[0];
+      final qsRes     = results[1];
 
       final dineInList = dineInRes['success'] == true
-          ? (dineInRes['orders'] as List<dynamic>? ?? [])
+          ? (dineInRes['tickets'] as List<dynamic>? ?? [])
           : <dynamic>[];
 
-      final qsMerged = <dynamic>[
-        if (qsPendingRes['success'] == true)
-          ...(qsPendingRes['orders'] as List<dynamic>? ?? []),
-        if (qsKitchenRes['success'] == true)
-          ...(qsKitchenRes['orders'] as List<dynamic>? ?? []),
-      ];
+      final qsList = qsRes['success'] == true
+          ? (qsRes['tickets'] as List<dynamic>? ?? [])
+          : <dynamic>[];
 
-      // Sort Quick Sale newest first
-      qsMerged.sort((a, b) {
-        final aAt = (a as Map<String, dynamic>)['created_at'] as String? ?? '';
-        final bAt = (b as Map<String, dynamic>)['created_at'] as String? ?? '';
-        return bAt.compareTo(aAt);
-      });
+      // Sort newest first
+      for (final list in [dineInList, qsList]) {
+        list.sort((a, b) {
+          final aAt = (a as Map<String, dynamic>)['created_at'] as String? ?? '';
+          final bAt = (b as Map<String, dynamic>)['created_at'] as String? ?? '';
+          return bAt.compareTo(aAt);
+        });
+      }
 
       setState(() {
         _dineInOrders    = dineInList;
-        _quickSaleOrders = qsMerged;
+        _quickSaleOrders = qsList;
         _isLoading       = false;
       });
     } catch (_) {
-      if (mounted) {
-        setState(() => _isLoading = false);
-      }
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
   /// Combine Dine In and Quick Sale orders without duplicates, newest first
   List<dynamic> get _bothOrders {
     final seenIds = <int>{};
+    final seenOrderIds = <int>{};
     final combined = <dynamic>[];
 
     for (final order in [..._dineInOrders, ..._quickSaleOrders]) {
-      final id = AppConstants.parseInt((order as Map<String, dynamic>)['id']);
-      if (id != 0 && seenIds.add(id)) {
+      final tMap = order as Map<String, dynamic>;
+      final tId = AppConstants.parseInt(tMap['ticket_id']);
+      final oId = AppConstants.parseInt(tMap['order_id']);
+      if (tId != 0 && seenIds.add(tId)) {
+        if (oId > 0 && !seenOrderIds.add(oId)) continue;
         combined.add(order);
       }
     }
@@ -171,142 +183,109 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     }
   }
 
-  void _finishBusy(int orderId) {
-    _completingIds.remove(orderId);
-    _busyIds.remove(orderId);
-    if (_completingIds.isEmpty && _busyIds.isEmpty && _refreshQueued) {
+  void _finishBusy(int ticketId) {
+    _busyIds.remove(ticketId);
+    if (_busyIds.isEmpty && _refreshQueued) {
       _refreshQueued = false;
       _fetchAllOrders(showSpinner: false);
     }
   }
 
-  // ── ACTIONS: DINE-IN ─────────────────────────────────────────
+  // ── ACTIONS ──────────────────────────────────────────────────
 
-  Future<void> _completeDineInOrder(Map<String, dynamic> order) async {
-    final orderId = AppConstants.parseInt(order['id']);
-    final tableId = order['table_id'] != null
-        ? AppConstants.parseInt(order['table_id'])
-        : null;
+  /// Marks a kitchen ticket as Ready.
+  /// Transitions ticket: KitchenIn → Ready.
+  Future<void> _markTicketReady(Map<String, dynamic> ticket) async {
+    final ticketId = AppConstants.parseInt(ticket['ticket_id']);
+    if (ticketId == 0) {
+      _showSnackBar('Ticket ID missing. Try refreshing.', isError: true);
+      return;
+    }
+    if (_busyIds.contains(ticketId)) return;
+    setState(() => _busyIds.add(ticketId));
 
-    if (_completingIds.contains(orderId)) return;
-    setState(() => _completingIds.add(orderId));
+    // Optimistic status update in place
+    setState(() {
+      final dIdx = _dineInOrders.indexWhere(
+        (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id']) == ticketId,
+      );
+      if (dIdx >= 0) {
+        (_dineInOrders[dIdx] as Map<String, dynamic>)['kitchen_ticket_status'] = 'Ready';
+      }
+      final qIdx = _quickSaleOrders.indexWhere(
+        (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id']) == ticketId,
+      );
+      if (qIdx >= 0) {
+        (_quickSaleOrders[qIdx] as Map<String, dynamic>)['kitchen_ticket_status'] = 'Ready';
+      }
+    });
 
-    final res = await OrderService.instance.updateOrderStatus(
-      orderId,
-      OrderService.statusCompleted,
-    );
-
+    final res = await OrderService.instance.markTicketReady(ticketId);
     if (!mounted) return;
 
-    if (res['success'] == true) {
-      if (tableId != null) {
-        await FloorTableService.instance.updateTableStatus(tableId, 'Available');
-      }
-
-      if (!mounted) return;
-
-      await ReceiptService.printKitchenDelta(order: order);
-      if (!mounted) return;
-
-      await ReceiptService.printOrderReceipt(context: context, order: order);
-      if (!mounted) return;
-
+    if (res['success'] != true) {
+      // Roll back
       setState(() {
-        _dineInOrders.removeWhere(
-          (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == orderId,
+        final dIdx = _dineInOrders.indexWhere(
+          (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id']) == ticketId,
         );
-        _finishBusy(orderId);
+        if (dIdx >= 0) {
+          (_dineInOrders[dIdx] as Map<String, dynamic>)['kitchen_ticket_status'] = 'KitchenIn';
+        }
+        final qIdx = _quickSaleOrders.indexWhere(
+          (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id']) == ticketId,
+        );
+        if (qIdx >= 0) {
+          (_quickSaleOrders[qIdx] as Map<String, dynamic>)['kitchen_ticket_status'] = 'KitchenIn';
+        }
+        _busyIds.remove(ticketId);
       });
-
-      _showSnackBar('Order completed! Table is now available.');
+      _showSnackBar(res['message'] as String? ?? 'Failed to mark as ready.', isError: true);
     } else {
-      setState(() => _finishBusy(orderId));
-      _showSnackBar(res['message'] as String? ?? 'Failed to complete order', isError: true);
+      setState(() => _busyIds.remove(ticketId));
+      _showSnackBar('Ticket marked as ready — now visible in ODS.');
+      _finishBusy(ticketId);
     }
   }
 
-  // ── ACTIONS: QUICK SALE ──────────────────────────────────────
+  /// Closes a kitchen ticket (Ready → Closed).
+  /// Removes the ticket from Kitchen Mode & ODS without modifying POS order status.
+  Future<void> _closeTicket(Map<String, dynamic> ticket) async {
+    final ticketId = AppConstants.parseInt(ticket['ticket_id']);
+    if (ticketId == 0) return;
+    if (_busyIds.contains(ticketId)) return;
+    setState(() => _busyIds.add(ticketId));
 
-  Future<void> _moveQuickSaleToKitchen(Map<String, dynamic> order) async {
-    final orderId = AppConstants.parseInt(order['id']);
-    if (_busyIds.contains(orderId)) return;
-    setState(() => _busyIds.add(orderId));
-
-    final res = await OrderService.instance.updateOrderStatus(
-      orderId,
-      OrderService.statusKitchenIn,
-    );
-
-    if (!mounted) return;
-
-    if (res['success'] != true) {
-      setState(() => _finishBusy(orderId));
-      _showSnackBar(
-        res['message'] as String? ?? 'Could not update the order.',
-        isError: true,
-      );
-      return;
-    }
-
+    // Optimistic removal from the board.
     setState(() {
-      final idx = _quickSaleOrders.indexWhere(
-        (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == orderId,
+      _dineInOrders.removeWhere(
+        (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id']) == ticketId,
       );
-      if (idx >= 0) {
-        (_quickSaleOrders[idx] as Map<String, dynamic>)['order_status'] =
-            OrderService.statusKitchenIn;
-      }
-      _finishBusy(orderId);
-    });
-
-    final printed = await ReceiptService.printKitchenTicket(order: order);
-    if (!mounted) return;
-
-    _showSnackBar(printed == null
-        ? 'Order sent to the kitchen.'
-        : printed.success
-            ? 'Order sent to the kitchen. Kitchen ticket printed.'
-            : 'Order sent to the kitchen, but the ticket did not print.');
-  }
-
-  Future<void> _completeQuickSaleOrder(Map<String, dynamic> order) async {
-    final orderId = AppConstants.parseInt(order['id']);
-    if (_busyIds.contains(orderId)) return;
-
-    setState(() => _busyIds.add(orderId));
-
-    final res = await OrderService.instance.updateOrderStatus(
-      orderId,
-      OrderService.statusCompleted,
-    );
-
-    if (!mounted) return;
-
-    if (res['success'] != true) {
-      setState(() => _finishBusy(orderId));
-      _showSnackBar(
-        res['message'] as String? ?? 'Could not complete the order.',
-        isError: true,
-      );
-      return;
-    }
-
-    final ticket = await ReceiptService.printKitchenTicket(order: order);
-    if (!mounted) return;
-
-    await ReceiptService.printOrderReceipt(context: context, order: order);
-    if (!mounted) return;
-
-    setState(() {
       _quickSaleOrders.removeWhere(
-        (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == orderId,
+        (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id']) == ticketId,
       );
-      _finishBusy(orderId);
     });
 
-    _showSnackBar(ticket == null
-        ? 'Order completed and receipt printed.'
-        : 'Order completed. Kitchen ticket and receipt printed.');
+    final res = await OrderService.instance.closeTicket(ticketId);
+    if (!mounted) return;
+
+    if (res['success'] != true) {
+      // Roll back
+      final orderType = ticket['order_type'] as String? ?? '';
+      setState(() {
+        if (orderType == 'DineIn') {
+          _dineInOrders.insert(0, ticket);
+        } else {
+          _quickSaleOrders.insert(0, ticket);
+        }
+        _busyIds.remove(ticketId);
+      });
+      _showSnackBar(res['message'] as String? ?? 'Failed to close ticket.', isError: true);
+    } else {
+      setState(() => _busyIds.remove(ticketId));
+      _showSnackBar('Kitchen ticket closed.');
+      _finishBusy(ticketId);
+    }
   }
 
   void _showSnackBar(String message, {bool isError = false}) {
@@ -324,7 +303,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
   }
 
   String _formatTime(String? rawTime) {
-    if (rawTime == null || rawTime.isEmpty) return '—';
+    if (rawTime == null || rawTime.isEmpty) return 'â€”';
     try {
       final dt    = DateTime.parse(rawTime).toLocal();
       final hour  = dt.hour.toString().padLeft(2, '0');
@@ -337,9 +316,9 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     }
   }
 
-  // ══════════════════════════════════════════════════
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
   //  BUILD
-  // ══════════════════════════════════════════════════
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
   @override
   Widget build(BuildContext context) {
@@ -370,7 +349,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     );
   }
 
-  // ── TOP BAR ──────────────────────────────────────────────────
+  // â”€â”€ TOP BAR â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   Widget _buildTopBar() {
     final dineInCount   = _dineInOrders.length;
@@ -438,6 +417,31 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
           ),
 
           const Spacer(),
+
+          // ODS Mode button
+          ElevatedButton.icon(
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => const OdsScreen(
+                    initialTab: OdsModeTab.both,
+                  ),
+                ),
+              ).then((_) => _fetchAllOrders(showSpinner: false));
+            },
+            icon:  const Icon(Icons.display_settings_rounded, size: 18, color: Colors.white),
+            label: Text(
+              'ODS Mode',
+              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF6366F1),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              elevation: 0,
+            ),
+          ),
+          const SizedBox(width: 10),
 
           // Center Tabs: Dine In | Quick Sale | Both
           Container(
@@ -598,7 +602,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     );
   }
 
-  // ── EMPTY STATE ───────────────────────────────────────────────
+  // â”€â”€ EMPTY STATE â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   Widget _buildEmptyState() {
     String tabTitle = 'No Kitchen Orders';
@@ -675,7 +679,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     );
   }
 
-  // ── ORDER LIST ────────────────────────────────────────────────
+  // ── ORDER LIST ────────────────────────────────────────────────────────────
 
   Widget _buildOrderList(List<dynamic> orders) {
     return ListView.builder(
@@ -685,30 +689,34 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     );
   }
 
-  // ── UNIFIED ORDER CARD ────────────────────────────────────────
+  // ── UNIFIED ORDER CARD ────────────────────────────────────────────────────
 
-  Widget _buildUnifiedCard(Map<String, dynamic> order) {
-    final orderType = order['order_type'] as String? ?? 'DineIn';
+  Widget _buildUnifiedCard(Map<String, dynamic> ticket) {
+    // Both Dine-In and Quick Sale data comes from kitchen_tickets.
+    // order_type field identifies which card style to use.
+    final orderType = ticket['order_type'] as String? ?? 'DineIn';
     final isDineIn = orderType.toLowerCase() == 'dinein';
 
     if (isDineIn) {
-      return _buildDineInCard(order);
+      return _buildDineInCard(ticket);
     } else {
-      return _buildQuickSaleCard(order);
+      return _buildQuickSaleCard(ticket);
     }
   }
 
   // ── DINE IN CARD ──────────────────────────────────────────────
 
-  Widget _buildDineInCard(Map<String, dynamic> order) {
-    final orderId    = AppConstants.parseInt(order['id']);
-    final orderNum   = order['order_number'] as String? ?? 'ORD-0000';
-    final floorName  = order['floor_name']   as String? ?? '—';
-    final tableName  = order['table_name']   as String? ?? '—';
-    final grandTotal = AppConstants.parseDouble(order['grand_total']);
-    final createdAt  = order['created_at']   as String?;
-    final items      = order['items']        as List<dynamic>? ?? [];
-    final isCompleting = _completingIds.contains(orderId);
+  Widget _buildDineInCard(Map<String, dynamic> ticket) {
+    final ticketId   = AppConstants.parseInt(ticket['ticket_id']);
+    final orderNum   = ticket['order_number'] as String? ?? 'ORD-0000';
+    final tableName  = ticket['table_name']   as String? ?? '—';
+    final grandTotal = AppConstants.parseDouble(ticket['grand_total']);
+    final createdAt  = ticket['created_at']   as String?;
+    final items      = ticket['items']        as List<dynamic>? ?? [];
+    final isCompleting = _busyIds.contains(ticketId);
+
+    final ticketStatus = ticket['kitchen_ticket_status'] as String? ?? 'KitchenIn';
+    final isReady      = ticketStatus == 'Ready';
 
     // Elapsed time calculation
     String elapsed = '';
@@ -726,7 +734,11 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
       } catch (_) {}
     }
 
-    final isOverdue = elapsedMinutes >= 15;
+    final isOverdue = !isReady && elapsedMinutes >= 15;
+    final accent    = isReady ? _kReadyAccent : (isOverdue ? AppConstants.posRed : _kKitchenAccent);
+    final bg        = isReady ? _kReadyBg     : (isOverdue ? const Color(0xFFFFF1F2) : _kKitchenBg);
+    final border    = isReady ? _kReadyBorder : (isOverdue ? const Color(0xFFFCA5A5) : _kKitchenBorder);
+    final deep      = isReady ? _kReadyDeep   : (isOverdue ? const Color(0xFFBE123C) : _kKitchenDeep);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
@@ -734,12 +746,12 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: isOverdue ? const Color(0xFFFCA5A5) : _kKitchenBorder,
+          color: border,
           width: 1.5,
         ),
         boxShadow: [
           BoxShadow(
-            color: (isOverdue ? AppConstants.posRed : _kKitchenAccent).withValues(alpha: 0.08),
+            color: accent.withValues(alpha: 0.08),
             blurRadius: 12,
             offset: const Offset(0, 3),
           ),
@@ -752,25 +764,29 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             decoration: BoxDecoration(
-              color: isOverdue ? const Color(0xFFFFF1F2) : _kKitchenBg,
+              color: bg,
               borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
             ),
             child: Row(
               children: [
-                // Dine In Channel & Status Badge
+                // Status Badge
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
-                    color: isOverdue ? AppConstants.posRed : _kKitchenAccent,
+                    color: accent,
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(Icons.kitchen_rounded, size: 14, color: Colors.white),
+                      Icon(
+                        isReady ? Icons.check_circle_rounded : Icons.kitchen_rounded,
+                        size: 14,
+                        color: Colors.white,
+                      ),
                       const SizedBox(width: 4),
                       Text(
-                        'Kitchen In',
+                        isReady ? 'Ready' : 'Kitchen In',
                         style: GoogleFonts.inter(
                           fontSize: 12,
                           fontWeight: FontWeight.w700,
@@ -801,7 +817,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(
-                      color: isOverdue ? const Color(0xFFFFE4E6) : const Color(0xFFFFE0A3),
+                      color: isReady ? _kReadyBorder : (isOverdue ? const Color(0xFFFFE4E6) : const Color(0xFFFFE0A3)),
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Text(
@@ -809,7 +825,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                       style: GoogleFonts.inter(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
-                        color: isOverdue ? const Color(0xFFBE123C) : _kKitchenDeep,
+                        color: deep,
                       ),
                     ),
                   ),
@@ -827,10 +843,6 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                 Row(
                   children: [
                     _infoChip(Icons.table_restaurant_rounded, 'Dine In', _kDineInBg, _kDineInAccent),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: _infoChip(Icons.domain_rounded, floorName, const Color(0xFFF3F4F6), AppConstants.posTextDark),
-                    ),
                     const SizedBox(width: 6),
                     Flexible(
                       child: _infoChip(Icons.table_bar_rounded, tableName, AppConstants.posGreenLight, AppConstants.posGreen),
@@ -856,13 +868,13 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                 const SizedBox(height: 8),
 
                 // Items list
-                ...items.map((item) => _buildItemRow(item as Map<String, dynamic>, _kKitchenAccent)),
+                ...items.map((item) => _buildItemRow(item as Map<String, dynamic>, accent)),
 
                 const SizedBox(height: 14),
                 const Divider(height: 1, color: Color(0xFFF3F4F6)),
                 const SizedBox(height: 12),
 
-                // Total row + Complete button
+                // Total row + Action button (Ready / Close Ticket)
                 Row(
                   children: [
                     Column(
@@ -877,27 +889,42 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                     ),
                     const Spacer(),
                     isCompleting
-                        ? const SizedBox(
-                            width: 140,
+                        ? SizedBox(
+                            width: 130,
                             height: 44,
                             child: Center(
-                              child: CircularProgressIndicator(color: AppConstants.posGreen, strokeWidth: 2.5),
+                              child: CircularProgressIndicator(color: accent, strokeWidth: 2.5),
                             ),
                           )
-                        : ElevatedButton.icon(
-                            onPressed: () => _completeDineInOrder(order),
-                            icon: const Icon(Icons.check_circle_rounded, size: 18, color: Colors.white),
-                            label: Text(
-                              'Complete Order',
-                              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
-                            ),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppConstants.posGreen,
-                              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              elevation: 0,
-                            ),
-                          ),
+                        : (isReady
+                            ? ElevatedButton.icon(
+                                onPressed: () => _closeTicket(ticket),
+                                icon: const Icon(Icons.close_rounded, size: 18, color: Colors.white),
+                                label: Text(
+                                  'Close Ticket',
+                                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFFEF4444),
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                  elevation: 0,
+                                ),
+                              )
+                            : ElevatedButton.icon(
+                                onPressed: () => _markTicketReady(ticket),
+                                icon: const Icon(Icons.check_rounded, size: 18, color: Colors.white),
+                                label: Text(
+                                  'Ready',
+                                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: _kKitchenAccent,
+                                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                  elevation: 0,
+                                ),
+                              )),
                   ],
                 ),
               ],
@@ -910,23 +937,22 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
 
   // ── QUICK SALE CARD ───────────────────────────────────────────
 
-  Widget _buildQuickSaleCard(Map<String, dynamic> order) {
-    final orderId    = AppConstants.parseInt(order['id']);
-    final orderNum   = order['order_number'] as String? ?? 'ORD-0000';
-    final customer   = order['customer_name'] as String?;
-    final terminal   = order['terminal_name'] as String?;
-    final grandTotal = AppConstants.parseDouble(order['grand_total']);
-    final createdAt  = order['created_at']   as String?;
-    final items      = order['items']        as List<dynamic>? ?? [];
-    final isBusy     = _busyIds.contains(orderId);
+  Widget _buildQuickSaleCard(Map<String, dynamic> ticket) {
+    final ticketId   = AppConstants.parseInt(ticket['ticket_id']);
+    final orderNum   = ticket['order_number'] as String? ?? 'ORD-0000';
+    final customer   = ticket['customer_name'] as String?;
+    final terminal   = ticket['terminal_name'] as String?;
+    final grandTotal = AppConstants.parseDouble(ticket['grand_total']);
+    final createdAt  = ticket['created_at']   as String?;
+    final items      = ticket['items']        as List<dynamic>? ?? [];
+    final isBusy     = _busyIds.contains(ticketId);
 
-    final status     = order['order_status'] as String? ?? OrderService.statusPending;
-    final isPending  = status == OrderService.statusPending;
-
-    final accent     = isPending ? _kPendingAccent : _kKitchenAccent;
-    final bg         = isPending ? _kPendingBg     : _kKitchenBg;
-    final border     = isPending ? _kPendingBorder : _kKitchenBorder;
-    final deep       = isPending ? _kPendingDeep   : _kKitchenDeep;
+    final ticketStatus = ticket['kitchen_ticket_status'] as String? ?? 'KitchenIn';
+    final isReady      = ticketStatus == 'Ready';
+    final accent       = isReady ? _kReadyAccent : _kKitchenAccent;
+    final bg           = isReady ? _kReadyBg     : _kKitchenBg;
+    final border       = isReady ? _kReadyBorder : _kKitchenBorder;
+    final deep         = isReady ? _kReadyDeep   : _kKitchenDeep;
 
     String elapsed = '';
     if (createdAt != null) {
@@ -941,7 +967,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
       } catch (_) {}
     }
 
-    final card = Container(
+    return Container(
       margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
         color: Colors.white,
@@ -977,66 +1003,32 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(
-                        isPending ? Icons.fiber_new_rounded : Icons.kitchen_rounded,
+                        isReady ? Icons.check_circle_rounded : Icons.kitchen_rounded,
                         size: 14,
                         color: Colors.white,
                       ),
                       const SizedBox(width: 4),
                       Text(
-                        isPending ? 'New' : 'Kitchen In',
-                        style: GoogleFonts.inter(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: Colors.white,
-                        ),
+                        isReady ? 'Ready' : 'Kitchen In',
+                        style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white),
                       ),
                     ],
                   ),
                 ),
                 const SizedBox(width: 10),
-
                 Expanded(
                   child: Text(
                     orderNum,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w800,
-                      color: AppConstants.posTextDark,
-                    ),
+                    style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
                   ),
                 ),
-
-                if (isPending && !isBusy) ...[
-                  Icon(Icons.touch_app_rounded, size: 14, color: deep),
-                  const SizedBox(width: 4),
-                  Text(
-                    'Tap to start',
-                    style: GoogleFonts.inter(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: deep,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-
                 if (elapsed.isNotEmpty)
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: border,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      elapsed,
-                      style: GoogleFonts.inter(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: deep,
-                      ),
-                    ),
+                    decoration: BoxDecoration(color: border, borderRadius: BorderRadius.circular(6)),
+                    child: Text(elapsed, style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w600, color: deep)),
                   ),
               ],
             ),
@@ -1050,56 +1042,23 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
               children: [
                 Row(
                   children: [
-                    _infoChip(
-                      Icons.shopping_bag_rounded,
-                      'Quick Sale',
-                      AppConstants.posGreenLight,
-                      AppConstants.posGreen,
-                    ),
+                    _infoChip(Icons.shopping_bag_rounded, 'Quick Sale', AppConstants.posGreenLight, AppConstants.posGreen),
                     if (customer != null && customer.isNotEmpty) ...[
                       const SizedBox(width: 6),
-                      Flexible(
-                        child: _infoChip(
-                          Icons.person_rounded,
-                          customer,
-                          const Color(0xFFEEF2FF),
-                          const Color(0xFF6366F1),
-                        ),
-                      ),
+                      Flexible(child: _infoChip(Icons.person_rounded, customer, const Color(0xFFEEF2FF), const Color(0xFF6366F1))),
                     ],
                     if (terminal != null && terminal.isNotEmpty) ...[
                       const SizedBox(width: 6),
-                      Flexible(
-                        child: _infoChip(
-                          Icons.tablet_mac_rounded,
-                          terminal,
-                          _kPendingBg,
-                          _kPendingAccent,
-                        ),
-                      ),
+                      Flexible(child: _infoChip(Icons.tablet_mac_rounded, terminal, _kPendingBg, _kPendingAccent)),
                     ],
                     const Spacer(),
-                    Text(
-                      _formatTime(createdAt),
-                      style: GoogleFonts.inter(
-                        fontSize: 12,
-                        color: AppConstants.posTextLight,
-                      ),
-                    ),
+                    Text(_formatTime(createdAt), style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextLight)),
                   ],
                 ),
                 const SizedBox(height: 14),
 
-                Text(
-                  'Items (${items.length})',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posTextDark,
-                  ),
-                ),
+                Text('Items (${items.length})', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark)),
                 const SizedBox(height: 8),
-
                 ...items.map((item) => _buildItemRow(item as Map<String, dynamic>, accent)),
 
                 const SizedBox(height: 14),
@@ -1107,110 +1066,43 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                 const SizedBox(height: 12),
 
                 Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(
-                          'Total Amount',
-                          style: GoogleFonts.inter(
-                            fontSize: 12,
-                            color: AppConstants.posTextMedium,
-                          ),
-                        ),
-                        Text(
-                          formatCurrency(grandTotal),
-                          style: GoogleFonts.inter(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w800,
-                            color: AppConstants.posGreen,
-                          ),
-                        ),
+                        Text('Total Amount', style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium)),
+                        Text(formatCurrency(grandTotal), style: GoogleFonts.inter(fontSize: 20, fontWeight: FontWeight.w800, color: AppConstants.posGreen)),
                       ],
                     ),
                     const Spacer(),
-
-                    if (isBusy)
-                      const SizedBox(
-                        width: 170,
-                        height: 44,
-                        child: Center(
-                          child: CircularProgressIndicator(
-                            color: AppConstants.posGreen,
-                            strokeWidth: 2.5,
-                          ),
-                        ),
-                      )
-                    else
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (isPending) ...[
-                            SizedBox(
-                              width: 170,
-                              child: ElevatedButton.icon(
-                                onPressed: () => _moveQuickSaleToKitchen(order),
-                                icon: const Icon(
-                                  Icons.kitchen_rounded,
-                                  size: 18,
-                                  color: Colors.white,
-                                ),
-                                label: Text(
-                                  'Kitchen In',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                    color: Colors.white,
-                                  ),
-                                ),
+                    isBusy
+                        ? SizedBox(
+                            width: 130, height: 44,
+                            child: Center(child: CircularProgressIndicator(color: accent, strokeWidth: 2.5)),
+                          )
+                        : (isReady
+                            ? ElevatedButton.icon(
+                                onPressed: () => _closeTicket(ticket),
+                                icon: const Icon(Icons.close_rounded, size: 18, color: Colors.white),
+                                label: Text('Close Ticket', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white)),
                                 style: ElevatedButton.styleFrom(
-                                  backgroundColor: _kKitchenAccent,
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 12,
-                                  ),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
+                                  backgroundColor: const Color(0xFFEF4444),
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                                   elevation: 0,
                                 ),
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                          ],
-                          SizedBox(
-                            width: 170,
-                            child: ElevatedButton.icon(
-                              onPressed: () => _completeQuickSaleOrder(order),
-                              icon: const Icon(
-                                Icons.check_circle_rounded,
-                                size: 18,
-                                color: Colors.white,
-                              ),
-                              label: Text(
-                                'Complete Order',
-                                style: GoogleFonts.inter(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                  color: Colors.white,
+                              )
+                            : ElevatedButton.icon(
+                                onPressed: () => _markTicketReady(ticket),
+                                icon: const Icon(Icons.check_rounded, size: 18, color: Colors.white),
+                                label: Text('Ready', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white)),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: _kKitchenAccent,
+                                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                  elevation: 0,
                                 ),
-                              ),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppConstants.posGreen,
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 12,
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                elevation: 0,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+                              )),
                   ],
                 ),
               ],
@@ -1219,21 +1111,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
         ],
       ),
     );
-
-    if (!isPending || isBusy) return card;
-
-    return Semantics(
-      button: true,
-      label: 'Send $orderNum to the kitchen',
-      child: InkWell(
-        onTap: () => _moveQuickSaleToKitchen(order),
-        borderRadius: BorderRadius.circular(16),
-        child: card,
-      ),
-    );
   }
-
-  // ── ITEM ROW ──────────────────────────────────────────────────
 
   Widget _buildItemRow(Map<String, dynamic> item, Color accent) {
     final rawName = item['product_name'] as String? ?? 'Product';
@@ -1269,7 +1147,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                 ),
               ),
               Text(
-                '× $qty',
+                'Ã— $qty',
                 style: GoogleFonts.inter(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
