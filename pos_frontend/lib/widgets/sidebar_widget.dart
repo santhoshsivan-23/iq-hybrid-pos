@@ -108,58 +108,129 @@ class SidebarWidget extends StatelessWidget {
     return isListView ? _buildListHeader(context) : _buildIconHeader();
   }
 
-  /// In list view, the Grid/List toggle is rendered directly without any background card/container.
+  /// In list view, the Grid/List toggle stretches to full card width,
+  /// with each icon occupying 50% of the available space.
   Widget _buildListHeader(BuildContext context) {
     return Padding(
       padding: _railInsets,
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: _buildToggleCard(),
+      child: _buildToggleCard(fullWidth: true),
+    );
+  }
+
+  /// In icon/collapsed view, only the List icon is shown inside a nav card
+  /// so the user has a single clear action: expand to list view.
+  Widget _buildIconHeader() {
+    return Padding(
+      padding: _railInsets,
+      child: _buildSingleToggleCard(
+        icon: Icons.view_list_rounded,
+        tooltip: 'List view',
+        onTap: onToggleToList,
       ),
     );
   }
 
-  Widget _buildIconHeader() {
-    return Center(
+  /// Renders the Grid/List toggle as a nav-card styled container.
+  ///
+  /// When [fullWidth] is true (both list and icon modes) each icon section
+  /// takes 50% of the available card width via two [Expanded] children.
+  Widget _buildToggleCard({bool fullWidth = false}) {
+    return AnimatedContainer(
+      duration: _transition,
+      curve: Curves.easeOutCubic,
+      margin: const EdgeInsets.symmetric(vertical: 5),
+      decoration: BoxDecoration(
+        color: AppConstants.posSurface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: AppConstants.posBorder,
+          width: 2.5,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.045),
+            blurRadius: 5,
+            offset: const Offset(0, 1),
+          ),
+        ],
+      ),
+      child: IntrinsicHeight(
+        child: Row(
+          mainAxisSize: fullWidth ? MainAxisSize.max : MainAxisSize.min,
+          children: [
+            Expanded(
+              child: _toggleBtn(
+                icon: Icons.grid_view_rounded,
+                isActive: !isListView,
+                tooltip: 'Icon view',
+                onTap: onToggleToGrid,
+              ),
+            ),
+            VerticalDivider(
+              width: 1,
+              thickness: 1,
+              color: AppConstants.posBorderMedium,
+            ),
+            Expanded(
+              child: _toggleBtn(
+                icon: Icons.view_list_rounded,
+                isActive: isListView,
+                tooltip: 'List view',
+                onTap: onToggleToList,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// A single-icon card variant used in grid/icon mode — only the List icon
+  /// is shown so the user has one obvious action: switch to list view.
+  Widget _buildSingleToggleCard({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onTap,
+  }) {
+    return AnimatedContainer(
+      duration: _transition,
+      curve: Curves.easeOutCubic,
+      margin: const EdgeInsets.symmetric(vertical: 5),
+      decoration: BoxDecoration(
+        color: AppConstants.posSurface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: AppConstants.posBorder,
+          width: 2.5,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.045),
+            blurRadius: 5,
+            offset: const Offset(0, 1),
+          ),
+        ],
+      ),
       child: Tooltip(
-        message: 'Expand menu',
+        message: tooltip,
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
           child: GestureDetector(
-            onTap: onToggleToList,
+            onTap: onTap,
             behavior: HitTestBehavior.opaque,
-            child: const Padding(
-              padding: EdgeInsets.all(8),
-              child: Icon(
-                Icons.view_list_rounded,
-                size: 20,
-                color: AppConstants.posTextMedium,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Center(
+                child: Icon(
+                  icon,
+                  size: 20,
+                  color: AppConstants.posTextMedium,
+                ),
               ),
             ),
           ),
         ),
       ),
-    );
-  }
-
-  Widget _buildToggleCard() {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _toggleBtn(
-          icon: Icons.grid_view_rounded,
-          isActive: !isListView,
-          tooltip: 'Icon view',
-          onTap: onToggleToGrid,
-        ),
-        const SizedBox(width: 8),
-        _toggleBtn(
-          icon: Icons.view_list_rounded,
-          isActive: isListView,
-          tooltip: 'List view',
-          onTap: onToggleToList,
-        ),
-      ],
     );
   }
 
@@ -177,11 +248,13 @@ class SidebarWidget extends StatelessWidget {
           onTap: onTap,
           behavior: HitTestBehavior.opaque,
           child: Padding(
-            padding: const EdgeInsets.all(6),
-            child: Icon(
-              icon,
-              size: 20,
-              color: isActive ? AppConstants.posGreen : const Color(0xFF9CA3AF),
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Center(
+              child: Icon(
+                icon,
+                size: 20,
+                color: isActive ? AppConstants.posGreen : const Color(0xFF9CA3AF),
+              ),
             ),
           ),
         ),
