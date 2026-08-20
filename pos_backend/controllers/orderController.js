@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const db = require('../config/db');
 const { emitToBusiness } = require('../socket');
+const { createTicketForOrder } = require('./kitchenTicketController');
 
 // Helper to generate unique order number (e.g. ORD-839201)
 async function generateOrderNumber() {
@@ -254,6 +255,52 @@ async function createOrder(req, res) {
       }
     }
 
+    // Create or update the kitchen-display ticket.
+    //
+    // For Dine-In:
+    //   - If this is a new order (!existingOrderId): create ticket with status KitchenIn and items.
+    //   - If this is an existing order (existingOrderId): the table added new items!
+    //     Calculate delta (newItems) against order_kitchen_items.
+    //     Reopen/update the kitchen ticket to status KitchenIn with ONLY the new items.
+    //
+    // For QuickSale / Takeaway:
+    //   - If placed as 'Completed' or 'KitchenIn': create ticket with status KitchenIn so Kitchen Mode shows it.
+    //   - If placed as 'Pending': do not create a ticket yet; ticket is created when operator clicks 'Kitchen In'.
+    if (typeVal === 'DineIn') {
+      let ticketItems = items;
+      if (existingOrderId) {
+        try {
+          const currentLines = await readCurrentKitchenLines(db, orderId);
+          const sentLines = await readSentKitchenLines(db, orderId);
+          const { newItems } = computeKitchenDelta(currentLines, sentLines);
+          if (newItems && newItems.length > 0) {
+            ticketItems = newItems;
+          }
+        } catch (_) {}
+      }
+      await createTicketForOrder({
+        orderId,
+        orderNumber:  finalOrderNum,
+        orderType:    typeVal,
+        businessId,
+        tableId:      tId,
+        tableName:    tName,
+        customerName: customerVal,
+        items:        ticketItems,
+      });
+    } else if (typeVal === 'QuickSale' && (statusVal === 'Completed' || statusVal === 'KitchenIn')) {
+      await createTicketForOrder({
+        orderId,
+        orderNumber:  finalOrderNum,
+        orderType:    typeVal,
+        businessId,
+        tableId:      null,
+        tableName:    null,
+        customerName: customerVal,
+        items:        items,
+      });
+    }
+
     // Broadcast only after the order and all its items are committed, so a
     // Primary terminal that reacts by refetching cannot arrive before the row
     // it is coming to read. Delivery is best-effort: a failure here must not
@@ -497,6 +544,44 @@ async function updateOrderStatus(req, res) {
     }
 
     await db.execute('UPDATE orders SET order_status = ? WHERE id = ?', [order_status, id]);
+
+    // When any QuickSale order transitions to KitchenIn or Completed, create its
+    // kitchen-display ticket if one does not exist yet.
+    if (order_status === 'KitchenIn' || order_status === 'Completed') {
+      try {
+        const [existingRows] = await db.execute(
+          'SELECT id, order_type, order_number, business_id, table_id, table_name, customer_name FROM orders WHERE id = ?',
+          [id]
+        );
+        if (existingRows.length > 0) {
+          const ord = existingRows[0];
+          if (ord.order_type !== 'DineIn') {
+            const [ticketCheck] = await db.execute(
+              'SELECT id FROM kitchen_tickets WHERE order_id = ?',
+              [id]
+            );
+            if (ticketCheck.length === 0) {
+              const [orderItems] = await db.execute(
+                'SELECT * FROM order_items WHERE order_id = ?',
+                [id]
+              );
+              await createTicketForOrder({
+                orderId:      parseInt(id, 10),
+                orderNumber:  ord.order_number,
+                orderType:    ord.order_type,
+                businessId:   ord.business_id,
+                tableId:      ord.table_id,
+                tableName:    ord.table_name,
+                customerName: ord.customer_name,
+                items:        orderItems,
+              });
+            }
+          }
+        }
+      } catch (ticketErr) {
+        console.error('kitchen ticket creation on status transition failed (non-fatal):', ticketErr.message);
+      }
+    }
 
     return res.status(200).json({
       success: true,

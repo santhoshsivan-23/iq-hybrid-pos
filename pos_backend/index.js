@@ -17,11 +17,13 @@ const dashboardRoutes = require('./routes/dashboardRoutes');
 const accountRoutes = require('./routes/accountRoutes');
 const terminalRoutes = require('./routes/terminalRoutes');
 const userRoutes = require('./routes/userRoutes');
+const kitchenTicketRoutes = require('./routes/kitchenTicketRoutes');
 const {
   ensureDashboardSchema,
   ensureTerminalPortalSchema,
   ensureLicenseSchema,
   ensureKitchenDeltaSchema,
+  ensureKitchenTicketsSchema,
 } = require('./config/ensureSchema');
 
 const app = express();
@@ -52,6 +54,7 @@ app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/account', accountRoutes);
 app.use('/api/terminals', terminalRoutes);
 app.use('/api/users', userRoutes);
+app.use('/api/kitchen-tickets', kitchenTicketRoutes);
 
 // ── Health check ─────────────────────────────────────
 app.get('/', (req, res) => {
@@ -84,4 +87,6 @@ server.listen(PORT, async () => {
   // Last: its tables carry a foreign key onto `orders`, which the migrations
   // above are the ones that finish shaping.
   await ensureKitchenDeltaSchema();
+  // Kitchen display tickets — depends on orders existing (FK), so runs last.
+  await ensureKitchenTicketsSchema();
 });

@@ -1,0 +1,341 @@
+/**
+ * Kitchen Ticket Controller
+ *
+ * Manages the kitchen-display lifecycle for orders:
+ *   KitchenIn → Ready → Closed
+ *
+ * This lifecycle is ENTIRELY separate from POS order_status
+ * (Pending / KitchenIn / Completed / Cancelled). These functions
+ * never write to orders.order_status, payment_status, or table
+ * status — those remain the POS cashier's responsibility.
+ */
+
+const db               = require('../config/db');
+const { emitToBusiness } = require('../socket');
+
+// ── Helpers ────────────────────────────────────────────────────
+
+function safeStr(v) {
+  return v != null ? String(v).trim() : null;
+}
+
+function safeInt(v) {
+  const n = parseInt(v, 10);
+  return isNaN(n) ? null : n;
+}
+
+// ── Internal: create a ticket after order insert ───────────────
+
+/**
+ * Called from orderController.createOrder after a successful
+ * INSERT (or UPDATE for existing DineIn tables).
+ *
+ * Creates or reopens a kitchen_tickets row and broadcasts
+ * `kitchen_ticket_created` / `kitchen_ticket_updated` to all terminals.
+ *
+ * If a ticket already exists for this order (e.g. table adds new items):
+ * - Reopens ticket to 'KitchenIn' (Preparing)
+ * - Updates items to the newly submitted items only
+ *
+ * @param {number}       orderId
+ * @param {string}       orderNumber
+ * @param {string}       orderType       'DineIn' | 'QuickSale'
+ * @param {string}       businessId
+ * @param {number|null}  tableId
+ * @param {string|null}  tableName
+ * @param {string|null}  customerName
+ * @param {Array|null}   items           Submitted items for this ticket
+ */
+async function createTicketForOrder({
+  orderId,
+  orderNumber,
+  orderType,
+  businessId,
+  tableId    = null,
+  tableName  = null,
+  customerName = null,
+  items      = [],
+}) {
+  try {
+    const itemsJson = JSON.stringify(items || []);
+
+    // Check if a ticket already exists for this order
+    const [existing] = await db.execute(
+      'SELECT id, kitchen_ticket_status FROM kitchen_tickets WHERE order_id = ?',
+      [orderId]
+    );
+
+    let ticketId = null;
+
+    if (existing.length > 0) {
+      ticketId = existing[0].id;
+      await db.execute(
+        `UPDATE kitchen_tickets
+           SET kitchen_ticket_status = 'KitchenIn',
+               items = ?,
+               order_number = ?,
+               order_type = ?,
+               table_id = ?,
+               table_name = ?,
+               customer_name = ?,
+               updated_at = NOW()
+         WHERE id = ?`,
+        [
+          itemsJson,
+          safeStr(orderNumber),
+          orderType,
+          tableId   ? safeInt(tableId)   : null,
+          tableName ? safeStr(tableName) : null,
+          customerName ? safeStr(customerName) : null,
+          ticketId,
+        ]
+      );
+
+      // Clean up any extra duplicate tickets for this order if any exist
+      if (existing.length > 1) {
+        await db.execute('DELETE FROM kitchen_tickets WHERE order_id = ? AND id != ?', [orderId, ticketId]);
+      }
+    } else {
+      const [result] = await db.execute(
+        `INSERT INTO kitchen_tickets
+           (order_id, order_number, order_type, business_id,
+            table_id, table_name, customer_name,
+            kitchen_ticket_status, items)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'KitchenIn', ?)`,
+        [
+          orderId,
+          safeStr(orderNumber),
+          orderType,
+          safeStr(businessId),
+          tableId   ? safeInt(tableId)   : null,
+          tableName ? safeStr(tableName) : null,
+          customerName ? safeStr(customerName) : null,
+          itemsJson,
+        ]
+      );
+      ticketId = result.insertId;
+    }
+
+    const payload = {
+      ticket_id:             ticketId,
+      order_id:              orderId,
+      order_number:          orderNumber,
+      order_type:            orderType,
+      business_id:           businessId,
+      table_id:              tableId,
+      table_name:            tableName,
+      customer_name:         customerName,
+      kitchen_ticket_status: 'KitchenIn',
+      items:                 items || [],
+    };
+
+    emitToBusiness(businessId, 'kitchen_ticket_created', payload);
+    emitToBusiness(businessId, 'kitchen_ticket_updated', payload);
+  } catch (err) {
+    console.error('createTicketForOrder failed (non-fatal):', err.message);
+  }
+}
+
+// ── GET /api/kitchen-tickets ───────────────────────────────────
+
+/**
+ * Returns all kitchen tickets that are NOT Closed, joined with
+ * their order's items list.
+ *
+ * Query params:
+ *   status     – 'KitchenIn' | 'Ready' (omit for both)
+ *   order_type – 'DineIn' | 'QuickSale' (omit for both)
+ */
+async function getKitchenTickets(req, res) {
+  try {
+    const { status = '', order_type = '' } = req.query;
+
+    const VALID_TICKET_STATUSES = ['KitchenIn', 'Ready', 'Closed'];
+    const VALID_TYPES           = ['DineIn', 'QuickSale'];
+
+    const where  = ['kt.kitchen_ticket_status <> \'Closed\''];
+    const params = [];
+
+    if (status && VALID_TICKET_STATUSES.includes(status)) {
+      where.push('kt.kitchen_ticket_status = ?');
+      params.push(status);
+    }
+
+    if (order_type && VALID_TYPES.includes(order_type)) {
+      where.push('kt.order_type = ?');
+      params.push(order_type);
+    }
+
+    const whereStr = where.length ? ' WHERE ' + where.join(' AND ') : '';
+
+    // Fetch tickets joined with order grand_total for the card footer
+    const [tickets] = await db.execute(
+      `SELECT
+         kt.id                    AS ticket_id,
+         kt.order_id,
+         kt.order_number,
+         kt.order_type,
+         kt.business_id,
+         kt.table_id,
+         kt.table_name,
+         kt.customer_name,
+         kt.kitchen_ticket_status,
+         kt.items                 AS ticket_items,
+         kt.created_at,
+         kt.updated_at,
+         o.grand_total,
+         o.subtotal,
+         o.terminal_name,
+         o.order_status           AS pos_order_status
+       FROM kitchen_tickets kt
+       JOIN orders o ON o.id = kt.order_id
+       ${whereStr}
+       ORDER BY kt.created_at ASC`,
+      params
+    );
+
+    // Attach items to each ticket
+    for (const ticket of tickets) {
+      let itemsList = [];
+      if (ticket.ticket_items) {
+        try {
+          itemsList = typeof ticket.ticket_items === 'string'
+            ? JSON.parse(ticket.ticket_items)
+            : ticket.ticket_items;
+        } catch (_) {
+          itemsList = [];
+        }
+      }
+      if (!Array.isArray(itemsList) || itemsList.length === 0) {
+        const [orderItems] = await db.execute(
+          'SELECT * FROM order_items WHERE order_id = ?',
+          [ticket.order_id]
+        );
+        itemsList = orderItems;
+      }
+      ticket.items = itemsList;
+    }
+
+    return res.status(200).json({ success: true, tickets });
+  } catch (error) {
+    console.error('getKitchenTickets error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+// ── POST /api/kitchen-tickets/:id/ready ───────────────────────
+
+/**
+ * Advances a ticket from KitchenIn → Ready.
+ * Emits `kitchen_ticket_ready`.
+ * Does NOT touch orders.order_status.
+ */
+async function markTicketReady(req, res) {
+  try {
+    const ticketId = safeInt(req.params.id);
+    if (!ticketId) {
+      return res.status(400).json({ success: false, message: 'Invalid ticket id.' });
+    }
+
+    const [rows] = await db.execute(
+      'SELECT id, order_id, business_id, kitchen_ticket_status FROM kitchen_tickets WHERE id = ?',
+      [ticketId]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Ticket not found.' });
+    }
+
+    const ticket = rows[0];
+
+    if (ticket.kitchen_ticket_status === 'Closed') {
+      return res.status(409).json({ success: false, message: 'Ticket is already closed.' });
+    }
+
+    await db.execute(
+      "UPDATE kitchen_tickets SET kitchen_ticket_status = 'Ready' WHERE id = ?",
+      [ticketId]
+    );
+
+    emitToBusiness(ticket.business_id, 'kitchen_ticket_ready', {
+      ticket_id:             ticketId,
+      order_id:              ticket.order_id,
+      kitchen_ticket_status: 'Ready',
+    });
+
+    return res.status(200).json({
+      success:               true,
+      message:               'Ticket marked as ready.',
+      ticket_id:             ticketId,
+      kitchen_ticket_status: 'Ready',
+    });
+  } catch (error) {
+    console.error('markTicketReady error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+// ── POST /api/kitchen-tickets/:id/close ───────────────────────
+
+/**
+ * Closes a ticket (any status → Closed).
+ * Emits `kitchen_ticket_closed`.
+ * Does NOT touch orders.order_status, table status, or receipts.
+ */
+async function closeTicket(req, res) {
+  try {
+    const ticketId = safeInt(req.params.id);
+    if (!ticketId) {
+      return res.status(400).json({ success: false, message: 'Invalid ticket id.' });
+    }
+
+    const [rows] = await db.execute(
+      'SELECT id, order_id, business_id, kitchen_ticket_status FROM kitchen_tickets WHERE id = ?',
+      [ticketId]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Ticket not found.' });
+    }
+
+    const ticket = rows[0];
+
+    if (ticket.kitchen_ticket_status === 'Closed') {
+      // Idempotent — already closed is fine
+      return res.status(200).json({
+        success:               true,
+        message:               'Ticket was already closed.',
+        ticket_id:             ticketId,
+        kitchen_ticket_status: 'Closed',
+      });
+    }
+
+    await db.execute(
+      "UPDATE kitchen_tickets SET kitchen_ticket_status = 'Closed' WHERE id = ?",
+      [ticketId]
+    );
+
+    emitToBusiness(ticket.business_id, 'kitchen_ticket_closed', {
+      ticket_id:             ticketId,
+      order_id:              ticket.order_id,
+      kitchen_ticket_status: 'Closed',
+    });
+
+    return res.status(200).json({
+      success:               true,
+      message:               'Ticket closed.',
+      ticket_id:             ticketId,
+      kitchen_ticket_status: 'Closed',
+    });
+  } catch (error) {
+    console.error('closeTicket error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+module.exports = {
+  createTicketForOrder,
+  getKitchenTickets,
+  markTicketReady,
+  closeTicket,
+};

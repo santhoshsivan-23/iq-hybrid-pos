@@ -468,4 +468,80 @@ class OrderService {
       };
     }
   }
+
+  // ── Kitchen Ticket API ────────────────────────────────────────
+  //
+  // These methods call the separate /api/kitchen-tickets endpoints
+  // and NEVER touch orders.order_status, payment_status, or table
+  // status — the POS order lifecycle is unchanged.
+
+  /// Returns all non-Closed kitchen tickets.
+  ///
+  /// [status]    Optional: 'KitchenIn' | 'Ready'
+  /// [orderType] Optional: 'DineIn' | 'QuickSale'
+  Future<Map<String, dynamic>> getKitchenTickets({
+    String status    = '',
+    String orderType = '',
+  }) async {
+    try {
+      final qParams = <String>[
+        if (status.isNotEmpty)    'status=$status',
+        if (orderType.isNotEmpty) 'order_type=$orderType',
+      ];
+      final uri = Uri.parse(
+        '${AppConstants.baseUrl}/api/kitchen-tickets'
+        '${qParams.isNotEmpty ? '?${qParams.join('&')}' : ''}',
+      );
+      final response = await client
+          .get(uri, headers: AppConstants.apiHeaders)
+          .timeout(const Duration(seconds: 15));
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+        'tickets': <dynamic>[],
+      };
+    }
+  }
+
+  /// Advances a kitchen ticket from KitchenIn → Ready.
+  ///
+  /// Does NOT change the POS order_status.
+  Future<Map<String, dynamic>> markTicketReady(int ticketId) async {
+    try {
+      final uri = Uri.parse(
+        '${AppConstants.baseUrl}/api/kitchen-tickets/$ticketId/ready',
+      );
+      final response = await client
+          .post(uri, headers: AppConstants.jsonHeaders)
+          .timeout(const Duration(seconds: 15));
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+      };
+    }
+  }
+
+  /// Closes a kitchen ticket (any → Closed). Removes it from KDS/ODS.
+  ///
+  /// Does NOT change the POS order_status, payment status, or table status.
+  Future<Map<String, dynamic>> closeTicket(int ticketId) async {
+    try {
+      final uri = Uri.parse(
+        '${AppConstants.baseUrl}/api/kitchen-tickets/$ticketId/close',
+      );
+      final response = await client
+          .post(uri, headers: AppConstants.jsonHeaders)
+          .timeout(const Duration(seconds: 15));
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+      };
+    }
+  }
 }

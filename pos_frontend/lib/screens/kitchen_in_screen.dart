@@ -8,6 +8,7 @@ import '../services/order_service.dart';
 import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
 import 'kitchen_mode_screen.dart';
+import 'ods_screen.dart';
 
 // ══════════════════════════════════════════════════════
 //  KITCHEN IN ORDERS SCREEN
@@ -31,14 +32,14 @@ class KitchenInScreen extends StatefulWidget {
 class _KitchenInScreenState extends State<KitchenInScreen> {
   bool _isLoading          = true;
   List<dynamic> _orders    = [];
-  final Set<int> _completingIds  = {};  // Track which orders are being processed
+
+  /// Orders with a completion in flight. Prevents double-tap and defers
+  /// any live-order refresh until the write commits.
+  final Set<int> _completingIds = {};
 
   StreamSubscription<OrderEvent>? _orderSub;
 
-  /// Set when a live order lands while a completion is in flight. The refresh
-  /// is deferred rather than dropped: an order that arrives during the two
-  /// seconds a card takes to complete is exactly the one the kitchen must not
-  /// miss.
+  /// Live order arrived while a completion was in flight — flush after.
   bool _refreshQueued = false;
 
   @override
@@ -83,57 +84,9 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
     final res = await OrderService.instance.getKitchenInOrders();
     if (!mounted) return;
     setState(() {
-      _orders    = res['success'] == true ? (res['orders'] as List<dynamic>? ?? []) : [];
+      _orders    = res['success'] == true ? (res['orders'] as List<dynamic>? ?? []) : <dynamic>[];
       _isLoading = false;
     });
-  }
-
-  Future<void> _completeOrder(Map<String, dynamic> order) async {
-    final orderId = AppConstants.parseInt(order['id']);
-    final tableId = order['table_id'] != null ? AppConstants.parseInt(order['table_id']) : null;
-
-    setState(() => _completingIds.add(orderId));
-
-    // 1. Mark order as Completed
-    final res = await OrderService.instance.updateOrderStatus(orderId, OrderService.statusCompleted);
-
-    if (!mounted) return;
-
-    if (res['success'] == true) {
-      // 2. Free the table if we have a tableId
-      if (tableId != null) {
-        await FloorTableService.instance.updateTableStatus(tableId, 'Available');
-      }
-
-      if (!mounted) return;
-
-      // 3. Whatever the kitchen has not been told about, if anything. Computed
-      //    on the server against what it already knows, so this does nothing
-      //    for the ordinary case where the ticket printed when the order
-      //    arrived. It matters for an order that reached this board and was
-      //    completed without any kitchen print ever happening — the food still
-      //    has to be cooked from something.
-      await ReceiptService.printKitchenDelta(order: order);
-      if (!mounted) return;
-
-      // 4. Print the customer receipt — completing the order is the only
-      //    point a Dine-In receipt is printed (Kitchen In itself never prints).
-      await ReceiptService.printOrderReceipt(context: context, order: order);
-      if (!mounted) return;
-
-      // 4. Remove from local list
-      setState(() {
-        _orders.removeWhere((o) => (o as Map<String, dynamic>)['id'] == orderId);
-        _completingIds.remove(orderId);
-      });
-
-      _showSnackBar('Order completed! Table is now available.');
-      _flushQueuedRefresh();
-    } else {
-      setState(() => _completingIds.remove(orderId));
-      _showSnackBar(res['message'] ?? 'Failed to complete order', isError: true);
-      _flushQueuedRefresh();
-    }
   }
 
   /// Runs a refresh that arrived while a completion held the board.
@@ -141,6 +94,64 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
     if (_completingIds.isNotEmpty || !_refreshQueued) return;
     _refreshQueued = false;
     _fetchKitchenOrders(showSpinner: false);
+  }
+
+  /// Completes the POS order — the ONLY action on this (POS-facing) sidebar.
+  ///
+  /// 1. Sets order_status → Completed  (POS side only)
+  /// 2. Frees the table → Available
+  /// 3. Prints kitchen delta + customer receipt
+  /// 4. Removes the card from the sidebar
+  ///
+  /// Does NOT touch kitchen_ticket_status. The kitchen ticket continues to
+  /// show in Kitchen Mode as Preparing until kitchen staff close it.
+  Future<void> _completeOrder(Map<String, dynamic> order) async {
+    final orderId = AppConstants.parseInt(order['id']);
+    final tableId = order['table_id'] != null
+        ? AppConstants.parseInt(order['table_id'])
+        : null;
+
+    if (_completingIds.contains(orderId)) return;
+    setState(() => _completingIds.add(orderId));
+
+    final res = await OrderService.instance.updateOrderStatus(
+      orderId,
+      OrderService.statusCompleted,
+    );
+    if (!mounted) return;
+
+    if (res['success'] == true) {
+      // Free the table so it appears green immediately.
+      if (tableId != null) {
+        await FloorTableService.instance.updateTableStatus(tableId, 'Available');
+      }
+      if (!mounted) return;
+
+      // Print kitchen delta first (whatever the kitchen hasn't seen yet),
+      // then the customer receipt.
+      await ReceiptService.printKitchenDelta(order: order);
+      if (!mounted) return;
+
+      await ReceiptService.printOrderReceipt(context: context, order: order);
+      if (!mounted) return;
+
+      setState(() {
+        _orders.removeWhere(
+          (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == orderId,
+        );
+        _completingIds.remove(orderId);
+      });
+
+      _showSnackBar('Order completed! Table is now available.');
+      _flushQueuedRefresh();
+    } else {
+      setState(() => _completingIds.remove(orderId));
+      _showSnackBar(
+        res['message'] as String? ?? 'Failed to complete order',
+        isError: true,
+      );
+      _flushQueuedRefresh();
+    }
   }
 
   void _showSnackBar(String message, {bool isError = false}) {
@@ -178,6 +189,7 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
   @override
   Widget build(BuildContext context) {
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildTopBar(),
         Expanded(
@@ -199,6 +211,7 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
 
   Widget _buildTopBar() {
     return Container(
+      width: double.infinity,
       height: 64,
       padding: const EdgeInsets.symmetric(horizontal: 16),
       decoration: const BoxDecoration(
@@ -206,92 +219,122 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
         border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
       ),
       child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          GestureDetector(
-            onTap: widget.onMenuToggle,
-            child: Container(
-              width: 36, height: 36,
-              decoration: BoxDecoration(color: const Color(0xFFF5F5F5), borderRadius: BorderRadius.circular(9)),
-              child: const Icon(Icons.menu_rounded, size: 20, color: Color(0xFF6B7280)),
-            ),
-          ),
-          const SizedBox(width: 14),
-
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              color:        const Color(0xFFFFF7ED),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: const Icon(Icons.kitchen_rounded, size: 20, color: Color(0xFFF59E0B)),
-          ),
-          const SizedBox(width: 10),
-
-          Text(
-            'Kitchen In Orders',
-            style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
-          ),
-          const SizedBox(width: 10),
-
-          // Live badge
-          if (!_isLoading)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color:        _orders.isEmpty ? AppConstants.posGreenLight : const Color(0xFFFFF7ED),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text(
-                '${_orders.length} active',
-                style: GoogleFonts.inter(
-                  fontSize:   12,
-                  fontWeight: FontWeight.w700,
-                  color:      _orders.isEmpty ? AppConstants.posGreen : const Color(0xFFF59E0B),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              GestureDetector(
+                onTap: widget.onMenuToggle,
+                child: Container(
+                  width: 36, height: 36,
+                  decoration: BoxDecoration(color: const Color(0xFFF5F5F5), borderRadius: BorderRadius.circular(9)),
+                  child: const Icon(Icons.menu_rounded, size: 20, color: Color(0xFF6B7280)),
                 ),
               ),
-            ),
+              const SizedBox(width: 14),
 
-          const Spacer(),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color:        const Color(0xFFFFF7ED),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(Icons.kitchen_rounded, size: 20, color: Color(0xFFF59E0B)),
+              ),
+              const SizedBox(width: 10),
 
-          // Kitchen Mode button
-          ElevatedButton.icon(
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => const KitchenModeScreen(
-                    initialTab: KitchenModeTab.dineIn,
+              Text(
+                'Kitchen In Orders',
+                style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
+              ),
+              const SizedBox(width: 10),
+
+              // Live badge
+              if (!_isLoading)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color:        _orders.isEmpty ? AppConstants.posGreenLight : const Color(0xFFFFF7ED),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '${_orders.length} active',
+                    style: GoogleFonts.inter(
+                      fontSize:   12,
+                      fontWeight: FontWeight.w700,
+                      color:      _orders.isEmpty ? AppConstants.posGreen : const Color(0xFFF59E0B),
+                    ),
                   ),
                 ),
-              ).then((_) => _fetchKitchenOrders(showSpinner: false));
-            },
-            icon: const Icon(Icons.fullscreen_rounded, size: 18, color: Colors.white),
-            label: Text(
-              'Kitchen Mode',
-              style: GoogleFonts.inter(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: Colors.white,
-              ),
-            ),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppConstants.posGreen,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              elevation: 0,
-            ),
+            ],
           ),
-          const SizedBox(width: 10),
 
-          // Refresh button
-          OutlinedButton.icon(
-            onPressed: _fetchKitchenOrders,
-            icon:  const Icon(Icons.refresh_rounded, size: 18, color: AppConstants.posGreen),
-            label: Text('Refresh', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark)),
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              shape:   RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              side:    const BorderSide(color: Color(0xFFE5E7EB)),
-            ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // ODS Mode button
+              ElevatedButton.icon(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const OdsScreen(
+                        initialTab: OdsModeTab.dineIn,
+                      ),
+                    ),
+                  ).then((_) => _fetchKitchenOrders(showSpinner: false));
+                },
+                icon:  const Icon(Icons.display_settings_rounded, size: 18, color: Colors.white),
+                label: Text(
+                  'ODS Mode',
+                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF6366F1),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  shape:   RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  elevation: 0,
+                ),
+              ),
+              const SizedBox(width: 10),
+
+              // Kitchen Mode button
+              ElevatedButton.icon(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const KitchenModeScreen(
+                        initialTab: KitchenModeTab.dineIn,
+                      ),
+                    ),
+                  ).then((_) => _fetchKitchenOrders(showSpinner: false));
+                },
+                icon:  const Icon(Icons.fullscreen_rounded, size: 18, color: Colors.white),
+                label: Text(
+                  'Kitchen Mode',
+                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.posGreen,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  shape:   RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  elevation: 0,
+                ),
+              ),
+              const SizedBox(width: 10),
+
+              // Refresh button
+              OutlinedButton.icon(
+                onPressed: _fetchKitchenOrders,
+                icon:  const Icon(Icons.refresh_rounded, size: 18, color: AppConstants.posGreen),
+                label: Text('Refresh', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark)),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  shape:   RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  side:    const BorderSide(color: Color(0xFFE5E7EB)),
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -418,8 +461,30 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
                 ),
                 const SizedBox(width: 10),
 
+                // Table name (prominent, for easy reading)
+                if (tableName != '—') ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color:        AppConstants.posGreenLight,
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: Text(
+                      tableName,
+                      style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: AppConstants.posGreen),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+
                 // Order number
-                Text(orderNum, style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w800, color: AppConstants.posTextDark)),
+                Expanded(
+                  child: Text(
+                    orderNum,
+                    style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
 
                 const Spacer(),
 
@@ -544,10 +609,12 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
                       ],
                     ),
                     const Spacer(),
-                    // Complete Order button
+                    // Complete Order — the sole POS action on this sidebar.
+                    // Only changes order_status + frees table. Kitchen ticket
+                    // remains until kitchen staff close it in Kitchen Mode.
                     isCompleting
                         ? const SizedBox(
-                            width: 120, height: 44,
+                            width: 160, height: 44,
                             child: Center(child: CircularProgressIndicator(color: AppConstants.posGreen, strokeWidth: 2.5)),
                           )
                         : ElevatedButton.icon(
