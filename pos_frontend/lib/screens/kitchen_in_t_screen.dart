@@ -363,6 +363,7 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
   @override
   Widget build(BuildContext context) {
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildTopBar(),
         Expanded(
@@ -388,6 +389,7 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
         .length;
 
     return Container(
+      width: double.infinity,
       height: 64,
       padding: const EdgeInsets.symmetric(horizontal: 16),
       decoration: const BoxDecoration(
@@ -395,147 +397,152 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
         border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
       ),
       child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          GestureDetector(
-            onTap: widget.onMenuToggle,
-            child: Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                color: const Color(0xFFF5F5F5),
-                borderRadius: BorderRadius.circular(9),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              GestureDetector(
+                onTap: widget.onMenuToggle,
+                child: Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF5F5F5),
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: const Icon(
+                    Icons.menu_rounded,
+                    size: 20,
+                    color: Color(0xFF6B7280),
+                  ),
+                ),
               ),
-              child: const Icon(
-                Icons.menu_rounded,
-                size: 20,
-                color: Color(0xFF6B7280),
-              ),
-            ),
-          ),
-          const SizedBox(width: 14),
+              const SizedBox(width: 14),
 
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              color: _kPendingBg,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: const Icon(
-              Icons.tablet_mac_rounded,
-              size: 20,
-              color: _kPendingAccent,
-            ),
-          ),
-          const SizedBox(width: 10),
-
-          Flexible(
-            child: Text(
-              'Kitchen In (T)',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: GoogleFonts.inter(
-                fontSize: 18,
-                fontWeight: FontWeight.w800,
-                color: AppConstants.posTextDark,
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: _kPendingBg,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(
+                  Icons.tablet_mac_rounded,
+                  size: 20,
+                  color: _kPendingAccent,
+                ),
               ),
-            ),
-          ),
-          const SizedBox(width: 10),
+              const SizedBox(width: 10),
 
-          if (!_isLoading)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: newCount > 0 ? _kPendingBg : AppConstants.posGreenLight,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text(
-                '$newCount new',
+              Text(
+                'Kitchen In (T)',
                 style: GoogleFonts.inter(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  color: newCount > 0 ? _kPendingAccent : AppConstants.posGreen,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  color: AppConstants.posTextDark,
                 ),
               ),
-            ),
+              const SizedBox(width: 10),
 
-          const Spacer(),
-
-          // ODS Mode button
-          ElevatedButton.icon(
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => const OdsScreen(
-                    initialTab: OdsModeTab.quickSale,
+              if (!_isLoading)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: newCount > 0 ? _kPendingBg : AppConstants.posGreenLight,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '$newCount new',
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: newCount > 0 ? _kPendingAccent : AppConstants.posGreen,
+                    ),
                   ),
                 ),
-              ).then((_) => _fetchOrders(showSpinner: false));
-            },
-            icon:  const Icon(Icons.display_settings_rounded, size: 18, color: Colors.white),
-            label: Text(
-              'ODS Mode',
-              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
-            ),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF6366F1),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              elevation: 0,
-            ),
+            ],
           ),
-          const SizedBox(width: 10),
 
-          ElevatedButton.icon(
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => const KitchenModeScreen(
-                    initialTab: KitchenModeTab.quickSale,
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // ODS Mode button
+              ElevatedButton.icon(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const OdsScreen(
+                        initialTab: OdsModeTab.quickSale,
+                      ),
+                    ),
+                  ).then((_) => _fetchOrders(showSpinner: false));
+                },
+                icon:  const Icon(Icons.display_settings_rounded, size: 18, color: Colors.white),
+                label: Text(
+                  'ODS Mode',
+                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF6366F1),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  elevation: 0,
+                ),
+              ),
+              const SizedBox(width: 10),
+
+              ElevatedButton.icon(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const KitchenModeScreen(
+                        initialTab: KitchenModeTab.quickSale,
+                      ),
+                    ),
+                  ).then((_) => _fetchOrders(showSpinner: false));
+                },
+                icon: const Icon(Icons.fullscreen_rounded, size: 18, color: Colors.white),
+                label: Text(
+                  'Kitchen Mode',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
                   ),
                 ),
-              ).then((_) => _fetchOrders(showSpinner: false));
-            },
-            icon: const Icon(Icons.fullscreen_rounded, size: 18, color: Colors.white),
-            label: Text(
-              'Kitchen Mode',
-              style: GoogleFonts.inter(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: Colors.white,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.posGreen,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  elevation: 0,
+                ),
               ),
-            ),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppConstants.posGreen,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              elevation: 0,
-            ),
-          ),
-          const SizedBox(width: 10),
+              const SizedBox(width: 10),
 
-          OutlinedButton.icon(
-            onPressed: _fetchOrders,
-            icon: const Icon(
-              Icons.refresh_rounded,
-              size: 18,
-              color: AppConstants.posGreen,
-            ),
-            label: Text(
-              'Refresh',
-              style: GoogleFonts.inter(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: AppConstants.posTextDark,
+              OutlinedButton.icon(
+                onPressed: _fetchOrders,
+                icon: const Icon(
+                  Icons.refresh_rounded,
+                  size: 18,
+                  color: AppConstants.posGreen,
+                ),
+                label: Text(
+                  'Refresh',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  side: const BorderSide(color: Color(0xFFE5E7EB)),
+                ),
               ),
-            ),
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-              side: const BorderSide(color: Color(0xFFE5E7EB)),
-            ),
+            ],
           ),
         ],
       ),

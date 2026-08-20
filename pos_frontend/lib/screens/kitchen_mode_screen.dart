@@ -418,7 +418,8 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
 
           const Spacer(),
 
-          // ODS Mode button
+          // ODS Mode button — not required in Kitchen Mode (KDS)
+          /*
           ElevatedButton.icon(
             onPressed: () {
               Navigator.of(context).push(
@@ -442,6 +443,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
             ),
           ),
           const SizedBox(width: 10),
+          */
 
           // Center Tabs: Dine In | Quick Sale | Both
           Container(
