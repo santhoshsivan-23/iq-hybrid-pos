@@ -355,6 +355,122 @@ async function ensureKitchenTicketsSchema() {
   }
 }
 
+/**
+ * Customer and Smart Ordering Schema.
+ *
+ * Ensures the `customers` table exists for storing dine-in smart ordering customers,
+ * with hashed passwords when register-with-password is enabled.
+ * Also seeds default settings for Smart Ordering.
+ */
+async function ensureCustomerSchema() {
+  try {
+    // Ensure settings table exists first
+    if (!(await tableExists('settings'))) {
+      await db.query(`
+        CREATE TABLE settings (
+          id            INT AUTO_INCREMENT PRIMARY KEY,
+          setting_key   VARCHAR(100) NOT NULL UNIQUE,
+          setting_value VARCHAR(255) NOT NULL,
+          updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        )
+      `);
+      console.log('🛠️  Created table settings');
+    }
+
+    // Seed default settings if missing
+    await db.query(`
+      INSERT INTO settings (setting_key, setting_value) 
+      VALUES ('register_with_password', 'false') 
+      ON DUPLICATE KEY UPDATE setting_key = setting_key
+    `);
+
+    await db.query(`
+      INSERT INTO settings (setting_key, setting_value) 
+      VALUES ('smart_ordering_base_url', 'http://localhost:5173') 
+      ON DUPLICATE KEY UPDATE setting_key = setting_key
+    `);
+
+    // Create customers table
+    if (!(await tableExists('customers'))) {
+      await db.query(`
+        CREATE TABLE customers (
+          id            INT AUTO_INCREMENT PRIMARY KEY,
+          name          VARCHAR(150) NOT NULL,
+          phone         VARCHAR(30)  NOT NULL UNIQUE,
+          password_hash VARCHAR(255) NULL,
+          status        ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+          created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          KEY idx_customers_phone (phone),
+          KEY idx_customers_created_at (created_at)
+        )
+      `);
+      console.log('🛠️  Created table customers');
+    } else {
+      await ensureColumn('customers', 'name', 'VARCHAR(150) NOT NULL');
+      await ensureColumn('customers', 'phone', 'VARCHAR(30) NOT NULL');
+      await ensureColumn('customers', 'password_hash', 'VARCHAR(255) NULL');
+      await ensureColumn('customers', 'status', "ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active'");
+      await ensureIndex('customers', 'idx_customers_phone', 'phone');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureCustomerSchema failed:', error.message);
+  }
+}
+
+/**
+ * Payment Methods Schema.
+ *
+ * Ensures the `payment_methods` table exists for managing restaurant payment options,
+ * with enable/disable toggles for customer smart ordering and POS checkout.
+ */
+async function ensurePaymentMethodsSchema() {
+  try {
+    if (!(await tableExists('payment_methods'))) {
+      await db.query(`
+        CREATE TABLE payment_methods (
+          id            INT AUTO_INCREMENT PRIMARY KEY,
+          name          VARCHAR(100) NOT NULL UNIQUE,
+          code          VARCHAR(50)  NOT NULL UNIQUE,
+          is_enabled    TINYINT(1)   NOT NULL DEFAULT 1,
+          display_order INT          NOT NULL DEFAULT 0,
+          created_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          KEY idx_payment_methods_enabled (is_enabled),
+          KEY idx_payment_methods_order (display_order)
+        )
+      `);
+      console.log('🛠️  Created table payment_methods');
+
+      // Seed standard payment methods
+      const defaultMethods = [
+        ['Cash', 'cash', 1, 1],
+        ['UPI / QR Pay', 'upi', 1, 2],
+        ['Credit / Debit Card', 'card', 1, 3],
+        ['Online Wallet', 'wallet', 1, 4],
+        ['Pay at Counter', 'counter', 1, 5],
+      ];
+
+      for (const [name, code, enabled, order] of defaultMethods) {
+        await db.execute(
+          `INSERT INTO payment_methods (name, code, is_enabled, display_order)
+           VALUES (?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE name = name`,
+          [name, code, enabled, order]
+        );
+      }
+      console.log('🛠️  Seeded default payment methods');
+    } else {
+      await ensureColumn('payment_methods', 'name', 'VARCHAR(100) NOT NULL');
+      await ensureColumn('payment_methods', 'code', 'VARCHAR(50) NOT NULL');
+      await ensureColumn('payment_methods', 'is_enabled', 'TINYINT(1) NOT NULL DEFAULT 1');
+      await ensureColumn('payment_methods', 'display_order', 'INT NOT NULL DEFAULT 0');
+    }
+  } catch (error) {
+    console.error('⚠️  ensurePaymentMethodsSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -363,4 +479,8 @@ module.exports = {
   ensureLicenseSchema,
   ensureKitchenDeltaSchema,
   ensureKitchenTicketsSchema,
+  ensureCustomerSchema,
+  ensurePaymentMethodsSchema,
 };
+
+

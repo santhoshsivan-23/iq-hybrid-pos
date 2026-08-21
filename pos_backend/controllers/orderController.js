@@ -100,10 +100,11 @@ async function createOrder(req, res) {
     //
     // The body is still honoured for the anonymous callers these routes have
     // always accepted, which have no session to read.
-    const businessId = req.user && req.user.business_id
+    const businessId = (req.user && req.user.business_id)
       ? String(req.user.business_id).trim()
-      : String(business_id).trim();
+      : String(business_id || '100').trim();
 
+    const discountTypeVal = (typeof discount_type === 'string' && discount_type) ? discount_type : 'none';
     const subtotalVal   = parseFloat(subtotal)        || 0;
     const discountVal   = parseFloat(discount_value)  || 0;
     const discountAmt   = parseFloat(discount_amount) || 0;
@@ -121,23 +122,23 @@ async function createOrder(req, res) {
     const typeVal = VALID_TYPES.includes(order_type) ? order_type : 'QuickSale';
 
     // Customer + payment method surface on the dashboard's Recent Orders table.
-    const customerVal = customer_name ? String(customer_name).trim().substring(0, 150) : null;
+    const customerVal = customer_name ? String(customer_name).trim().substring(0, 150) : (req.customer?.name ?? null);
     const paymentVal  = VALID_PAYMENTS.includes(payment_method) ? payment_method : 'Cash';
 
     // For QuickSale, floor/table must always be NULL
-    const fId   = typeVal === 'DineIn' && floor_id  ? parseInt(floor_id, 10)    : null;
-    const fName = typeVal === 'DineIn' && floor_name ? String(floor_name).trim() : null;
-    const tId   = typeVal === 'DineIn' && table_id  ? parseInt(table_id, 10)    : null;
-    const tName = typeVal === 'DineIn' && table_name ? String(table_name).trim() : null;
+    const fId   = (typeVal === 'DineIn' && floor_id != null) ? parseInt(floor_id, 10) : null;
+    const fName = (typeVal === 'DineIn' && floor_name) ? String(floor_name).trim() : null;
+    const tId   = (typeVal === 'DineIn' && table_id != null) ? parseInt(table_id, 10) : null;
+    const tName = (typeVal === 'DineIn' && table_name) ? String(table_name).trim() : null;
 
     // Who placed this, and from where. `req.user` is set by attachUser when the
     // client sent a token; both stay null for the older unauthenticated callers.
     const terminal = await resolveTerminal(terminal_id, businessId);
-    const termId   = terminal ? terminal.id : null;
-    const termName = terminal ? terminal.terminal_name : null;
-    const termType = terminal ? terminal.terminal_type : null;
-    const userId   = req.user ? req.user.id : null;
-    const userName = req.user ? req.user.username : null;
+    const termId   = terminal?.id ?? null;
+    const termName = terminal?.terminal_name ?? null;
+    const termType = terminal?.terminal_type ?? null;
+    const userId   = req.user?.id ?? null;
+    const userName = req.user?.username ?? null;
 
     // Check if an active KitchenIn order already exists for this DineIn table
     let orderId = null;
@@ -169,7 +170,7 @@ async function createOrder(req, res) {
             terminal_type = COALESCE(terminal_type, ?),
             user_id = COALESCE(user_id, ?), username = COALESCE(username, ?)
            WHERE id = ?`,
-          [subtotalVal, discount_type, discountVal, discountAmt, taxPct, taxAmt, totalVal,
+          [subtotalVal, discountTypeVal, discountVal, discountAmt, taxPct, taxAmt, totalVal,
            customerVal, paymentVal,
            termId, termName, termType, userId, userName,
            orderId]
@@ -194,7 +195,7 @@ async function createOrder(req, res) {
           finalOrderNum,
           businessId,
           subtotalVal,
-          discount_type,
+          discountTypeVal,
           discountVal,
           discountAmt,
           taxPct,
@@ -341,6 +342,21 @@ async function createOrder(req, res) {
       terminal_id:   termId,
       terminal_name: termName,
       terminal_type: termType,
+      order: {
+        id:             orderId,
+        order_number:   finalOrderNum,
+        grand_total:    totalVal,
+        subtotal:       subtotalVal,
+        tax_percentage: taxPct,
+        tax_amount:     taxAmt,
+        order_status:   statusVal,
+        order_type:     typeVal,
+        table_id:       tId,
+        table_name:     tName,
+        customer_name:  customerVal,
+        payment_method: paymentVal,
+        items:          items,
+      },
     });
   } catch (error) {
     console.error('createOrder error:', error);
@@ -545,16 +561,34 @@ async function updateOrderStatus(req, res) {
 
     await db.execute('UPDATE orders SET order_status = ? WHERE id = ?', [order_status, id]);
 
-    // When any QuickSale order transitions to KitchenIn or Completed, create its
-    // kitchen-display ticket if one does not exist yet.
-    if (order_status === 'KitchenIn' || order_status === 'Completed') {
-      try {
-        const [existingRows] = await db.execute(
-          'SELECT id, order_type, order_number, business_id, table_id, table_name, customer_name FROM orders WHERE id = ?',
-          [id]
-        );
-        if (existingRows.length > 0) {
-          const ord = existingRows[0];
+    // Fetch order details for table status reset and socket broadcast
+    try {
+      const [existingRows] = await db.execute(
+        'SELECT id, order_type, order_number, business_id, table_id, table_name, customer_name FROM orders WHERE id = ?',
+        [id]
+      );
+      if (existingRows.length > 0) {
+        const ord = existingRows[0];
+        const bId = ord.business_id || '100';
+
+        // Phase 3: Table session completion teardown
+        if (ord.order_type === 'DineIn' && ord.table_id && (order_status === 'Completed' || order_status === 'Cancelled')) {
+          const [activeCheck] = await db.execute(
+            "SELECT COUNT(*) AS active_cnt FROM orders WHERE table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn') AND id <> ?",
+            [ord.table_id, id]
+          );
+          if (activeCheck[0].active_cnt === 0) {
+            await db.execute("UPDATE tables SET status = 'Available' WHERE id = ?", [ord.table_id]);
+            emitToBusiness(bId, 'table.updated', {
+              table_id: ord.table_id,
+              status: 'Available',
+            });
+          }
+        }
+
+        // When any QuickSale order transitions to KitchenIn or Completed, create its
+        // kitchen-display ticket if one does not exist yet.
+        if (order_status === 'KitchenIn' || order_status === 'Completed') {
           if (ord.order_type !== 'DineIn') {
             const [ticketCheck] = await db.execute(
               'SELECT id FROM kitchen_tickets WHERE order_id = ?',
@@ -578,9 +612,25 @@ async function updateOrderStatus(req, res) {
             }
           }
         }
-      } catch (ticketErr) {
-        console.error('kitchen ticket creation on status transition failed (non-fatal):', ticketErr.message);
+
+        // Real-time notification to all terminals and smart ordering web apps
+        emitToBusiness(bId, 'order.updated', {
+          order_id: parseInt(id, 10),
+          order_number: ord.order_number,
+          table_id: ord.table_id,
+          order_status: order_status,
+        });
+
+        if (order_status === 'Completed') {
+          emitToBusiness(bId, 'order.completed', {
+            order_id: parseInt(id, 10),
+            order_number: ord.order_number,
+            table_id: ord.table_id,
+          });
+        }
       }
+    } catch (notifyErr) {
+      console.error('Order status notification failed (non-fatal):', notifyErr.message);
     }
 
     return res.status(200).json({
@@ -1099,12 +1149,236 @@ async function getOrderById(req, res) {
   }
 }
 
+// GET /api/orders/active-table/:tableId - Get active order for a table
+async function getActiveOrderByTable(req, res) {
+  try {
+    const { tableId } = req.params;
+    const tId = parseInt(tableId, 10);
+    if (isNaN(tId)) {
+      return res.status(400).json({ success: false, message: 'Invalid table ID.' });
+    }
+
+    const [rows] = await db.execute(
+      `SELECT o.*, t.table_name, t.floor_id, f.name AS floor_name
+       FROM orders o
+       JOIN tables t ON o.table_id = t.id
+       LEFT JOIN floors f ON t.floor_id = f.id
+       WHERE o.table_id = ? AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn')
+       ORDER BY o.created_at DESC LIMIT 1`,
+      [tId]
+    );
+
+    if (rows.length === 0) {
+      return res.status(200).json({
+        success: true,
+        has_active_order: false,
+        order: null,
+      });
+    }
+
+    const order = rows[0];
+    const [items] = await db.execute(
+      'SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC',
+      [order.id]
+    );
+    order.items = items;
+
+    return res.status(200).json({
+      success: true,
+      has_active_order: true,
+      order,
+    });
+  } catch (error) {
+    console.error('getActiveOrderByTable error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to fetch active table order.' });
+  }
+}
+
+// POST /api/orders/append-table/:tableId - Append items to existing active table order
+async function appendItemsToTableOrder(req, res) {
+  try {
+    const { tableId } = req.params;
+    const tId = parseInt(tableId, 10);
+    if (isNaN(tId)) {
+      return res.status(400).json({ success: false, message: 'Invalid table ID.' });
+    }
+
+    const {
+      items = [],
+      customer_name = null,
+      payment_method = 'Cash',
+      business_id = '100',
+    } = req.body;
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ success: false, message: 'Items cannot be empty.' });
+    }
+
+    // Check for existing active order on this table
+    const [existingOrders] = await db.execute(
+      `SELECT o.*, t.table_name, t.floor_id, f.name AS floor_name
+       FROM orders o
+       JOIN tables t ON o.table_id = t.id
+       LEFT JOIN floors f ON t.floor_id = f.id
+       WHERE o.table_id = ? AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn')
+       ORDER BY o.created_at DESC LIMIT 1`,
+      [tId]
+    );
+
+    if (existingOrders.length === 0) {
+      // If no active order exists, route directly to createOrder
+      const [tableRows] = await db.execute(
+        `SELECT t.*, f.name as floor_name FROM tables t LEFT JOIN floors f ON t.floor_id = f.id WHERE t.id = ?`,
+        [tId]
+      );
+      if (tableRows.length > 0) {
+        req.body.floor_id = tableRows[0].floor_id;
+        req.body.floor_name = tableRows[0].floor_name;
+        req.body.table_id = tableRows[0].id;
+        req.body.table_name = tableRows[0].table_name;
+        req.body.order_type = 'DineIn';
+        req.body.order_status = 'KitchenIn';
+      }
+      return createOrder(req, res);
+    }
+
+    const order = existingOrders[0];
+    const orderId = order.id;
+
+    // Retrieve existing items
+    const [existingItems] = await db.execute(
+      'SELECT * FROM order_items WHERE order_id = ?',
+      [orderId]
+    );
+
+    // Merge new items into existing items
+    for (const newItem of items) {
+      const prodId = newItem.product_id ? parseInt(newItem.product_id, 10) : null;
+      const prodName = String(newItem.product_name || 'Product').trim();
+      const qty = parseInt(newItem.quantity, 10) || 1;
+      const price = parseFloat(newItem.price) || 0;
+      const itemTotal = parseFloat((price * qty).toFixed(2));
+
+      // Check if item already exists with exact same name & product_id
+      const matchIndex = existingItems.findIndex(
+        (ei) => (ei.product_id === prodId || (ei.product_id == null && prodId == null)) && ei.product_name === prodName
+      );
+
+      if (matchIndex !== -1) {
+        const matched = existingItems[matchIndex];
+        const newQty = matched.quantity + qty;
+        const newTotal = parseFloat((matched.price * newQty).toFixed(2));
+        await db.execute(
+          'UPDATE order_items SET quantity = ?, total = ? WHERE id = ?',
+          [newQty, newTotal, matched.id]
+        );
+        existingItems[matchIndex].quantity = newQty;
+        existingItems[matchIndex].total = newTotal;
+      } else {
+        const [insertRes] = await db.execute(
+          `INSERT INTO order_items (order_id, product_id, product_name, quantity, price, total)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [orderId, prodId, prodName, qty, price, itemTotal]
+        );
+        existingItems.push({
+          id: insertRes.insertId,
+          order_id: orderId,
+          product_id: prodId,
+          product_name: prodName,
+          quantity: qty,
+          price,
+          total: itemTotal,
+        });
+      }
+    }
+
+    // Recalculate order totals
+    let newSubtotal = 0;
+    for (const it of existingItems) {
+      newSubtotal += parseFloat(it.total) || 0;
+    }
+    newSubtotal = parseFloat(newSubtotal.toFixed(2));
+
+    const taxPct = parseFloat(order.tax_percentage) || 5.0;
+    const taxAmt = parseFloat(((newSubtotal * taxPct) / 100).toFixed(2));
+    const grandTotal = parseFloat((newSubtotal + taxAmt).toFixed(2));
+    const customerVal = customer_name ? String(customer_name).trim().substring(0, 150) : order.customer_name;
+    const paymentVal = payment_method || order.payment_method;
+
+    await db.execute(
+      `UPDATE orders SET
+        subtotal = ?,
+        tax_amount = ?,
+        grand_total = ?,
+        customer_name = COALESCE(?, customer_name),
+        payment_method = ?,
+        order_status = 'KitchenIn'
+       WHERE id = ?`,
+      [newSubtotal, taxAmt, grandTotal, customerVal, paymentVal, orderId]
+    );
+
+    // Keep table reserved
+    await db.execute("UPDATE tables SET status = 'Reserved' WHERE id = ?", [tId]);
+
+    // Send Kitchen ticket delta
+    try {
+      await createTicketForOrder({
+        orderId,
+        orderNumber: order.order_number,
+        orderType: 'DineIn',
+        businessId: order.business_id || '100',
+        tableId: tId,
+        tableName: order.table_name,
+        customerName: customerVal,
+        items: items, // Send newly appended items to kitchen
+      });
+    } catch (kErr) {
+      console.warn('Kitchen ticket append notice error:', kErr);
+    }
+
+    // Emit live socket event to POS terminals
+    const bId = order.business_id || '100';
+    emitToBusiness(bId, 'order.updated', {
+      order_id: orderId,
+      order_number: order.order_number,
+      table_id: tId,
+      table_name: order.table_name,
+      grand_total: grandTotal,
+      items_added: items.length,
+      updated_at: new Date().toISOString(),
+    });
+
+    const [updatedOrderRows] = await db.execute(
+      `SELECT o.*, t.table_name, t.floor_id, f.name AS floor_name
+       FROM orders o
+       JOIN tables t ON o.table_id = t.id
+       LEFT JOIN floors f ON t.floor_id = f.id
+       WHERE o.id = ?`,
+      [orderId]
+    );
+
+    const fullOrder = updatedOrderRows[0];
+    fullOrder.items = existingItems;
+
+    return res.status(200).json({
+      success: true,
+      message: 'Items added to existing table order successfully.',
+      order: fullOrder,
+    });
+  } catch (error) {
+    console.error('appendItemsToTableOrder error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to add items to table order.' });
+  }
+}
+
 module.exports = {
   createOrder,
   getOrders,
   getOrderStats,
   deleteCancelledOrders,
   getOrderById,
+  getActiveOrderByTable,
+  appendItemsToTableOrder,
   updateOrderStatus,
   claimKitchenPrint,
   claimKitchenBatch,
@@ -1116,3 +1390,4 @@ module.exports = {
   itemKeyFor,
   computeKitchenDelta,
 };
+

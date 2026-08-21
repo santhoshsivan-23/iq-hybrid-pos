@@ -1,4 +1,19 @@
+const QRCode = require('qrcode');
 const db = require('../config/db');
+
+/** Get configured base URL for Smart Ordering */
+async function getBaseSmartOrderingUrl() {
+  try {
+    const [rows] = await db.execute(
+      'SELECT setting_value FROM settings WHERE setting_key = ? LIMIT 1',
+      ['smart_ordering_base_url']
+    );
+    if (rows.length > 0 && rows[0].setting_value) {
+      return rows[0].setting_value.replace(/\/+$/, '');
+    }
+  } catch (_) {}
+  return 'http://localhost:5173';
+}
 
 // POST /api/tables - Add Table
 async function addTable(req, res) {
@@ -45,10 +60,29 @@ async function addTable(req, res) {
       [result.insertId]
     );
 
+    const baseUrl = await getBaseSmartOrderingUrl();
+    const qrTargetUrl = `${baseUrl}/?tableId=${result.insertId}`;
+    let qrDataUrl = null;
+    try {
+      qrDataUrl = await QRCode.toDataURL(qrTargetUrl, {
+        width: 320,
+        margin: 2,
+        color: { dark: '#111827', light: '#FFFFFF' },
+      });
+    } catch (qrErr) {
+      console.error('QR generation error:', qrErr);
+    }
+
+    const tableObj = {
+      ...newTable[0],
+      qr_url: qrTargetUrl,
+      qr_data_url: qrDataUrl,
+    };
+
     return res.status(201).json({
       success: true,
       message: 'Table created successfully.',
-      table: newTable[0],
+      table: tableObj,
     });
   } catch (error) {
     console.error('addTable error:', error);
@@ -79,16 +113,123 @@ async function getTables(req, res) {
     sql += ' ORDER BY t.id ASC';
 
     const [tables] = await db.execute(sql, params);
+    const baseUrl = await getBaseSmartOrderingUrl();
+
+    const formatted = tables.map((t) => ({
+      ...t,
+      qr_url: `${baseUrl}/?tableId=${t.id}`,
+    }));
 
     return res.status(200).json({
       success: true,
-      tables,
+      tables: formatted,
     });
   } catch (error) {
     console.error('getTables error:', error);
     return res.status(500).json({
       success: false,
       message: 'Internal server error.',
+    });
+  }
+}
+
+// GET /api/tables/:id - Single Table Info (Used by Customer Smart Ordering App to detect table)
+async function getTableById(req, res) {
+  try {
+    const { id } = req.params;
+    const tableId = parseInt(id, 10);
+    if (isNaN(tableId)) {
+      return res.status(400).json({ success: false, message: 'Invalid table ID.' });
+    }
+
+    const [rows] = await db.execute(
+      `SELECT t.*, f.name AS floor_name 
+       FROM tables t 
+       JOIN floors f ON t.floor_id = f.id 
+       WHERE t.id = ? LIMIT 1`,
+      [tableId]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: `Table with ID #${tableId} not found.`,
+      });
+    }
+
+    const baseUrl = await getBaseSmartOrderingUrl();
+    const qrTargetUrl = `${baseUrl}/?tableId=${tableId}`;
+
+    return res.status(200).json({
+      success: true,
+      table: {
+        ...rows[0],
+        qr_url: qrTargetUrl,
+      },
+    });
+  } catch (error) {
+    console.error('getTableById error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Internal server error.',
+    });
+  }
+}
+
+// GET /api/tables/:id/qr - Generate & Return QR code image data
+async function getTableQR(req, res) {
+  try {
+    const { id } = req.params;
+    const tableId = parseInt(id, 10);
+    if (isNaN(tableId)) {
+      return res.status(400).json({ success: false, message: 'Invalid table ID.' });
+    }
+
+    const [rows] = await db.execute(
+      `SELECT t.*, f.name AS floor_name 
+       FROM tables t 
+       JOIN floors f ON t.floor_id = f.id 
+       WHERE t.id = ? LIMIT 1`,
+      [tableId]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: `Table with ID #${tableId} not found.`,
+      });
+    }
+
+    const table = rows[0];
+    const baseUrl = await getBaseSmartOrderingUrl();
+    const qrTargetUrl = `${baseUrl}/?tableId=${table.id}`;
+
+    const qrDataUrl = await QRCode.toDataURL(qrTargetUrl, {
+      width: 400,
+      margin: 2,
+      color: { dark: '#111827', light: '#FFFFFF' },
+    });
+
+    const qrSvg = await QRCode.toString(qrTargetUrl, {
+      type: 'svg',
+      margin: 2,
+      color: { dark: '#111827', light: '#FFFFFF' },
+    });
+
+    return res.status(200).json({
+      success: true,
+      table_id: table.id,
+      table_name: table.table_name,
+      floor_name: table.floor_name,
+      qr_url: qrTargetUrl,
+      qr_data_url: qrDataUrl,
+      qr_svg: qrSvg,
+    });
+  } catch (error) {
+    console.error('getTableQR error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to generate table QR code.',
     });
   }
 }
@@ -134,10 +275,16 @@ async function updateTable(req, res) {
       [id]
     );
 
+    const baseUrl = await getBaseSmartOrderingUrl();
+    const qrTargetUrl = `${baseUrl}/?tableId=${id}`;
+
     return res.status(200).json({
       success: true,
       message: 'Table updated successfully.',
-      table: updated[0],
+      table: {
+        ...updated[0],
+        qr_url: qrTargetUrl,
+      },
     });
   } catch (error) {
     console.error('updateTable error:', error);
@@ -224,7 +371,10 @@ async function deleteTable(req, res) {
 module.exports = {
   addTable,
   getTables,
+  getTableById,
+  getTableQR,
   updateTable,
   updateTableStatus,
   deleteTable,
 };
+

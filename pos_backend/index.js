@@ -18,18 +18,22 @@ const accountRoutes = require('./routes/accountRoutes');
 const terminalRoutes = require('./routes/terminalRoutes');
 const userRoutes = require('./routes/userRoutes');
 const kitchenTicketRoutes = require('./routes/kitchenTicketRoutes');
+const customerRoutes = require('./routes/customerRoutes');
+const paymentMethodRoutes = require('./routes/paymentMethodRoutes');
 const {
   ensureDashboardSchema,
   ensureTerminalPortalSchema,
   ensureLicenseSchema,
   ensureKitchenDeltaSchema,
   ensureKitchenTicketsSchema,
+  ensureCustomerSchema,
+  ensurePaymentMethodsSchema,
 } = require('./config/ensureSchema');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// ── Middleware ────────────────────────────────────────
+// ── Middleware ───────────────────────────────────────
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
@@ -55,6 +59,9 @@ app.use('/api/account', accountRoutes);
 app.use('/api/terminals', terminalRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/kitchen-tickets', kitchenTicketRoutes);
+app.use('/api/customer', customerRoutes);
+app.use('/api/customers', customerRoutes);
+app.use('/api/payment-methods', paymentMethodRoutes);
 
 // ── Health check ─────────────────────────────────────
 app.get('/', (req, res) => {
@@ -89,4 +96,9 @@ server.listen(PORT, async () => {
   await ensureKitchenDeltaSchema();
   // Kitchen display tickets — depends on orders existing (FK), so runs last.
   await ensureKitchenTicketsSchema();
+  // Smart Ordering customer table and default settings
+  await ensureCustomerSchema();
+  // Payment methods management and defaults
+  await ensurePaymentMethodsSchema();
 });
+

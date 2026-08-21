@@ -1,0 +1,625 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import './App.css';
+
+// API Services
+import {
+  fetchCustomerSettings,
+  fetchTaxSettings,
+  fetchTableDetails,
+  fetchActiveTableOrder,
+  fetchCategories,
+  fetchPaymentMethods,
+  fetchProducts,
+  submitTableOrder,
+  customerRegister,
+  customerLogin,
+} from './api/api';
+
+// Components
+import Header from './components/Header';
+import TablePickerModal from './components/TablePickerModal';
+import ModifierModal from './components/ModifierModal';
+import ComboModal from './components/ComboModal';
+import FloatingCartBar from './components/FloatingCartBar';
+import CartDrawer from './components/CartDrawer';
+import AuthModal from './components/AuthModal';
+
+// Pages / Views
+import TableOccupiedView from './pages/TableOccupiedView';
+import CurrentOrderView from './pages/CurrentOrderView';
+import TableAvailableView from './pages/TableAvailableView';
+import MenuOrderingView from './pages/MenuOrderingView';
+
+export default function App() {
+  // ── 1. Table Detection ─────────────────────────────────
+  const [tableId, setTableId] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    const paramId = params.get('tableId') || params.get('table') || params.get('tid');
+    if (paramId) return paramId;
+
+    const match = window.location.pathname.match(/\/table\/(\d+)/);
+    if (match && match[1]) return match[1];
+
+    return localStorage.getItem('smart_ordering_table_id') || '9';
+  });
+
+  const [tableInfo, setTableInfo] = useState(null);
+  const [showTablePicker, setShowTablePicker] = useState(false);
+
+  // ── 2. Settings & Customer Auth ────────────────────────
+  const [settings, setSettings] = useState({ register_with_password: false, tax_percentage: 5.0 });
+  const [customer, setCustomer] = useState(() => {
+    try {
+      const stored = localStorage.getItem('smart_ordering_customer');
+      return stored ? JSON.parse(stored) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [token, setToken] = useState(() => localStorage.getItem('smart_ordering_token') || '');
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [authSuccess, setAuthSuccess] = useState('');
+
+  // ── 3. Active Order & View State ───────────────────────
+  const [activeOrder, setActiveOrder] = useState(null);
+  // viewMode: 'table_available' | 'table_occupied' | 'current_order' | 'menu' | 'menu_continue'
+  const [viewMode, setViewMode] = useState('table_available');
+
+  // ── 4. Categories & Products ───────────────────────────
+  const [categories, setCategories] = useState([]);
+  const [selectedCategory, setSelectedCategory] = useState('all');
+  const [products, setProducts] = useState([]);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(true);
+  const [isLoadingProducts, setIsLoadingProducts] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+
+  // ── 5. Modals & Cart ───────────────────────────────────
+  const [modifierModalItem, setModifierModalItem] = useState(null);
+  const [comboModalItem, setComboModalItem] = useState(null);
+  const [cart, setCart] = useState(() => {
+    try {
+      const saved = localStorage.getItem('smart_ordering_cart');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [showCartDrawer, setShowCartDrawer] = useState(false);
+  const [paymentMethods, setPaymentMethods] = useState([]);
+  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState('');
+  const [isPlacingOrder, setIsPlacingOrder] = useState(false);
+  const [orderError, setOrderError] = useState('');
+
+  const observerTarget = useRef(null);
+
+  // Sync Cart to localStorage
+  useEffect(() => {
+    localStorage.setItem('smart_ordering_cart', JSON.stringify(cart));
+  }, [cart]);
+
+  // ── 6. Initial Data Loaders ────────────────────────────
+
+  // Settings & Tax
+  useEffect(() => {
+    async function loadSettings() {
+      try {
+        const data = await fetchCustomerSettings();
+        if (data.success) {
+          setSettings((prev) => ({
+            ...prev,
+            register_with_password: !!data.register_with_password,
+            smart_ordering_base_url: data.smart_ordering_base_url || '',
+          }));
+        }
+
+        const taxData = await fetchTaxSettings();
+        if (taxData.success && taxData.tax_percentage !== undefined) {
+          setSettings((prev) => ({ ...prev, tax_percentage: parseFloat(taxData.tax_percentage) || 5.0 }));
+        }
+      } catch (err) {
+        console.warn('Settings load error:', err);
+      }
+    }
+    loadSettings();
+  }, []);
+
+  // Table Information
+  useEffect(() => {
+    if (!tableId) return;
+    localStorage.setItem('smart_ordering_table_id', tableId);
+
+    async function loadTable() {
+      try {
+        const data = await fetchTableDetails(tableId);
+        if (data.success && data.table) {
+          setTableInfo(data.table);
+        } else {
+          setTableInfo({ id: tableId, table_name: `Table ${tableId}`, floor_name: 'Dine-In Area' });
+        }
+      } catch {
+        setTableInfo({ id: tableId, table_name: `Table ${tableId}`, floor_name: 'Ground Floor' });
+      }
+    }
+    loadTable();
+  }, [tableId]);
+
+  // Active Table Order Check
+  const checkActiveOrder = useCallback(async () => {
+    if (!tableId) return;
+    try {
+      const data = await fetchActiveTableOrder(tableId);
+      if (data.success && data.has_active_order && data.order) {
+        setActiveOrder(data.order);
+
+        // If customer signed in, show Current Order; else show Table Occupied
+        const storedCustomer = localStorage.getItem('smart_ordering_customer');
+        if (storedCustomer) {
+          setViewMode((current) => (current === 'menu_continue' ? 'menu_continue' : 'current_order'));
+        } else {
+          setViewMode('table_occupied');
+        }
+      } else {
+        // Table is available
+        setActiveOrder(null);
+        setViewMode((current) => (current === 'menu' ? 'menu' : 'table_available'));
+      }
+    } catch (err) {
+      console.warn('Active table order check error:', err);
+    }
+  }, [tableId]);
+
+  useEffect(() => {
+    checkActiveOrder();
+  }, [checkActiveOrder]);
+
+  // Periodic polling for real-time POS completion detection
+  useEffect(() => {
+    const interval = setInterval(() => {
+      checkActiveOrder();
+    }, 3500);
+    return () => clearInterval(interval);
+  }, [checkActiveOrder]);
+
+  // Categories & Payment Methods
+  useEffect(() => {
+    async function loadCatalogs() {
+      try {
+        const catData = await fetchCategories();
+        if (catData.success && Array.isArray(catData.categories)) {
+          setCategories(catData.categories);
+        }
+
+        const pmData = await fetchPaymentMethods();
+        if (pmData.success && Array.isArray(pmData.payment_methods)) {
+          setPaymentMethods(pmData.payment_methods);
+          if (pmData.payment_methods.length > 0) {
+            setSelectedPaymentMethod(pmData.payment_methods[0].name);
+          }
+        }
+      } catch (err) {
+        console.warn('Catalog load error:', err);
+      }
+    }
+    loadCatalogs();
+  }, []);
+
+  // Products with 30 per load Pagination
+  const loadProducts = useCallback(async (pageNum = 1, categoryId = 'all', append = false) => {
+    try {
+      if (pageNum === 1) setIsLoadingProducts(true);
+      else setIsLoadingMore(true);
+
+      const data = await fetchProducts({ page: pageNum, limit: 30, categoryId });
+
+      if (data.success && Array.isArray(data.products)) {
+        if (append) {
+          setProducts((prev) => {
+            const existingIds = new Set(prev.map((p) => p.id));
+            const newItems = data.products.filter((p) => !existingIds.has(p.id));
+            return [...prev, ...newItems];
+          });
+        } else {
+          setProducts(data.products);
+        }
+
+        const totalPages = data.pagination ? data.pagination.totalPages : 1;
+        setHasMore(pageNum < totalPages);
+      } else {
+        if (!append) setProducts([]);
+        setHasMore(false);
+      }
+    } catch (err) {
+      console.error('Products load error:', err);
+    } finally {
+      setIsLoadingProducts(false);
+      setIsLoadingMore(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setPage(1);
+    setHasMore(true);
+    loadProducts(1, selectedCategory, false);
+  }, [selectedCategory, loadProducts]);
+
+  // Infinite Scroll Observer
+  useEffect(() => {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0].isIntersecting && hasMore && !isLoadingProducts && !isLoadingMore) {
+          setPage((prevPage) => {
+            const nextPage = prevPage + 1;
+            loadProducts(nextPage, selectedCategory, true);
+            return nextPage;
+          });
+        }
+      },
+      { threshold: 0.1 }
+    );
+
+    const currentTarget = observerTarget.current;
+    if (currentTarget) observer.observe(currentTarget);
+    return () => {
+      if (currentTarget) observer.unobserve(currentTarget);
+    };
+  }, [hasMore, isLoadingProducts, isLoadingMore, selectedCategory, loadProducts]);
+
+  // ── 7. Cart & Order Handlers ───────────────────────────
+
+  const handleAddToCart = (product, modifiers = []) => {
+    const isCombo = product.product_type === 'combo';
+    const modifierTotal = modifiers.reduce((acc, m) => acc + (parseFloat(m.price) || 0), 0);
+    const unitPrice = parseFloat((parseFloat(product.price) + modifierTotal).toFixed(2));
+    const modKey = modifiers.map((m) => m.id).sort().join('-');
+    const cartKey = `${product.id}_${modKey}_${isCombo ? 'combo' : 'item'}`;
+
+    setCart((prev) => {
+      const existingIndex = prev.findIndex((item) => item.cartKey === cartKey);
+      if (existingIndex !== -1) {
+        const updated = [...prev];
+        updated[existingIndex].quantity += 1;
+        updated[existingIndex].total = parseFloat((updated[existingIndex].quantity * updated[existingIndex].unitPrice).toFixed(2));
+        return updated;
+      } else {
+        return [
+          ...prev,
+          {
+            cartKey,
+            product_id: product.id,
+            product_name: product.name,
+            product_type: product.product_type || 'normal',
+            unitPrice,
+            quantity: 1,
+            total: unitPrice,
+            modifiers,
+            combo_items: product.combo_items || [],
+          },
+        ];
+      }
+    });
+  };
+
+  const handleUpdateCartQty = (cartKey, delta) => {
+    setCart((prev) => {
+      return prev
+        .map((item) => {
+          if (item.cartKey === cartKey) {
+            const newQty = item.quantity + delta;
+            if (newQty <= 0) return null;
+            return {
+              ...item,
+              quantity: newQty,
+              total: parseFloat((newQty * item.unitPrice).toFixed(2)),
+            };
+          }
+          return item;
+        })
+        .filter(Boolean);
+    });
+  };
+
+  const getProductCartQty = (productId) => {
+    return cart
+      .filter((item) => item.product_id === productId)
+      .reduce((sum, item) => sum + item.quantity, 0);
+  };
+
+  const cartSubtotal = parseFloat(cart.reduce((sum, item) => sum + item.total, 0).toFixed(2));
+  const cartTaxAmt = parseFloat(((cartSubtotal * settings.tax_percentage) / 100).toFixed(2));
+  const cartGrandTotal = parseFloat((cartSubtotal + cartTaxAmt).toFixed(2));
+  const cartItemCount = cart.reduce((sum, item) => sum + item.quantity, 0);
+
+  const handlePlaceOrder = async () => {
+    if (cart.length === 0) return;
+    if (!customer) {
+      setShowCartDrawer(false);
+      setShowAuthModal(true);
+      setAuthError('Please sign in or register to place your order.');
+      return;
+    }
+
+    setIsPlacingOrder(true);
+    setOrderError('');
+
+    try {
+      const orderItemsPayload = cart.map((item) => {
+        let displayName = item.product_name;
+        if (item.modifiers && item.modifiers.length > 0) {
+          displayName += ` (${item.modifiers.map((m) => m.name).join(', ')})`;
+        } else if (item.product_type === 'combo' && item.combo_items && item.combo_items.length > 0) {
+          displayName += ` [Combo: ${item.combo_items.map((ci) => ci.name).join(', ')}]`;
+        }
+
+        return {
+          product_id: item.product_id,
+          product_name: displayName,
+          quantity: item.quantity,
+          price: item.unitPrice,
+          total: item.total,
+        };
+      });
+
+      const payload = {
+        table_id: tableId,
+        table_name: tableInfo?.table_name || `Table ${tableId}`,
+        floor_id: tableInfo?.floor_id || null,
+        floor_name: tableInfo?.floor_name || 'Ground Floor',
+        customer_name: customer.name,
+        customer_phone: customer.phone,
+        payment_method: selectedPaymentMethod || 'Cash',
+        items: orderItemsPayload,
+        subtotal: cartSubtotal,
+        tax_percentage: settings.tax_percentage,
+        tax_amount: cartTaxAmt,
+        grand_total: cartGrandTotal,
+        order_type: 'DineIn',
+        order_status: 'KitchenIn',
+      };
+
+      const data = await submitTableOrder(tableId, payload, token);
+
+      if (data.success && data.order) {
+        setCart([]);
+        setShowCartDrawer(false);
+        setActiveOrder(data.order);
+        setViewMode('current_order');
+      } else {
+        setOrderError(data.message || 'Failed to place order.');
+      }
+    } catch (err) {
+      console.error('Order placement error:', err);
+      setOrderError('Network error connecting to restaurant server.');
+    } finally {
+      setIsPlacingOrder(false);
+    }
+  };
+
+  // ── 8. Auth Handlers ───────────────────────────────────
+
+  const handleAuthSubmit = async ({ isRegister, name, phone, password }) => {
+    setAuthError('');
+    setAuthSuccess('');
+
+    if (!phone.trim()) {
+      setAuthError('Please enter your phone number.');
+      return;
+    }
+    if (isRegister && !name.trim()) {
+      setAuthError('Please enter your full name.');
+      return;
+    }
+    if (settings.register_with_password && !password.trim()) {
+      setAuthError('Please enter your password.');
+      return;
+    }
+
+    setAuthLoading(true);
+
+    try {
+      const payload = {
+        phone: phone.trim(),
+        password: password ? password.trim() : undefined,
+        name: name ? name.trim() : undefined,
+      };
+
+      const data = isRegister ? await customerRegister(payload) : await customerLogin(payload);
+
+      if (!data.success) {
+        setAuthError(data.message || 'Authentication failed.');
+        setAuthLoading(false);
+        return;
+      }
+
+      setCustomer(data.customer);
+      setToken(data.token);
+      localStorage.setItem('smart_ordering_customer', JSON.stringify(data.customer));
+      localStorage.setItem('smart_ordering_token', data.token);
+      setShowAuthModal(false);
+
+      checkActiveOrder();
+    } catch (err) {
+      console.error('Auth error:', err);
+      setAuthError('Network error. Please try again.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleLogout = () => {
+    setCustomer(null);
+    setToken('');
+    localStorage.removeItem('smart_ordering_customer');
+    localStorage.removeItem('smart_ordering_token');
+    checkActiveOrder();
+  };
+
+  const handleSelectTable = (id) => {
+    setTableId(String(id));
+    setShowTablePicker(false);
+    const newUrl = `${window.location.pathname}?tableId=${id}`;
+    window.history.pushState({ path: newUrl }, '', newUrl);
+  };
+
+  const tableNameDisplay = tableInfo?.table_name || (tableId ? `Table ${tableId}` : 'Table —');
+
+  // Group products by category when "All" is selected
+  const groupedProducts = (() => {
+    if (selectedCategory !== 'all') {
+      return [{ category_id: selectedCategory, category_name: 'Selected Category', items: products }];
+    }
+
+    const map = new Map();
+    map.set('uncategorized', { category_id: null, category_name: 'General Menu', items: [] });
+
+    categories.forEach((cat) => {
+      map.set(cat.id, { category_id: cat.id, category_name: cat.name, items: [] });
+    });
+
+    products.forEach((p) => {
+      const catId = p.category_id;
+      if (catId && map.has(catId)) {
+        map.get(catId).items.push(p);
+      } else {
+        map.get('uncategorized').items.push(p);
+      }
+    });
+
+    return Array.from(map.values()).filter((group) => group.items.length > 0);
+  })();
+
+  return (
+    <div className="app-container">
+      {/* ── HEADER ── */}
+      <Header
+        tableNameDisplay={tableNameDisplay}
+        onOpenTablePicker={() => setShowTablePicker(!showTablePicker)}
+        customer={customer}
+        onLogout={handleLogout}
+        onOpenAuth={() => setShowAuthModal(true)}
+      />
+
+      {/* ── MAIN CONTENT ── */}
+      <main className="main-content">
+        {/* Table Selector Modal */}
+        {showTablePicker && (
+          <TablePickerModal
+            tableId={tableId}
+            tableNameDisplay={tableNameDisplay}
+            onSelectTable={handleSelectTable}
+            onClose={() => setShowTablePicker(false)}
+          />
+        )}
+
+        {/* State 1: Table Occupied */}
+        {viewMode === 'table_occupied' && !customer && (
+          <TableOccupiedView
+            tableNameDisplay={tableNameDisplay}
+            onOpenLogin={() => setShowAuthModal(true)}
+          />
+        )}
+
+        {/* State 2: Current Order */}
+        {viewMode === 'current_order' && activeOrder && (
+          <CurrentOrderView
+            tableNameDisplay={tableNameDisplay}
+            activeOrder={activeOrder}
+            onContinueOrdering={() => setViewMode('menu_continue')}
+          />
+        )}
+
+        {/* State 3: Table Available */}
+        {viewMode === 'table_available' && !activeOrder && (
+          <TableAvailableView
+            tableNameDisplay={tableNameDisplay}
+            onStartNewOrder={() => {
+              setCart([]);
+              setViewMode('menu');
+            }}
+          />
+        )}
+
+        {/* State 4: Product Menu */}
+        {(viewMode === 'menu' || viewMode === 'menu_continue') && (
+          <MenuOrderingView
+            activeOrder={activeOrder}
+            categories={categories}
+            selectedCategory={selectedCategory}
+            onSelectCategory={setSelectedCategory}
+            groupedProducts={groupedProducts}
+            isLoadingProducts={isLoadingProducts}
+            isLoadingMore={isLoadingMore}
+            hasMore={hasMore}
+            getProductCartQty={getProductCartQty}
+            onAddToCart={handleAddToCart}
+            onUpdateCartQty={handleUpdateCartQty}
+            onOpenModifierModal={setModifierModalItem}
+            onOpenComboModal={setComboModalItem}
+            onViewActiveOrder={() => setViewMode('current_order')}
+            observerTargetRef={observerTarget}
+          />
+        )}
+      </main>
+
+      {/* ── FLOATING CART BAR ── */}
+      <FloatingCartBar
+        cartItemCount={cartItemCount}
+        cartGrandTotal={cartGrandTotal}
+        hasActiveOrder={!!activeOrder}
+        onOpenCart={() => setShowCartDrawer(true)}
+      />
+
+      {/* ── MODALS ── */}
+      {modifierModalItem && (
+        <ModifierModal
+          product={modifierModalItem}
+          onClose={() => setModifierModalItem(null)}
+          onAddCustomized={handleAddToCart}
+        />
+      )}
+
+      {comboModalItem && (
+        <ComboModal
+          product={comboModalItem}
+          onClose={() => setComboModalItem(null)}
+          onAddCombo={handleAddToCart}
+        />
+      )}
+
+      {showCartDrawer && (
+        <CartDrawer
+          tableNameDisplay={tableNameDisplay}
+          activeOrder={activeOrder}
+          cart={cart}
+          cartSubtotal={cartSubtotal}
+          cartTaxAmt={cartTaxAmt}
+          cartGrandTotal={cartGrandTotal}
+          taxPercentage={settings.tax_percentage}
+          paymentMethods={paymentMethods}
+          selectedPaymentMethod={selectedPaymentMethod}
+          onSelectPaymentMethod={setSelectedPaymentMethod}
+          onUpdateCartQty={handleUpdateCartQty}
+          onPlaceOrder={handlePlaceOrder}
+          isPlacingOrder={isPlacingOrder}
+          orderError={orderError}
+          onClose={() => setShowCartDrawer(false)}
+        />
+      )}
+
+      {showAuthModal && (
+        <AuthModal
+          tableNameDisplay={tableNameDisplay}
+          registerWithPassword={settings.register_with_password}
+          onAuthSubmit={handleAuthSubmit}
+          authLoading={authLoading}
+          authError={authError}
+          authSuccess={authSuccess}
+          initialTab="login"
+          onClose={() => setShowAuthModal(false)}
+        />
+      )}
+    </div>
+  );
+}

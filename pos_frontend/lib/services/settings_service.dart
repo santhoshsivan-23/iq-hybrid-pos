@@ -103,4 +103,124 @@ class SettingsService {
       return true; // Still saved locally
     }
   }
+
+  /// Get register with password setting (default false)
+  Future<bool> getRegisterWithPassword() async {
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        final body = jsonDecode(response.body) as Map<String, dynamic>;
+        if (body['success'] == true) {
+          final settings = body['settings'] as Map<String, dynamic>? ?? {};
+          final val = settings['register_with_password']?.toString() ?? 'false';
+          return val == 'true' || val == '1';
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// Save register with password setting
+  Future<bool> setRegisterWithPassword(bool enabled) async {
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+      final response = await http.post(
+        uri,
+        headers: AppConstants.jsonHeaders,
+        body: jsonEncode({
+          'setting_key': 'register_with_password',
+          'setting_value': enabled ? 'true' : 'false',
+        }),
+      ).timeout(const Duration(seconds: 10));
+
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      return body['success'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Get Smart Ordering base web URL
+  Future<String> getSmartOrderingBaseUrl() async {
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        final body = jsonDecode(response.body) as Map<String, dynamic>;
+        if (body['success'] == true) {
+          final settings = body['settings'] as Map<String, dynamic>? ?? {};
+          return settings['smart_ordering_base_url']?.toString() ?? 'http://localhost:5173';
+        }
+      }
+    } catch (_) {}
+    return 'http://localhost:5173';
+  }
+
+  /// Save Smart Ordering base web URL
+  Future<bool> setSmartOrderingBaseUrl(String url) async {
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+      final response = await http.post(
+        uri,
+        headers: AppConstants.jsonHeaders,
+        body: jsonEncode({
+          'setting_key': 'smart_ordering_base_url',
+          'setting_value': url.trim(),
+        }),
+      ).timeout(const Duration(seconds: 10));
+
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      return body['success'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Fetch table QR details from backend
+  Future<Map<String, dynamic>?> getTableQR(int tableId) async {
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$tableId/qr');
+      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body) as Map<String, dynamic>;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Get list of payment methods
+  Future<List<Map<String, dynamic>>> getPaymentMethods({bool enabledOnly = false}) async {
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/payment-methods${enabledOnly ? "?enabled_only=true" : ""}');
+      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(response.body) as Map<String, dynamic>;
+        if (body['success'] == true && body['payment_methods'] is List) {
+          return List<Map<String, dynamic>>.from(body['payment_methods'] as List);
+        }
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  /// Toggle payment method enable/disable
+  Future<bool> togglePaymentMethod(int id, bool isEnabled) async {
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/payment-methods/$id/toggle');
+      final response = await http.put(
+        uri,
+        headers: AppConstants.jsonHeaders,
+        body: jsonEncode({'is_enabled': isEnabled}),
+      ).timeout(const Duration(seconds: 10));
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      return body['success'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
 }
+
+

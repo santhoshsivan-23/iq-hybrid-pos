@@ -20,6 +20,24 @@
 
   var MODULES = [
     {
+      title: 'Tables & QR Codes',
+      body: 'Floor & table management. Generate, view and print Smart Ordering QR codes for tables.',
+      href: 'tables.html',
+      action: 'Open tables & QR',
+    },
+    {
+      title: 'Customers',
+      body: 'Registered smart ordering customers and password registration setting toggle.',
+      href: 'customers.html',
+      action: 'Open customers',
+    },
+    {
+      title: 'Payment Methods',
+      body: 'Configure and enable/disable payment methods for Smart Ordering and POS checkout.',
+      href: 'payments.html',
+      action: 'Open payment methods',
+    },
+    {
       title: 'Category Management',
       body: 'Create and edit the categories products are filed under. The same '
         + 'categories the POS shows.',
@@ -61,17 +79,26 @@
   }
 
   function setStat(id, value) {
-    document.getElementById(id).textContent = value;
+    var el = document.getElementById(id);
+    if (el) el.textContent = value;
   }
 
   /**
    * Each count is fetched on its own and failures are swallowed per card.
-   *
-   * One endpoint being down should cost its own number, not the page: a
-   * dashboard that renders three figures and a dash is still useful, and an
-   * error screen instead of the module links is not.
    */
   function loadCounts() {
+    Api.get('/api/tables')
+      .then(function (payload) {
+        setStat('stat-tables', (payload.tables || []).length);
+      })
+      .catch(function () { setStat('stat-tables', '—'); });
+
+    Api.get('/api/customers/all?page=1&limit=1')
+      .then(function (payload) {
+        setStat('stat-customers', payload.pagination ? payload.pagination.total : '—');
+      })
+      .catch(function () { setStat('stat-customers', '—'); });
+
     // limit=1 — only the pagination total is wanted, not the rows.
     Api.get('/api/categories?page=1&limit=1')
       .then(function (payload) {

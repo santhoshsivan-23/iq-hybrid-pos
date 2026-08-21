@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/floor_table_model.dart';
@@ -49,10 +51,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _taxCtrl = TextEditingController();
   _CardFeedback? _taxFeedback;
 
+  // ── Card 4: Smart Ordering & Customer Settings ──────────
+  bool _isLoadingSmartOrdering = true;
+  bool _isSavingSmartOrdering = false;
+  bool _savedRegisterWithPassword = false;
+  bool _draftRegisterWithPassword = false;
+  String _savedSmartOrderingUrl = 'http://localhost:5173';
+  final TextEditingController _smartOrderingUrlCtrl = TextEditingController();
+  _CardFeedback? _smartOrderingFeedback;
+
   @override
   void initState() {
     super.initState();
-    // Three independent fetches — a card never waits on, or refetches for,
+    // Four independent fetches — a card never waits on, or refetches for,
     // another card's data.
     _loadGridSettings();
     _loadFloors();
@@ -542,6 +553,126 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Future<void> _openTableQRDialog(TableModel table) async {
+    showDialog(
+      context: context,
+      builder: (ctx) => FutureBuilder<Map<String, dynamic>?>(
+        future: SettingsService.instance.getTableQR(table.id),
+        builder: (context, snapshot) {
+          final data = snapshot.data;
+          final qrUrl = data?['qr_url'] ?? '${AppConstants.baseUrl}/?tableId=${table.id}';
+          final qrDataUrl = data?['qr_data_url'] as String?;
+
+          return AlertDialog(
+            backgroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                const Icon(Icons.qr_code_2_rounded, color: AppConstants.posGreen, size: 24),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${table.tableName} — Smart Ordering QR',
+                        style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                      ),
+                      Text(
+                        'Floor: ${_selectedFloor?.name ?? "Floor"} · Unique ID: #${table.id}',
+                        style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFE5E7EB)),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.05),
+                        blurRadius: 10,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: snapshot.connectionState == ConnectionState.waiting
+                      ? const SizedBox(
+                          width: 180,
+                          height: 180,
+                          child: Center(child: CircularProgressIndicator(color: AppConstants.posGreen)),
+                        )
+                      : qrDataUrl != null && qrDataUrl.contains(',')
+                          ? Image.memory(
+                              base64Decode(qrDataUrl.split(',').last),
+                              width: 180,
+                              height: 180,
+                              fit: BoxFit.contain,
+                            )
+                          : Container(
+                              width: 180,
+                              height: 180,
+                              color: const Color(0xFFF3F4F6),
+                              child: const Center(child: Icon(Icons.qr_code_rounded, size: 90, color: AppConstants.posGreenDark)),
+                            ),
+                ),
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF9FAFB),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFE5E7EB)),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          qrUrl,
+                          style: GoogleFonts.robotoMono(fontSize: 11, color: AppConstants.posTextMedium),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        icon: const Icon(Icons.copy_rounded, size: 16, color: AppConstants.posGreen),
+                        tooltip: 'Copy Smart Ordering URL',
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: qrUrl));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Table QR URL copied to clipboard!'),
+                              duration: Duration(seconds: 2),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text('Close', style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontWeight: FontWeight.w600)),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   // ══════════════════════════════════════════════════
   //  CARD 3 — TAX PERCENTAGE
   // ══════════════════════════════════════════════════
@@ -599,6 +730,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   // ══════════════════════════════════════════════════
+  //  CARD 4 — SMART ORDERING & CUSTOMER SETTINGS
+  // ══════════════════════════════════════════════════
+
+  Future<void> _loadSmartOrderingSettings() async {
+    setState(() => _isLoadingSmartOrdering = true);
+    final isPassReq = await SettingsService.instance.getRegisterWithPassword();
+    final baseUrl = await SettingsService.instance.getSmartOrderingBaseUrl();
+    if (!mounted) return;
+    setState(() {
+      _savedRegisterWithPassword = isPassReq;
+      _draftRegisterWithPassword = isPassReq;
+      _savedSmartOrderingUrl = baseUrl;
+      _smartOrderingUrlCtrl.text = baseUrl;
+      _isLoadingSmartOrdering = false;
+    });
+  }
+
+  bool get _isSmartOrderingDirty {
+    return _draftRegisterWithPassword != _savedRegisterWithPassword ||
+        _smartOrderingUrlCtrl.text.trim() != _savedSmartOrderingUrl;
+  }
+
+  Future<void> _saveSmartOrderingSettings() async {
+    setState(() {
+      _isSavingSmartOrdering = true;
+      _smartOrderingFeedback = null;
+    });
+
+    final okPass = await SettingsService.instance.setRegisterWithPassword(_draftRegisterWithPassword);
+    final okUrl = await SettingsService.instance.setSmartOrderingBaseUrl(_smartOrderingUrlCtrl.text.trim());
+
+    if (!mounted) return;
+    setState(() {
+      _isSavingSmartOrdering = false;
+      if (okPass && okUrl) {
+        _savedRegisterWithPassword = _draftRegisterWithPassword;
+        _savedSmartOrderingUrl = _smartOrderingUrlCtrl.text.trim();
+        _smartOrderingFeedback = const _CardFeedback('Smart Ordering settings saved successfully.');
+      } else {
+        _smartOrderingFeedback = const _CardFeedback('Could not save Smart Ordering settings.', isError: true);
+      }
+    });
+  }
+
+  // ══════════════════════════════════════════════════
   //  BUILD
   // ══════════════════════════════════════════════════
 
@@ -618,6 +794,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _buildProductGridSettingsCard(),
                   const SizedBox(height: 24),
                   _buildFloorAndTableManagementCard(),
+                  const SizedBox(height: 24),
+                  _buildSmartOrderingCard(),
                   const SizedBox(height: 24),
                   _buildTaxSettingsCard(),
                 ],
@@ -667,6 +845,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _loadGridSettings();
               _loadFloors();
               _loadTaxSettings();
+              _loadSmartOrderingSettings();
             },
             icon: const Icon(Icons.refresh_rounded, color: Color(0xFF6B7280)),
             tooltip: 'Reload all sections',
@@ -1107,6 +1286,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
               GestureDetector(
+                onTap: () => _openTableQRDialog(table),
+                child: const Tooltip(
+                  message: 'View Smart Ordering QR Code',
+                  child: Icon(Icons.qr_code_2_rounded, size: 18, color: AppConstants.posGreenDark),
+                ),
+              ),
+              const SizedBox(width: 6),
+              GestureDetector(
                 onTap: () => _openEditTableDialog(table),
                 child: const Icon(Icons.edit_outlined, size: 16, color: Color(0xFF6B7280)),
               ),
@@ -1118,19 +1305,127 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
           ),
           const Spacer(),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: table.isAvailable ? AppConstants.posGreen : const Color(0xFFF97316),
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Text(
-              table.status,
-              style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.white),
-            ),
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: table.isAvailable ? AppConstants.posGreen : const Color(0xFFF97316),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  table.status,
+                  style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.white),
+                ),
+              ),
+              const Spacer(),
+              Text(
+                'ID: #${table.id}',
+                style: GoogleFonts.robotoMono(fontSize: 10, fontWeight: FontWeight.w600, color: AppConstants.posTextMedium),
+              ),
+            ],
           ),
         ],
       ),
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  CARD 4 — SMART ORDERING & CUSTOMER SETTINGS
+  // ══════════════════════════════════════════════════
+
+  Widget _buildSmartOrderingCard() {
+    return _configCard(
+      icon: Icons.qr_code_scanner_rounded,
+      title: 'Smart Ordering & Customer Settings',
+      subtitle: 'Configure customer registration password requirements and Smart Ordering web URL.',
+      child: _isLoadingSmartOrdering
+          ? _cardLoader()
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF9FAFB),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFE5E7EB)),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Register with Password',
+                              style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              _draftRegisterWithPassword
+                                  ? 'Enabled: Customer registration requires Name, Phone Number, and Password. Login requires Phone & Password.'
+                                  : 'Disabled: Customer registration requires Name & Phone Number only. Login requires Phone Number.',
+                              style: GoogleFonts.inter(fontSize: 12.5, color: AppConstants.posTextMedium),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Switch(
+                        value: _draftRegisterWithPassword,
+                        activeTrackColor: AppConstants.posGreen,
+                        onChanged: (val) => setState(() {
+                          _draftRegisterWithPassword = val;
+                          _smartOrderingFeedback = null;
+                        }),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Text(
+                  'Smart Ordering App Web Base URL',
+                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+                ),
+                const SizedBox(height: 6),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: TextFormField(
+                    controller: _smartOrderingUrlCtrl,
+                    style: GoogleFonts.inter(fontSize: 13.5, color: AppConstants.posTextDark),
+                    onChanged: (_) => setState(() => _smartOrderingFeedback = null),
+                    decoration: InputDecoration(
+                      hintText: 'e.g. http://localhost:5173',
+                      filled: true,
+                      fillColor: const Color(0xFFF9FAFB),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: const BorderSide(color: AppConstants.posBorderMedium),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: const BorderSide(color: AppConstants.posBorderMedium),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.5),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+      footer: _isLoadingSmartOrdering
+          ? null
+          : _cardFooter(
+              isDirty: _isSmartOrderingDirty,
+              isSaving: _isSavingSmartOrdering,
+              onSave: _saveSmartOrderingSettings,
+              feedback: _smartOrderingFeedback,
+              label: 'Save Smart Ordering Settings',
+            ),
     );
   }
 
@@ -1237,3 +1532,4 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 }
+

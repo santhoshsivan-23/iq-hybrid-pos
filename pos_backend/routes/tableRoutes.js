@@ -3,6 +3,8 @@ const router = express.Router();
 const {
   addTable,
   getTables,
+  getTableById,
+  getTableQR,
   updateTable,
   updateTableStatus,
   deleteTable,
@@ -10,8 +12,11 @@ const {
 
 router.post('/', addTable);
 router.get('/', getTables);
+router.get('/:id', getTableById);
+router.get('/:id/qr', getTableQR);
 router.put('/:id', updateTable);
 router.put('/:id/status', updateTableStatus);
 router.delete('/:id', deleteTable);
 
 module.exports = router;
+

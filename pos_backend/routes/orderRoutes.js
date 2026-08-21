@@ -7,6 +7,8 @@ const {
   getOrderStats,
   deleteCancelledOrders,
   getOrderById,
+  getActiveOrderByTable,
+  appendItemsToTableOrder,
   updateOrderStatus,
   claimKitchenPrint,
   claimKitchenBatch,
@@ -23,6 +25,11 @@ router.post('/',                      createOrder);
 router.get('/',                       getOrders);
 router.get('/stats',                  getOrderStats);
 router.delete('/cancelled',           deleteCancelledOrders);
+
+// Active Table Order routes for Smart Ordering
+router.get('/active-table/:tableId',  getActiveOrderByTable);
+router.post('/append-table/:tableId', appendItemsToTableOrder);
+
 router.get('/:id',                    getOrderById);
 router.put('/:id/status',             updateOrderStatus);
 router.post('/:id/kitchen-print',     claimKitchenPrint);
