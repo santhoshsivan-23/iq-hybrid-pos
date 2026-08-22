@@ -42,6 +42,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _isSavingGrid = false;
   int _savedGridColumns = 4;
   int _draftGridColumns = 4;
+  bool _savedShowProductImages = true;
+  bool _draftShowProductImages = true;
   _CardFeedback? _gridFeedback;
 
   // ── Card 2: Floor & table management ────────────────────
@@ -140,10 +142,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadGridSettings() async {
     setState(() => _isLoadingGrid = true);
     final cols = await SettingsService.instance.getProductGridColumns();
+    final showImages = await SettingsService.instance.getShowProductImages();
     if (!mounted) return;
     setState(() {
       _savedGridColumns = cols;
       _draftGridColumns = cols;
+      _savedShowProductImages = showImages;
+      _draftShowProductImages = showImages;
       _isLoadingGrid = false;
     });
   }
@@ -154,15 +159,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _gridFeedback = null;
     });
 
-    final ok = await SettingsService.instance.setProductGridColumns(_draftGridColumns);
+    final okCols = await SettingsService.instance.setProductGridColumns(_draftGridColumns);
+    final okImages = await SettingsService.instance.setShowProductImages(_draftShowProductImages);
     if (!mounted) return;
 
     setState(() {
       _isSavingGrid = false;
-      if (ok) {
+      if (okCols && okImages) {
         _savedGridColumns = _draftGridColumns;
+        _savedShowProductImages = _draftShowProductImages;
         _gridFeedback = _CardFeedback(
-          'Product grid saved — $_draftGridColumns products per row.',
+          'Product grid saved — $_draftGridColumns products per row, images ${_draftShowProductImages ? "enabled" : "hidden"}.',
         );
       } else {
         _gridFeedback = const _CardFeedback(
@@ -173,7 +180,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
   }
 
-  bool get _isGridDirty => _draftGridColumns != _savedGridColumns;
+  bool get _isGridDirty =>
+      _draftGridColumns != _savedGridColumns ||
+      _draftShowProductImages != _savedShowProductImages;
 
   // ══════════════════════════════════════════════════
   //  CARD 2 — FLOOR & TABLE MANAGEMENT
@@ -1319,55 +1328,186 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return _configCard(
       icon: Icons.grid_view_rounded,
       title: 'Product Grid Layout Settings',
-      subtitle: 'Customize the number of products displayed per row in Quick Sale and Dine-in.',
+      subtitle: 'Customize product card image display and column density for Quick Sale and Dine-in.',
       child: _isLoadingGrid
           ? _cardLoader()
-          : Wrap(
-              spacing: 12,
-              runSpacing: 12,
-              children: columnOptions.map((cols) {
-                final isSelected = _draftGridColumns == cols;
-                return GestureDetector(
-                  onTap: () => setState(() {
-                    _draftGridColumns = cols;
-                    _gridFeedback = null;
-                  }),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                    decoration: BoxDecoration(
-                      color: isSelected ? AppConstants.posGreen : const Color(0xFFF3F4F6),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: isSelected ? AppConstants.posGreen : const Color(0xFFE5E7EB),
-                        width: 1.5,
-                      ),
-                      boxShadow: isSelected
-                          ? [BoxShadow(color: AppConstants.posGreen.withValues(alpha: 0.25), blurRadius: 6, offset: const Offset(0, 2))]
-                          : [],
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.grid_on_rounded,
-                          size: 16,
-                          color: isSelected ? Colors.white : AppConstants.posTextMedium,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          '$cols per row',
-                          style: GoogleFonts.inter(
-                            fontSize: 13,
-                            fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                            color: isSelected ? Colors.white : AppConstants.posTextDark,
-                          ),
-                        ),
-                      ],
-                    ),
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // ── Toggle: Enable Product Images ──
+                Text(
+                  'Product Images Visibility',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
                   ),
-                );
-              }).toList(),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Enable to display 1:1 square product images. Disable for a clean text-only card layout with maximum name and price visibility.',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    color: AppConstants.posTextMedium,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    // [ ON ] Show Product Images
+                    GestureDetector(
+                      onTap: () => setState(() {
+                        _draftShowProductImages = true;
+                        _gridFeedback = null;
+                      }),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                        decoration: BoxDecoration(
+                          color: _draftShowProductImages ? AppConstants.posGreen : const Color(0xFFF3F4F6),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: _draftShowProductImages ? AppConstants.posGreen : const Color(0xFFE5E7EB),
+                            width: 1.5,
+                          ),
+                          boxShadow: _draftShowProductImages
+                              ? [BoxShadow(color: AppConstants.posGreen.withValues(alpha: 0.25), blurRadius: 6, offset: const Offset(0, 2))]
+                              : [],
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.image_rounded,
+                              size: 16,
+                              color: _draftShowProductImages ? Colors.white : AppConstants.posTextMedium,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Show Product Images',
+                              style: GoogleFonts.inter(
+                                fontSize: 13,
+                                fontWeight: _draftShowProductImages ? FontWeight.w700 : FontWeight.w600,
+                                color: _draftShowProductImages ? Colors.white : AppConstants.posTextDark,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    // [ OFF ] Hide Product Images
+                    GestureDetector(
+                      onTap: () => setState(() {
+                        _draftShowProductImages = false;
+                        _gridFeedback = null;
+                      }),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                        decoration: BoxDecoration(
+                          color: !_draftShowProductImages ? const Color(0xFF374151) : const Color(0xFFF3F4F6),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: !_draftShowProductImages ? const Color(0xFF374151) : const Color(0xFFE5E7EB),
+                            width: 1.5,
+                          ),
+                          boxShadow: !_draftShowProductImages
+                              ? [BoxShadow(color: Colors.black.withValues(alpha: 0.2), blurRadius: 6, offset: const Offset(0, 2))]
+                              : [],
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.hide_image_rounded,
+                              size: 16,
+                              color: !_draftShowProductImages ? Colors.white : AppConstants.posTextMedium,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Hide Product Images',
+                              style: GoogleFonts.inter(
+                                fontSize: 13,
+                                fontWeight: !_draftShowProductImages ? FontWeight.w700 : FontWeight.w600,
+                                color: !_draftShowProductImages ? Colors.white : AppConstants.posTextDark,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 22),
+                const Divider(color: Color(0xFFF3F4F6), height: 1),
+                const SizedBox(height: 18),
+                // ── Products per Row (Columns) ──
+                Text(
+                  'Products Per Row (Max Columns)',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'On tablet and desktop screens, the grid automatically fills up to this column density based on screen width.',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    color: AppConstants.posTextMedium,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: columnOptions.map((cols) {
+                    final isSelected = _draftGridColumns == cols;
+                    return GestureDetector(
+                      onTap: () => setState(() {
+                        _draftGridColumns = cols;
+                        _gridFeedback = null;
+                      }),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: isSelected ? AppConstants.posGreen : const Color(0xFFF3F4F6),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: isSelected ? AppConstants.posGreen : const Color(0xFFE5E7EB),
+                            width: 1.5,
+                          ),
+                          boxShadow: isSelected
+                              ? [BoxShadow(color: AppConstants.posGreen.withValues(alpha: 0.25), blurRadius: 6, offset: const Offset(0, 2))]
+                              : [],
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.grid_on_rounded,
+                              size: 15,
+                              color: isSelected ? Colors.white : AppConstants.posTextMedium,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              '$cols per row',
+                              style: GoogleFonts.inter(
+                                fontSize: 13,
+                                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                                color: isSelected ? Colors.white : AppConstants.posTextDark,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ],
             ),
       footer: _isLoadingGrid
           ? null

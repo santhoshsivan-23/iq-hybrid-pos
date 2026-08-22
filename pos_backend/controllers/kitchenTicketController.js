@@ -57,7 +57,24 @@ async function createTicketForOrder({
   items      = [],
 }) {
   try {
-    const itemsJson = JSON.stringify(items || []);
+    // Always use the complete accumulated item list for the order so the
+    // Kitchen In Mode screen displays all dishes ordered across all rounds.
+    let fullItems = items || [];
+    if (orderId) {
+      try {
+        const [orderItemRows] = await db.execute(
+          'SELECT id, product_id, product_name, quantity, price, total FROM order_items WHERE order_id = ? ORDER BY id ASC',
+          [orderId]
+        );
+        if (orderItemRows && orderItemRows.length > 0) {
+          fullItems = orderItemRows;
+        }
+      } catch (dbErr) {
+        console.warn('createTicketForOrder fetch order_items warning:', dbErr.message);
+      }
+    }
+
+    const itemsJson = JSON.stringify(fullItems || []);
 
     // Check if a ticket already exists for this order
     const [existing] = await db.execute(
@@ -126,11 +143,14 @@ async function createTicketForOrder({
       table_name:            tableName,
       customer_name:         customerName,
       kitchen_ticket_status: 'KitchenIn',
-      items:                 items || [],
+      items:                 fullItems || [],
     };
 
     emitToBusiness(businessId, 'kitchen_ticket_created', payload);
     emitToBusiness(businessId, 'kitchen_ticket_updated', payload);
+    if (tableId) {
+      emitToTable(tableId, 'kitchen_ticket_updated', payload);
+    }
   } catch (err) {
     console.error('createTicketForOrder failed (non-fatal):', err.message);
   }

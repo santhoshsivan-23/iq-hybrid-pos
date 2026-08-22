@@ -399,6 +399,13 @@ async function ensureCustomerSchema() {
       ON DUPLICATE KEY UPDATE setting_key = setting_key
     `);
 
+    // Product Grid Image visibility — ON by default ('true')
+    await db.query(`
+      INSERT INTO settings (setting_key, setting_value) 
+      VALUES ('show_product_images', 'true') 
+      ON DUPLICATE KEY UPDATE setting_key = setting_key
+    `);
+
     // Create customers table
     if (!(await tableExists('customers'))) {
       await db.query(`

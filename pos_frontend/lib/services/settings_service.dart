@@ -11,6 +11,7 @@ class SettingsService {
 
   static const String prefTaxKey = 'configured_tax_percentage';
   static const String prefGridColumnsKey = 'configured_product_grid_columns';
+  static const String prefShowProductImagesKey = 'configured_show_product_images';
 
   // ── Sync Settings keys ───────────────────────────────────────────
   // These are written by [syncSettings] and read by [getLocalTax] /
@@ -106,6 +107,39 @@ class SettingsService {
         body: jsonEncode({
           'setting_key': 'product_grid_columns',
           'setting_value': columns.toString(),
+        }),
+      ).timeout(const Duration(seconds: 5));
+      return true;
+    } catch (_) {
+      return true; // Still saved locally
+    }
+  }
+
+  /// Get whether product images should be displayed in the product grid (default true)
+  Future<bool> getShowProductImages() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final show = prefs.getBool(prefShowProductImagesKey);
+      if (show != null) {
+        return show;
+      }
+    } catch (_) {}
+    return true; // Default ON (Show product images)
+  }
+
+  /// Save product images visibility setting (true = Show Images, false = Hide Images)
+  Future<bool> setShowProductImages(bool show) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(prefShowProductImagesKey, show);
+
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+      await http.post(
+        uri,
+        headers: AppConstants.jsonHeaders,
+        body: jsonEncode({
+          'setting_key': 'show_product_images',
+          'setting_value': show.toString(),
         }),
       ).timeout(const Duration(seconds: 5));
       return true;

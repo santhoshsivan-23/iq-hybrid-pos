@@ -243,12 +243,16 @@ async function createOrder(req, res) {
     // Writing it before the broadcast makes the event's arrival a guarantee
     // that the floor plan is worth rereading. The redundant client PUTs remain
     // harmless — they set the same value.
-    if (typeVal === 'DineIn' && tId && statusVal === 'KitchenIn') {
+    if (typeVal === 'DineIn' && tId && (statusVal === 'KitchenIn' || statusVal === 'Pending')) {
       try {
         await db.execute(
           "UPDATE tables SET status = 'Reserved' WHERE id = ?",
           [tId]
         );
+        emitToBusiness(businessId, 'table.updated', {
+          table_id: tId,
+          status: 'Reserved',
+        });
       } catch (tableError) {
         // A table that could not be seated must not fail the order — the food
         // still has to be cooked. The floor plan self-corrects on next refresh.
@@ -1328,41 +1332,53 @@ async function appendItemsToTableOrder(req, res) {
       [newSubtotal, taxAmt, grandTotal, customerVal, paymentVal, orderId]
     );
 
-    // Keep table reserved
+    // Keep table reserved and notify floor plan
     await db.execute("UPDATE tables SET status = 'Reserved' WHERE id = ?", [tId]);
+    const bId = order.business_id || '100';
+    emitToBusiness(bId, 'table.updated', {
+      table_id: tId,
+      status: 'Reserved',
+    });
 
-    // Send Kitchen ticket delta
+    // Send Kitchen ticket update (accumulates all items of the order)
     try {
       await createTicketForOrder({
         orderId,
         orderNumber: order.order_number,
         orderType: 'DineIn',
-        businessId: order.business_id || '100',
+        businessId: bId,
         tableId: tId,
         tableName: order.table_name,
         customerName: customerVal,
-        items: items, // Send newly appended items to kitchen
+        items: existingItems,
       });
     } catch (kErr) {
       console.warn('Kitchen ticket append notice error:', kErr);
     }
 
-    // Emit live socket event to POS / KDS terminals
-    const bId = order.business_id || '100';
-    const tablePayload = {
+    // Emit live socket event to POS / KDS terminals (triggers KitchenAutoPrint & floor plan refresh)
+    const broadcastPayload = {
       order_id: orderId,
       order_number: order.order_number,
+      business_id: bId,
+      terminal_id: null,
+      terminal_name: 'Smart Ordering',
+      terminal_type: 'SmartOrdering',
+      order_type: 'DineIn',
+      order_status: 'KitchenIn',
       table_id: tId,
       table_name: order.table_name,
-      grand_total: grandTotal,
+      customer_name: customerVal,
+      item_count: existingItems.length,
       items_added: items.length,
-      updated_at: new Date().toISOString(),
+      grand_total: grandTotal,
+      timestamp: new Date().toISOString(),
     };
-    emitToBusiness(bId, 'order.updated', tablePayload);
+    emitToBusiness(bId, 'order.updated', broadcastPayload);
 
     // Notify the patron's Smart Ordering device in real time.
     // Non-fatal: if Delivery module is off this is a no-op.
-    emitToTable(tId, 'table_order.updated', tablePayload);
+    emitToTable(tId, 'table_order.updated', broadcastPayload);
 
     const [updatedOrderRows] = await db.execute(
       `SELECT o.*, t.table_name, t.floor_id, f.name AS floor_name
