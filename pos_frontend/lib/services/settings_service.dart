@@ -203,6 +203,32 @@ class SettingsService {
     return 'http://localhost:5173';
   }
 
+  // ── Combined single-round-trip fetch for Card 4 ───────────────────────────
+  /// Fetches register_with_password AND smart_ordering_base_url in one request.
+  /// Both values live in the same /api/settings response, so splitting them
+  /// into two sequential awaits was doubling the wait time unnecessarily.
+  Future<({bool registerWithPassword, String smartOrderingUrl})> getSmartOrderingSettings() async {
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+      final response = await http
+          .get(uri, headers: AppConstants.apiHeaders)
+          .timeout(const Duration(seconds: 5));
+
+      if (response.statusCode == 200) {
+        final body = jsonDecode(response.body) as Map<String, dynamic>;
+        if (body['success'] == true) {
+          final settings = body['settings'] as Map<String, dynamic>? ?? {};
+          final passStr = settings['register_with_password']?.toString() ?? 'false';
+          final passReq = passStr == 'true' || passStr == '1';
+          final url = settings['smart_ordering_base_url']?.toString() ?? 'http://localhost:5173';
+          return (registerWithPassword: passReq, smartOrderingUrl: url);
+        }
+      }
+    } catch (_) {}
+    // Defaults when the backend is unreachable
+    return (registerWithPassword: false, smartOrderingUrl: 'http://localhost:5173');
+  }
+
   /// Save Smart Ordering base web URL
   Future<bool> setSmartOrderingBaseUrl(String url) async {
     try {

@@ -857,14 +857,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadSmartOrderingSettings() async {
     setState(() => _isLoadingSmartOrdering = true);
     try {
-      final isPassReq = await SettingsService.instance.getRegisterWithPassword();
-      final baseUrl = await SettingsService.instance.getSmartOrderingBaseUrl();
+      // Single round-trip: both values come from the same /api/settings
+      // response. Calling them separately meant two sequential 10-second
+      // timeouts — up to 20 s of spinner before Card 4 would ever appear.
+      final result = await SettingsService.instance.getSmartOrderingSettings();
       if (!mounted) return;
       setState(() {
-        _savedRegisterWithPassword = isPassReq;
-        _draftRegisterWithPassword = isPassReq;
-        _savedSmartOrderingUrl = baseUrl;
-        _smartOrderingUrlCtrl.text = baseUrl;
+        _savedRegisterWithPassword = result.registerWithPassword;
+        _draftRegisterWithPassword = result.registerWithPassword;
+        _savedSmartOrderingUrl = result.smartOrderingUrl;
+        _smartOrderingUrlCtrl.text = result.smartOrderingUrl;
         _isLoadingSmartOrdering = false;
       });
     } catch (_) {
@@ -878,6 +880,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       });
     }
   }
+
 
   bool get _isSmartOrderingDirty {
     return _draftRegisterWithPassword != _savedRegisterWithPassword ||
