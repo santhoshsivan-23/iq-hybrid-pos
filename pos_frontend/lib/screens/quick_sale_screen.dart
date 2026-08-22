@@ -11,6 +11,7 @@ import '../utils/cart_signature.dart';
 import '../widgets/cart_line_total.dart';
 import '../widgets/category_selector.dart';
 import '../widgets/out_of_stock_overlay.dart';
+import '../widgets/product_image.dart';
 import '../widgets/product_search_bar.dart';
 import '../services/order_service.dart';
 import '../services/receipt_service.dart';
@@ -739,16 +740,13 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                       child:
                           product.imageUrl != null &&
                               product.imageUrl!.isNotEmpty
-                          ? ClipRRect(
+                          ? ProductImage(
+                              product: product,
+                              fit: BoxFit.cover,
                               borderRadius: const BorderRadius.vertical(
                                 top: Radius.circular(14),
                               ),
-                              child: Image.network(
-                                product.imageUrl!,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, _, _) =>
-                                    _emojiFallback(product.name),
-                              ),
+                              fallback: _emojiFallback(product.name),
                             )
                           : _emojiFallback(product.name),
                     ),

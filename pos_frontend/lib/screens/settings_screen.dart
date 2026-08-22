@@ -30,6 +30,13 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
+  // ── Card 0: Sync Settings ────────────────────────────────
+  bool _isSyncingSettings = false;
+  DateTime? _lastSyncedSettingsAt;
+  double? _syncedTax;
+  int? _syncedFloorCount;
+  _CardFeedback? _syncSettingsFeedback;
+
   // ── Card 1: Product grid layout ─────────────────────────
   bool _isLoadingGrid = true;
   bool _isSavingGrid = false;
@@ -64,8 +71,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    // Four independent fetches — a card never waits on, or refetches for,
+    // Five independent fetches — a card never waits on, or refetches for,
     // another card's data.
+    _loadSyncSettingsStatus();
     _loadGridSettings();
     _loadFloors();
     _loadTaxSettings();
@@ -74,7 +82,55 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void dispose() {
     _taxCtrl.dispose();
+    _smartOrderingUrlCtrl.dispose();
     super.dispose();
+  }
+
+  // ══════════════════════════════════════════════════
+  //  CARD 0 — SYNC SETTINGS
+  // ══════════════════════════════════════════════════
+
+  /// Reads the last-sync metadata from SharedPreferences so the card can
+  /// show "Last synced: ..." without making a network request.
+  Future<void> _loadSyncSettingsStatus() async {
+    final lastAt = await SettingsService.instance.getLastSyncedSettingsAt();
+    final tax = await SettingsService.instance.getLocalTax();
+    final floors = await SettingsService.instance.getLocalFloors();
+    if (!mounted) return;
+    setState(() {
+      _lastSyncedSettingsAt = lastAt;
+      _syncedTax = lastAt != null ? tax : null;
+      _syncedFloorCount = lastAt != null ? floors.length : null;
+    });
+  }
+
+  Future<void> _syncSettingsNow() async {
+    setState(() {
+      _isSyncingSettings = true;
+      _syncSettingsFeedback = null;
+    });
+
+    final res = await SettingsService.instance.syncSettings();
+    if (!mounted) return;
+
+    setState(() {
+      _isSyncingSettings = false;
+      if (res['success'] == true) {
+        _lastSyncedSettingsAt = DateTime.now();
+        _syncedTax = res['tax'] as double?;
+        _syncedFloorCount = res['floorCount'] as int?;
+        _syncSettingsFeedback = const _CardFeedback(
+          'Settings synced successfully.',
+        );
+        // Refresh the Tax card's displayed value to match the synced data.
+        _loadTaxSettings();
+      } else {
+        _syncSettingsFeedback = _CardFeedback(
+          res['message']?.toString() ?? 'Sync failed. Please try again.',
+          isError: true,
+        );
+      }
+    });
   }
 
   // ══════════════════════════════════════════════════
@@ -846,6 +902,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  _buildSyncSettingsCard(),
+                  const SizedBox(height: 24),
                   _buildProductGridSettingsCard(),
                   const SizedBox(height: 24),
                   _buildFloorAndTableManagementCard(),
@@ -1052,6 +1110,202 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return const SizedBox(
       height: 90,
       child: Center(child: CircularProgressIndicator(color: AppConstants.posGreen)),
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  CARD 0 — SYNC SETTINGS
+  // ══════════════════════════════════════════════════
+
+  Widget _buildSyncSettingsCard() {
+    // Format the last-synced timestamp for display.
+    String syncedAtLabel() {
+      final dt = _lastSyncedSettingsAt;
+      if (dt == null) return 'Never synced';
+      final local = dt.toLocal();
+      final h = local.hour.toString().padLeft(2, '0');
+      final m = local.minute.toString().padLeft(2, '0');
+      final d = local.day.toString().padLeft(2, '0');
+      final mo = local.month.toString().padLeft(2, '0');
+      return 'Last synced: $d/$mo/${local.year} $h:$m';
+    }
+
+    return _configCard(
+      icon: Icons.sync_rounded,
+      title: 'Sync Settings',
+      subtitle: 'Download Tax and Floor data from the server and store them locally for offline use.',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // ── Status chips ──
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              _syncChip(
+                icon: Icons.receipt_long_rounded,
+                label: 'Tax',
+                value: _syncedTax != null
+                    ? '${_syncedTax!.toStringAsFixed(1)}%'
+                    : '\u2014',
+                synced: _syncedTax != null,
+              ),
+              _syncChip(
+                icon: Icons.domain_rounded,
+                label: 'Floors',
+                value: _syncedFloorCount != null
+                    ? '$_syncedFloorCount floor${_syncedFloorCount == 1 ? '' : 's'}'
+                    : '\u2014',
+                synced: _syncedFloorCount != null,
+              ),
+              _syncChip(
+                icon: Icons.table_bar_rounded,
+                label: 'Tables',
+                value: 'Live (real-time)',
+                synced: true,
+                liveData: true,
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          // ── Timestamp ──
+          Row(
+            children: [
+              Icon(
+                _lastSyncedSettingsAt != null
+                    ? Icons.check_circle_outline_rounded
+                    : Icons.info_outline_rounded,
+                size: 15,
+                color: _lastSyncedSettingsAt != null
+                    ? AppConstants.posGreenDark
+                    : AppConstants.posTextLight,
+              ),
+              const SizedBox(width: 7),
+              Text(
+                syncedAtLabel(),
+                style: GoogleFonts.inter(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: _lastSyncedSettingsAt != null
+                      ? AppConstants.posGreenDark
+                      : AppConstants.posTextLight,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+      footer: Row(
+        children: [
+          Expanded(
+            child: _syncSettingsFeedback == null
+                ? Text(
+                    'Tax and Floor data will be stored for offline access. Table data stays live.',
+                    style: GoogleFonts.inter(
+                      fontSize: 12.5,
+                      color: AppConstants.posTextLight,
+                    ),
+                  )
+                : _feedbackMessage(_syncSettingsFeedback!),
+          ),
+          const SizedBox(width: 16),
+          ElevatedButton.icon(
+            onPressed: _isSyncingSettings ? null : _syncSettingsNow,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.posGreen,
+              foregroundColor: Colors.white,
+              disabledBackgroundColor: const Color(0xFFE5E7EB),
+              disabledForegroundColor: AppConstants.posTextLight,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            icon: _isSyncingSettings
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(Icons.sync_rounded, size: 16),
+            label: Text(
+              _isSyncingSettings ? 'Syncing...' : 'Sync Settings Now',
+              style: GoogleFonts.inter(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// A compact status chip showing one sync-managed setting.
+  Widget _syncChip({
+    required IconData icon,
+    required String label,
+    required String value,
+    required bool synced,
+    bool liveData = false,
+  }) {
+    final Color bg;
+    final Color fg;
+    final Color border;
+    if (liveData) {
+      bg = const Color(0xFFEFF6FF);
+      fg = const Color(0xFF1D4ED8);
+      border = const Color(0xFFBFDBFE);
+    } else if (synced) {
+      bg = AppConstants.posGreenLight;
+      fg = AppConstants.posGreenDark;
+      border = AppConstants.posGreen.withValues(alpha: 0.25);
+    } else {
+      bg = const Color(0xFFF3F4F6);
+      fg = AppConstants.posTextLight;
+      border = const Color(0xFFE5E7EB);
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 15, color: fg),
+          const SizedBox(width: 7),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: GoogleFonts.inter(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  color: fg.withValues(alpha: 0.7),
+                  letterSpacing: 0.4,
+                ),
+              ),
+              Text(
+                value,
+                style: GoogleFonts.inter(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: fg,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 

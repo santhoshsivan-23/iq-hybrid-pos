@@ -32,6 +32,13 @@ class ProductModel {
   final String stockStatus;
 
   final String? imageUrl;
+
+  /// The local filesystem path where this product's image has been downloaded
+  /// and stored during a sync. Null when the product has no image or the sync
+  /// has not yet run. When present, the UI reads from this file instead of
+  /// fetching from [imageUrl] over the network.
+  final String? localImagePath;
+
   final String productType; // 'normal' | 'modifier' | 'combo'
   final List<ProductModifierModel> modifiers;
   final List<ProductModel> comboItems;
@@ -51,6 +58,7 @@ class ProductModel {
     this.status = 'Active',
     this.stockStatus = 'InStock',
     this.imageUrl,
+    this.localImagePath,
     this.productType = 'normal',
     this.modifiers = const [],
     this.comboItems = const [],
@@ -82,6 +90,7 @@ class ProductModel {
       // safe reading of "unknown" is sellable — not hidden from the menu.
       stockStatus: json['stock_status'] as String? ?? 'InStock',
       imageUrl: json['image_url'] as String?,
+      localImagePath: json['local_image_path'] as String?,
       productType: json['product_type'] as String? ?? 'normal',
       modifiers: json['modifiers'] != null && json['modifiers'] is List
           ? (json['modifiers'] as List)
@@ -112,6 +121,7 @@ class ProductModel {
       'status': status,
       'stock_status': stockStatus,
       'image_url': imageUrl,
+      'local_image_path': localImagePath,
       'product_type': productType,
       'modifiers': modifiers.map((m) => m.toJson()).toList(),
       'combo_items': comboItems.map((c) => c.toJson()).toList(),

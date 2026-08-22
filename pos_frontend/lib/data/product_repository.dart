@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../models/category_model.dart';
 import '../models/product_model.dart';
 import '../services/category_service.dart';
+import '../services/image_sync_service.dart';
 import '../services/product_service.dart';
 import 'product_cache.dart';
 import 'product_cache_unsupported.dart'
@@ -230,6 +231,15 @@ class ProductRepository {
 
     final syncedAt = DateTime.now();
 
+    // Download product images and store them locally. The enriched list has
+    // localImagePath filled for every product whose image was successfully
+    // fetched. This runs after every sync — new images are downloaded, changed
+    // ones replace the old file, removed ones delete the local copy.
+    final enriched = await _guard(
+      () => ImageSyncService.instance.syncImages(download.products),
+      'image sync',
+    ) ?? download.products;
+
     if (useDelta) {
       // Only the rows the server reported as changed are written; everything
       // else on disk is left alone. The catalogue that comes back is the merged
@@ -237,7 +247,7 @@ class ProductRepository {
       final merged = await _guard(() async {
         await cache.upsertProducts(
           businessId,
-          download.products,
+          enriched,
           syncedAt: syncedAt,
         );
         return cache.read(businessId);
@@ -247,7 +257,7 @@ class ProductRepository {
         // A delta the cache could not merge is not a failed refresh — the
         // changed products are still in hand, and the till shows them. What is
         // lost is the copy on disk, which the next full sync rebuilds.
-        products: merged?.products ?? download.products,
+        products: merged?.products ?? enriched,
         categories: categories,
         syncedAt: syncedAt,
       );
@@ -256,7 +266,7 @@ class ProductRepository {
     await _guard(
       () => cache.replaceCatalog(
         businessId: businessId,
-        products: download.products,
+        products: enriched,
         categories: categories,
         syncedAt: syncedAt,
       ),
@@ -264,7 +274,7 @@ class ProductRepository {
     );
 
     return SyncResult.success(
-      products: download.products,
+      products: enriched,
       categories: categories,
       syncedAt: syncedAt,
     );

@@ -56,7 +56,11 @@ class SqliteProductCache implements ProductCache {
   /// Bumped to 2 when every row gained a `business_id`. The upgrade drops and
   /// re-syncs rather than backfilling: there is no honest value to backfill
   /// with, since a catalogue stored under v1 has no record of whose it was.
-  static const int _schemaVersion = 2;
+  ///
+  /// Bumped to 3 when `local_image_path` was added. Same drop-and-resync
+  /// strategy — the next sync refills the column from the freshly downloaded
+  /// images, so no migration is needed.
+  static const int _schemaVersion = 3;
 
   /// Rows per batch commit.
   ///
@@ -142,6 +146,7 @@ class SqliteProductCache implements ProductCache {
         status        TEXT    NOT NULL DEFAULT 'Active',
         stock_status  TEXT    NOT NULL DEFAULT 'InStock',
         image_url     TEXT,
+        local_image_path TEXT,
         product_type  TEXT    NOT NULL DEFAULT 'normal',
         updated_at    TEXT,
         search_text   TEXT    NOT NULL DEFAULT '',
@@ -596,6 +601,7 @@ class SqliteProductCache implements ProductCache {
       'status': product.status,
       'stock_status': product.stockStatus,
       'image_url': product.imageUrl,
+      'local_image_path': product.localImagePath,
       'product_type': product.productType,
       'updated_at': product.updatedAt,
       'search_text': productSearchText(product),
