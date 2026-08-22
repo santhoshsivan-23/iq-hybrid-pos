@@ -390,6 +390,15 @@ async function ensureCustomerSchema() {
       ON DUPLICATE KEY UPDATE setting_key = setting_key
     `);
 
+    // Delivery / Smart Ordering module toggle — OFF by default so pure-POS
+    // installs never open customer-facing table sockets until an admin
+    // explicitly enables the feature in the Management Portal.
+    await db.query(`
+      INSERT INTO settings (setting_key, setting_value) 
+      VALUES ('enable_delivery_module', 'false') 
+      ON DUPLICATE KEY UPDATE setting_key = setting_key
+    `);
+
     // Create customers table
     if (!(await tableExists('customers'))) {
       await db.query(`

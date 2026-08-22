@@ -20,6 +20,7 @@
   };
 
   var togglePasswordEl = document.getElementById('toggle-password-setting');
+  var toggleDeliveryModuleEl = document.getElementById('toggle-delivery-module');
   var baseUrlInput = document.getElementById('input-base-url');
   var saveSettingsBtn = document.getElementById('btn-save-settings');
   var settingFeedback = document.getElementById('setting-feedback');
@@ -52,7 +53,9 @@
       .then(function (res) {
         var settings = res.settings || {};
         var isPassReq = settings.register_with_password === 'true' || settings.register_with_password === '1';
+        var isDeliveryEnabled = settings.enable_delivery_module === 'true' || settings.enable_delivery_module === '1';
         togglePasswordEl.checked = isPassReq;
+        toggleDeliveryModuleEl.checked = isDeliveryEnabled;
         baseUrlInput.value = settings.smart_ordering_base_url || 'http://localhost:5173';
         updateSettingBadge(isPassReq);
       })
@@ -64,11 +67,13 @@
   function saveSettings() {
     saveSettingsBtn.disabled = true;
     var isPassReq = togglePasswordEl.checked ? 'true' : 'false';
+    var isDeliveryEnabled = toggleDeliveryModuleEl.checked ? 'true' : 'false';
     var baseUrl = (baseUrlInput.value || '').trim() || 'http://localhost:5173';
 
     Promise.all([
       Api.post('/api/settings', { setting_key: 'register_with_password', setting_value: isPassReq }),
       Api.post('/api/settings', { setting_key: 'smart_ordering_base_url', setting_value: baseUrl }),
+      Api.post('/api/settings', { setting_key: 'enable_delivery_module', setting_value: isDeliveryEnabled }),
     ])
       .then(function () {
         saveSettingsBtn.disabled = false;
@@ -83,6 +88,10 @@
 
   togglePasswordEl.addEventListener('change', function () {
     updateSettingBadge(togglePasswordEl.checked);
+    saveSettings();
+  });
+
+  toggleDeliveryModuleEl.addEventListener('change', function () {
     saveSettings();
   });
 

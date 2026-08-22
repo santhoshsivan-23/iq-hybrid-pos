@@ -16,6 +16,15 @@ import {
   customerLogin,
 } from './api/api';
 
+// Socket (Smart Ordering real-time — only active when Delivery module is enabled)
+import {
+  connectTableSocket,
+  disconnectTableSocket,
+  onTableSocketReconnect,
+  onTableEvent,
+  offTableEvent,
+} from './api/socket';
+
 // Components
 import Header from './components/Header';
 import TablePickerModal from './components/TablePickerModal';
@@ -49,7 +58,11 @@ export default function App() {
   const [showTablePicker, setShowTablePicker] = useState(false);
 
   // ── 2. Settings & Customer Auth ────────────────────────
-  const [settings, setSettings] = useState({ register_with_password: false, tax_percentage: 5.0 });
+  const [settings, setSettings] = useState({
+    register_with_password: false,
+    tax_percentage: 5.0,
+    enable_delivery_module: false,   // OFF by default until confirmed from server
+  });
   const [customer, setCustomer] = useState(() => {
     try {
       const stored = localStorage.getItem('smart_ordering_customer');
@@ -119,6 +132,7 @@ export default function App() {
             ...prev,
             register_with_password: !!data.register_with_password,
             smart_ordering_base_url: data.smart_ordering_base_url || '',
+            enable_delivery_module: !!data.enable_delivery_module,
           }));
         }
 
@@ -182,13 +196,57 @@ export default function App() {
     checkActiveOrder();
   }, [checkActiveOrder]);
 
-  // Periodic polling for real-time POS completion detection
+  // Passive 30 s fallback poll — primary updates arrive via Socket.IO;
+  // this catches any edge cases where a push was missed (e.g. mid-reconnect).
   useEffect(() => {
     const interval = setInterval(() => {
       checkActiveOrder();
-    }, 3500);
+    }, 30000);
     return () => clearInterval(interval);
   }, [checkActiveOrder]);
+
+  // Real-time Socket.IO — only active when Delivery module is enabled
+  useEffect(() => {
+    if (!tableId || !settings.enable_delivery_module) {
+      // Module is OFF: disconnect any leftover socket and skip.
+      disconnectTableSocket();
+      return;
+    }
+
+    // Register snapshot sync on every reconnect (catches missed events).
+    onTableSocketReconnect(checkActiveOrder);
+
+    // Listen for real-time table events.
+    const handleOrderUpdated = () => checkActiveOrder();
+    const handleOrderCompleted = () => checkActiveOrder();
+    const handleKitchenReady = (data) => {
+      // Optionally surface a notification. For now just resync.
+      checkActiveOrder();
+      console.log('Kitchen ready event:', data);
+    };
+
+    onTableEvent('table_order.updated', handleOrderUpdated);
+    onTableEvent('table_order.completed', handleOrderCompleted);
+    onTableEvent('kitchen_ticket_ready', handleKitchenReady);
+
+    connectTableSocket(tableId);
+
+    // Snapshot sync when tab/phone screen returns to foreground.
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkActiveOrder();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      offTableEvent('table_order.updated', handleOrderUpdated);
+      offTableEvent('table_order.completed', handleOrderCompleted);
+      offTableEvent('kitchen_ticket_ready', handleKitchenReady);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      disconnectTableSocket();
+    };
+  }, [tableId, settings.enable_delivery_module, checkActiveOrder]);
 
   // Categories & Payment Methods
   useEffect(() => {

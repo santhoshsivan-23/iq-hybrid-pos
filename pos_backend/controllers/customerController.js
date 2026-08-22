@@ -25,11 +25,13 @@ async function getCustomerSettings(req, res) {
   try {
     const registerWithPasswordVal = await getSettingValue('register_with_password', 'false');
     const smartOrderingBaseUrl = await getSettingValue('smart_ordering_base_url', 'http://localhost:5173');
+    const enableDeliveryModuleVal = await getSettingValue('enable_delivery_module', 'false');
 
     return res.status(200).json({
       success: true,
       register_with_password: registerWithPasswordVal === 'true' || registerWithPasswordVal === '1',
       smart_ordering_base_url: smartOrderingBaseUrl,
+      enable_delivery_module: enableDeliveryModuleVal === 'true' || enableDeliveryModuleVal === '1',
     });
   } catch (error) {
     console.error('getCustomerSettings error:', error);

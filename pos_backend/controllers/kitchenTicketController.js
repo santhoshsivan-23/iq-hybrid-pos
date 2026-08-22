@@ -11,7 +11,7 @@
  */
 
 const db               = require('../config/db');
-const { emitToBusiness } = require('../socket');
+const { emitToBusiness, emitToTable } = require('../socket');
 
 // ── Helpers ────────────────────────────────────────────────────
 
@@ -238,7 +238,7 @@ async function markTicketReady(req, res) {
     }
 
     const [rows] = await db.execute(
-      'SELECT id, order_id, business_id, kitchen_ticket_status FROM kitchen_tickets WHERE id = ?',
+      'SELECT id, order_id, business_id, kitchen_ticket_status, table_id FROM kitchen_tickets WHERE id = ?',
       [ticketId]
     );
 
@@ -257,11 +257,19 @@ async function markTicketReady(req, res) {
       [ticketId]
     );
 
-    emitToBusiness(ticket.business_id, 'kitchen_ticket_ready', {
+    const readyPayload = {
       ticket_id:             ticketId,
       order_id:              ticket.order_id,
+      table_id:              ticket.table_id,
       kitchen_ticket_status: 'Ready',
-    });
+    };
+    emitToBusiness(ticket.business_id, 'kitchen_ticket_ready', readyPayload);
+
+    // Notify patron's Smart Ordering device that food is ready.
+    // Non-fatal no-op when Delivery module is off or table has no patron connected.
+    if (ticket.table_id) {
+      emitToTable(ticket.table_id, 'kitchen_ticket_ready', readyPayload);
+    }
 
     return res.status(200).json({
       success:               true,
@@ -290,7 +298,7 @@ async function closeTicket(req, res) {
     }
 
     const [rows] = await db.execute(
-      'SELECT id, order_id, business_id, kitchen_ticket_status FROM kitchen_tickets WHERE id = ?',
+      'SELECT id, order_id, business_id, kitchen_ticket_status, table_id FROM kitchen_tickets WHERE id = ?',
       [ticketId]
     );
 
@@ -315,11 +323,18 @@ async function closeTicket(req, res) {
       [ticketId]
     );
 
-    emitToBusiness(ticket.business_id, 'kitchen_ticket_closed', {
+    const closedPayload = {
       ticket_id:             ticketId,
       order_id:              ticket.order_id,
+      table_id:              ticket.table_id,
       kitchen_ticket_status: 'Closed',
-    });
+    };
+    emitToBusiness(ticket.business_id, 'kitchen_ticket_closed', closedPayload);
+
+    // Notify patron's Smart Ordering device that the ticket is closed.
+    if (ticket.table_id) {
+      emitToTable(ticket.table_id, 'kitchen_ticket_closed', closedPayload);
+    }
 
     return res.status(200).json({
       success:               true,

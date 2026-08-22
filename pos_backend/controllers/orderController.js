@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const db = require('../config/db');
-const { emitToBusiness } = require('../socket');
+const { emitToBusiness, emitToTable } = require('../socket');
 const { createTicketForOrder } = require('./kitchenTicketController');
 
 // Helper to generate unique order number (e.g. ORD-839201)
@@ -621,12 +621,23 @@ async function updateOrderStatus(req, res) {
           order_status: order_status,
         });
 
-        if (order_status === 'Completed') {
+        if (order_status === 'Completed' || order_status === 'Cancelled') {
           emitToBusiness(bId, 'order.completed', {
             order_id: parseInt(id, 10),
             order_number: ord.order_number,
             table_id: ord.table_id,
           });
+
+          // Notify patron's Smart Ordering device — table is now free.
+          // Non-fatal: no-op when Delivery module is off or no patron connected.
+          if (ord.table_id) {
+            emitToTable(ord.table_id, 'table_order.completed', {
+              order_id: parseInt(id, 10),
+              order_number: ord.order_number,
+              table_id: ord.table_id,
+              order_status: order_status,
+            });
+          }
         }
       }
     } catch (notifyErr) {
@@ -1336,9 +1347,9 @@ async function appendItemsToTableOrder(req, res) {
       console.warn('Kitchen ticket append notice error:', kErr);
     }
 
-    // Emit live socket event to POS terminals
+    // Emit live socket event to POS / KDS terminals
     const bId = order.business_id || '100';
-    emitToBusiness(bId, 'order.updated', {
+    const tablePayload = {
       order_id: orderId,
       order_number: order.order_number,
       table_id: tId,
@@ -1346,7 +1357,12 @@ async function appendItemsToTableOrder(req, res) {
       grand_total: grandTotal,
       items_added: items.length,
       updated_at: new Date().toISOString(),
-    });
+    };
+    emitToBusiness(bId, 'order.updated', tablePayload);
+
+    // Notify the patron's Smart Ordering device in real time.
+    // Non-fatal: if Delivery module is off this is a no-op.
+    emitToTable(tId, 'table_order.updated', tablePayload);
 
     const [updatedOrderRows] = await db.execute(
       `SELECT o.*, t.table_name, t.floor_id, f.name AS floor_name

@@ -125,6 +125,21 @@
             </label>
           </div>
 
+          <!-- Delivery / Smart Ordering Module toggle -->
+          <div class="switch-container" style="margin-top: 16px;">
+            <div class="switch-info">
+              <div class="switch-title">Smart Ordering / Delivery Module (Enable / Disable)</div>
+              <div class="switch-desc">
+                <strong>Enabled:</strong> Customer-facing Smart Ordering web app is active. Table sockets connect in real time for instant order and status updates.<br />
+                <strong>Disabled (default):</strong> All customer table sockets are blocked. Only staff POS, KDS, and ODS connections remain active. Suitable for pure in-store POS deployments.
+              </div>
+            </div>
+            <label class="toggle-switch">
+              <input type="checkbox" id="toggle-delivery-module" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
           <div class="field" style="margin-bottom: 12px;">
             <label for="input-base-url">Smart Ordering App Web Base URL</label>
             <div style="display: flex; gap: 10px;">
