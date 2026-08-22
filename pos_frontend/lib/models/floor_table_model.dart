@@ -38,6 +38,8 @@ class TableModel {
   final String? floorName;
   final String tableName;
   final String status; // 'Available' | 'Reserved'
+  final String? qrUrl;
+  final String? qrDataUrl;
   final String? createdAt;
 
   TableModel({
@@ -46,6 +48,8 @@ class TableModel {
     this.floorName,
     required this.tableName,
     this.status = 'Available',
+    this.qrUrl,
+    this.qrDataUrl,
     this.createdAt,
   });
 
@@ -58,6 +62,8 @@ class TableModel {
       floorName: json['floor_name'] as String?,
       tableName: json['table_name'] as String? ?? '',
       status: json['status'] as String? ?? 'Available',
+      qrUrl: json['qr_url'] as String?,
+      qrDataUrl: json['qr_data_url'] as String?,
       createdAt: json['created_at'] as String?,
     );
   }
@@ -69,6 +75,8 @@ class TableModel {
       'floor_name': floorName,
       'table_name': tableName,
       'status': status,
+      'qr_url': qrUrl,
+      'qr_data_url': qrDataUrl,
       'created_at': createdAt,
     };
   }

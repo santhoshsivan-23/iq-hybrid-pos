@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -61,6 +60,12 @@ class ExportStorage {
   /// `IQ POS/Barcode PDF`, as path segments.
   static const List<String> barcodePdfPath = [appFolder, barcodePdfFolder];
 
+  /// The table QR code sheets' folder inside it.
+  static const String tableQrPdfFolder = 'Table QR Codes';
+
+  /// `IQ POS/Table QR Codes`, as path segments.
+  static const List<String> tableQrPdfPath = [appFolder, tableQrPdfFolder];
+
   static const MethodChannel _channel = MethodChannel('pos/file_export');
 
   /// Stands in for the platform's document root, for tests.
@@ -81,6 +86,20 @@ class ExportStorage {
       bytes: bytes,
       fileName: fileName,
       folders: barcodePdfPath,
+      mimeType: 'application/pdf',
+    );
+  }
+
+  /// Writes [bytes] into `IQ POS/Table QR Codes`, creating the folder if it is not
+  /// already there.
+  Future<SavedExport> saveTableQrPdf({
+    required Uint8List bytes,
+    required String fileName,
+  }) {
+    return save(
+      bytes: bytes,
+      fileName: fileName,
+      folders: tableQrPdfPath,
       mimeType: 'application/pdf',
     );
   }

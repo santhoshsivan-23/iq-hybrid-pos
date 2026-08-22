@@ -132,6 +132,8 @@
         ? '<span class="badge badge-primary">Available</span>'
         : '<span class="badge badge-sub">Reserved</span>';
 
+      var tableUrl = 'http://localhost:5173/?tableId=' + t.id;
+
       return (
         '<tr>' +
           '<td><strong>#' + escapeHtml(String(t.id)) + '</strong></td>' +
@@ -140,6 +142,9 @@
           '<td>' + statusBadge + '</td>' +
           '<td>' +
             '<div style="display:flex;gap:6px;">' +
+              '<button class="btn btn-secondary btn-sm" data-action="copy" data-id="' + t.id + '" title="Copy Table Link">' +
+                'Copy Link' +
+              '</button>' +
               '<button class="btn btn-primary btn-sm" data-action="qr" data-id="' + t.id + '">' +
                 '<span>QR Code</span>' +
               '</button>' +
@@ -168,6 +173,19 @@
         '</thead>' +
         '<tbody>' + rows + '</tbody>' +
       '</table>';
+
+    tableHost.querySelectorAll('[data-action="copy"]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var id = btn.getAttribute('data-id');
+        var link = 'http://localhost:5173/?tableId=' + id;
+        navigator.clipboard.writeText(link).then(function () {
+          var orig = btn.textContent;
+          btn.textContent = 'Copied!';
+          setTimeout(function () { btn.textContent = orig; }, 1800);
+          alert('Table link copied successfully');
+        });
+      });
+    });
 
     tableHost.querySelectorAll('[data-action="qr"]').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -221,6 +239,7 @@
       var orig = qrCopyBtn.textContent;
       qrCopyBtn.textContent = 'Copied!';
       setTimeout(function () { qrCopyBtn.textContent = orig; }, 1800);
+      alert('Table link copied successfully');
     });
   });
 

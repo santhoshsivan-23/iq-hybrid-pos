@@ -4,7 +4,7 @@ export default function Header({
   tableNameDisplay,
   onOpenTablePicker,
   customer,
-  onLogout,
+  onOpenAccount,
   onOpenAuth,
 }) {
   return (
@@ -29,8 +29,9 @@ export default function Header({
         </button>
 
         {customer ? (
-          <button className="header-user-btn" onClick={onLogout} title="Click to Sign Out">
+          <button className="header-user-btn" onClick={onOpenAccount} title="View My Account / Profile">
             <span>👤 {customer.name.split(' ')[0]}</span>
+            <span style={{ fontSize: '11px', color: 'var(--primary-hover)', fontWeight: 800 }}>Account</span>
           </button>
         ) : (
           <button className="header-user-btn" onClick={onOpenAuth}>

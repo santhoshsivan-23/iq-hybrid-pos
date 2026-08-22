@@ -10,6 +10,7 @@ import {
   fetchCategories,
   fetchPaymentMethods,
   fetchProducts,
+  searchProducts,
   submitTableOrder,
   customerRegister,
   customerLogin,
@@ -29,6 +30,7 @@ import TableOccupiedView from './pages/TableOccupiedView';
 import CurrentOrderView from './pages/CurrentOrderView';
 import TableAvailableView from './pages/TableAvailableView';
 import MenuOrderingView from './pages/MenuOrderingView';
+import AccountView from './pages/AccountView';
 
 export default function App() {
   // ── 1. Table Detection ─────────────────────────────────
@@ -64,10 +66,10 @@ export default function App() {
 
   // ── 3. Active Order & View State ───────────────────────
   const [activeOrder, setActiveOrder] = useState(null);
-  // viewMode: 'table_available' | 'table_occupied' | 'current_order' | 'menu' | 'menu_continue'
+  // viewMode: 'table_available' | 'table_occupied' | 'current_order' | 'menu' | 'menu_continue' | 'account'
   const [viewMode, setViewMode] = useState('table_available');
 
-  // ── 4. Categories & Products ───────────────────────────
+  // ── 4. Categories & Products (20 per request) ──────────
   const [categories, setCategories] = useState([]);
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [products, setProducts] = useState([]);
@@ -75,6 +77,11 @@ export default function App() {
   const [hasMore, setHasMore] = useState(true);
   const [isLoadingProducts, setIsLoadingProducts] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
+
+  // Search State
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState([]);
+  const [isSearching, setIsSearching] = useState(false);
 
   // ── 5. Modals & Cart ───────────────────────────────────
   const [modifierModalItem, setModifierModalItem] = useState(null);
@@ -157,14 +164,14 @@ export default function App() {
         // If customer signed in, show Current Order; else show Table Occupied
         const storedCustomer = localStorage.getItem('smart_ordering_customer');
         if (storedCustomer) {
-          setViewMode((current) => (current === 'menu_continue' ? 'menu_continue' : 'current_order'));
+          setViewMode((current) => (current === 'menu_continue' || current === 'account' ? current : 'current_order'));
         } else {
           setViewMode('table_occupied');
         }
       } else {
         // Table is available
         setActiveOrder(null);
-        setViewMode((current) => (current === 'menu' ? 'menu' : 'table_available'));
+        setViewMode((current) => (current === 'menu' || current === 'account' ? current : 'table_available'));
       }
     } catch (err) {
       console.warn('Active table order check error:', err);
@@ -206,13 +213,13 @@ export default function App() {
     loadCatalogs();
   }, []);
 
-  // Products with 30 per load Pagination
+  // Products Loader (20 per load)
   const loadProducts = useCallback(async (pageNum = 1, categoryId = 'all', append = false) => {
     try {
       if (pageNum === 1) setIsLoadingProducts(true);
       else setIsLoadingMore(true);
 
-      const data = await fetchProducts({ page: pageNum, limit: 30, categoryId });
+      const data = await fetchProducts({ page: pageNum, limit: 20, categoryId });
 
       if (data.success && Array.isArray(data.products)) {
         if (append) {
@@ -245,11 +252,39 @@ export default function App() {
     loadProducts(1, selectedCategory, false);
   }, [selectedCategory, loadProducts]);
 
-  // Infinite Scroll Observer
+  // Real-time Product Search Handler
+  useEffect(() => {
+    if (!searchQuery.trim()) {
+      setSearchResults([]);
+      setIsSearching(false);
+      return;
+    }
+
+    const timer = setTimeout(async () => {
+      setIsSearching(true);
+      try {
+        const data = await searchProducts(searchQuery.trim());
+        if (data.success && Array.isArray(data.products)) {
+          setSearchResults(data.products);
+        } else {
+          setSearchResults([]);
+        }
+      } catch (err) {
+        console.warn('Search products error:', err);
+        setSearchResults([]);
+      } finally {
+        setIsSearching(false);
+      }
+    }, 250);
+
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  // Infinite Scroll Observer for 20 products
   useEffect(() => {
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries[0].isIntersecting && hasMore && !isLoadingProducts && !isLoadingMore) {
+        if (entries[0].isIntersecting && hasMore && !isLoadingProducts && !isLoadingMore && !searchQuery.trim()) {
           setPage((prevPage) => {
             const nextPage = prevPage + 1;
             loadProducts(nextPage, selectedCategory, true);
@@ -265,7 +300,7 @@ export default function App() {
     return () => {
       if (currentTarget) observer.unobserve(currentTarget);
     };
-  }, [hasMore, isLoadingProducts, isLoadingMore, selectedCategory, loadProducts]);
+  }, [hasMore, isLoadingProducts, isLoadingMore, selectedCategory, searchQuery, loadProducts]);
 
   // ── 7. Cart & Order Handlers ───────────────────────────
 
@@ -397,7 +432,7 @@ export default function App() {
     }
   };
 
-  // ── 8. Auth Handlers ───────────────────────────────────
+  // ── 8. Auth & Profile Handlers ─────────────────────────
 
   const handleAuthSubmit = async ({ isRegister, name, phone, password }) => {
     setAuthError('');
@@ -453,6 +488,7 @@ export default function App() {
     setToken('');
     localStorage.removeItem('smart_ordering_customer');
     localStorage.removeItem('smart_ordering_token');
+    setViewMode('table_available');
     checkActiveOrder();
   };
 
@@ -497,7 +533,7 @@ export default function App() {
         tableNameDisplay={tableNameDisplay}
         onOpenTablePicker={() => setShowTablePicker(!showTablePicker)}
         customer={customer}
-        onLogout={handleLogout}
+        onOpenAccount={() => setViewMode('account')}
         onOpenAuth={() => setShowAuthModal(true)}
       />
 
@@ -541,7 +577,7 @@ export default function App() {
           />
         )}
 
-        {/* State 4: Product Menu */}
+        {/* State 4: Product Menu (20 per load & Search) */}
         {(viewMode === 'menu' || viewMode === 'menu_continue') && (
           <MenuOrderingView
             activeOrder={activeOrder}
@@ -552,6 +588,10 @@ export default function App() {
             isLoadingProducts={isLoadingProducts}
             isLoadingMore={isLoadingMore}
             hasMore={hasMore}
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            searchResults={searchResults}
+            isSearching={isSearching}
             getProductCartQty={getProductCartQty}
             onAddToCart={handleAddToCart}
             onUpdateCartQty={handleUpdateCartQty}
@@ -561,15 +601,28 @@ export default function App() {
             observerTargetRef={observerTarget}
           />
         )}
+
+        {/* State 5: Customer Account & Sign Out View */}
+        {viewMode === 'account' && (
+          <AccountView
+            customer={customer}
+            tableNameDisplay={tableNameDisplay}
+            tableId={tableId}
+            onLogout={handleLogout}
+            onBackToMenu={() => setViewMode('menu')}
+          />
+        )}
       </main>
 
       {/* ── FLOATING CART BAR ── */}
-      <FloatingCartBar
-        cartItemCount={cartItemCount}
-        cartGrandTotal={cartGrandTotal}
-        hasActiveOrder={!!activeOrder}
-        onOpenCart={() => setShowCartDrawer(true)}
-      />
+      {viewMode !== 'account' && (
+        <FloatingCartBar
+          cartItemCount={cartItemCount}
+          cartGrandTotal={cartGrandTotal}
+          hasActiveOrder={!!activeOrder}
+          onOpenCart={() => setShowCartDrawer(true)}
+        />
+      )}
 
       {/* ── MODALS ── */}
       {modifierModalItem && (

@@ -6,6 +6,7 @@ import '../constants/app_constants.dart';
 import '../models/floor_table_model.dart';
 import '../services/floor_table_service.dart';
 import '../services/settings_service.dart';
+import '../services/table_qr_pdf_service.dart';
 
 // ══════════════════════════════════════════════════════
 //  SETTINGS & POS CONFIGURATION
@@ -645,12 +646,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       const SizedBox(width: 8),
                       IconButton(
                         icon: const Icon(Icons.copy_rounded, size: 16, color: AppConstants.posGreen),
-                        tooltip: 'Copy Smart Ordering URL',
+                        tooltip: 'Copy Table Link',
                         onPressed: () {
                           Clipboard.setData(ClipboardData(text: qrUrl));
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
-                              content: Text('Table QR URL copied to clipboard!'),
+                              content: Text('Table link copied successfully'),
                               duration: Duration(seconds: 2),
                             ),
                           );
@@ -666,11 +667,65 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onPressed: () => Navigator.pop(ctx),
                 child: Text('Close', style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontWeight: FontWeight.w600)),
               ),
+              ElevatedButton.icon(
+                onPressed: () async {
+                  final res = await TableQrPdfService.instance.exportToFile(
+                    tables: [table],
+                    baseUrl: qrUrl.split('?').first,
+                  );
+                  if (ctx.mounted) {
+                    Navigator.pop(ctx);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(res.success
+                            ? 'Table QR PDF exported to: ${res.path}'
+                            : (res.error ?? 'Export failed')),
+                        backgroundColor: res.success ? AppConstants.posGreenDark : AppConstants.posRed,
+                        duration: const Duration(seconds: 4),
+                      ),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.picture_as_pdf_rounded, size: 16, color: Colors.white),
+                label: Text('Export Table', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF0F766E),
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+              ),
             ],
           );
         },
       ),
     );
+  }
+
+  Future<void> _exportTablesQrPdf() async {
+    if (_tables.isEmpty) {
+      _setFloorFeedback('No tables available to export.', isError: true);
+      return;
+    }
+
+    final res = await TableQrPdfService.instance.exportToFile(
+      tables: _tables,
+    );
+
+    if (res.success) {
+      _setFloorFeedback('Exported ${res.tablesCount} Table QR Codes to: ${res.path}');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Table QR Code PDF saved inside Downloads/IQ POS/Table QR Codes/'),
+            backgroundColor: AppConstants.posGreenDark,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
+    } else {
+      _setFloorFeedback(res.error ?? 'Export failed', isError: true);
+    }
   }
 
   // ══════════════════════════════════════════════════
@@ -1089,6 +1144,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
             icon: const Icon(Icons.refresh_rounded, size: 20, color: Color(0xFF6B7280)),
             tooltip: 'Reload floors & tables',
           ),
+          const SizedBox(width: 4),
+          ElevatedButton.icon(
+            onPressed: _exportTablesQrPdf,
+            icon: const Icon(Icons.picture_as_pdf_rounded, size: 16, color: Colors.white),
+            label: Text('Export Table', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF0F766E),
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+          ),
+          const SizedBox(width: 8),
           ElevatedButton.icon(
             onPressed: _openAddFloorDialog,
             icon: const Icon(Icons.add_rounded, size: 18, color: Colors.white),
@@ -1285,6 +1353,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              GestureDetector(
+                onTap: () {
+                  final link = (table.qrUrl != null && table.qrUrl!.isNotEmpty)
+                      ? table.qrUrl!
+                      : '${AppConstants.baseUrl}/?tableId=${table.id}';
+                  Clipboard.setData(ClipboardData(text: link));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Table link copied successfully'),
+                      duration: Duration(seconds: 2),
+                    ),
+                  );
+                },
+                child: const Tooltip(
+                  message: 'Copy Table Link',
+                  child: Icon(Icons.copy_rounded, size: 16, color: Color(0xFF0F766E)),
+                ),
+              ),
+              const SizedBox(width: 6),
               GestureDetector(
                 onTap: () => _openTableQRDialog(table),
                 child: const Tooltip(

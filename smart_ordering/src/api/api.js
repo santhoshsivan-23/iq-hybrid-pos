@@ -1,6 +1,6 @@
-export const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+// export const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 
-// export const API_BASE = import.meta.env.VITE_API_URL || 'https://eleni-unjoyous-nonprovocatively.ngrok-free.dev';
+export const API_BASE = import.meta.env.VITE_API_URL || 'https://eleni-unjoyous-nonprovocatively.ngrok-free.dev';
 
 export async function fetchCustomerSettings() {
   const res = await fetch(`${API_BASE}/api/customer/settings`);
@@ -32,11 +32,17 @@ export async function fetchPaymentMethods() {
   return res.json();
 }
 
-export async function fetchProducts({ page = 1, limit = 30, categoryId = 'all' }) {
-  let url = `${API_BASE}/api/products?page=${page}&limit=${limit}&status=Active`;
+export async function fetchProducts({ page = 1, limit = 20, categoryId = 'all' }) {
+  let url = `${API_BASE}/api/smart-order/products?page=${page}&limit=${limit}`;
   if (categoryId !== 'all') {
     url += `&category_id=${categoryId}`;
   }
+  const res = await fetch(url);
+  return res.json();
+}
+
+export async function searchProducts(query) {
+  const url = `${API_BASE}/api/smart-order/products/search?q=${encodeURIComponent(query)}`;
   const res = await fetch(url);
   return res.json();
 }

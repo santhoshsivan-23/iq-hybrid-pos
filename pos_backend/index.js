@@ -45,9 +45,12 @@ app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 app.use('/portal', express.static(path.join(__dirname, 'public', 'portal')));
 
 // ── Routes ───────────────────────────────────────────
+const smartOrderRoutes    = require('./routes/smartOrderRoutes');
+
 app.use('/api/auth', authRoutes);
 app.use('/api/categories', categoryRoutes);
 app.use('/api/products', productRoutes);
+app.use('/api/smart-order', smartOrderRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use('/api/orders', orderRoutes);
