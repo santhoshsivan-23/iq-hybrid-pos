@@ -88,6 +88,13 @@ async function isDeliveryModuleEnabled() {
 function init(httpServer) {
   io = new Server(httpServer, {
     cors: { origin: '*', methods: ['GET', 'POST'] },
+    // Accept both Engine.IO v3 (Socket.IO ≤ 3.x) and v4 clients.
+    // Without this flag a Flutter socket_io_client built against EIO3
+    // is rejected at handshake with a protocol mismatch.
+    allowEIO3: true,
+    // Allow the HTTP long-polling fallback so ngrok / reverse proxies that
+    // strip the Upgrade header do not leave the client connectionless.
+    transports: ['websocket', 'polling'],
     // Tablets on restaurant wifi drop off constantly; a longer window lets a
     // brief dead spot resume the same session instead of forcing a full
     // reconnect-and-rejoin cycle.
@@ -156,9 +163,13 @@ function init(httpServer) {
       return;
     }
 
-    // Staff terminal connection (unchanged behaviour).
+    // Staff terminal connection.
     const user = socket.data.user;
     socket.join(businessRoom(user.business_id));
+    // Also join the unified catch-all staff room so that orders originating
+    // from anonymous customer endpoints (where business_id is not in the
+    // request) can still be broadcast to every connected staff terminal.
+    socket.join('staff:all');
 
     // The terminal identity is informational — it labels this connection for
     // the roster below. Authorization never reads it, so a client overstating
@@ -210,8 +221,16 @@ function init(httpServer) {
  * order must still save when real-time delivery is unavailable.
  */
 function emitToBusiness(businessId, event, payload) {
-  if (!io || businessId === undefined || businessId === null) return false;
-  io.to(businessRoom(businessId)).emit(event, payload);
+  if (!io) return false;
+  // Always broadcast to the business-scoped room when a valid id is present.
+  if (businessId !== undefined && businessId !== null) {
+    io.to(businessRoom(businessId)).emit(event, payload);
+  }
+  // Also broadcast to the unified staff room so that orders placed by
+  // anonymous customers (Smart Ordering) — whose business_id may be the
+  // default '100' or absent — still reach every authenticated POS/KDS terminal
+  // regardless of which business room they joined.
+  io.to('staff:all').emit(event, payload);
   return true;
 }
 

@@ -1222,7 +1222,7 @@ async function appendItemsToTableOrder(req, res) {
       items = [],
       customer_name = null,
       payment_method = 'Cash',
-      business_id = '100',
+      business_id: bodyBusinessId = null,
     } = req.body;
 
     if (!Array.isArray(items) || items.length === 0) {
@@ -1334,7 +1334,19 @@ async function appendItemsToTableOrder(req, res) {
 
     // Keep table reserved and notify floor plan
     await db.execute("UPDATE tables SET status = 'Reserved' WHERE id = ?", [tId]);
-    const bId = order.business_id || '100';
+    // Resolve the tenant.  Priority:
+    //   1. JWT session  — always correct, set for every POS terminal
+    //   2. Existing order row — correct because createOrder already used (1)
+    //      to write the right business_id when the order was first placed
+    //   3. Request body   — only present for some callers, may be '100'
+    //   4. Literal '100'  — last resort fallback; will be misrouted for most
+    //      multi-business deployments, but the order was already saved with the
+    //      right id in (2), so the only harm is the broadcast room.
+    const bId = (req.user && req.user.business_id)
+      ? String(req.user.business_id).trim()
+      : (order.business_id
+          ? String(order.business_id).trim()
+          : (bodyBusinessId ? String(bodyBusinessId).trim() : '100'));
     emitToBusiness(bId, 'table.updated', {
       table_id: tId,
       status: 'Reserved',

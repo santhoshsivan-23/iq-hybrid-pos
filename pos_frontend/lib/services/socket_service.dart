@@ -211,10 +211,23 @@ class SocketService {
     final socket = io.io(
       AppConstants.baseUrl,
       io.OptionBuilder()
-          .setTransports(['websocket'])
+          // Allow WebSocket with HTTP long-polling as a fallback.
+          // Polling is required when connecting through ngrok or any reverse
+          // proxy that strips or does not upgrade the Upgrade header — with
+          // only ['websocket'] the handshake fails silently and the client
+          // never reconnects.
+          .setTransports(['websocket', 'polling'])
+          .enableAutoConnect()
           .enableReconnection()
           .setReconnectionDelay(2000)
           .setReconnectionDelayMax(10000)
+          // Skip the ngrok browser-warning page and the Cloudflare tunnel
+          // reminder that would otherwise intercept the initial HTTP request
+          // and return HTML instead of a Socket.IO handshake response.
+          .setExtraHeaders({
+            'ngrok-skip-browser-warning': 'true',
+            'bypass-tunnel-reminder': 'true',
+          })
           .setAuth({
             'token': token,
             if (terminal != null)
@@ -240,16 +253,22 @@ class SocketService {
           'type': current.terminalType,
         });
       }
+      // ignore: avoid_print
+      print('[SocketService] ✅ Connected to ${AppConstants.baseUrl}');
     });
 
-    socket.onDisconnect((_) {
+    socket.onDisconnect((reason) {
       _connected = false;
       _connectionCtrl.add(false);
+      // ignore: avoid_print
+      print('[SocketService] 🔌 Disconnected — reason: $reason');
     });
 
-    socket.onConnectError((_) {
+    socket.onConnectError((err) {
       _connected = false;
       _connectionCtrl.add(false);
+      // ignore: avoid_print
+      print('[SocketService] ❌ Connect error: $err');
     });
 
     socket.on('order.created', (data) {

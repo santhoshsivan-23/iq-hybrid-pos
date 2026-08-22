@@ -79,6 +79,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadGridSettings();
     _loadFloors();
     _loadTaxSettings();
+    _loadSmartOrderingSettings();
   }
 
   @override
@@ -855,16 +856,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _loadSmartOrderingSettings() async {
     setState(() => _isLoadingSmartOrdering = true);
-    final isPassReq = await SettingsService.instance.getRegisterWithPassword();
-    final baseUrl = await SettingsService.instance.getSmartOrderingBaseUrl();
-    if (!mounted) return;
-    setState(() {
-      _savedRegisterWithPassword = isPassReq;
-      _draftRegisterWithPassword = isPassReq;
-      _savedSmartOrderingUrl = baseUrl;
-      _smartOrderingUrlCtrl.text = baseUrl;
-      _isLoadingSmartOrdering = false;
-    });
+    try {
+      final isPassReq = await SettingsService.instance.getRegisterWithPassword();
+      final baseUrl = await SettingsService.instance.getSmartOrderingBaseUrl();
+      if (!mounted) return;
+      setState(() {
+        _savedRegisterWithPassword = isPassReq;
+        _draftRegisterWithPassword = isPassReq;
+        _savedSmartOrderingUrl = baseUrl;
+        _smartOrderingUrlCtrl.text = baseUrl;
+        _isLoadingSmartOrdering = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isLoadingSmartOrdering = false;
+        _smartOrderingFeedback = const _CardFeedback(
+          'Could not load Smart Ordering settings.',
+          isError: true,
+        );
+      });
+    }
   }
 
   bool get _isSmartOrderingDirty {
