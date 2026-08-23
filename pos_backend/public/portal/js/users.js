@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Users page.
  *
  * Lists every account under the business. The owner's Admin row is shown for
@@ -17,15 +17,25 @@
   var currentUser = Portal.initPage('users');
   if (!currentUser) return;
 
+  var usersState = {
+    page: 1,
+    limit: 20,
+    search: '',
+    total: 0,
+    totalPages: 1,
+  };
+
   var users = [];
   var editingId = null;
 
   var tableHost = document.getElementById('table-host');
+  var paginationHost = document.getElementById('pagination-host');
   var searchInput = document.getElementById('search');
   var modalAlert = document.getElementById('modal-alert');
   var passwordInput = document.getElementById('password');
   var passwordHint = document.getElementById('password-hint');
   var saveBtn = document.getElementById('modal-save');
+  var searchDebounce = null;
 
   // ── Rendering ─────────────────────────────────────────
 
@@ -40,12 +50,12 @@
       : '<span class="badge badge-staff">Staff</span>';
   }
 
-  function renderStats() {
-    var active = users.filter(function (u) { return u.status === 'Active'; });
-
-    document.getElementById('stat-total').textContent = users.length;
-    document.getElementById('stat-active').textContent = active.length;
-    document.getElementById('stat-inactive').textContent = users.length - active.length;
+  function renderStats(stats) {
+    if (stats) {
+      document.getElementById('stat-total').textContent = stats.total || 0;
+      document.getElementById('stat-active').textContent = stats.active || 0;
+      document.getElementById('stat-inactive').textContent = stats.inactive || 0;
+    }
   }
 
   function renderRow(user) {
@@ -84,29 +94,21 @@
   }
 
   function renderTable() {
-    var query = searchInput.value.trim().toLowerCase();
-    var visible = users.filter(function (user) {
-      if (!query) return true;
-      return (
-        user.username.toLowerCase().indexOf(query) !== -1 ||
-        user.email.toLowerCase().indexOf(query) !== -1
-      );
-    });
-
-    if (users.length === 0) {
+    if (usersState.total === 0 && !usersState.search) {
       tableHost.innerHTML =
-        '<div class="state">' +
-        '<h4>No users yet</h4><p>Add accounts for the waiters and cashiers who ' +
+        '<div class="state"><h4>No users yet</h4><p>Add accounts for the waiters and cashiers who ' +
         'will sign in to the POS applications.</p>' +
         '<button class="btn btn-primary" id="empty-add">+ Add User</button></div>';
       document.getElementById('empty-add').addEventListener('click', openCreate);
+      paginationHost.innerHTML = '';
       return;
     }
 
-    if (visible.length === 0) {
+    if (users.length === 0) {
       tableHost.innerHTML =
         '<div class="state"><h4>No matches</h4>' +
-        '<p>No username or email matches “' + escapeHtml(searchInput.value.trim()) + '”.</p></div>';
+        '<p>No username or email matches "' + escapeHtml(usersState.search) + '".</p></div>';
+      paginationHost.innerHTML = '';
       return;
     }
 
@@ -116,8 +118,57 @@
           '<th>Username</th><th>Email</th><th>Role</th>' +
           '<th>Status</th><th>Created</th><th class="actions-col">Actions</th>' +
         '</tr></thead>' +
-        '<tbody>' + visible.map(renderRow).join('') + '</tbody>' +
+        '<tbody>' + users.map(renderRow).join('') + '</tbody>' +
       '</table></div>';
+
+    renderPagination();
+  }
+
+  function renderPagination() {
+    var total = usersState.total;
+    var page = usersState.page;
+    var limit = usersState.limit;
+    var totalPages = usersState.totalPages;
+
+    if (totalPages <= 1) { paginationHost.innerHTML = ''; return; }
+
+    var from = (page - 1) * limit + 1;
+    var to = Math.min(page * limit, total);
+
+    var btns = '<button class="pagination-btn" data-page="' + (page - 1) + '"' +
+      (page <= 1 ? ' disabled' : '') + '>&#8592; Prev</button>';
+
+    pageWindow(page, totalPages).forEach(function (p, idx, arr) {
+      if (idx > 0 && p - arr[idx - 1] > 1) btns += '<span class="pagination-ellipsis">…</span>';
+      btns += '<button class="pagination-btn' + (p === page ? ' active' : '') + '" data-page="' + p + '">' + p + '</button>';
+    });
+
+    btns += '<button class="pagination-btn" data-page="' + (page + 1) + '"' +
+      (page >= totalPages ? ' disabled' : '') + '>Next &#8594;</button>';
+
+    paginationHost.innerHTML =
+      '<div class="pagination-wrap">' +
+        '<span class="pagination-info">Showing ' + from + '–' + to + ' of ' + total + ' users</span>' +
+        '<div class="pagination-controls">' + btns + '</div>' +
+      '</div>';
+
+    paginationHost.querySelectorAll('[data-page]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (btn.disabled) return;
+        var p = parseInt(btn.getAttribute('data-page'), 10);
+        if (p < 1 || p > totalPages) return;
+        usersState.page = p;
+        load();
+      });
+    });
+  }
+
+  function pageWindow(current, total) {
+    var pages = [];
+    for (var p = 1; p <= total; p++) {
+      if (p === 1 || p === total || (p >= current - 2 && p <= current + 2)) pages.push(p);
+    }
+    return pages;
   }
 
   function showLoading() {
@@ -128,17 +179,22 @@
   // ── Data ──────────────────────────────────────────────
 
   function load() {
-    showLoading();
-    return Api.get('/api/users')
+    tableHost.innerHTML = '<div class="state"><div class="spinner"></div><p>Loading users…</p></div>';
+    paginationHost.innerHTML = '';
+    var url = '/api/users?page=' + usersState.page + '&limit=' + usersState.limit;
+    if (usersState.search) url += '&search=' + encodeURIComponent(usersState.search);
+    return Api.get(url)
       .then(function (payload) {
         users = payload.users || [];
-        renderStats();
+        var pagination = payload.pagination || {};
+        usersState.total = pagination.total || 0;
+        usersState.totalPages = pagination.totalPages || 1;
+        renderStats(payload.stats || {});
         renderTable();
       })
       .catch(function (error) {
         tableHost.innerHTML =
-          '<div class="state">' +
-          '<h4>Could not load users</h4><p>' + escapeHtml(error.message) + '</p></div>';
+          '<div class="state"><h4>Could not load users</h4><p>' + escapeHtml(error.message) + '</p></div>';
       });
   }
 
@@ -301,7 +357,15 @@
     Portal.closeModal('user-modal');
   });
   document.getElementById('user-form').addEventListener('submit', submitForm);
-  searchInput.addEventListener('input', renderTable);
+  searchInput.addEventListener('input', function () {
+    clearTimeout(searchDebounce);
+    var term = searchInput.value.trim();
+    searchDebounce = setTimeout(function () {
+      usersState.search = term;
+      usersState.page = 1;
+      load();
+    }, 300);
+  });
   Portal.bindModalDismiss('user-modal');
 
   load();

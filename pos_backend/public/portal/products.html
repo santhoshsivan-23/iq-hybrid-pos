@@ -53,6 +53,7 @@
           </div>
         </div>
         <div id="table-host"></div>
+        <div id="pagination-host"></div>
       </div>
     </main>
   </div>
@@ -141,6 +142,25 @@
       <div class="modal-foot">
         <button type="button" class="btn btn-secondary" id="bulk-cancel">Close</button>
         <button type="button" class="btn btn-primary" id="bulk-upload">Upload Products</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bulk Validation Error Popup -->
+  <div class="modal-backdrop" id="bulk-validation-modal">
+    <div class="modal" style="max-width: 520px;">
+      <div class="modal-head">
+        <h3 id="bulk-validation-title">Validation Errors</h3>
+        <button class="modal-close" id="bulk-validation-close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:13px;color:var(--text-med);margin-bottom:12px;">
+          Fix the following issues before uploading. Nothing has been sent yet.
+        </p>
+        <div class="validation-modal-list" id="bulk-validation-list"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-primary" id="bulk-validation-ok">Close</button>
       </div>
     </div>
   </div>

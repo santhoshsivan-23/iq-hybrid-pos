@@ -408,10 +408,10 @@ async function addProduct(req, res) {
 // ─────────────────────────────────────────
 async function getProducts(req, res) {
   try {
-    const { page = 1, limit = 40, search = '', status = '', category_id = '' } = req.query;
+    const { page = 1, limit = 20, search = '', status = '', category_id = '', product_type = '', product_type_not = '' } = req.query;
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const limitNum = Math.max(1, parseInt(limit, 10) || 40);
+    const limitNum = Math.max(1, parseInt(limit, 10) || 20);
     const offset = (pageNum - 1) * limitNum;
 
     let countSql = 'SELECT COUNT(*) as total FROM products p';
@@ -440,6 +440,16 @@ async function getProducts(req, res) {
     if (category_id && !isNaN(parseInt(category_id, 10))) {
       whereClauses.push('p.category_id = ?');
       queryParams.push(parseInt(category_id, 10));
+    }
+
+    if (product_type && ['normal', 'modifier', 'combo'].includes(product_type)) {
+      whereClauses.push('p.product_type = ?');
+      queryParams.push(product_type);
+    }
+
+    if (product_type_not && ['normal', 'modifier', 'combo'].includes(product_type_not)) {
+      whereClauses.push('p.product_type != ?');
+      queryParams.push(product_type_not);
     }
 
     if (whereClauses.length > 0) {

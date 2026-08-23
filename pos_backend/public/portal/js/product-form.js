@@ -92,6 +92,10 @@
       product_type: productType || 'normal',
       modifiers: [],
       combo_item_ids: [],
+      // Tracks how many image uploads are currently in flight for this draft.
+      // The submit handler blocks until this reaches 0, preventing a race where
+      // the user clicks Save before the upload XHR has come back.
+      _uploading: 0,
     };
   }
 
@@ -115,6 +119,71 @@
       return c.id;
     });
     return draft;
+  }
+
+  // ── Field rendering ───────────────────────────────────
+
+  /**
+   * Renders one form control for a field definition and draft value.
+   *
+   * The image field gets a preview box below it. When editing an existing
+   * product the existing image_url is shown immediately. When the user picks a
+   * new file, products.js shows a local FileReader preview instantly and then
+   * replaces it with the server URL once the upload completes.
+   */
+  function fieldControl(field, draft, compact) {
+    var value = draft[field.key];
+    var attrs = 'data-field="' + field.key + '"';
+
+    if (field.type === 'category') {
+      // category options are injected by products.js — this placeholder is
+      // replaced before the DOM is painted.
+      return '<select ' + attrs + '></select>';
+    }
+
+    if (field.type === 'select') {
+      var opts = (field.options || []).map(function (o) {
+        return '<option value="' + o.value + '"' +
+          (o.value === (value || field.def) ? ' selected' : '') +
+          '>' + escHtml(o.label) + '</option>';
+      }).join('');
+      return '<select ' + attrs + '>' + opts + '</select>';
+    }
+
+    if (field.type === 'image') {
+      var previewSrc = value || '';
+      return (
+        '<div class="image-field">' +
+          '<input type="file" accept="image/*" ' + attrs + ' data-role="image-file" />' +
+          '<span class="image-state" data-role="image-state">' +
+            (previewSrc ? 'Uploaded' : (compact ? 'None' : 'No image selected')) +
+          '</span>' +
+        '</div>' +
+        // Preview box is hidden by default (CSS display:none) and shown once a
+        // URL is set. Always rendered so products.js can find it by selector.
+        '<div class="image-preview-wrap' + (previewSrc ? ' show' : '') + '" data-role="image-preview-wrap">' +
+          '<img class="image-preview-thumb" data-role="image-preview"' +
+            (previewSrc ? ' src="' + previewSrc + '"' : '') +
+            ' alt="Product image preview" />' +
+        '</div>'
+      );
+    }
+
+    return '<input type="' + (field.type === 'number' ? 'number' : 'text') + '" ' + attrs +
+      (field.step ? ' step="' + field.step + '"' : '') +
+      (field.min  ? ' min="'  + field.min  + '"' : '') +
+      (field.maxlength ? ' maxlength="' + field.maxlength + '"' : '') +
+      (field.placeholder ? ' placeholder="' + escHtml(field.placeholder) + '"' : '') +
+      ' value="' + escHtml(value === null || value === undefined ? '' : value) + '" />';
+  }
+
+  /** Minimal HTML escaper — enough for attribute values and text nodes. */
+  function escHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
   }
 
   // ── Validation ────────────────────────────────────────
@@ -144,6 +213,10 @@
     var stockText = String(draft.stock === null || draft.stock === undefined ? '' : draft.stock).trim();
     if (stockText !== '' && (isNaN(parseInt(stockText, 10)) || parseInt(stockText, 10) < 0)) {
       errors.push('Stock must be a whole number of zero or more.');
+    }
+
+    if (draft._uploading > 0) {
+      errors.push('Image is still uploading — please wait a moment before saving.');
     }
 
     if (draft.product_type === 'modifier') {
@@ -256,10 +329,15 @@
     var token = global.Portal.Session.token();
     if (token) headers.Authorization = 'Bearer ' + token;
 
-    return fetch('/api/upload', { method: 'POST', headers: headers, body: data })
+    return fetch('/api/upload', {
+      method: 'POST',
+      headers: headers,
+      body: data,
+      credentials: 'same-origin',
+    })
       .then(function (response) {
         return response.json().catch(function () {
-          throw new Error('The server returned an unreadable response.');
+          throw new Error('The server returned an unreadable response (HTTP ' + response.status + ').');
         });
       })
       .then(function (payload) {
@@ -273,6 +351,7 @@
       });
   }
 
+
   global.Portal.ProductForm = {
     PRODUCT_TYPES: PRODUCT_TYPES,
     STATUSES: STATUSES,
@@ -280,6 +359,7 @@
     FIELDS: FIELDS,
     emptyProduct: emptyProduct,
     fromApi: fromApi,
+    fieldControl: fieldControl,
     validate: validate,
     toPayload: toPayload,
     emptyCategory: emptyCategory,

@@ -17,9 +17,12 @@
     selectedFloorId: 'all',
     search: '',
     editingTableId: null,
+    page: 1,
+    limit: 20,
   };
 
   var tableHost = document.getElementById('table-host');
+  var paginationHost = document.getElementById('pagination-host');
   var floorTabsHost = document.getElementById('floor-tabs');
   var searchInput = document.getElementById('search-tables');
   var addTableBtn = document.getElementById('add-table-btn');
@@ -91,6 +94,7 @@
     floorTabsHost.querySelectorAll('.floor-tab').forEach(function (btn) {
       btn.addEventListener('click', function () {
         tablesState.selectedFloorId = btn.getAttribute('data-floor');
+        tablesState.page = 1;
         renderFloorTabs();
         renderTables();
       });
@@ -124,15 +128,23 @@
           '<strong>No tables found</strong>' +
           '<p style="color:var(--text-med);font-size:13px;margin-top:4px;">Add a table to generate its unique Smart Ordering QR code.</p>' +
         '</div>';
+      if (paginationHost) paginationHost.innerHTML = '';
       return;
     }
 
-    var rows = filtered.map(function (t) {
+    // Client-side pagination on the filtered result set
+    var page = tablesState.page;
+    var limit = tablesState.limit;
+    var totalPages = Math.ceil(filtered.length / limit) || 1;
+    // Clamp page to valid range after filter changes
+    if (page > totalPages) { tablesState.page = page = totalPages; }
+    var start = (page - 1) * limit;
+    var pageItems = filtered.slice(start, start + limit);
+
+    var rows = pageItems.map(function (t) {
       var statusBadge = t.status === 'Available'
         ? '<span class="badge badge-primary">Available</span>'
         : '<span class="badge badge-sub">Reserved</span>';
-
-      var tableUrl = 'http://localhost:5173/?tableId=' + t.id;
 
       return (
         '<tr>' +
@@ -142,18 +154,10 @@
           '<td>' + statusBadge + '</td>' +
           '<td>' +
             '<div style="display:flex;gap:6px;">' +
-              '<button class="btn btn-secondary btn-sm" data-action="copy" data-id="' + t.id + '" title="Copy Table Link">' +
-                'Copy Link' +
-              '</button>' +
-              '<button class="btn btn-primary btn-sm" data-action="qr" data-id="' + t.id + '">' +
-                '<span>QR Code</span>' +
-              '</button>' +
-              '<button class="btn btn-secondary btn-sm" data-action="edit" data-id="' + t.id + '">' +
-                'Edit' +
-              '</button>' +
-              '<button class="btn btn-danger btn-sm" data-action="delete" data-id="' + t.id + '" data-name="' + escapeHtml(t.table_name) + '">' +
-                'Delete' +
-              '</button>' +
+              '<button class="btn btn-secondary btn-sm" data-action="copy" data-id="' + t.id + '" title="Copy Table Link">Copy Link</button>' +
+              '<button class="btn btn-primary btn-sm" data-action="qr" data-id="' + t.id + '"><span>QR Code</span></button>' +
+              '<button class="btn btn-secondary btn-sm" data-action="edit" data-id="' + t.id + '">Edit</button>' +
+              '<button class="btn btn-danger btn-sm" data-action="delete" data-id="' + t.id + '" data-name="' + escapeHtml(t.table_name) + '">Delete</button>' +
             '</div>' +
           '</td>' +
         '</tr>'
@@ -173,6 +177,43 @@
         '</thead>' +
         '<tbody>' + rows + '</tbody>' +
       '</table>';
+
+    // Pagination controls
+    if (paginationHost) {
+      if (totalPages <= 1) {
+        paginationHost.innerHTML = '';
+      } else {
+        var from = start + 1;
+        var to = Math.min(start + limit, filtered.length);
+        var btns = '<button class="pagination-btn" data-page="' + (page - 1) + '"' +
+          (page <= 1 ? ' disabled' : '') + '>&#8592; Prev</button>';
+        for (var pp = 1; pp <= totalPages; pp++) {
+          if (pp === 1 || pp === totalPages || (pp >= page - 2 && pp <= page + 2)) {
+            btns += '<button class="pagination-btn' + (pp === page ? ' active' : '') + '" data-page="' + pp + '">' + pp + '</button>';
+          } else if (pp === page - 3 || pp === page + 3) {
+            btns += '<span class="pagination-ellipsis">\u2026</span>';
+          }
+        }
+        btns += '<button class="pagination-btn" data-page="' + (page + 1) + '"' +
+          (page >= totalPages ? ' disabled' : '') + '>Next &#8594;</button>';
+
+        paginationHost.innerHTML =
+          '<div class="pagination-wrap">' +
+            '<span class="pagination-info">Showing ' + from + '\u2013' + to + ' of ' + filtered.length + ' tables</span>' +
+            '<div class="pagination-controls">' + btns + '</div>' +
+          '</div>';
+
+        paginationHost.querySelectorAll('[data-page]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            if (btn.disabled) return;
+            var pg = parseInt(btn.getAttribute('data-page'), 10);
+            if (pg < 1 || pg > totalPages) return;
+            tablesState.page = pg;
+            renderTables();
+          });
+        });
+      }
+    }
 
     tableHost.querySelectorAll('[data-action="copy"]').forEach(function (btn) {
       btn.addEventListener('click', function () {

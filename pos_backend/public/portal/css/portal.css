@@ -783,6 +783,11 @@ td.actions-col {
 
 .modal-body {
   padding: 18px 20px;
+  /* flex: 1 1 auto + min-height: 0 are required together. Without them the
+     body grows past the modal's max-height: 90vh and the footer disappears.
+     overflow-y: auto then provides the inner scroll for tall forms. */
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
 }
 
@@ -1145,6 +1150,31 @@ td.actions-col {
   white-space: nowrap;
 }
 
+/* Image preview shown below the file input once a file is picked or
+   an existing product's image_url is loaded. Hidden when empty. */
+.image-preview-wrap {
+  margin-top: 8px;
+  display: none;
+}
+
+.image-preview-wrap.show {
+  display: block;
+}
+
+.image-preview-thumb {
+  width: 96px;
+  height: 96px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: #f3f4f6;
+  display: block;
+}
+
+.image-upload-busy .image-state {
+  color: var(--orange);
+}
+
 /* â”€â”€ Bulk grid â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
 .bulk-body {
@@ -1374,3 +1404,340 @@ td.actions-col {
     gap: 2px;
   }
 }
+
+/* ── Pagination Controls ───────────────────────────────── */
+
+.pagination-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 14px 20px 16px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.pagination-info {
+  font-size: 13px;
+  color: var(--text-med);
+}
+
+.pagination-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pagination-btn {
+  min-width: 34px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pagination-btn:hover:not(:disabled) {
+  border-color: var(--green);
+  color: var(--green-dark);
+  background: var(--green-light);
+}
+
+.pagination-btn.active {
+  background: var(--green);
+  border-color: var(--green);
+  color: #fff;
+  font-weight: 700;
+}
+
+.pagination-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.pagination-ellipsis {
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-light);
+  font-size: 13px;
+}
+
+/* ── Combo Picker (search-driven) ─────────────────────── */
+
+.combo-picker-v2 {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.combo-selected-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 30px;
+}
+
+.combo-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  background: var(--green-light);
+  border: 1px solid var(--green-border);
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--green-dark);
+  white-space: nowrap;
+  max-width: 220px;
+}
+
+.combo-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.combo-chip-remove {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: var(--green-dark);
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0.7;
+  flex-shrink: 0;
+}
+
+.combo-chip-remove:hover {
+  opacity: 1;
+}
+
+.combo-chips-empty {
+  font-size: 12.5px;
+  color: var(--text-light);
+  font-style: italic;
+}
+
+.combo-search-wrap {
+  position: relative;
+}
+
+.combo-search-input {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+  font-family: inherit;
+  color: var(--text);
+  background: var(--surface);
+  transition: border-color 0.15s;
+}
+
+.combo-search-input:focus {
+  outline: none;
+  border-color: var(--green);
+}
+
+.combo-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--surface);
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.combo-result-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border-soft);
+  cursor: pointer;
+  transition: background 0.1s;
+}
+
+.combo-result-item:last-child {
+  border-bottom: none;
+}
+
+.combo-result-item:hover {
+  background: var(--green-light);
+}
+
+.combo-result-item.selected {
+  background: var(--green-light);
+}
+
+.combo-result-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+
+.combo-result-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.combo-result-meta {
+  font-size: 11.5px;
+  color: var(--text-med);
+}
+
+.combo-result-price {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-med);
+  flex-shrink: 0;
+}
+
+.combo-result-action {
+  flex-shrink: 0;
+  padding: 4px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--green);
+  background: transparent;
+  color: var(--green-dark);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.combo-result-action:hover {
+  background: var(--green-light);
+}
+
+.combo-result-action.added {
+  border-color: var(--border);
+  background: var(--border-soft);
+  color: var(--text-light);
+  cursor: default;
+}
+
+.combo-search-state {
+  padding: 20px;
+  text-align: center;
+  color: var(--text-light);
+  font-size: 13px;
+  font-style: italic;
+}
+
+/* ── Image upload preview (single form + bulk grid) ───── */
+
+.image-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.image-field input[type="file"] {
+  font-size: 12px;
+  flex: 1;
+  min-width: 0;
+}
+
+.image-state {
+  font-size: 11.5px;
+  color: var(--text-light);
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.image-preview-wrap {
+  display: none;
+  margin-top: 6px;
+}
+
+.image-preview-wrap.show {
+  display: block;
+}
+
+.image-preview-thumb {
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  display: block;
+}
+
+.bulk-cell.image-upload-busy .image-state {
+  color: var(--orange);
+}
+
+.image-upload-busy .image-preview-wrap {
+  opacity: 0.6;
+}
+
+/* ── Bulk Validation Error Popup Modal ───────────────── */
+
+.validation-modal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  max-height: 360px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.validation-modal-item {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.validation-modal-item:last-child {
+  border-bottom: none;
+}
+
+.validation-modal-row-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-med);
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.validation-modal-errors {
+  font-size: 13px;
+  color: var(--red);
+  line-height: 1.5;
+}
+
+.validation-modal-empty {
+  padding: 20px;
+  text-align: center;
+  color: var(--text-light);
+  font-size: 13px;
+}
+

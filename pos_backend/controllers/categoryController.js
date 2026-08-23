@@ -59,7 +59,7 @@ async function addCategory(req, res) {
 // ─────────────────────────────────────────
 async function getCategories(req, res) {
   try {
-    const { page = 1, limit = 40, search = '', all = 'false' } = req.query;
+    const { page = 1, limit = 20, search = '', all = 'false' } = req.query;
 
     // If all=true, return all active/total categories for dropdown pickers
     if (all === 'true') {
@@ -73,7 +73,8 @@ async function getCategories(req, res) {
     }
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const limitNum = Math.max(1, parseInt(limit, 10) || 40);
+    const limitNum = Math.max(1, parseInt(limit, 10) || 20);
+
     const offset = (pageNum - 1) * limitNum;
 
     let countSql = 'SELECT COUNT(*) as total FROM categories';

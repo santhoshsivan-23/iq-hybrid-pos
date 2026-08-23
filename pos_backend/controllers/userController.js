@@ -58,20 +58,70 @@ async function findOwnUser(id, businessId) {
 // ─────────────────────────────────────────
 async function getUsers(req, res) {
   try {
+    const { page = 1, limit = 20, search = '' } = req.query;
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.max(1, parseInt(limit, 10) || 20);
+    const offset = (pageNum - 1) * limitNum;
+    const searchTerm = String(search).trim();
+
+    // Build WHERE clause — always scoped to this business
+    const whereParts = ['business_id = ?'];
+    const params = [req.user.business_id];
+
+    if (searchTerm) {
+      whereParts.push('(username LIKE ? OR email LIKE ?)');
+      const wildcard = `%${searchTerm}%`;
+      params.push(wildcard, wildcard);
+    }
+
+    const whereStr = 'WHERE ' + whereParts.join(' AND ');
+
+    // Total count for pagination
+    const [countResult] = await db.execute(
+      `SELECT COUNT(*) AS total FROM users ${whereStr}`,
+      params
+    );
+    const total = countResult[0].total;
+
+    // Aggregate stats (across entire business, not just current page)
+    const [statsRows] = await db.execute(
+      `SELECT
+         COUNT(*) AS total_all,
+         SUM(status = 'Active') AS active_count,
+         SUM(status = 'Inactive') AS inactive_count
+       FROM users WHERE business_id = ?`,
+      [req.user.business_id]
+    );
+    const stats = statsRows[0] || { total_all: 0, active_count: 0, inactive_count: 0 };
+
+    // Paginated data
     const [users] = await db.execute(
       `SELECT ${PUBLIC_COLUMNS}
          FROM users
-        WHERE business_id = ?
-        ORDER BY role = 'Admin' DESC, username ASC`,
-      [req.user.business_id]
+         ${whereStr}
+         ORDER BY role = 'Admin' DESC, username ASC
+         LIMIT ${limitNum} OFFSET ${offset}`,
+      params
     );
 
-    return res.status(200).json({ success: true, users });
+    const totalPages = Math.ceil(total / limitNum) || 1;
+
+    return res.status(200).json({
+      success: true,
+      users,
+      pagination: { total, page: pageNum, limit: limitNum, totalPages },
+      stats: {
+        total: Number(stats.total_all),
+        active: Number(stats.active_count),
+        inactive: Number(stats.inactive_count),
+      },
+    });
   } catch (error) {
     console.error('getUsers error:', error);
     return res.status(500).json({ success: false, message: 'Internal server error.' });
   }
 }
+
 
 // ─────────────────────────────────────────
 // POST /api/users

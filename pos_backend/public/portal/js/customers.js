@@ -14,6 +14,7 @@
   var customersState = {
     list: [],
     total: 0,
+    totalPages: 1,
     page: 1,
     limit: 20,
     search: '',
@@ -27,6 +28,7 @@
   var settingBadge = document.getElementById('setting-status-badge');
   var searchInput = document.getElementById('search');
   var tableHost = document.getElementById('table-host');
+  var paginationHost = document.getElementById('pagination-host');
 
   function showSettingFeedback(msg, isError) {
     settingFeedback.className = 'setting-alert ' + (isError ? 'error' : 'success');
@@ -101,7 +103,8 @@
 
   // ── Load Customers ────────────────────────────────────
   function loadCustomers() {
-    tableHost.innerHTML = '<div class="empty-state">Loading customers…</div>';
+    tableHost.innerHTML = '<div class="state"><div class="spinner"></div><p>Loading customers…</p></div>';
+    if (paginationHost) paginationHost.innerHTML = '';
 
     var url = '/api/customers/all?page=' + customersState.page + '&limit=' + customersState.limit;
     if (customersState.search) {
@@ -111,12 +114,14 @@
     Api.get(url)
       .then(function (payload) {
         customersState.list = payload.customers || [];
-        customersState.total = (payload.pagination && payload.pagination.total) || customersState.list.length;
+        var pg = payload.pagination || {};
+        customersState.total = pg.total || customersState.list.length;
+        customersState.totalPages = pg.totalPages || 1;
         renderCustomers();
         updateStats();
       })
       .catch(function (err) {
-        tableHost.innerHTML = '<div class="empty-state error">' + escapeHtml(err.message || 'Failed to load customers.') + '</div>';
+        tableHost.innerHTML = '<div class="state"><h4>Error</h4><p>' + escapeHtml(err.message || 'Failed to load customers.') + '</p></div>';
       });
   }
 
@@ -197,23 +202,69 @@
         handleDeleteCustomer(id, name);
       });
     });
+
+    renderPagination();
+  }
+
+  function renderPagination() {
+    if (!paginationHost) return;
+    var total = customersState.total;
+    var page = customersState.page;
+    var limit = customersState.limit;
+    var totalPages = customersState.totalPages || Math.ceil(total / limit) || 1;
+
+    if (totalPages <= 1) { paginationHost.innerHTML = ''; return; }
+
+    var from = (page - 1) * limit + 1;
+    var to = Math.min(page * limit, total);
+
+    var btns = '<button class="pagination-btn" data-page="' + (page - 1) + '"' +
+      (page <= 1 ? ' disabled' : '') + '>&#8592; Prev</button>';
+
+    for (var p = 1; p <= totalPages; p++) {
+      if (p === 1 || p === totalPages || (p >= page - 2 && p <= page + 2)) {
+        btns += '<button class="pagination-btn' + (p === page ? ' active' : '') + '" data-page="' + p + '">' + p + '</button>';
+      } else if (p === page - 3 || p === page + 3) {
+        btns += '<span class="pagination-ellipsis">…</span>';
+      }
+    }
+
+    btns += '<button class="pagination-btn" data-page="' + (page + 1) + '"' +
+      (page >= totalPages ? ' disabled' : '') + '>Next &#8594;</button>';
+
+    paginationHost.innerHTML =
+      '<div class="pagination-wrap">' +
+        '<span class="pagination-info">Showing ' + from + '–' + to + ' of ' + total + ' customers</span>' +
+        '<div class="pagination-controls">' + btns + '</div>' +
+      '</div>';
+
+    paginationHost.querySelectorAll('[data-page]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (btn.disabled) return;
+        var pg = parseInt(btn.getAttribute('data-page'), 10);
+        if (pg < 1 || pg > totalPages) return;
+        customersState.page = pg;
+        loadCustomers();
+      });
+    });
   }
 
   function handleDeleteCustomer(id, name) {
-    Portal.confirm({
+    Portal.confirmAction({
       title: 'Delete Customer',
       message: 'Are you sure you want to delete customer "' + name + '" (ID #' + id + ')? This cannot be undone.',
-      confirmText: 'Delete Customer',
-      isDanger: true,
-      onConfirm: function () {
-        return Api.delete('/api/customers/' + id)
-          .then(function () {
-            loadCustomers();
-          })
-          .catch(function (err) {
-            alert('Failed to delete customer: ' + (err.message || 'Unknown error'));
-          });
-      }
+      confirmLabel: 'Delete Customer',
+      danger: true,
+    }).then(function (confirmed) {
+      if (!confirmed) return;
+      Api.del('/api/customers/' + id)
+        .then(function () {
+          customersState.page = 1;
+          loadCustomers();
+        })
+        .catch(function (err) {
+          Portal.toast('Failed to delete customer: ' + (err.message || 'Unknown error'), 'error');
+        });
     });
   }
 
