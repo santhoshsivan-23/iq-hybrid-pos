@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/order_service.dart';
+import '../services/settings_service.dart';
 import '../services/socket_service.dart';
 
 // ══════════════════════════════════════════════════════
@@ -53,6 +54,7 @@ class OdsScreen extends StatefulWidget {
 class _OdsScreenState extends State<OdsScreen> {
   late OdsModeTab _activeTab;
   bool _isLoading = true;
+  int _gridColumns = 4; // Loaded from SQLite (4, 5, or 6)
 
   // Preparing = KitchenIn tickets, Ready = Ready tickets
   List<Map<String, dynamic>> _preparing = [];
@@ -70,8 +72,16 @@ class _OdsScreenState extends State<OdsScreen> {
   void initState() {
     super.initState();
     _activeTab = widget.initialTab;
+    _loadGridSettings();
     _fetchTickets();
     _subscribeToTicketEvents();
+  }
+
+  Future<void> _loadGridSettings() async {
+    final cols = await SettingsService.instance.getOdsCardGridColumns();
+    if (mounted) {
+      setState(() => _gridColumns = cols);
+    }
   }
 
   @override
@@ -116,6 +126,9 @@ class _OdsScreenState extends State<OdsScreen> {
       if (pIdx >= 0) {
         ticket = Map<String, dynamic>.from(_preparing[pIdx]);
         _preparing.removeAt(pIdx);
+        if (event.orderNumber.isNotEmpty) ticket['order_number'] = event.orderNumber;
+        if (event.tableName != null && event.tableName!.isNotEmpty) ticket['table_name'] = event.tableName;
+        if (event.customerName != null && event.customerName!.isNotEmpty) ticket['customer_name'] = event.customerName;
       } else {
         ticket = _ticketFromEvent(event, 'Ready');
       }
@@ -369,136 +382,139 @@ class _OdsScreenState extends State<OdsScreen> {
           ),
         ],
       ),
-      child: Row(
-        children: [
-          // Exit button
-          OutlinedButton.icon(
-            onPressed: () => Navigator.of(context).pop(),
-            icon:  const Icon(Icons.fullscreen_exit_rounded, size: 20, color: AppConstants.posTextDark),
-            label: Text(
-              'Exit ODS Mode',
-              style: GoogleFonts.inter(
-                fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            // Exit button
+            OutlinedButton.icon(
+              onPressed: () => Navigator.of(context).pop(),
+              icon:  const Icon(Icons.fullscreen_exit_rounded, size: 20, color: AppConstants.posTextDark),
+              label: Text(
+                'Exit ODS Mode',
+                style: GoogleFonts.inter(
+                  fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark,
+                ),
+              ),
+              style: OutlinedButton.styleFrom(
+                padding:         const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                shape:           RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                side:            const BorderSide(color: Color(0xFFE5E7EB)),
+                backgroundColor: const Color(0xFFF9FAFB),
               ),
             ),
-            style: OutlinedButton.styleFrom(
-              padding:         const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              shape:           RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              side:            const BorderSide(color: Color(0xFFE5E7EB)),
-              backgroundColor: const Color(0xFFF9FAFB),
-            ),
-          ),
-          const SizedBox(width: 14),
+            const SizedBox(width: 14),
 
-          // Brand badge
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color:        const Color(0xFFEEF2FF),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.display_settings_rounded, size: 20, color: _kDineInAccent),
-                const SizedBox(width: 6),
-                Text(
-                  'ODS Mode',
-                  style: GoogleFonts.inter(
-                    fontSize: 16, fontWeight: FontWeight.w800, color: AppConstants.posTextDark,
+            // Brand badge
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color:        const Color(0xFFEEF2FF),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.display_settings_rounded, size: 20, color: _kDineInAccent),
+                  const SizedBox(width: 6),
+                  Text(
+                    'ODS Mode',
+                    style: GoogleFonts.inter(
+                      fontSize: 16, fontWeight: FontWeight.w800, color: AppConstants.posTextDark,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
 
-          const Spacer(),
+            const SizedBox(width: 24),
 
-          // Tabs: Dine In | Quick Sale | Both
-          Container(
-            padding:    const EdgeInsets.all(4),
-            decoration: BoxDecoration(
-              color:        const Color(0xFFF3F4F6),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _buildTabButton(
-                  tab:         OdsModeTab.dineIn,
-                  label:       'Dine In',
-                  count:       dineInCount,
-                  icon:        Icons.table_restaurant_rounded,
-                  activeColor: _kDineInAccent,
-                ),
-                const SizedBox(width: 4),
-                _buildTabButton(
-                  tab:         OdsModeTab.quickSale,
-                  label:       'Quick Sale',
-                  count:       qsCount,
-                  icon:        Icons.shopping_bag_rounded,
-                  activeColor: _kQsAccent,
-                ),
-                const SizedBox(width: 4),
-                _buildTabButton(
-                  tab:         OdsModeTab.both,
-                  label:       'Both',
-                  count:       bothCount,
-                  icon:        Icons.auto_awesome_mosaic_rounded,
-                  activeColor: AppConstants.posGreen,
-                ),
-              ],
-            ),
-          ),
-
-          const Spacer(),
-
-          // Column totals
-          _columnBadge('Preparing', prepCount, _kPrepAccent),
-          const SizedBox(width: 8),
-          _columnBadge('Ready', readyCount, _kReadyAccent),
-          const SizedBox(width: 10),
-
-          // Live indicator
-          Container(
-            padding:    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: AppConstants.posGreenLight,
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 8, height: 8,
-                  decoration: const BoxDecoration(
-                    color: AppConstants.posGreen, shape: BoxShape.circle,
+            // Tabs: Dine In | Quick Sale | Both
+            Container(
+              padding:    const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color:        const Color(0xFFF3F4F6),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _buildTabButton(
+                    tab:         OdsModeTab.dineIn,
+                    label:       'Dine In',
+                    count:       dineInCount,
+                    icon:        Icons.table_restaurant_rounded,
+                    activeColor: _kDineInAccent,
                   ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  'Live ODS',
-                  style: GoogleFonts.inter(
-                    fontSize: 12, fontWeight: FontWeight.w700, color: AppConstants.posGreen,
+                  const SizedBox(width: 4),
+                  _buildTabButton(
+                    tab:         OdsModeTab.quickSale,
+                    label:       'Quick Sale',
+                    count:       qsCount,
+                    icon:        Icons.shopping_bag_rounded,
+                    activeColor: _kQsAccent,
                   ),
-                ),
-              ],
+                  const SizedBox(width: 4),
+                  _buildTabButton(
+                    tab:         OdsModeTab.both,
+                    label:       'Both',
+                    count:       bothCount,
+                    icon:        Icons.auto_awesome_mosaic_rounded,
+                    activeColor: AppConstants.posGreen,
+                  ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: 10),
 
-          // Refresh button
-          IconButton(
-            onPressed:  () => _fetchTickets(),
-            tooltip:    'Refresh tickets',
-            icon:       const Icon(Icons.refresh_rounded, color: AppConstants.posGreen),
-            style: IconButton.styleFrom(
-              backgroundColor: Colors.white,
-              side:  const BorderSide(color: Color(0xFFE5E7EB)),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            const SizedBox(width: 24),
+
+            // Column totals
+            _columnBadge('Preparing', prepCount, _kPrepAccent),
+            const SizedBox(width: 8),
+            _columnBadge('Ready', readyCount, _kReadyAccent),
+            const SizedBox(width: 10),
+
+            // Live indicator
+            Container(
+              padding:    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: AppConstants.posGreenLight,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 8, height: 8,
+                    decoration: const BoxDecoration(
+                      color: AppConstants.posGreen, shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Live ODS',
+                    style: GoogleFonts.inter(
+                      fontSize: 12, fontWeight: FontWeight.w700, color: AppConstants.posGreen,
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+            const SizedBox(width: 10),
+
+            // Refresh button
+            IconButton(
+              onPressed:  () => _fetchTickets(),
+              tooltip:    'Refresh tickets',
+              icon:       const Icon(Icons.refresh_rounded, color: AppConstants.posGreen),
+              style: IconButton.styleFrom(
+                backgroundColor: Colors.white,
+                side:  const BorderSide(color: Color(0xFFE5E7EB)),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -603,10 +619,10 @@ class _OdsScreenState extends State<OdsScreen> {
                     ? _buildEmptyColumn('No preparing tickets', Icons.kitchen_rounded, _kPrepBg, _kPrepAccent)
                     : GridView.builder(
                         padding: const EdgeInsets.all(16),
-                        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                          maxCrossAxisExtent: 170,
-                          mainAxisSpacing: 14,
-                          crossAxisSpacing: 14,
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: _gridColumns,
+                          mainAxisSpacing: 12,
+                          crossAxisSpacing: 12,
                           childAspectRatio: 1.1,
                         ),
                         itemCount: preparing.length,
@@ -630,10 +646,10 @@ class _OdsScreenState extends State<OdsScreen> {
                     ? _buildEmptyColumn('No ready tickets', Icons.check_circle_outline_rounded, _kReadyBg, _kReadyAccent)
                     : GridView.builder(
                         padding: const EdgeInsets.all(16),
-                        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                          maxCrossAxisExtent: 170,
-                          mainAxisSpacing: 14,
-                          crossAxisSpacing: 14,
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: _gridColumns,
+                          mainAxisSpacing: 12,
+                          crossAxisSpacing: 12,
                           childAspectRatio: 1.1,
                         ),
                         itemCount: ready.length,
@@ -709,21 +725,24 @@ class _OdsScreenState extends State<OdsScreen> {
   // ── SQUARE ODS CARD ───────────────────────────────────────
   // Dine-In:
   // ┌─────────────┐
-  // │  ORD-1001   │  <- Order Number (Top)
+  // │  ORD-1001   │  <- Order Number (Top, Black, Multiline wrapping)
   // │   Table 4   │  <- Table Name (Bottom)
   // └─────────────┘
   //
-  // Quick Sale:
+  // Quick Sale / Smart Ordering:
   // ┌─────────────┐
-  // │  ORD-1002   │  <- Order Number (Top)
-  // │ Quick Sale  │  <- Quick Sale (Bottom)
+  // │  ORD-1002   │  <- Order Number (Top, Black, Multiline wrapping)
+  // │ Quick Sale  │  <- Quick Sale / Customer Name (Bottom)
   // └─────────────┘
 
   Widget _buildSquareCard(Map<String, dynamic> ticket, {required bool isReady}) {
     final ticketId  = _ticketId(ticket);
-    final orderNum  = ticket['order_number'] as String? ?? 'ORD-0000';
+    final orderNum  = (ticket['order_number'] as String?)?.trim().isNotEmpty == true
+        ? (ticket['order_number'] as String).trim()
+        : 'ORD-0000';
     final orderType = ticket['order_type']   as String? ?? 'QuickSale';
     final tableName = ticket['table_name']   as String?;
+    final customerName = ticket['customer_name'] as String?;
     final isDineIn  = orderType == 'DineIn';
     final isBusy    = _busyTicketIds.contains(ticketId);
 
@@ -734,7 +753,7 @@ class _OdsScreenState extends State<OdsScreen> {
 
     final subLabel = isDineIn
         ? (tableName?.isNotEmpty == true ? tableName! : 'Table —')
-        : 'Quick Sale';
+        : (customerName?.isNotEmpty == true ? customerName! : 'Quick Sale');
 
     return Material(
       color: Colors.transparent,
@@ -776,22 +795,22 @@ class _OdsScreenState extends State<OdsScreen> {
                     mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      // Top: Order Number
+                      // Top: Order Number - always clearly in black, wraps to next line if long
                       Text(
                         orderNum,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                        softWrap: true,
+                        maxLines: 2,
                         textAlign: TextAlign.center,
                         style: GoogleFonts.inter(
-                          fontSize: 17,
+                          fontSize: 16,
                           fontWeight: FontWeight.w900,
-                          color: AppConstants.posTextDark,
+                          color: Colors.black, // High-contrast solid black text
                           letterSpacing: -0.3,
                         ),
                       ),
                       const SizedBox(height: 8),
 
-                      // Bottom: Table Name or Quick Sale
+                      // Bottom: Table Name or Quick Sale / Customer Name
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(

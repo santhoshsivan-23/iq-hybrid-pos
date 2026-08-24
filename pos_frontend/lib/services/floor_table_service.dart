@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../models/floor_table_model.dart';
+import 'settings_service.dart';
 
 class FloorTableService {
   FloorTableService._();
@@ -14,8 +15,18 @@ class FloorTableService {
 
   // ── FLOOR APIs ────────────────────────────────────
 
-  /// Get list of floors
-  Future<Map<String, dynamic>> getFloors() async {
+  /// Get list of floors (loads from SQLite local storage first when forceApi is false)
+  Future<Map<String, dynamic>> getFloors({bool forceApi = false}) async {
+    if (!forceApi) {
+      final cachedFloors = await SettingsService.instance.getFloorsFromSqlite();
+      if (cachedFloors.isNotEmpty) {
+        return {
+          'success': true,
+          'floors': cachedFloors,
+        };
+      }
+    }
+
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/floors');
       final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
@@ -26,6 +37,10 @@ class FloorTableService {
         final floors = rawList
             .map((item) => FloorModel.fromJson(item as Map<String, dynamic>))
             .toList();
+
+        // Cache in SQLite
+        await SettingsService.instance.saveFloorsToSqlite(floors);
+
         return {
           'success': true,
           'floors': floors,
@@ -38,6 +53,13 @@ class FloorTableService {
         };
       }
     } catch (e) {
+      final fallbackFloors = await SettingsService.instance.getFloorsFromSqlite();
+      if (fallbackFloors.isNotEmpty) {
+        return {
+          'success': true,
+          'floors': fallbackFloors,
+        };
+      }
       return {
         'success': false,
         'message': 'Error connecting to server: $e',
@@ -50,7 +72,7 @@ class FloorTableService {
   Future<Map<String, dynamic>> addFloor(String name) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/floors');
-      final response = await http
+      final response = await client
           .post(
             uri,
             headers: AppConstants.jsonHeaders,
@@ -58,7 +80,12 @@ class FloorTableService {
           )
           .timeout(const Duration(seconds: 15));
 
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] == true && body['floor'] != null) {
+        final newFloor = FloorModel.fromJson(body['floor'] as Map<String, dynamic>);
+        await SettingsService.instance.insertFloorInSqlite(newFloor);
+      }
+      return body;
     } catch (e) {
       return {'success': false, 'message': 'Error connecting to server: $e'};
     }
@@ -68,7 +95,7 @@ class FloorTableService {
   Future<Map<String, dynamic>> updateFloor(int id, String name) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/$id');
-      final response = await http
+      final response = await client
           .put(
             uri,
             headers: AppConstants.jsonHeaders,
@@ -76,7 +103,11 @@ class FloorTableService {
           )
           .timeout(const Duration(seconds: 15));
 
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] == true) {
+        await SettingsService.instance.updateFloorInSqlite(id, name);
+      }
+      return body;
     } catch (e) {
       return {'success': false, 'message': 'Error connecting to server: $e'};
     }
@@ -86,8 +117,12 @@ class FloorTableService {
   Future<Map<String, dynamic>> deleteFloor(int id) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/$id');
-      final response = await http.delete(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      final response = await client.delete(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] == true) {
+        await SettingsService.instance.deleteFloorFromSqlite(id);
+      }
+      return body;
     } catch (e) {
       return {'success': false, 'message': 'Error connecting to server: $e'};
     }

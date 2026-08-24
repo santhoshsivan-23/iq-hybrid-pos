@@ -75,6 +75,62 @@ class ProductService {
     }
   }
 
+  // ── Get Category-Filtered Products (Dedicated Category-Wise Filter API) ──
+  Future<Map<String, dynamic>> getCategoryFilteredProducts({
+    String categoryId = 'all',
+    int page = 1,
+    int limit = 40,
+    String search = '',
+    String status = '',
+    String productType = '',
+  }) async {
+    try {
+      final catParam = categoryId.isEmpty ? 'all' : Uri.encodeComponent(categoryId);
+      final searchParam = search.isEmpty ? '' : '&search=${Uri.encodeComponent(search)}';
+      final statusParam = status.isEmpty ? '' : '&status=${Uri.encodeComponent(status)}';
+      final typeParam = productType.isEmpty ? '' : '&product_type=${Uri.encodeComponent(productType)}';
+
+      final uri = Uri.parse(
+        '${AppConstants.baseUrl}/api/category-products?category_id=$catParam&page=$page&limit=$limit$searchParam$statusParam$typeParam',
+      );
+
+      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+
+      if (body['success'] == true) {
+        final rawList = body['products'] as List<dynamic>? ?? [];
+        final products =
+            rawList.map((item) => ProductModel.fromJson(item as Map<String, dynamic>)).toList();
+
+        final statsJson = body['stats'] as Map<String, dynamic>?;
+        final stats = statsJson != null ? InventoryStats.fromJson(statsJson) : InventoryStats();
+
+        return {
+          'success': true,
+          'selected_category': body['selected_category'],
+          'products': products,
+          'pagination': body['pagination'] ?? {},
+          'categories': body['categories'] ?? [],
+          'stats': stats,
+        };
+      } else {
+        return {
+          'success': false,
+          'message': body['message'] ?? 'Failed to load category products',
+          'products': <ProductModel>[],
+          'stats': InventoryStats(),
+        };
+      }
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+        'products': <ProductModel>[],
+        'stats': InventoryStats(),
+      };
+    }
+  }
+
   // ── Add Product ──
   Future<Map<String, dynamic>> addProduct({
     required String name,

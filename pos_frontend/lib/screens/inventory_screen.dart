@@ -34,6 +34,7 @@ class _InventoryScreenState extends State<InventoryScreen>
   final int _limit = 40;
   String _searchQuery = '';
   String _selectedStatusFilter = '';
+  String _selectedCategoryFilter = 'All';
   final TextEditingController _searchCtrl = TextEditingController();
 
   // Slide-out Drawer Animation Controller
@@ -229,11 +230,31 @@ class _InventoryScreenState extends State<InventoryScreen>
 
     final query = _searchQuery.trim().toLowerCase();
     final statusFilter = _selectedStatusFilter.trim().toLowerCase();
+    final catFilter = _selectedCategoryFilter.trim().toLowerCase();
+
+    // Find category ID if selected
+    int? matchedCatId;
+    if (catFilter.isNotEmpty && catFilter != 'all') {
+      final match = allCats.where((c) => c.name.toLowerCase() == catFilter).firstOrNull;
+      if (match != null) matchedCatId = match.id;
+    }
 
     final filtered = allProds.where((p) {
+      // Category filter
+      if (catFilter.isNotEmpty && catFilter != 'all') {
+        final matchesCatName = p.categoryName != null && p.categoryName!.toLowerCase() == catFilter;
+        final matchesCatId = matchedCatId != null && p.categoryId == matchedCatId;
+        if (!matchesCatName && !matchesCatId) {
+          return false;
+        }
+      }
+
+      // Status filter
       if (statusFilter.isNotEmpty && p.status.toLowerCase() != statusFilter) {
         return false;
       }
+
+      // Search query filter
       if (query.isNotEmpty) {
         final name = p.name.toLowerCase();
         final sku = (p.sku ?? '').toLowerCase();
@@ -1216,7 +1237,9 @@ class _InventoryScreenState extends State<InventoryScreen>
             padding: const EdgeInsets.all(20),
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final isNarrow = constraints.maxWidth < 600;
+                final isNarrow = constraints.maxWidth < 750;
+                final isVeryNarrow = constraints.maxWidth < 460;
+
                 final titleSection = Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -1250,8 +1273,10 @@ class _InventoryScreenState extends State<InventoryScreen>
                   ],
                 );
 
+                final categorySection = _buildCategoryDropdownPopup();
+
                 final searchSection = SizedBox(
-                  width: isNarrow ? double.infinity : 260,
+                  width: isNarrow ? double.infinity : 240,
                   height: 40,
                   child: TextField(
                     controller: _searchCtrl,
@@ -1290,11 +1315,30 @@ class _InventoryScreenState extends State<InventoryScreen>
                   ),
                 );
 
-                if (isNarrow) {
+                if (isVeryNarrow) {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       titleSection,
+                      const SizedBox(height: 10),
+                      categorySection,
+                      const SizedBox(height: 10),
+                      searchSection,
+                    ],
+                  );
+                }
+
+                if (isNarrow) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          titleSection,
+                          const Spacer(),
+                          categorySection,
+                        ],
+                      ),
                       const SizedBox(height: 12),
                       searchSection,
                     ],
@@ -1305,6 +1349,8 @@ class _InventoryScreenState extends State<InventoryScreen>
                   children: [
                     titleSection,
                     const Spacer(),
+                    categorySection,
+                    const SizedBox(width: 12),
                     searchSection,
                   ],
                 );
@@ -1791,6 +1837,204 @@ class _InventoryScreenState extends State<InventoryScreen>
         ),
       );
     }
+  }
+
+  Widget _buildCategoryDropdownPopup() {
+    final isAllSelected = _selectedCategoryFilter == 'All';
+
+    return PopupMenuButton<String>(
+      tooltip: 'Filter products by category',
+      offset: const Offset(0, 46),
+      color: Colors.white,
+      elevation: 8,
+      shadowColor: Colors.black.withValues(alpha: 0.16),
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 230, maxWidth: 320, maxHeight: 420),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: const BorderSide(color: Color(0xFFE5E7EB)),
+      ),
+      onSelected: (String catName) {
+        setState(() {
+          _selectedCategoryFilter = catName;
+          _currentPage = 1;
+        });
+        _loadDataFromCatalog(page: 1);
+      },
+      itemBuilder: (context) {
+        return [
+          PopupMenuItem<String>(
+            value: 'All',
+            padding: EdgeInsets.zero,
+            height: 44,
+            child: Container(
+              margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: isAllSelected ? AppConstants.posGreenLight : Colors.transparent,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: isAllSelected ? AppConstants.posGreenBorder : Colors.transparent,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.apps_rounded,
+                    size: 16,
+                    color: isAllSelected ? AppConstants.posGreenDark : AppConstants.posTextMedium,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'All Categories',
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight: isAllSelected ? FontWeight.w700 : FontWeight.w500,
+                        color: isAllSelected ? AppConstants.posGreenDark : AppConstants.posTextDark,
+                      ),
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: isAllSelected ? Colors.white : const Color(0xFFF3F4F6),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      '${_allAvailableProducts.length}',
+                      style: GoogleFonts.inter(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppConstants.posTextMedium,
+                      ),
+                    ),
+                  ),
+                  if (isAllSelected) ...[
+                    const SizedBox(width: 6),
+                    const Icon(Icons.check_rounded, size: 15, color: AppConstants.posGreen),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const PopupMenuDivider(height: 1),
+          for (final cat in _allCategories) ...[
+            PopupMenuItem<String>(
+              value: cat.name,
+              padding: EdgeInsets.zero,
+              height: 44,
+              child: Builder(
+                builder: (ctx) {
+                  final isSelected = _selectedCategoryFilter.toLowerCase() == cat.name.toLowerCase();
+                  final count = _allAvailableProducts
+                      .where((p) =>
+                          p.categoryId == cat.id ||
+                          (p.categoryName != null &&
+                              p.categoryName!.toLowerCase() == cat.name.toLowerCase()))
+                      .length;
+
+                  return Container(
+                    margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: isSelected ? AppConstants.posGreenLight : Colors.transparent,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: isSelected ? AppConstants.posGreenBorder : Colors.transparent,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.local_offer_outlined,
+                          size: 16,
+                          color: isSelected ? AppConstants.posGreenDark : AppConstants.posTextMedium,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            cat.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              fontSize: 13,
+                              fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                              color: isSelected ? AppConstants.posGreenDark : AppConstants.posTextDark,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: isSelected ? Colors.white : const Color(0xFFF3F4F6),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            '$count',
+                            style: GoogleFonts.inter(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.posTextMedium,
+                            ),
+                          ),
+                        ),
+                        if (isSelected) ...[
+                          const SizedBox(width: 6),
+                          const Icon(Icons.check_rounded, size: 15, color: AppConstants.posGreen),
+                        ],
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ];
+      },
+      child: Container(
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: !isAllSelected ? AppConstants.posGreenLight : const Color(0xFFF9FAFB),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: !isAllSelected ? AppConstants.posGreenBorder : const Color(0xFFE5E7EB),
+            width: 1.2,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              !isAllSelected ? Icons.local_offer_rounded : Icons.apps_rounded,
+              size: 16,
+              color: !isAllSelected ? AppConstants.posGreenDark : AppConstants.posTextMedium,
+            ),
+            const SizedBox(width: 8),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 140),
+              child: Text(
+                isAllSelected ? 'All Categories' : _selectedCategoryFilter,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: !isAllSelected ? AppConstants.posGreenDark : AppConstants.posTextDark,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 18,
+              color: !isAllSelected ? AppConstants.posGreenDark : AppConstants.posTextMedium,
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _openItemDetailsPopup(ProductModel product) {

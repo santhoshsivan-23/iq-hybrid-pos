@@ -37,13 +37,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int? _syncedFloorCount;
   _CardFeedback? _syncSettingsFeedback;
 
-  // ── Card 1: Product grid layout ─────────────────────────
+  // ── Card 1: Product & ODS grid layout ───────────────────
   bool _isLoadingGrid = true;
   bool _isSavingGrid = false;
   int _savedGridColumns = 4;
   int _draftGridColumns = 4;
   bool _savedShowProductImages = true;
   bool _draftShowProductImages = true;
+  int _savedOdsGridColumns = 4;
+  int _draftOdsGridColumns = 4;
   _CardFeedback? _gridFeedback;
 
   // ── Card 2: Floor & table management ────────────────────
@@ -125,8 +127,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _syncSettingsFeedback = const _CardFeedback(
           'Settings synced successfully.',
         );
-        // Refresh the Tax card's displayed value to match the synced data.
+        // Refresh the Tax card and Floors card displayed values to match synced data.
         _loadTaxSettings();
+        _loadFloors();
       } else {
         _syncSettingsFeedback = _CardFeedback(
           res['message']?.toString() ?? 'Sync failed. Please try again.',
@@ -137,22 +140,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   // ══════════════════════════════════════════════════
-  //  CARD 1 — PRODUCT GRID LAYOUT
+  //  CARD 1 — PRODUCT & ODS GRID LAYOUT
   // ══════════════════════════════════════════════════
 
   Future<void> _loadGridSettings() async {
     setState(() => _isLoadingGrid = true);
     final cols = await SettingsService.instance.getProductGridColumns();
     final showImages = await SettingsService.instance.getShowProductImages();
+    final odsCols = await SettingsService.instance.getOdsCardGridColumns();
     if (!mounted) return;
     setState(() {
       _savedGridColumns = cols;
       _draftGridColumns = cols;
       _savedShowProductImages = showImages;
       _draftShowProductImages = showImages;
+      _savedOdsGridColumns = odsCols;
+      _draftOdsGridColumns = odsCols;
       _isLoadingGrid = false;
     });
   }
+
+  bool get _isGridDirty =>
+      _draftGridColumns != _savedGridColumns ||
+      _draftShowProductImages != _savedShowProductImages ||
+      _draftOdsGridColumns != _savedOdsGridColumns;
 
   Future<void> _saveGridSettings() async {
     setState(() {
@@ -162,28 +173,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     final okCols = await SettingsService.instance.setProductGridColumns(_draftGridColumns);
     final okImages = await SettingsService.instance.setShowProductImages(_draftShowProductImages);
+    final okOdsCols = await SettingsService.instance.setOdsCardGridColumns(_draftOdsGridColumns);
     if (!mounted) return;
 
     setState(() {
       _isSavingGrid = false;
-      if (okCols && okImages) {
+      if (okCols && okImages && okOdsCols) {
         _savedGridColumns = _draftGridColumns;
         _savedShowProductImages = _draftShowProductImages;
+        _savedOdsGridColumns = _draftOdsGridColumns;
         _gridFeedback = _CardFeedback(
-          'Product grid saved — $_draftGridColumns products per row, images ${_draftShowProductImages ? "enabled" : "hidden"}.',
+          'Grid settings saved — $_draftGridColumns products/row, images ${_draftShowProductImages ? "enabled" : "hidden"}, ODS $_draftOdsGridColumns cards/row (saved to SQLite).',
         );
       } else {
         _gridFeedback = const _CardFeedback(
-          'Could not save the grid layout. Please try again.',
+          'Could not save grid settings. Please try again.',
           isError: true,
         );
       }
     });
   }
-
-  bool get _isGridDirty =>
-      _draftGridColumns != _savedGridColumns ||
-      _draftShowProductImages != _savedShowProductImages;
 
   // ══════════════════════════════════════════════════
   //  CARD 2 — FLOOR & TABLE MANAGEMENT
@@ -1504,6 +1513,80 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           children: [
                             Icon(
                               Icons.grid_on_rounded,
+                              size: 15,
+                              color: isSelected ? Colors.white : AppConstants.posTextMedium,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              '$cols per row',
+                              style: GoogleFonts.inter(
+                                fontSize: 13,
+                                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                                color: isSelected ? Colors.white : AppConstants.posTextDark,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 22),
+                const Divider(color: Color(0xFFF3F4F6), height: 1),
+                const SizedBox(height: 18),
+                // ── ODS Card Grid (Columns: 4, 5, 6) ──
+                Text(
+                  'ODS Card Grid (Order Display System)',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Configure how many ticket cards appear per row in ODS Mode (Preparing and Ready columns). Persisted in SQLite.',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    color: AppConstants.posTextMedium,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [4, 5, 6].map((cols) {
+                    final isSelected = _draftOdsGridColumns == cols;
+                    return GestureDetector(
+                      onTap: () => setState(() {
+                        _draftOdsGridColumns = cols;
+                        _gridFeedback = null;
+                      }),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: isSelected ? const Color(0xFF6366F1) : const Color(0xFFF3F4F6),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: isSelected ? const Color(0xFF6366F1) : const Color(0xFFE5E7EB),
+                            width: 1.5,
+                          ),
+                          boxShadow: isSelected
+                              ? [
+                                  BoxShadow(
+                                    color: const Color(0xFF6366F1).withValues(alpha: 0.25),
+                                    blurRadius: 6,
+                                    offset: const Offset(0, 2),
+                                  )
+                                ]
+                              : [],
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.display_settings_rounded,
                               size: 15,
                               color: isSelected ? Colors.white : AppConstants.posTextMedium,
                             ),

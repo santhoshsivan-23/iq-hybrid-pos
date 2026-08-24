@@ -193,12 +193,12 @@ async function getKitchenTickets(req, res) {
       `SELECT
          kt.id                    AS ticket_id,
          kt.order_id,
-         kt.order_number,
-         kt.order_type,
+         COALESCE(NULLIF(kt.order_number, ''), o.order_number, 'ORD-0000') AS order_number,
+         COALESCE(NULLIF(kt.order_type, ''), o.order_type, 'QuickSale')     AS order_type,
          kt.business_id,
-         kt.table_id,
-         kt.table_name,
-         kt.customer_name,
+         COALESCE(kt.table_id, o.table_id)                                  AS table_id,
+         COALESCE(NULLIF(kt.table_name, ''), o.table_name)                  AS table_name,
+         COALESCE(NULLIF(kt.customer_name, ''), o.customer_name)            AS customer_name,
          kt.kitchen_ticket_status,
          kt.items                 AS ticket_items,
          kt.created_at,
@@ -258,7 +258,19 @@ async function markTicketReady(req, res) {
     }
 
     const [rows] = await db.execute(
-      'SELECT id, order_id, business_id, kitchen_ticket_status, table_id FROM kitchen_tickets WHERE id = ?',
+      `SELECT
+         kt.id,
+         kt.order_id,
+         kt.business_id,
+         kt.kitchen_ticket_status,
+         COALESCE(NULLIF(kt.order_number, ''), o.order_number, 'ORD-0000') AS order_number,
+         COALESCE(NULLIF(kt.order_type, ''), o.order_type, 'QuickSale')     AS order_type,
+         COALESCE(kt.table_id, o.table_id)                                  AS table_id,
+         COALESCE(NULLIF(kt.table_name, ''), o.table_name)                  AS table_name,
+         COALESCE(NULLIF(kt.customer_name, ''), o.customer_name)            AS customer_name
+       FROM kitchen_tickets kt
+       LEFT JOIN orders o ON o.id = kt.order_id
+       WHERE kt.id = ?`,
       [ticketId]
     );
 
@@ -280,7 +292,12 @@ async function markTicketReady(req, res) {
     const readyPayload = {
       ticket_id:             ticketId,
       order_id:              ticket.order_id,
+      order_number:          ticket.order_number,
+      order_type:            ticket.order_type,
+      business_id:           ticket.business_id,
       table_id:              ticket.table_id,
+      table_name:            ticket.table_name,
+      customer_name:         ticket.customer_name,
       kitchen_ticket_status: 'Ready',
     };
     emitToBusiness(ticket.business_id, 'kitchen_ticket_ready', readyPayload);
@@ -318,7 +335,19 @@ async function closeTicket(req, res) {
     }
 
     const [rows] = await db.execute(
-      'SELECT id, order_id, business_id, kitchen_ticket_status, table_id FROM kitchen_tickets WHERE id = ?',
+      `SELECT
+         kt.id,
+         kt.order_id,
+         kt.business_id,
+         kt.kitchen_ticket_status,
+         COALESCE(NULLIF(kt.order_number, ''), o.order_number, 'ORD-0000') AS order_number,
+         COALESCE(NULLIF(kt.order_type, ''), o.order_type, 'QuickSale')     AS order_type,
+         COALESCE(kt.table_id, o.table_id)                                  AS table_id,
+         COALESCE(NULLIF(kt.table_name, ''), o.table_name)                  AS table_name,
+         COALESCE(NULLIF(kt.customer_name, ''), o.customer_name)            AS customer_name
+       FROM kitchen_tickets kt
+       LEFT JOIN orders o ON o.id = kt.order_id
+       WHERE kt.id = ?`,
       [ticketId]
     );
 
@@ -346,7 +375,12 @@ async function closeTicket(req, res) {
     const closedPayload = {
       ticket_id:             ticketId,
       order_id:              ticket.order_id,
+      order_number:          ticket.order_number,
+      order_type:            ticket.order_type,
+      business_id:           ticket.business_id,
       table_id:              ticket.table_id,
+      table_name:            ticket.table_name,
+      customer_name:         ticket.customer_name,
       kitchen_ticket_status: 'Closed',
     };
     emitToBusiness(ticket.business_id, 'kitchen_ticket_closed', closedPayload);

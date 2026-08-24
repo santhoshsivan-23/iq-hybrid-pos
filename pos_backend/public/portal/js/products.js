@@ -31,6 +31,7 @@
     page: 1,
     limit: 20,
     search: '',
+    category_id: '',
     total: 0,
     totalPages: 1,
   };
@@ -453,36 +454,50 @@
 
   var searchDebounce = null;
 
+  function syncCategoryFilterDropdown(allCats) {
+    var selectEl = document.getElementById('category-filter');
+    if (!selectEl) return;
+    var currentVal = productsState.category_id || '';
+    var optionsHtml = '<option value="">All Categories</option>' + (allCats || []).map(function (c) {
+      var isSel = String(currentVal) === String(c.id) ? ' selected' : '';
+      var countSuffix = c.product_count !== undefined ? ' (' + c.product_count + ')' : '';
+      return '<option value="' + c.id + '"' + isSel + '>' + escapeHtml(c.name) + countSuffix + '</option>';
+    }).join('');
+    selectEl.innerHTML = optionsHtml;
+
+    var badgeEl = document.getElementById('selected-category-badge');
+    if (badgeEl) {
+      if (currentVal) {
+        var matched = (allCats || []).filter(function (c) { return String(c.id) === String(currentVal); })[0];
+        badgeEl.textContent = matched ? matched.name : 'Category #' + currentVal;
+        badgeEl.style.display = 'inline-block';
+      } else {
+        badgeEl.style.display = 'none';
+      }
+    }
+  }
+
   function load() {
     host.innerHTML = '<div class="state"><div class="spinner"></div><p>Loading products…</p></div>';
     paginationHost.innerHTML = '';
 
-    var url = '/api/products?page=' + productsState.page + '&limit=' + productsState.limit;
+    var catParam = productsState.category_id ? encodeURIComponent(productsState.category_id) : 'all';
+    var url = '/api/category-products?category_id=' + catParam + '&page=' + productsState.page + '&limit=' + productsState.limit;
     if (productsState.search) url += '&search=' + encodeURIComponent(productsState.search);
 
-    return Promise.all([
-      Api.get('/api/categories?all=true'),
-      Api.get(url),
-    ])
-      .then(function (results) {
-        categories = results[0].categories || [];
-        products = results[1].products || [];
-        var pagination = results[1].pagination || {};
+    return Api.get(url)
+      .then(function (result) {
+        categories = result.categories || [];
+        products = result.products || [];
+        var pagination = result.pagination || {};
         productsState.total = pagination.total || 0;
         productsState.totalPages = pagination.totalPages || 1;
 
-        // Update stats — build type counts from API stats object
-        var apiStats = results[1].stats || {};
-        // Count types from the current page (approximation) or from type-specific totals
-        // Calculate counts from current page as a fallback
-        var typeCounts = { normal: 0, combo: 0, modifier: 0 };
-        products.forEach(function (p) {
-          var t = p.product_type || 'normal';
-          if (typeCounts[t] !== undefined) typeCounts[t]++;
-        });
+        syncCategoryFilterDropdown(categories);
 
+        // Update stats
+        var apiStats = result.stats || {};
         document.getElementById('stat-total').textContent = apiStats.totalProducts || pagination.total || 0;
-        // For per-type stats we show totals from the API stats
         document.getElementById('stat-normal').textContent = '…';
         document.getElementById('stat-combo').textContent = '…';
         document.getElementById('stat-modifier').textContent = '…';
@@ -1172,6 +1187,15 @@
   document.getElementById('modal-close').addEventListener('click', closeProductModal);
   document.getElementById('modal-cancel').addEventListener('click', closeProductModal);
   Portal.bindModalDismiss('product-modal', closeProductModal);
+
+  var catFilterEl = document.getElementById('category-filter');
+  if (catFilterEl) {
+    catFilterEl.addEventListener('change', function (event) {
+      productsState.category_id = event.target.value;
+      productsState.page = 1;
+      load();
+    });
+  }
 
   document.getElementById('search').addEventListener('input', function (event) {
     clearTimeout(searchDebounce);

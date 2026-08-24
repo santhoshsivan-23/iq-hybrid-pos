@@ -1,7 +1,12 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 import '../constants/app_constants.dart';
 import '../models/floor_table_model.dart';
 
@@ -9,9 +14,179 @@ class SettingsService {
   SettingsService._();
   static final SettingsService instance = SettingsService._();
 
+  /// Overridable for tests; defaults to a plain client.
+  @visibleForTesting
+  http.Client client = http.Client();
+
   static const String prefTaxKey = 'configured_tax_percentage';
   static const String prefGridColumnsKey = 'configured_product_grid_columns';
   static const String prefShowProductImagesKey = 'configured_show_product_images';
+  static const String prefOdsGridColumnsKey = 'configured_ods_card_grid_columns';
+
+  // ── SQLite DB for local persistent settings ───────────────────────
+  static Database? _sqliteDb;
+  static bool _sqliteUnavailable = false;
+
+  @visibleForTesting
+  static void setMockSqliteDb(Database? db) {
+    _sqliteDb = db;
+    _sqliteUnavailable = (db == null);
+  }
+
+  static Future<Database?> _getSqliteDb() async {
+    if (_sqliteDb != null && _sqliteDb!.isOpen) return _sqliteDb;
+    if (_sqliteUnavailable) return null;
+    try {
+      if (kIsWeb) {
+        _sqliteUnavailable = true;
+        return null;
+      }
+      if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+        ffi.sqfliteFfiInit();
+        final factory = ffi.databaseFactoryFfi;
+        final dir = (await getApplicationSupportDirectory()).path;
+        final dbPath = p.join(dir, 'pos_app_settings.db');
+        _sqliteDb = await factory.openDatabase(dbPath);
+      } else {
+        final dir = (await getApplicationSupportDirectory()).path;
+        final dbPath = p.join(dir, 'pos_app_settings.db');
+        _sqliteDb = await openDatabase(dbPath);
+      }
+      await _sqliteDb?.execute('''
+        CREATE TABLE IF NOT EXISTS app_settings (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        )
+      ''');
+      await _sqliteDb?.execute('''
+        CREATE TABLE IF NOT EXISTS floors (
+          id INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          table_count INTEGER DEFAULT 0
+        )
+      ''');
+      return _sqliteDb;
+    } catch (e) {
+      debugPrint('SettingsService SQLite init warning: $e');
+      _sqliteUnavailable = true;
+      return null;
+    }
+  }
+
+  Future<String?> _getSqliteValue(String key) async {
+    try {
+      final db = await _getSqliteDb();
+      if (db != null) {
+        final rows = await db.query(
+          'app_settings',
+          columns: ['value'],
+          where: 'key = ?',
+          whereArgs: [key],
+          limit: 1,
+        );
+        if (rows.isNotEmpty) {
+          return rows.first['value'] as String?;
+        }
+      }
+    } catch (e) {
+      debugPrint('SettingsService SQLite read warning ($key): $e');
+    }
+    return null;
+  }
+
+  Future<void> _setSqliteValue(String key, String value) async {
+    try {
+      final db = await _getSqliteDb();
+      if (db != null) {
+        await db.insert(
+          'app_settings',
+          {'key': key, 'value': value},
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    } catch (e) {
+      debugPrint('SettingsService SQLite write warning ($key): $e');
+    }
+  }
+
+  // ── SQLite Floors helpers ────────────────────────────────────────
+
+  /// Read all floors from SQLite local database (0ms local fetch)
+  Future<List<FloorModel>> getFloorsFromSqlite() async {
+    try {
+      final db = await _getSqliteDb();
+      if (db != null) {
+        final rows = await db.query('floors', orderBy: 'id ASC');
+        if (rows.isNotEmpty) {
+          return rows.map((r) => FloorModel.fromJson(r)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('SettingsService getFloorsFromSqlite warning: $e');
+    }
+    return [];
+  }
+
+  /// Replace all floors in SQLite with the given list
+  Future<void> saveFloorsToSqlite(List<FloorModel> floors) async {
+    try {
+      final db = await _getSqliteDb();
+      if (db != null) {
+        await db.delete('floors');
+        final batch = db.batch();
+        for (final f in floors) {
+          batch.insert('floors', {
+            'id': f.id,
+            'name': f.name,
+            'table_count': f.tableCount,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+        await batch.commit(noResult: true);
+      }
+    } catch (e) {
+      debugPrint('SettingsService saveFloorsToSqlite warning: $e');
+    }
+  }
+
+  /// Insert single floor in SQLite
+  Future<void> insertFloorInSqlite(FloorModel floor) async {
+    try {
+      final db = await _getSqliteDb();
+      if (db != null) {
+        await db.insert('floors', {
+          'id': floor.id,
+          'name': floor.name,
+          'table_count': floor.tableCount,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+    } catch (e) {
+      debugPrint('SettingsService insertFloorInSqlite warning: $e');
+    }
+  }
+
+  /// Update floor name in SQLite
+  Future<void> updateFloorInSqlite(int id, String name) async {
+    try {
+      final db = await _getSqliteDb();
+      if (db != null) {
+        await db.update('floors', {'name': name}, where: 'id = ?', whereArgs: [id]);
+      }
+    } catch (e) {
+      debugPrint('SettingsService updateFloorInSqlite warning: $e');
+    }
+  }
+
+  /// Delete single floor from SQLite
+  Future<void> deleteFloorFromSqlite(int id) async {
+    try {
+      final db = await _getSqliteDb();
+      if (db != null) {
+        await db.delete('floors', where: 'id = ?', whereArgs: [id]);
+      }
+    } catch (e) {
+      debugPrint('SettingsService deleteFloorFromSqlite warning: $e');
+    }
+  }
 
   // ── Sync Settings keys ───────────────────────────────────────────
   // These are written by [syncSettings] and read by [getLocalTax] /
@@ -21,42 +196,42 @@ class SettingsService {
   static const String prefSyncedFloorsKey = 'synced_floors_json';
   static const String prefSyncedSettingsAt = 'synced_settings_at';
 
-  /// Get tax percentage from backend or local cache (default 5.0%)
+  /// Get tax percentage from SQLite local cache (default 5.0%) without hitting the network
   Future<double> getTaxPercentage() async {
-    try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
-
-      if (response.statusCode == 200) {
-        final body = jsonDecode(response.body) as Map<String, dynamic>;
-        if (body['success'] == true) {
-          final settings = body['settings'] as Map<String, dynamic>? ?? {};
-          final taxStr = settings['tax_percentage']?.toString() ?? '5.0';
-          final taxVal = double.tryParse(taxStr) ?? 5.0;
-
-          // Save to local cache
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setDouble(prefTaxKey, taxVal);
-
-          return taxVal;
-        }
-      }
-    } catch (_) {
-      // Fallback to local SharedPreferences cache
+    // 1. Try SQLite first
+    final sqliteVal = await _getSqliteValue('tax_percentage');
+    if (sqliteVal != null) {
+      final tax = double.tryParse(sqliteVal);
+      if (tax != null) return tax;
     }
 
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getDouble(prefTaxKey) ?? 5.0;
+    // 2. Fallback to SharedPreferences
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final tax = prefs.getDouble(prefTaxKey);
+      if (tax != null) return tax;
+    } catch (_) {}
+
+    return 5.0;
   }
 
-  /// Save configured tax percentage to backend MySQL and local cache
+  /// Save configured tax percentage to SQLite, local cache, and backend MySQL
   Future<Map<String, dynamic>> setTaxPercentage(double taxPct) async {
+    // 1. Write to SQLite immediately
+    await _setSqliteValue('tax_percentage', taxPct.toString());
+    await _setSqliteValue('synced_tax_percentage', taxPct.toString());
+
+    // 2. Write to SharedPreferences
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setDouble(prefTaxKey, taxPct);
+      await prefs.setDouble(prefSyncedTaxKey, taxPct);
+    } catch (_) {}
 
+    // 3. Sync with backend API
+    try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      final response = await http
+      final response = await client
           .post(
             uri,
             headers: AppConstants.jsonHeaders,
@@ -72,7 +247,7 @@ class SettingsService {
     } catch (e) {
       return {
         'success': false,
-        'message': 'Saved locally, but failed to sync with backend: $e',
+        'message': 'Saved locally in SQLite, but failed to sync with backend: $e',
       };
     }
   }
@@ -101,7 +276,7 @@ class SettingsService {
 
       // Optionally sync to backend setting key
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      await http.post(
+      await client.post(
         uri,
         headers: AppConstants.jsonHeaders,
         body: jsonEncode({
@@ -113,6 +288,58 @@ class SettingsService {
     } catch (_) {
       return true; // Still saved locally
     }
+  }
+
+  /// Get ODS card grid column count (4, 5, or 6; default 4) from SQLite/cache
+  Future<int> getOdsCardGridColumns() async {
+    // 1. Try SQLite first
+    final sqliteVal = await _getSqliteValue('ods_card_grid_columns');
+    if (sqliteVal != null) {
+      final cols = int.tryParse(sqliteVal);
+      if (cols != null && (cols == 4 || cols == 5 || cols == 6)) {
+        return cols;
+      }
+    }
+
+    // 2. Fallback to SharedPreferences
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final cols = prefs.getInt(prefOdsGridColumnsKey);
+      if (cols != null && (cols == 4 || cols == 5 || cols == 6)) {
+        return cols;
+      }
+    } catch (_) {}
+
+    return 4; // Default 4 cards per row
+  }
+
+  /// Save ODS card grid column count (4, 5, or 6) to SQLite and local cache
+  Future<bool> setOdsCardGridColumns(int columns) async {
+    if (columns != 4 && columns != 5 && columns != 6) return false;
+
+    // 1. Save to SQLite
+    await _setSqliteValue('ods_card_grid_columns', columns.toString());
+
+    // 2. Save to SharedPreferences
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(prefOdsGridColumnsKey, columns);
+    } catch (_) {}
+
+    // 3. Sync to backend setting key if available
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+      await client.post(
+        uri,
+        headers: AppConstants.jsonHeaders,
+        body: jsonEncode({
+          'setting_key': 'ods_card_grid_columns',
+          'setting_value': columns.toString(),
+        }),
+      ).timeout(const Duration(seconds: 5));
+    } catch (_) {}
+
+    return true;
   }
 
   /// Get whether product images should be displayed in the product grid (default true)
@@ -134,7 +361,7 @@ class SettingsService {
       await prefs.setBool(prefShowProductImagesKey, show);
 
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      await http.post(
+      await client.post(
         uri,
         headers: AppConstants.jsonHeaders,
         body: jsonEncode({
@@ -152,7 +379,7 @@ class SettingsService {
   Future<bool> getRegisterWithPassword() async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
+      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
 
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body) as Map<String, dynamic>;
@@ -170,7 +397,7 @@ class SettingsService {
   Future<bool> setRegisterWithPassword(bool enabled) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      final response = await http.post(
+      final response = await client.post(
         uri,
         headers: AppConstants.jsonHeaders,
         body: jsonEncode({
@@ -190,7 +417,7 @@ class SettingsService {
   Future<String> getSmartOrderingBaseUrl() async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
+      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
 
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body) as Map<String, dynamic>;
@@ -210,7 +437,7 @@ class SettingsService {
   Future<({bool registerWithPassword, String smartOrderingUrl})> getSmartOrderingSettings() async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      final response = await http
+      final response = await client
           .get(uri, headers: AppConstants.apiHeaders)
           .timeout(const Duration(seconds: 5));
 
@@ -233,7 +460,7 @@ class SettingsService {
   Future<bool> setSmartOrderingBaseUrl(String url) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      final response = await http.post(
+      final response = await client.post(
         uri,
         headers: AppConstants.jsonHeaders,
         body: jsonEncode({
@@ -253,7 +480,7 @@ class SettingsService {
   Future<Map<String, dynamic>?> getTableQR(int tableId) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$tableId/qr');
-      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
+      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
       if (response.statusCode == 200) {
         return jsonDecode(response.body) as Map<String, dynamic>;
       }
@@ -265,7 +492,7 @@ class SettingsService {
   Future<List<Map<String, dynamic>>> getPaymentMethods({bool enabledOnly = false}) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/payment-methods${enabledOnly ? "?enabled_only=true" : ""}');
-      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
+      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body) as Map<String, dynamic>;
         if (body['success'] == true && body['payment_methods'] is List) {
@@ -280,7 +507,7 @@ class SettingsService {
   Future<bool> togglePaymentMethod(int id, bool isEnabled) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/payment-methods/$id/toggle');
-      final response = await http.put(
+      final response = await client.put(
         uri,
         headers: AppConstants.jsonHeaders,
         body: jsonEncode({'is_enabled': isEnabled}),
@@ -312,7 +539,7 @@ class SettingsService {
     // ── Tax ──────────────────────────────────────────────────────
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      final response = await http
+      final response = await client
           .get(uri, headers: AppConstants.apiHeaders)
           .timeout(const Duration(seconds: 10));
 
@@ -336,7 +563,7 @@ class SettingsService {
     // ── Floors ───────────────────────────────────────────────────
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/floors');
-      final response = await http
+      final response = await client
           .get(uri, headers: AppConstants.apiHeaders)
           .timeout(const Duration(seconds: 10));
 
@@ -358,22 +585,25 @@ class SettingsService {
       debugPrint('SyncSettings: floors fetch failed: $e');
     }
 
-    // ── Persist ──────────────────────────────────────────────────
-    if (tax != null || floors != null) {
+    // ── Persist to SQLite & SharedPreferences ────────────────────
+    final nowIso = DateTime.now().toIso8601String();
+    if (tax != null) {
+      await _setSqliteValue('tax_percentage', tax.toString());
+      await _setSqliteValue('synced_tax_percentage', tax.toString());
       final prefs = await SharedPreferences.getInstance();
-      if (tax != null) {
-        await prefs.setDouble(prefSyncedTaxKey, tax);
-        // Also update the live-fetch cache so getTaxPercentage() stays consistent.
-        await prefs.setDouble(prefTaxKey, tax);
-      }
-      if (floors != null) {
-        final json = jsonEncode(floors.map((f) => f.toJson()).toList());
-        await prefs.setString(prefSyncedFloorsKey, json);
-      }
-      await prefs.setString(
-        prefSyncedSettingsAt,
-        DateTime.now().toIso8601String(),
-      );
+      await prefs.setDouble(prefTaxKey, tax);
+      await prefs.setDouble(prefSyncedTaxKey, tax);
+    }
+    if (floors != null) {
+      await saveFloorsToSqlite(floors);
+      final prefs = await SharedPreferences.getInstance();
+      final json = jsonEncode(floors.map((f) => f.toJson()).toList());
+      await prefs.setString(prefSyncedFloorsKey, json);
+    }
+    if (tax != null || floors != null) {
+      await _setSqliteValue('synced_settings_at', nowIso);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(prefSyncedSettingsAt, nowIso);
     }
 
     final success = errors.isEmpty;
@@ -385,21 +615,33 @@ class SettingsService {
     };
   }
 
-  /// Returns the most recently synced tax percentage from local storage.
+  /// Returns the most recently synced tax percentage from SQLite local storage.
   ///
   /// Falls back to [getTaxPercentage] (which itself falls back to 5.0) when
   /// no sync has ever been run.
   Future<double> getLocalTax() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getDouble(prefSyncedTaxKey) ??
-        prefs.getDouble(prefTaxKey) ??
-        5.0;
+    final sqliteVal = await _getSqliteValue('synced_tax_percentage') ?? await _getSqliteValue('tax_percentage');
+    if (sqliteVal != null) {
+      final tax = double.tryParse(sqliteVal);
+      if (tax != null) return tax;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getDouble(prefSyncedTaxKey) ??
+          prefs.getDouble(prefTaxKey) ??
+          5.0;
+    } catch (_) {
+      return 5.0;
+    }
   }
 
-  /// Returns the floors stored by the last [syncSettings] call.
+  /// Returns the floors stored by the last [syncSettings] call from SQLite.
   ///
   /// Returns an empty list when no sync has ever been run.
   Future<List<FloorModel>> getLocalFloors() async {
+    final sqliteFloors = await getFloorsFromSqlite();
+    if (sqliteFloors.isNotEmpty) return sqliteFloors;
+
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(prefSyncedFloorsKey);
@@ -416,10 +658,19 @@ class SettingsService {
 
   /// When the settings were last successfully synced, or null if never.
   Future<DateTime?> getLastSyncedSettingsAt() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(prefSyncedSettingsAt);
-    if (raw == null) return null;
-    return DateTime.tryParse(raw);
+    final sqliteVal = await _getSqliteValue('synced_settings_at');
+    if (sqliteVal != null) {
+      final dt = DateTime.tryParse(sqliteVal);
+      if (dt != null) return dt;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(prefSyncedSettingsAt);
+      if (raw == null) return null;
+      return DateTime.tryParse(raw);
+    } catch (_) {
+      return null;
+    }
   }
 }
 

@@ -47,9 +47,19 @@
 
       <div class="card">
         <div class="card-head">
-          <h3>All Products</h3>
-          <div class="search-box">
-            <input type="text" id="search" placeholder="Search name, SKU or brand…" />
+          <div style="display:flex;align-items:center;gap:12px;">
+            <h3>Products</h3>
+            <span class="badge badge-primary" id="selected-category-badge" style="display:none;"></span>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div class="category-filter-box">
+              <select id="category-filter" style="padding:7px 12px;border-radius:8px;border:1px solid var(--border-soft);font-size:13px;font-weight:600;color:var(--text-dark);background:var(--bg-card);cursor:pointer;">
+                <option value="">All Categories</option>
+              </select>
+            </div>
+            <div class="search-box">
+              <input type="text" id="search" placeholder="Search name, SKU or brand…" />
+            </div>
           </div>
         </div>
         <div id="table-host"></div>
