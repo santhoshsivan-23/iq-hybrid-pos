@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
 
 import 'package:flutter_frontend/models/category_model.dart';
 import 'package:flutter_frontend/widgets/category_selector.dart';
@@ -36,6 +37,9 @@ Future<void> _pump(WidgetTester tester, Widget child, {Size size = const Size(90
 }
 
 void main() {
+  setUpAll(() {
+    GoogleFonts.config.allowRuntimeFetching = false;
+  });
   group('CategoryDropdownButton', () {
     testWidgets('opens a popup listing All plus every category', (tester) async {
       await _pump(
@@ -181,6 +185,48 @@ void main() {
       );
 
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('selected category card renders with light green bg, green border, green icon, and black text', (tester) async {
+      await _pump(
+        tester,
+        SizedBox(
+          width: 880,
+          child: CategoryCardsRow(
+            categories: _categories,
+            selected: 'Burgers',
+            productCounts: _counts,
+            onSelected: (_) {},
+          ),
+        ),
+      );
+
+      // Find the Burgers AnimatedContainer
+      final burgerText = find.text('Burgers');
+      expect(burgerText, findsOneWidget);
+
+      final textWidget = tester.widget<Text>(burgerText);
+      expect(textWidget.style?.color, const Color(0xFF1C1C1E)); // Black / posTextDark
+
+      // Find the AnimatedContainer wrapping the selected card
+      final burgerCard = find.ancestor(
+        of: burgerText,
+        matching: find.byType(AnimatedContainer),
+      ).first;
+      final container = tester.widget<AnimatedContainer>(burgerCard);
+      final decoration = container.decoration as BoxDecoration;
+
+      expect(decoration.color, const Color(0xFFEFF9EF)); // Light green bg
+      expect(decoration.border?.top.color, const Color(0xFF3DB83A)); // Green border
+      expect(decoration.border?.top.width, 1.5);
+
+      // Check the icon color inside the selected card
+      final iconFinder = find.descendant(
+        of: burgerCard,
+        matching: find.byType(Icon),
+      );
+      final icon = tester.widget<Icon>(iconFinder);
+      expect(icon.color, const Color(0xFF2A8328)); // Green icon (posGreenDark)
     });
   });
 }
