@@ -21,6 +21,7 @@ import '../services/socket_service.dart';
 import '../utils/cart_signature.dart';
 import '../utils/kitchen_delta.dart';
 import '../widgets/cart_line_total.dart';
+import '../widgets/discount_dialog.dart';
 import '../widgets/receipt_preview_dialog.dart';
 
 import '../models/product_modifier_model.dart';
@@ -117,6 +118,7 @@ class _TableCartState {
   List<_DineInCartItem> items = [];
   String discountType = 'none';
   double discountValue = 0.0;
+  double get subtotal => items.fold(0.0, (s, i) => s + i.total);
   int?
   activeOrderId; // Existing KitchenIn order id for this table (null if new)
   String?
@@ -540,6 +542,8 @@ class _DineInScreenState extends State<DineInScreen>
   void _onProductCardTapped(ProductModel product) {
     if (product.isModifier) {
       _openModifierCustomizationPopup(product);
+    } else if (product.isCombo) {
+      _openComboPopup(product);
     } else {
       _addToCart(product);
     }
@@ -548,6 +552,7 @@ class _DineInScreenState extends State<DineInScreen>
   void _addToCart(
     ProductModel product, [
     List<ProductModifierModel>? chosenModifiers,
+    int quantity = 1,
   ]) {
     if (_cartTable == null) return;
     // The overlay already blocks the tap; this is the guarantee. Quantity
@@ -566,6 +571,7 @@ class _DineInScreenState extends State<DineInScreen>
       // modifier product appended a fresh line of quantity 1.
       final incoming = _DineInCartItem(
         product: product,
+        quantity: quantity,
         selectedModifiers:
             chosenModifiers ??
             (product.isModifier ? List.from(product.modifiers) : []),
@@ -573,7 +579,7 @@ class _DineInScreenState extends State<DineInScreen>
 
       final idx = items.indexWhere((c) => c.signature == incoming.signature);
       if (idx >= 0) {
-        items[idx].quantity++;
+        items[idx].quantity += quantity;
       } else {
         items.add(incoming);
       }
@@ -839,6 +845,349 @@ class _DineInScreenState extends State<DineInScreen>
                 ),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF8B5CF6),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  void _openComboPopup(ProductModel product) {
+    int comboQuantity = 1;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setPopupState) {
+          final double totalPrice = product.price * comboQuantity;
+
+          return AlertDialog(
+            backgroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+            ),
+            contentPadding: const EdgeInsets.all(24),
+            title: Row(
+              children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFF59E0B), width: 1.2),
+                  ),
+                  child: const Icon(
+                    Icons.fastfood_rounded,
+                    color: Color(0xFFD97706),
+                    size: 22,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        product.name,
+                        style: GoogleFonts.inter(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                      Text(
+                        'Combo Package (${product.comboItems.length} items included)',
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          color: const Color(0xFFB45309),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'COMBO PRICE PER UNIT',
+                        style: GoogleFonts.inter(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: AppConstants.posTextMedium,
+                        ),
+                      ),
+                      Text(
+                        formatCurrency(product.price),
+                        style: GoogleFonts.inter(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'INCLUDED PRODUCTS (VIEW ONLY)',
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posTextMedium,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    constraints: const BoxConstraints(maxHeight: 220),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF9FAFB),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFE5E7EB)),
+                    ),
+                    child: product.comboItems.isEmpty
+                        ? Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Center(
+                              child: Text(
+                                'No specific sub-items listed for this combo bundle.',
+                                style: GoogleFonts.inter(
+                                  fontSize: 12,
+                                  color: AppConstants.posTextMedium,
+                                ),
+                              ),
+                            ),
+                          )
+                        : ListView.separated(
+                            shrinkWrap: true,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            itemCount: product.comboItems.length,
+                            separatorBuilder: (_, __) => const Divider(
+                              height: 1,
+                              color: Color(0xFFE5E7EB),
+                            ),
+                            itemBuilder: (context, idx) {
+                              final item = product.comboItems[idx];
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 8,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      width: 24,
+                                      height: 24,
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFFEF3C7),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      alignment: Alignment.center,
+                                      child: Text(
+                                        '${idx + 1}',
+                                        style: GoogleFonts.inter(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w800,
+                                          color: const Color(0xFFB45309),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        item.name,
+                                        style: GoogleFonts.inter(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                          color: AppConstants.posTextDark,
+                                        ),
+                                      ),
+                                    ),
+                                    if (item.price > 0)
+                                      Text(
+                                        formatCurrency(item.price),
+                                        style: GoogleFonts.inter(
+                                          fontSize: 12,
+                                          color: AppConstants.posTextMedium,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                  const SizedBox(height: 16),
+                  // Entire Combo Quantity Stepper
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFFBEB),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: const Color(0xFFFDE68A),
+                        width: 1.2,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Combo Quantity',
+                                style: GoogleFonts.inter(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: const Color(0xFF92400E),
+                                ),
+                              ),
+                              Text(
+                                'Increase/decrease the whole combo package',
+                                style: GoogleFonts.inter(
+                                  fontSize: 10.5,
+                                  color: const Color(0xFFB45309),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        InkWell(
+                          onTap: comboQuantity > 1
+                              ? () => setPopupState(() => comboQuantity--)
+                              : null,
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: comboQuantity > 1
+                                  ? Colors.white
+                                  : const Color(0xFFF3F4F6),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: comboQuantity > 1
+                                    ? const Color(0xFFF59E0B)
+                                    : const Color(0xFFE5E7EB),
+                              ),
+                            ),
+                            child: Icon(
+                              Icons.remove,
+                              size: 16,
+                              color: comboQuantity > 1
+                                  ? const Color(0xFFD97706)
+                                  : AppConstants.posTextLight,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          width: 44,
+                          alignment: Alignment.center,
+                          child: Text(
+                            '$comboQuantity',
+                            style: GoogleFonts.inter(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              color: const Color(0xFF92400E),
+                            ),
+                          ),
+                        ),
+                        InkWell(
+                          onTap: () => setPopupState(() => comboQuantity++),
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF59E0B),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Icon(
+                              Icons.add,
+                              size: 16,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 24, color: Color(0xFFF0F0F0)),
+                  Row(
+                    children: [
+                      Text(
+                        'Total Combo Price:',
+                        style: GoogleFonts.inter(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        formatCurrency(totalPrice),
+                        style: GoogleFonts.inter(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posGreen,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(
+                  'Cancel',
+                  style: GoogleFonts.inter(color: AppConstants.posTextMedium),
+                ),
+              ),
+              ElevatedButton.icon(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _addToCart(product, null, comboQuantity);
+                },
+                icon: const Icon(
+                  Icons.add_shopping_cart_rounded,
+                  size: 18,
+                  color: Colors.white,
+                ),
+                label: Text(
+                  'Add $comboQuantity Combo to Order',
+                  style: GoogleFonts.inter(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFF59E0B),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(10),
                   ),
@@ -2069,6 +2418,24 @@ class _DineInScreenState extends State<DineInScreen>
     final qty = _getQty(product.id);
     final inCart = qty > 0;
 
+    final Color cardBg = inCart
+        ? Colors.white
+        : product.isCombo
+            ? const Color(0xFFFFFBEB)
+            : product.isModifier
+                ? const Color(0xFFFAF5FF)
+                : Colors.white;
+
+    final Color borderColor = inCart
+        ? AppConstants.posGreen
+        : product.isCombo
+            ? const Color(0xFFF59E0B)
+            : product.isModifier
+                ? const Color(0xFF8B5CF6)
+                : const Color(0xFFE5E7EB);
+
+    final double borderWidth = (inCart || product.isCombo || product.isModifier) ? 2.0 : 1.0;
+
     return OutOfStockOverlay(
       isOutOfStock: product.isOutOfStock,
       child: GestureDetector(
@@ -2076,17 +2443,21 @@ class _DineInScreenState extends State<DineInScreen>
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: cardBg,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-              color: inCart ? AppConstants.posGreen : const Color(0xFFE5E7EB),
-              width: inCart ? 2.0 : 1.0,
+              color: borderColor,
+              width: borderWidth,
             ),
             boxShadow: [
               BoxShadow(
                 color: inCart
                     ? AppConstants.posGreen.withValues(alpha: 0.15)
-                    : Colors.black.withValues(alpha: 0.04),
+                    : product.isCombo
+                        ? const Color(0xFFF59E0B).withValues(alpha: 0.08)
+                        : product.isModifier
+                            ? const Color(0xFF8B5CF6).withValues(alpha: 0.08)
+                            : Colors.black.withValues(alpha: 0.04),
                 blurRadius: inCart ? 8 : 4,
                 offset: const Offset(0, 2),
               ),
@@ -2450,10 +2821,10 @@ class _DineInScreenState extends State<DineInScreen>
                   GestureDetector(
                     onTap: () => _openDiscountDialog(cartState),
                     child: Container(
-                      height: 44,
+                      height: 46,
                       decoration: BoxDecoration(
                         color: const Color(0xFFF3F4F6),
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(12),
                         border: Border.all(color: const Color(0xFFE5E7EB)),
                       ),
                       child: Row(
@@ -2461,16 +2832,16 @@ class _DineInScreenState extends State<DineInScreen>
                         children: [
                           const Icon(
                             Icons.local_offer_outlined,
-                            size: 18,
+                            size: 19,
                             color: AppConstants.posGreen,
                           ),
-                          const SizedBox(width: 6),
+                          const SizedBox(width: 8),
                           Text(
                             cartState.discountType != 'none'
-                                ? 'Discount: ${cartState.discountType == 'fixed' ? '\$' : ''}${cartState.discountValue.toStringAsFixed(1)}${cartState.discountType == 'percentage' ? '%' : ''}'
+                                ? 'Discount: ${cartState.discountType == 'fixed' ? '₹' : ''}${cartState.discountValue.toStringAsFixed(1)}${cartState.discountType == 'percentage' ? '%' : ''}'
                                 : 'Add Discount',
                             style: GoogleFonts.inter(
-                              fontSize: 13,
+                              fontSize: 13.5,
                               fontWeight: FontWeight.w600,
                               color: AppConstants.posTextDark,
                             ),
@@ -2846,160 +3217,26 @@ class _DineInScreenState extends State<DineInScreen>
 
   // ── DISCOUNT DIALOG ──────────────────────────────────────────
 
-  void _openDiscountDialog(_TableCartState cartState) {
-    String type = cartState.discountType == 'none'
-        ? 'fixed'
-        : cartState.discountType;
-    final valCtrl = TextEditingController(
-      text: cartState.discountValue > 0
-          ? cartState.discountValue.toString()
-          : '',
+  void _openDiscountDialog(_TableCartState cartState) async {
+    final result = await showDiscountDialog(
+      context,
+      currentType: cartState.discountType,
+      currentValue: cartState.discountValue,
+      subtotal: cartState.subtotal,
     );
 
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setModal) => AlertDialog(
-          backgroundColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
-          title: Row(
-            children: [
-              const Icon(
-                Icons.local_offer_rounded,
-                color: AppConstants.posGreen,
-                size: 22,
-              ),
-              const SizedBox(width: 10),
-              Text(
-                'Apply Discount',
-                style: GoogleFonts.inter(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 16,
-                ),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: _discountBtn(
-                      'fixed',
-                      'Fixed (\$)',
-                      type,
-                      setModal,
-                      () => type = 'fixed',
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _discountBtn(
-                      'percentage',
-                      'Percentage (%)',
-                      type,
-                      setModal,
-                      () => type = 'percentage',
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              TextFormField(
-                controller: valCtrl,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                autofocus: true,
-                style: GoogleFonts.inter(fontSize: 14),
-                decoration: InputDecoration(
-                  hintText: type == 'fixed' ? 'e.g. 5.00' : 'e.g. 10',
-                  suffixText: type == 'fixed' ? '\$' : '%',
-                  filled: true,
-                  fillColor: const Color(0xFFF9FAFB),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                setState(() {
-                  cartState.discountType = 'none';
-                  cartState.discountValue = 0.0;
-                });
-                Navigator.pop(ctx);
-              },
-              child: Text(
-                'Remove',
-                style: GoogleFonts.inter(color: AppConstants.posRed),
-              ),
-            ),
-            ElevatedButton(
-              onPressed: () {
-                final v = double.tryParse(valCtrl.text.trim()) ?? 0.0;
-                setState(() {
-                  cartState.discountType = type;
-                  cartState.discountValue = v;
-                });
-                Navigator.pop(ctx);
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppConstants.posGreen,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-              ),
-              child: Text(
-                'Apply',
-                style: GoogleFonts.inter(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _discountBtn(
-    String value,
-    String label,
-    String current,
-    void Function(void Function()) setModal,
-    VoidCallback onSelect,
-  ) {
-    final isSel = current == value;
-    return GestureDetector(
-      onTap: () => setModal(onSelect),
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 10),
-        decoration: BoxDecoration(
-          color: isSel ? AppConstants.posGreen : const Color(0xFFF3F4F6),
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Center(
-          child: Text(
-            label,
-            style: GoogleFonts.inter(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: isSel ? Colors.white : AppConstants.posTextDark,
-            ),
-          ),
-        ),
-      ),
-    );
+    if (result != null) {
+      setState(() {
+        if (result.remove || result.type == 'none' || result.value <= 0) {
+          cartState.discountType = 'none';
+          cartState.discountValue = 0.0;
+        } else {
+          cartState.discountType = result.type;
+          cartState.discountValue = result.value;
+        }
+        cartState.hasLocalEdits = true;
+      });
+    }
   }
 }
 // ══════════════════════════════════════════════════════

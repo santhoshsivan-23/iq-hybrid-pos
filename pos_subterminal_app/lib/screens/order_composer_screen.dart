@@ -1026,6 +1026,7 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
 
     return Image.network(
       url,
+      headers: AppConstants.apiHeaders,
       fit: BoxFit.cover,
       // A broken image must not blank the tile — the name and price still
       // have to be tappable.

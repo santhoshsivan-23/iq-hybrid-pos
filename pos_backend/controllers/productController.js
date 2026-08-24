@@ -236,6 +236,22 @@ async function skuConflict(sku, excludeId = null) {
   return `SKU "${sku}" is already used by "${clash[0].name}". Each product needs its own SKU — it is the value the barcode carries.`;
 }
 
+/**
+ * Normalises an image URL. Local uploads containing /uploads/ are stored as clean
+ * relative paths (/uploads/product-xxx.ext) so they resolve seamlessly across
+ * all network interfaces, ports, tunnels, and mobile clients.
+ */
+function normalizeImageUrl(value) {
+  if (value === undefined || value === null) return null;
+  const trimmed = String(value).trim();
+  if (trimmed === '') return null;
+  const match = trimmed.match(/\/uploads\/[^?#\s]+/);
+  if (match) {
+    return match[0];
+  }
+  return trimmed;
+}
+
 async function formatProduct(p) {
   if (!p) return null;
   const product = { ...p };
@@ -244,6 +260,7 @@ async function formatProduct(p) {
   // Rows written before this column existed read as null; the menu treats a
   // product as sellable unless it has been marked otherwise.
   product.stock_status = normalizeStockStatus(product.stock_status);
+  product.image_url = normalizeImageUrl(product.image_url);
 
   if (product.product_type === 'modifier') {
     product.modifiers = await getModifiersForProduct(product.id);
@@ -306,7 +323,7 @@ async function addProduct(req, res) {
     const trimmedSku = normalizeCode(sku);
     const normalizedBarcode = normalizeCode(barcode);
     const trimmedBrand = brand ? String(brand).trim() : null;
-    const trimmedImageUrl = image_url ? String(image_url).trim() : null;
+    const trimmedImageUrl = normalizeImageUrl(image_url);
     const productPrice = parseFloat(price);
     const productStock = parseInt(stock, 10) || 0;
     const productStatus = status === 'Inactive' ? 'Inactive' : 'Active';
@@ -671,7 +688,7 @@ async function updateProduct(req, res) {
       barcode === undefined ? normalizeCode(existing[0].barcode) : normalizeCode(barcode);
 
     const trimmedBrand = brand ? String(brand).trim() : null;
-    const trimmedImageUrl = image_url ? String(image_url).trim() : null;
+    const trimmedImageUrl = image_url === undefined ? normalizeImageUrl(existing[0].image_url) : normalizeImageUrl(image_url);
     const productPrice = parseFloat(price);
     const productStock = stock !== undefined ? parseInt(stock, 10) : 0;
     const productStatus = status === 'Inactive' ? 'Inactive' : 'Active';

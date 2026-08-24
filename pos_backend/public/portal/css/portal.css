@@ -743,6 +743,7 @@ td.actions-col {
   display: flex;
   flex-direction: column;
   animation: modal-in 0.16s ease-out;
+  overflow: hidden;
 }
 
 @keyframes modal-in {
@@ -758,6 +759,7 @@ td.actions-col {
   justify-content: space-between;
   padding: 18px 20px 14px;
   border-bottom: 1px solid var(--border-soft);
+  flex-shrink: 0;
 }
 
 .modal-head h3 {
@@ -781,6 +783,16 @@ td.actions-col {
   color: var(--text);
 }
 
+.modal > form,
+.modal form {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 100%;
+  overflow: hidden;
+}
+
 .modal-body {
   padding: 18px 20px;
   /* flex: 1 1 auto + min-height: 0 are required together. Without them the
@@ -788,7 +800,28 @@ td.actions-col {
      overflow-y: auto then provides the inner scroll for tall forms. */
   flex: 1 1 auto;
   min-height: 0;
+  max-height: calc(88vh - 130px);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.modal-body::-webkit-scrollbar {
+  width: 6px;
+}
+
+.modal-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.modal-body::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 4px;
+}
+
+.modal-body::-webkit-scrollbar-thumb:hover {
+  background: var(--text-light);
 }
 
 .modal-body > p {
@@ -802,6 +835,7 @@ td.actions-col {
   gap: 9px;
   padding: 14px 20px;
   border-top: 1px solid var(--border-soft);
+  flex-shrink: 0;
 }
 
 /* ── Toast ────────────────────────────────────────────── */

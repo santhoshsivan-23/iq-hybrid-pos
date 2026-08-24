@@ -276,9 +276,34 @@ class ProductModel {
   /// path, which Image.network cannot resolve on its own.
   String? get absoluteImageUrl {
     final raw = imageUrl;
-    if (raw == null || raw.isEmpty) return null;
-    if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
-    return '${AppConstants.baseUrl}${raw.startsWith('/') ? '' : '/'}$raw';
+    if (raw == null || raw.trim().isEmpty) return null;
+    final trimmed = raw.trim();
+
+    final uploadsIdx = trimmed.indexOf('/uploads/');
+    if (uploadsIdx != -1) {
+      final uploadPath = trimmed.substring(uploadsIdx);
+      final cleanBase = AppConstants.baseUrl.endsWith('/')
+          ? AppConstants.baseUrl.substring(0, AppConstants.baseUrl.length - 1)
+          : AppConstants.baseUrl;
+      return '$cleanBase$uploadPath';
+    }
+
+    if (trimmed.startsWith('uploads/')) {
+      final cleanBase = AppConstants.baseUrl.endsWith('/')
+          ? AppConstants.baseUrl.substring(0, AppConstants.baseUrl.length - 1)
+          : AppConstants.baseUrl;
+      return '$cleanBase/$trimmed';
+    }
+
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+
+    final cleanBase = AppConstants.baseUrl.endsWith('/')
+        ? AppConstants.baseUrl.substring(0, AppConstants.baseUrl.length - 1)
+        : AppConstants.baseUrl;
+    final cleanPath = trimmed.startsWith('/') ? trimmed : '/$trimmed';
+    return '$cleanBase$cleanPath';
   }
 }
 

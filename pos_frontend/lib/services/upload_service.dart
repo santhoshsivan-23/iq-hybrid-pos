@@ -164,12 +164,13 @@ class UploadService {
       }
 
       final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] != true || body['imageUrl'] == null) {
+      if (body['success'] != true || (body['imageUrl'] == null && body['path'] == null)) {
         return UploadResult.failure(body['message'] as String? ?? 'Upload failed.');
       }
 
+      final url = (body['imageUrl'] as String?) ?? (body['path'] as String);
       return UploadResult.success(
-        url: body['imageUrl'] as String,
+        url: url,
         filename: body['filename'] as String?,
         originalName: filename,
       );

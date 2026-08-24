@@ -187,6 +187,7 @@ class _ImageUploadFieldState extends State<ImageUploadField> {
   }
 
   Widget _buildPreview(bool hasImage) {
+    final resolvedUrl = AppConstants.resolveImageUrl(widget.imageUrl);
     return Container(
       width: 78,
       height: 78,
@@ -196,9 +197,10 @@ class _ImageUploadFieldState extends State<ImageUploadField> {
         border: Border.all(color: AppConstants.posBorderMedium),
       ),
       clipBehavior: Clip.antiAlias,
-      child: hasImage
+      child: (hasImage && resolvedUrl != null)
           ? Image.network(
-              widget.imageUrl!,
+              resolvedUrl,
+              headers: AppConstants.apiHeaders,
               fit: BoxFit.cover,
               errorBuilder: (_, _, _) => _placeholder(Icons.broken_image_outlined),
             )

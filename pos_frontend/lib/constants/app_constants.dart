@@ -113,4 +113,40 @@ class AppConstants {
     if (val is num) return val.toInt();
     return int.tryParse(val.toString()) ?? defaultValue;
   }
+
+  /// Resolves an image path or URL into a reachable network URL using [baseUrl].
+  /// Handles server-relative paths (/uploads/xxx), bare paths (uploads/xxx), legacy
+  /// hosts (localhost/10.0.2.2/expired tunnels), and external URLs.
+  static String? resolveImageUrl(String? url) {
+    if (url == null) return null;
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return null;
+
+    final uploadsIdx = trimmed.indexOf('/uploads/');
+    if (uploadsIdx != -1) {
+      final uploadPath = trimmed.substring(uploadsIdx);
+      final cleanBase = baseUrl.endsWith('/')
+          ? baseUrl.substring(0, baseUrl.length - 1)
+          : baseUrl;
+      return '$cleanBase$uploadPath';
+    }
+
+    if (trimmed.startsWith('uploads/')) {
+      final cleanBase = baseUrl.endsWith('/')
+          ? baseUrl.substring(0, baseUrl.length - 1)
+          : baseUrl;
+      return '$cleanBase/$trimmed';
+    }
+
+    // External absolute URL (e.g. https://cdn.example.com/pic.jpg)
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+
+    final cleanBase = baseUrl.endsWith('/')
+        ? baseUrl.substring(0, baseUrl.length - 1)
+        : baseUrl;
+    final cleanPath = trimmed.startsWith('/') ? trimmed : '/$trimmed';
+    return '$cleanBase$cleanPath';
+  }
 }

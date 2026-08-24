@@ -715,9 +715,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
             child: SizedBox(
               width: 42,
               height: 42,
-              child: product.imageUrl != null
+              child: AppConstants.resolveImageUrl(product.imageUrl) != null
                   ? Image.network(
-                      product.imageUrl!,
+                      AppConstants.resolveImageUrl(product.imageUrl)!,
+                      headers: AppConstants.apiHeaders,
                       fit: BoxFit.cover,
                       errorBuilder: (_, _, _) => _productPlaceholder(),
                     )

@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:http/http.dart' as http;
 
+import '../constants/app_constants.dart';
 import '../models/product_model.dart';
 
 // ══════════════════════════════════════════════════════
@@ -43,6 +44,46 @@ class ImageSyncService {
 
   /// Per-image download timeout.
   static const Duration _downloadTimeout = Duration(seconds: 20);
+
+  static String? _cachedImagesDirPath;
+
+  /// Cached images directory path if already resolved.
+  static String? get cachedImagesDirPath => _cachedImagesDirPath;
+
+  /// Explicitly sets the images directory path (useful for testing or early startup).
+  static void setImagesDirPath(String path) {
+    _cachedImagesDirPath = path;
+  }
+
+  /// Synchronously checks if a cached image file for [productId] and [imageUrl] exists on disk.
+  static String? getCachedLocalPath(int productId, String? imageUrl) {
+    final dirPath = _cachedImagesDirPath;
+    if (dirPath == null) return null;
+    final dir = Directory(dirPath);
+    if (!dir.existsSync()) return null;
+
+    if (imageUrl != null && imageUrl.trim().isNotEmpty) {
+      final remoteUrl = imageUrl.trim();
+      final urlHash = _hashUrl(remoteUrl);
+      final ext = _extensionFromUrl(remoteUrl);
+      final filename = 'product_${productId}_$urlHash$ext';
+      final exactFile = File(p.join(dirPath, filename));
+      if (exactFile.existsSync()) {
+        return exactFile.path;
+      }
+    }
+
+    final prefix = 'product_${productId}_';
+    try {
+      final entities = dir.listSync();
+      for (final entity in entities) {
+        if (entity is File && p.basename(entity.path).startsWith(prefix)) {
+          return entity.path;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
 
   // ── Public API ─────────────────────────────────────────────
 
@@ -117,13 +158,14 @@ class ImageSyncService {
     if (!dir.existsSync()) {
       await dir.create(recursive: true);
     }
+    _cachedImagesDirPath = dir.path;
     return dir;
   }
 
   /// Processes a single product: downloads a new image if needed, deletes
   /// a stale one, and returns the product with [localImagePath] set.
   Future<ProductModel> _processProduct(ProductModel product, Directory dir) async {
-    final remoteUrl = product.imageUrl?.trim();
+    final remoteUrl = product.resolvedImageUrl?.trim();
 
     // No image → delete any existing local file and return with null path.
     if (remoteUrl == null || remoteUrl.isEmpty) {
@@ -147,7 +189,10 @@ class ImageSyncService {
     // Download and save.
     try {
       final response = await client
-          .get(Uri.parse(remoteUrl))
+          .get(
+            Uri.parse(remoteUrl),
+            headers: AppConstants.apiHeaders,
+          )
           .timeout(_downloadTimeout);
 
       if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {

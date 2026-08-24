@@ -2,14 +2,16 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../constants/app_constants.dart';
 import '../models/product_model.dart';
+import '../services/image_sync_service.dart';
 
 // ══════════════════════════════════════════════════════
 //  PRODUCT IMAGE WIDGET
 //
 //  Displays a product image with a three-tier fallback:
 //    1. Local file (localImagePath) — offline-capable, no request
-//    2. Remote URL (imageUrl) — used when local path is absent
+//    2. Remote URL (resolvedImageUrl) — used when local path is absent
 //    3. Caller-supplied fallback widget (emoji placeholder, icon…)
 //
 //  All screens that show a product image use this widget so the
@@ -37,8 +39,14 @@ class ProductImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final localPath = product.localImagePath;
-    final remoteUrl = product.imageUrl;
+    String? localPath = product.localImagePath;
+    if (localPath == null || localPath.isEmpty) {
+      localPath = ImageSyncService.getCachedLocalPath(
+        product.id,
+        product.resolvedImageUrl,
+      );
+    }
+    final remoteUrl = product.resolvedImageUrl;
 
     // ── Tier 1: local file ──────────────────────────────────
     if (localPath != null && localPath.isNotEmpty) {
@@ -63,6 +71,7 @@ class ProductImage extends StatelessWidget {
       return _clip(
         Image.network(
           url,
+          headers: AppConstants.apiHeaders,
           fit: fit,
           errorBuilder: (_, _, _) => fallback,
         ),

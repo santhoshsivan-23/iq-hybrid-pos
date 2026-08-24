@@ -346,9 +346,25 @@
       '</tr></thead><tbody>' +
       products.map(function (p) {
         var outOfStock = p.stock_status === 'OutOfStock';
-        return '<tr>' +
-          '<td><div class="cell-strong">' + escapeHtml(p.name) + '</div>' +
-            (p.sku ? '<div class="cell-sub">' + escapeHtml(p.sku) + '</div>' : '') + '</td>' +
+        var imgHtml = p.image_url
+          ? '<img src="' + escapeHtml(Form.normalizeImageUrl(p.image_url)) + '" class="table-product-thumb" alt="" onerror="this.style.display=\'none\'" style="width:34px;height:34px;border-radius:6px;object-fit:cover;border:1px solid var(--border-soft);flex-shrink:0;" />'
+          : '<div class="table-product-thumb-placeholder" style="width:34px;height:34px;border-radius:6px;background:var(--bg-card,#f3f4f6);display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--border-soft,#e5e7eb);flex-shrink:0;color:var(--text-light,#9ca3af);"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></div>';
+        var rowClass = p.product_type === 'combo' ? 'row-combo' : p.product_type === 'modifier' ? 'row-modifier' : '';
+        var rowStyle = p.product_type === 'combo'
+          ? 'background:#fffbeb;border-left:4px solid #f59e0b;'
+          : p.product_type === 'modifier'
+            ? 'background:#faf5ff;border-left:4px solid #8b5cf6;'
+            : '';
+        return '<tr class="' + rowClass + '" style="' + rowStyle + '">' +
+          '<td>' +
+            '<div style="display:flex;align-items:center;gap:10px;">' +
+              imgHtml +
+              '<div>' +
+                '<div class="cell-strong">' + escapeHtml(p.name) + '</div>' +
+                (p.sku ? '<div class="cell-sub">' + escapeHtml(p.sku) + '</div>' : '') +
+              '</div>' +
+            '</div>' +
+          '</td>' +
           '<td>' + typeBadge(p.product_type || 'normal') + '</td>' +
           '<td>' + escapeHtml(p.category_name || categoryName(p.category_id)) + '</td>' +
           '<td>' + Number(p.price || 0).toFixed(2) + '</td>' +

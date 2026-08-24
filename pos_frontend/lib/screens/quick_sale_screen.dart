@@ -206,6 +206,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   void _onProductCardTapped(ProductModel product) {
     if (product.isModifier) {
       _openModifierCustomizationPopup(product);
+    } else if (product.isCombo) {
+      _openComboPopup(product);
     } else {
       _addToCart(product);
     }
@@ -214,6 +216,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   void _addToCart(
     ProductModel product, [
     List<ProductModifierModel>? chosenModifiers,
+    int quantity = 1,
   ]) {
     // The overlay already blocks the tap; this is the guarantee. Quantity
     // steppers on a cart line and the modifier popup both land here too, so a
@@ -227,6 +230,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       // modifier product appended a fresh line of quantity 1.
       final incoming = _CartItem(
         product: product,
+        quantity: quantity,
         selectedModifiers:
             chosenModifiers ??
             (product.isModifier ? List.from(product.modifiers) : []),
@@ -234,7 +238,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
       final idx = _cart.indexWhere((c) => c.signature == incoming.signature);
       if (idx >= 0) {
-        _cart[idx].quantity++;
+        _cart[idx].quantity += quantity;
       } else {
         _cart.add(incoming);
       }
@@ -544,6 +548,349 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     );
   }
 
+  void _openComboPopup(ProductModel product) {
+    int comboQuantity = 1;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setPopupState) {
+          final double totalPrice = product.price * comboQuantity;
+
+          return AlertDialog(
+            backgroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+            ),
+            contentPadding: const EdgeInsets.all(24),
+            title: Row(
+              children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFF59E0B), width: 1.2),
+                  ),
+                  child: const Icon(
+                    Icons.fastfood_rounded,
+                    color: Color(0xFFD97706),
+                    size: 22,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        product.name,
+                        style: GoogleFonts.inter(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                      Text(
+                        'Combo Package (${product.comboItems.length} items included)',
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          color: const Color(0xFFB45309),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'COMBO PRICE PER UNIT',
+                        style: GoogleFonts.inter(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: AppConstants.posTextMedium,
+                        ),
+                      ),
+                      Text(
+                        formatCurrency(product.price),
+                        style: GoogleFonts.inter(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'INCLUDED PRODUCTS (VIEW ONLY)',
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posTextMedium,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    constraints: const BoxConstraints(maxHeight: 220),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF9FAFB),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFE5E7EB)),
+                    ),
+                    child: product.comboItems.isEmpty
+                        ? Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Center(
+                              child: Text(
+                                'No specific sub-items listed for this combo bundle.',
+                                style: GoogleFonts.inter(
+                                  fontSize: 12,
+                                  color: AppConstants.posTextMedium,
+                                ),
+                              ),
+                            ),
+                          )
+                        : ListView.separated(
+                            shrinkWrap: true,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            itemCount: product.comboItems.length,
+                            separatorBuilder: (_, __) => const Divider(
+                              height: 1,
+                              color: Color(0xFFE5E7EB),
+                            ),
+                            itemBuilder: (context, idx) {
+                              final item = product.comboItems[idx];
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 8,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      width: 24,
+                                      height: 24,
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFFEF3C7),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      alignment: Alignment.center,
+                                      child: Text(
+                                        '${idx + 1}',
+                                        style: GoogleFonts.inter(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w800,
+                                          color: const Color(0xFFB45309),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        item.name,
+                                        style: GoogleFonts.inter(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                          color: AppConstants.posTextDark,
+                                        ),
+                                      ),
+                                    ),
+                                    if (item.price > 0)
+                                      Text(
+                                        formatCurrency(item.price),
+                                        style: GoogleFonts.inter(
+                                          fontSize: 12,
+                                          color: AppConstants.posTextMedium,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                  const SizedBox(height: 16),
+                  // Entire Combo Quantity Stepper
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFFBEB),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: const Color(0xFFFDE68A),
+                        width: 1.2,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Combo Quantity',
+                                style: GoogleFonts.inter(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: const Color(0xFF92400E),
+                                ),
+                              ),
+                              Text(
+                                'Increase/decrease the whole combo package',
+                                style: GoogleFonts.inter(
+                                  fontSize: 10.5,
+                                  color: const Color(0xFFB45309),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        InkWell(
+                          onTap: comboQuantity > 1
+                              ? () => setPopupState(() => comboQuantity--)
+                              : null,
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: comboQuantity > 1
+                                  ? Colors.white
+                                  : const Color(0xFFF3F4F6),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: comboQuantity > 1
+                                    ? const Color(0xFFF59E0B)
+                                    : const Color(0xFFE5E7EB),
+                              ),
+                            ),
+                            child: Icon(
+                              Icons.remove,
+                              size: 16,
+                              color: comboQuantity > 1
+                                  ? const Color(0xFFD97706)
+                                  : AppConstants.posTextLight,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          width: 44,
+                          alignment: Alignment.center,
+                          child: Text(
+                            '$comboQuantity',
+                            style: GoogleFonts.inter(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              color: const Color(0xFF92400E),
+                            ),
+                          ),
+                        ),
+                        InkWell(
+                          onTap: () => setPopupState(() => comboQuantity++),
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF59E0B),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Icon(
+                              Icons.add,
+                              size: 16,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 24, color: Color(0xFFF0F0F0)),
+                  Row(
+                    children: [
+                      Text(
+                        'Total Combo Price:',
+                        style: GoogleFonts.inter(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        formatCurrency(totalPrice),
+                        style: GoogleFonts.inter(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posGreen,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(
+                  'Cancel',
+                  style: GoogleFonts.inter(color: AppConstants.posTextMedium),
+                ),
+              ),
+              ElevatedButton.icon(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _addToCart(product, null, comboQuantity);
+                },
+                icon: const Icon(
+                  Icons.add_shopping_cart_rounded,
+                  size: 18,
+                  color: Colors.white,
+                ),
+                label: Text(
+                  'Add $comboQuantity Combo to Cart',
+                  style: GoogleFonts.inter(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFF59E0B),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   // ══════════════════════════════════════════════════
   //  BUILD
   // ══════════════════════════════════════════════════
@@ -718,6 +1065,24 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     final qty = _getQty(product.id);
     final inCart = qty > 0;
 
+    final Color cardBg = inCart
+        ? Colors.white
+        : product.isCombo
+            ? const Color(0xFFFFFBEB)
+            : product.isModifier
+                ? const Color(0xFFFAF5FF)
+                : Colors.white;
+
+    final Color borderColor = inCart
+        ? AppConstants.posGreen
+        : product.isCombo
+            ? const Color(0xFFF59E0B)
+            : product.isModifier
+                ? const Color(0xFF8B5CF6)
+                : const Color(0xFFE5E7EB);
+
+    final double borderWidth = (inCart || product.isCombo || product.isModifier) ? 2.0 : 1.0;
+
     return OutOfStockOverlay(
       isOutOfStock: product.isOutOfStock,
       child: GestureDetector(
@@ -725,17 +1090,21 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: cardBg,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-              color: inCart ? AppConstants.posGreen : const Color(0xFFE5E7EB),
-              width: inCart ? 2.0 : 1.0,
+              color: borderColor,
+              width: borderWidth,
             ),
             boxShadow: [
               BoxShadow(
                 color: inCart
                     ? AppConstants.posGreen.withValues(alpha: 0.15)
-                    : Colors.black.withValues(alpha: 0.04),
+                    : product.isCombo
+                        ? const Color(0xFFF59E0B).withValues(alpha: 0.08)
+                        : product.isModifier
+                            ? const Color(0xFF8B5CF6).withValues(alpha: 0.08)
+                            : Colors.black.withValues(alpha: 0.04),
                 blurRadius: inCart ? 8 : 4,
                 offset: const Offset(0, 2),
               ),

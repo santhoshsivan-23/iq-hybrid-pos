@@ -99,6 +99,18 @@
     };
   }
 
+  /** Normalises image URLs to clean relative paths so they resolve consistently in the portal. */
+  function normalizeImageUrl(url) {
+    if (!url) return '';
+    var str = String(url).trim();
+    if (!str) return '';
+    var match = str.match(/\/uploads\/[^?#\s]+/);
+    if (match) {
+      return match[0];
+    }
+    return str;
+  }
+
   /** Reads an API product row back into the shape the form edits. */
   function fromApi(row) {
     var draft = emptyProduct(row.product_type);
@@ -111,7 +123,7 @@
     draft.stock = row.stock === null || row.stock === undefined ? '' : String(row.stock);
     draft.status = row.status === 'Inactive' ? 'Inactive' : 'Active';
     draft.stock_status = row.stock_status === 'OutOfStock' ? 'OutOfStock' : 'InStock';
-    draft.image_url = row.image_url || '';
+    draft.image_url = normalizeImageUrl(row.image_url || '');
     draft.modifiers = (row.modifiers || []).map(function (m) {
       return { name: m.name || '', price: m.price === null || m.price === undefined ? '' : String(m.price) };
     });
@@ -151,7 +163,7 @@
     }
 
     if (field.type === 'image') {
-      var previewSrc = value || '';
+      var previewSrc = normalizeImageUrl(value);
       return (
         '<div class="image-field">' +
           '<input type="file" accept="image/*" ' + attrs + ' data-role="image-file" />' +
@@ -163,8 +175,10 @@
         // URL is set. Always rendered so products.js can find it by selector.
         '<div class="image-preview-wrap' + (previewSrc ? ' show' : '') + '" data-role="image-preview-wrap">' +
           '<img class="image-preview-thumb" data-role="image-preview"' +
-            (previewSrc ? ' src="' + previewSrc + '"' : '') +
-            ' alt="Product image preview" />' +
+            (previewSrc ? ' src="' + escHtml(previewSrc) + '"' : '') +
+            ' alt="Product image preview"' +
+            ' onerror="this.onerror=null; var w = this.closest(\'.image-preview-wrap\'); if (w) w.classList.remove(\'show\');"' +
+            ' />' +
         '</div>'
       );
     }
@@ -345,9 +359,9 @@
           throw new Error((payload && payload.message) || 'Image upload failed.');
         }
         // The endpoint returns both an absolute `imageUrl` and a relative
-        // `path`. The absolute one is stored, matching what the POS persists,
-        // so a product image resolves the same from either client.
-        return payload.imageUrl || payload.path || '';
+        // `path`. The relative path (/uploads/...) is preferred and stored,
+        // ensuring product images resolve cleanly regardless of domain/IP.
+        return payload.path || normalizeImageUrl(payload.imageUrl) || '';
       });
   }
 
@@ -366,5 +380,6 @@
     validateCategory: validateCategory,
     categoryToPayload: categoryToPayload,
     uploadImage: uploadImage,
+    normalizeImageUrl: normalizeImageUrl,
   };
 })(window);

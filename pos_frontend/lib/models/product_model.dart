@@ -1,3 +1,4 @@
+import '../constants/app_constants.dart';
 import 'product_modifier_model.dart';
 
 class ProductModel {
@@ -133,6 +134,9 @@ class ProductModel {
   bool get isActive => status == 'Active';
   bool get isOutOfStock => stockStatus == 'OutOfStock';
   bool get isInStock => !isOutOfStock;
+
+  /// Absolute network URL resolved against AppConstants.baseUrl.
+  String? get resolvedImageUrl => AppConstants.resolveImageUrl(imageUrl);
 
   /// Whether this product may be added to a cart.
   ///
