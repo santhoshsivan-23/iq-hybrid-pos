@@ -1,5 +1,6 @@
 const QRCode = require('qrcode');
 const db = require('../config/db');
+const socket = require('../socket');
 
 /** Get configured base URL for Smart Ordering */
 async function getBaseSmartOrderingUrl() {
@@ -99,7 +100,10 @@ async function getTables(req, res) {
     const { floor_id } = req.query;
 
     let sql = `
-      SELECT t.*, f.name AS floor_name 
+      SELECT t.*, f.name AS floor_name,
+             (SELECT COUNT(*) FROM orders o WHERE o.table_id = t.id AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn')) > 0 AS has_active_order,
+             (SELECT o.id FROM orders o WHERE o.table_id = t.id AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn') ORDER BY o.id DESC LIMIT 1) AS active_order_id,
+             (SELECT o.order_number FROM orders o WHERE o.table_id = t.id AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn') ORDER BY o.id DESC LIMIT 1) AS active_order_number
       FROM tables t 
       JOIN floors f ON t.floor_id = f.id
     `;
@@ -117,6 +121,7 @@ async function getTables(req, res) {
 
     const formatted = tables.map((t) => ({
       ...t,
+      has_active_order: Boolean(t.has_active_order),
       qr_url: `${baseUrl}/?tableId=${t.id}`,
     }));
 
@@ -143,7 +148,10 @@ async function getTableById(req, res) {
     }
 
     const [rows] = await db.execute(
-      `SELECT t.*, f.name AS floor_name 
+      `SELECT t.*, f.name AS floor_name,
+              (SELECT COUNT(*) FROM orders o WHERE o.table_id = t.id AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn')) > 0 AS has_active_order,
+              (SELECT o.id FROM orders o WHERE o.table_id = t.id AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn') ORDER BY o.id DESC LIMIT 1) AS active_order_id,
+              (SELECT o.order_number FROM orders o WHERE o.table_id = t.id AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn') ORDER BY o.id DESC LIMIT 1) AS active_order_number
        FROM tables t 
        JOIN floors f ON t.floor_id = f.id 
        WHERE t.id = ? LIMIT 1`,
@@ -164,6 +172,7 @@ async function getTableById(req, res) {
       success: true,
       table: {
         ...rows[0],
+        has_active_order: Boolean(rows[0].has_active_order),
         qr_url: qrTargetUrl,
       },
     });
@@ -339,6 +348,11 @@ async function updateTableStatus(req, res) {
        WHERE t.id = ?`,
       [id]
     );
+
+    try {
+      socket.emitToBusiness(null, 'table.updated', updated[0]);
+      socket.emitToTable(id, 'table.updated', updated[0]);
+    } catch (_) {}
 
     return res.status(200).json({
       success: true,

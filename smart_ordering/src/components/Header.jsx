@@ -1,8 +1,8 @@
 import React from 'react';
 
 export default function Header({
+  tableId,
   tableNameDisplay,
-  onOpenTablePicker,
   customer,
   onOpenAccount,
   onOpenAuth,
@@ -18,15 +18,13 @@ export default function Header({
       </div>
 
       <div className="header-actions">
-        {/* Table ID Indicator (Table 9) */}
-        <button
-          className="header-table-badge"
-          onClick={onOpenTablePicker}
-          title="Click to switch table"
-        >
-          <span className="table-dot"></span>
-          <span>{tableNameDisplay}</span>
-        </button>
+        {/* Static Table Indicator (only visible when table is identified) */}
+        {tableId && (
+          <div className="header-table-badge" style={{ cursor: 'default' }}>
+            <span className="table-dot"></span>
+            <span>{tableNameDisplay}</span>
+          </div>
+        )}
 
         {customer ? (
           <button className="header-user-btn" onClick={onOpenAccount} title="View My Account / Profile">

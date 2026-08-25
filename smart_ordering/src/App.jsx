@@ -27,7 +27,6 @@ import {
 
 // Components
 import Header from './components/Header';
-import TablePickerModal from './components/TablePickerModal';
 import ModifierModal from './components/ModifierModal';
 import ComboModal from './components/ComboModal';
 import FloatingCartBar from './components/FloatingCartBar';
@@ -35,6 +34,8 @@ import CartDrawer from './components/CartDrawer';
 import AuthModal from './components/AuthModal';
 
 // Pages / Views
+import NoTableScanView from './pages/NoTableScanView';
+import TableReservedView from './pages/TableReservedView';
 import TableOccupiedView from './pages/TableOccupiedView';
 import CurrentOrderView from './pages/CurrentOrderView';
 import TableAvailableView from './pages/TableAvailableView';
@@ -46,16 +47,15 @@ export default function App() {
   const [tableId, setTableId] = useState(() => {
     const params = new URLSearchParams(window.location.search);
     const paramId = params.get('tableId') || params.get('table') || params.get('tid');
-    if (paramId) return paramId;
+    if (paramId && paramId.trim()) return paramId.trim();
 
     const match = window.location.pathname.match(/\/table\/(\d+)/);
     if (match && match[1]) return match[1];
 
-    return localStorage.getItem('smart_ordering_table_id') || '9';
+    return null;
   });
 
   const [tableInfo, setTableInfo] = useState(null);
-  const [showTablePicker, setShowTablePicker] = useState(false);
 
   // ── 2. Settings & Customer Auth ────────────────────────
   const [settings, setSettings] = useState({
@@ -79,8 +79,16 @@ export default function App() {
 
   // ── 3. Active Order & View State ───────────────────────
   const [activeOrder, setActiveOrder] = useState(null);
-  // viewMode: 'table_available' | 'table_occupied' | 'current_order' | 'menu' | 'menu_continue' | 'account'
-  const [viewMode, setViewMode] = useState('table_available');
+  // viewMode: 'no_table' | 'table_reserved' | 'table_available' | 'table_occupied' | 'current_order' | 'menu' | 'menu_continue' | 'account'
+  const [viewMode, setViewMode] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    const paramId = params.get('tableId') || params.get('table') || params.get('tid');
+    const match = window.location.pathname.match(/\/table\/(\d+)/);
+    if (paramId || (match && match[1])) {
+      return 'table_available';
+    }
+    return 'no_table';
+  });
 
   // ── 4. Categories & Products (20 per request) ──────────
   const [categories, setCategories] = useState([]);
@@ -149,14 +157,20 @@ export default function App() {
 
   // Table Information
   useEffect(() => {
-    if (!tableId) return;
-    localStorage.setItem('smart_ordering_table_id', tableId);
+    if (!tableId) {
+      setTableInfo(null);
+      setViewMode('no_table');
+      return;
+    }
 
     async function loadTable() {
       try {
         const data = await fetchTableDetails(tableId);
         if (data.success && data.table) {
           setTableInfo(data.table);
+          if (data.table.status === 'Reserved') {
+            setViewMode('table_reserved');
+          }
         } else {
           setTableInfo({ id: tableId, table_name: `Table ${tableId}`, floor_name: 'Dine-In Area' });
         }
@@ -183,14 +197,18 @@ export default function App() {
           setViewMode('table_occupied');
         }
       } else {
-        // Table is available
+        // Table has no active order
         setActiveOrder(null);
-        setViewMode((current) => (current === 'menu' || current === 'account' ? current : 'table_available'));
+        if (tableInfo && tableInfo.status === 'Reserved') {
+          setViewMode('table_reserved');
+        } else {
+          setViewMode((current) => (current === 'menu' || current === 'account' ? current : 'table_available'));
+        }
       }
     } catch (err) {
       console.warn('Active table order check error:', err);
     }
-  }, [tableId]);
+  }, [tableId, tableInfo]);
 
   useEffect(() => {
     checkActiveOrder();
@@ -199,11 +217,12 @@ export default function App() {
   // Passive 30 s fallback poll — primary updates arrive via Socket.IO;
   // this catches any edge cases where a push was missed (e.g. mid-reconnect).
   useEffect(() => {
+    if (!tableId) return;
     const interval = setInterval(() => {
       checkActiveOrder();
     }, 30000);
     return () => clearInterval(interval);
-  }, [checkActiveOrder]);
+  }, [tableId, checkActiveOrder]);
 
   // Real-time Socket.IO — only active when Delivery module is enabled
   useEffect(() => {
@@ -219,14 +238,24 @@ export default function App() {
     // Listen for real-time table events.
     const handleOrderUpdated = () => checkActiveOrder();
     const handleOrderCompleted = () => checkActiveOrder();
+    const handleTableUpdated = (updatedTable) => {
+      if (updatedTable && String(updatedTable.id) === String(tableId)) {
+        setTableInfo((prev) => ({ ...prev, ...updatedTable }));
+        if (updatedTable.status === 'Reserved') {
+          setViewMode('table_reserved');
+        } else if (updatedTable.status === 'Available') {
+          setViewMode((current) => (current === 'table_reserved' ? 'table_available' : current));
+        }
+      }
+    };
     const handleKitchenReady = (data) => {
-      // Optionally surface a notification. For now just resync.
       checkActiveOrder();
       console.log('Kitchen ready event:', data);
     };
 
     onTableEvent('table_order.updated', handleOrderUpdated);
     onTableEvent('table_order.completed', handleOrderCompleted);
+    onTableEvent('table.updated', handleTableUpdated);
     onTableEvent('kitchen_ticket_ready', handleKitchenReady);
 
     connectTableSocket(tableId);
@@ -242,6 +271,7 @@ export default function App() {
     return () => {
       offTableEvent('table_order.updated', handleOrderUpdated);
       offTableEvent('table_order.completed', handleOrderCompleted);
+      offTableEvent('table.updated', handleTableUpdated);
       offTableEvent('kitchen_ticket_ready', handleKitchenReady);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       disconnectTableSocket();
@@ -546,15 +576,8 @@ export default function App() {
     setToken('');
     localStorage.removeItem('smart_ordering_customer');
     localStorage.removeItem('smart_ordering_token');
-    setViewMode('table_available');
+    setViewMode(tableId ? 'table_available' : 'no_table');
     checkActiveOrder();
-  };
-
-  const handleSelectTable = (id) => {
-    setTableId(String(id));
-    setShowTablePicker(false);
-    const newUrl = `${window.location.pathname}?tableId=${id}`;
-    window.history.pushState({ path: newUrl }, '', newUrl);
   };
 
   const tableNameDisplay = tableInfo?.table_name || (tableId ? `Table ${tableId}` : 'Table —');
@@ -588,8 +611,8 @@ export default function App() {
     <div className="app-container">
       {/* ── HEADER ── */}
       <Header
+        tableId={tableId}
         tableNameDisplay={tableNameDisplay}
-        onOpenTablePicker={() => setShowTablePicker(!showTablePicker)}
         customer={customer}
         onOpenAccount={() => setViewMode('account')}
         onOpenAuth={() => setShowAuthModal(true)}
@@ -597,14 +620,12 @@ export default function App() {
 
       {/* ── MAIN CONTENT ── */}
       <main className="main-content">
-        {/* Table Selector Modal */}
-        {showTablePicker && (
-          <TablePickerModal
-            tableId={tableId}
-            tableNameDisplay={tableNameDisplay}
-            onSelectTable={handleSelectTable}
-            onClose={() => setShowTablePicker(false)}
-          />
+        {/* State 0: No Table Specified / Base QR Scan Only Screen */}
+        {viewMode === 'no_table' && <NoTableScanView />}
+
+        {/* State 0b: Table is Reserved */}
+        {viewMode === 'table_reserved' && !activeOrder && (
+          <TableReservedView tableNameDisplay={tableNameDisplay} />
         )}
 
         {/* State 1: Table Occupied */}
@@ -673,7 +694,7 @@ export default function App() {
       </main>
 
       {/* ── FLOATING CART BAR ── */}
-      {viewMode !== 'account' && (
+      {tableId && viewMode !== 'account' && viewMode !== 'no_table' && viewMode !== 'table_reserved' && (
         <FloatingCartBar
           cartItemCount={cartItemCount}
           cartGrandTotal={cartGrandTotal}

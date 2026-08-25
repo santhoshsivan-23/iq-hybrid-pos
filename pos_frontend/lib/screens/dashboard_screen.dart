@@ -439,26 +439,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Widget _buildSummaryCard(_SummaryCardData data) {
     final highlighted = data.highlighted;
-    final labelColor = highlighted ? Colors.white.withValues(alpha: 0.85) : AppConstants.posTextMedium;
-    final valueColor = highlighted ? Colors.white : (data.valueColor ?? AppConstants.posTextDark);
-    final subtitleColor = highlighted
-        ? Colors.white.withValues(alpha: 0.8)
-        : (data.subtitleColor ?? AppConstants.posTextLight);
+    final labelColor = highlighted ? AppConstants.posTextDark : AppConstants.posTextMedium;
+    final valueColor = data.valueColor ?? AppConstants.posTextDark;
+    final subtitleColor = data.subtitleColor ?? (highlighted ? const Color(0xFF047857) : AppConstants.posTextLight);
 
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: highlighted ? AppConstants.posGreen : Colors.white,
+        color: highlighted ? const Color(0xFFECFDF5) : Colors.white,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: highlighted ? AppConstants.posGreen : AppConstants.posBorderMedium,
+          color: highlighted ? const Color(0xFF10B981) : AppConstants.posBorderMedium,
+          width: highlighted ? 1.5 : 1.0,
         ),
         boxShadow: [
           BoxShadow(
             color: highlighted
-                ? AppConstants.posGreen.withValues(alpha: 0.25)
+                ? const Color(0xFF10B981).withValues(alpha: 0.12)
                 : Colors.black.withValues(alpha: 0.03),
-            blurRadius: highlighted ? 14 : 6,
+            blurRadius: highlighted ? 8 : 6,
             offset: const Offset(0, 2),
           ),
         ],
@@ -491,13 +490,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 width: 34,
                 height: 34,
                 decoration: BoxDecoration(
-                  color: highlighted ? Colors.white.withValues(alpha: 0.22) : data.iconBg,
+                  color: highlighted ? const Color(0xFFD1FAE5) : data.iconBg,
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Icon(
                   data.icon,
                   size: 18,
-                  color: highlighted ? Colors.white : data.iconColor,
+                  color: data.iconColor,
                 ),
               ),
             ],
@@ -517,7 +516,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           const SizedBox(height: 6),
           Row(
             children: [
-              if (data.subtitleIcon != null && !highlighted) ...[
+              if (data.subtitleIcon != null) ...[
                 Icon(data.subtitleIcon, size: 13, color: subtitleColor),
                 const SizedBox(width: 3),
               ],

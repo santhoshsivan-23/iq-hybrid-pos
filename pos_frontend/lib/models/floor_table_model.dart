@@ -38,6 +38,9 @@ class TableModel {
   final String? floorName;
   final String tableName;
   final String status; // 'Available' | 'Reserved'
+  final bool hasActiveOrder;
+  final int? activeOrderId;
+  final String? activeOrderNumber;
   final String? qrUrl;
   final String? qrDataUrl;
   final String? createdAt;
@@ -48,12 +51,21 @@ class TableModel {
     this.floorName,
     required this.tableName,
     this.status = 'Available',
+    this.hasActiveOrder = false,
+    this.activeOrderId,
+    this.activeOrderNumber,
     this.qrUrl,
     this.qrDataUrl,
     this.createdAt,
   });
 
   factory TableModel.fromJson(Map<String, dynamic> json) {
+    final rawHasActive = json['has_active_order'];
+    final bool hasActive = rawHasActive == true ||
+        rawHasActive == 1 ||
+        rawHasActive == '1' ||
+        rawHasActive == 'true';
+
     return TableModel(
       id: json['id'] is int ? json['id'] : int.parse(json['id'].toString()),
       floorId: json['floor_id'] is int
@@ -62,6 +74,11 @@ class TableModel {
       floorName: json['floor_name'] as String?,
       tableName: json['table_name'] as String? ?? '',
       status: json['status'] as String? ?? 'Available',
+      hasActiveOrder: hasActive,
+      activeOrderId: json['active_order_id'] is int
+          ? json['active_order_id']
+          : int.tryParse(json['active_order_id']?.toString() ?? ''),
+      activeOrderNumber: json['active_order_number'] as String?,
       qrUrl: json['qr_url'] as String?,
       qrDataUrl: json['qr_data_url'] as String?,
       createdAt: json['created_at'] as String?,
@@ -75,12 +92,16 @@ class TableModel {
       'floor_name': floorName,
       'table_name': tableName,
       'status': status,
+      'has_active_order': hasActiveOrder,
+      'active_order_id': activeOrderId,
+      'active_order_number': activeOrderNumber,
       'qr_url': qrUrl,
       'qr_data_url': qrDataUrl,
       'created_at': createdAt,
     };
   }
 
-  bool get isAvailable => status == 'Available';
-  bool get isReserved => status == 'Reserved';
+  bool get isAvailable => status == 'Available' && !hasActiveOrder;
+  bool get isReserved => status == 'Reserved' && !hasActiveOrder;
+  bool get isInKitchen => hasActiveOrder;
 }

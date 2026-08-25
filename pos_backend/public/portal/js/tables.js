@@ -193,10 +193,14 @@
 
     var rows = pageItems
       .map(function (t) {
-        var statusBadge =
-          t.status === 'Available'
-            ? '<span class="badge badge-active"><span class="dot"></span>Available</span>'
-            : '<span class="badge badge-sub"><span class="dot"></span>Reserved</span>';
+        var statusBadge;
+        if (t.has_active_order) {
+          statusBadge = '<span class="badge badge-warning" style="background:#fff7ed;color:#ea580c;border:1px solid #ffedd5;"><span class="dot" style="background:#ea580c;"></span>Occupied</span>';
+        } else if (t.status === 'Reserved') {
+          statusBadge = '<span class="badge badge-sub"><span class="dot"></span>Reserved</span>';
+        } else {
+          statusBadge = '<span class="badge badge-active"><span class="dot"></span>Available</span>';
+        }
 
         return (
           '<tr>' +

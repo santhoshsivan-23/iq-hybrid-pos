@@ -226,19 +226,27 @@ class _DiningScreenState extends State<DiningScreen> {
   }
 
   Widget _buildTableCard(TableModel table) {
-    // Reserved tables stay tappable: a waiter adding a round of drinks to a
-    // seated table is the common case, not an error.
-    final reserved = table.isReserved;
-    final accent = reserved ? AppConstants.orange : AppConstants.green;
+    final bool isInKitchen = table.isInKitchen;
+    final bool isReserved = table.isReserved;
+
+    final Color accent = isInKitchen
+        ? AppConstants.orange
+        : isReserved
+            ? const Color(0xFF2563EB)
+            : AppConstants.green;
+
+    final String label = isInKitchen
+        ? 'Occupied'
+        : isReserved
+            ? 'Reserved'
+            : 'Free';
 
     return InkWell(
       onTap: () => _openTable(table),
       borderRadius: BorderRadius.circular(14),
       child: Container(
         decoration: BoxDecoration(
-          color: reserved
-              ? AppConstants.orange.withValues(alpha: 0.08)
-              : AppConstants.surface,
+          color: accent.withValues(alpha: 0.08),
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: accent.withValues(alpha: 0.45)),
         ),
@@ -263,7 +271,7 @@ class _DiningScreenState extends State<DiningScreen> {
             ),
             const SizedBox(height: 3),
             Text(
-              reserved ? 'Seated' : 'Free',
+              label,
               style: GoogleFonts.inter(
                 fontSize: 11,
                 fontWeight: FontWeight.w600,

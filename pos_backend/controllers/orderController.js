@@ -1241,12 +1241,19 @@ async function appendItemsToTableOrder(req, res) {
     );
 
     if (existingOrders.length === 0) {
-      // If no active order exists, route directly to createOrder
+      // If no active order exists, check table status and route directly to createOrder
       const [tableRows] = await db.execute(
         `SELECT t.*, f.name as floor_name FROM tables t LEFT JOIN floors f ON t.floor_id = f.id WHERE t.id = ?`,
         [tId]
       );
       if (tableRows.length > 0) {
+        if (tableRows[0].status === 'Reserved') {
+          return res.status(403).json({
+            success: false,
+            message: 'This table is currently reserved. Please contact restaurant staff for assistance.',
+            is_reserved: true,
+          });
+        }
         req.body.floor_id = tableRows[0].floor_id;
         req.body.floor_name = tableRows[0].floor_name;
         req.body.table_id = tableRows[0].id;

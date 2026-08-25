@@ -333,6 +333,7 @@ class TableModel {
   final String? floorName;
   final String tableName;
   final String status;
+  final bool hasActiveOrder;
 
   const TableModel({
     required this.id,
@@ -340,18 +341,29 @@ class TableModel {
     this.floorName,
     required this.tableName,
     this.status = 'Available',
+    this.hasActiveOrder = false,
   });
 
-  factory TableModel.fromJson(Map<String, dynamic> json) => TableModel(
-        id: AppConstants.parseInt(json['id']),
-        floorId: AppConstants.parseInt(json['floor_id']),
-        floorName: json['floor_name']?.toString(),
-        tableName: json['table_name']?.toString() ?? '',
-        status: json['status']?.toString() ?? 'Available',
-      );
+  factory TableModel.fromJson(Map<String, dynamic> json) {
+    final rawActive = json['has_active_order'];
+    final bool active = rawActive == true ||
+        rawActive == 1 ||
+        rawActive == '1' ||
+        rawActive == 'true';
 
-  bool get isAvailable => status == 'Available';
-  bool get isReserved => !isAvailable;
+    return TableModel(
+      id: AppConstants.parseInt(json['id']),
+      floorId: AppConstants.parseInt(json['floor_id']),
+      floorName: json['floor_name']?.toString(),
+      tableName: json['table_name']?.toString() ?? '',
+      status: json['status']?.toString() ?? 'Available',
+      hasActiveOrder: active,
+    );
+  }
+
+  bool get isAvailable => status == 'Available' && !hasActiveOrder;
+  bool get isReserved => status == 'Reserved' && !hasActiveOrder;
+  bool get isInKitchen => hasActiveOrder;
 }
 
 // ── Cart ────────────────────────────────────────────

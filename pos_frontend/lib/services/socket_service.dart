@@ -155,11 +155,12 @@ class SocketService {
   final _orderChangedCtrl = StreamController<OrderEvent>.broadcast();
   final _connectionCtrl   = StreamController<bool>.broadcast();
 
-  // ── Kitchen-ticket streams ────────────────────────────────
+  // ── Kitchen-ticket & Table streams ───────────────────────
   // Additive — the existing order streams above are untouched.
   final _ticketCreatedCtrl = StreamController<KitchenTicketEvent>.broadcast();
   final _ticketReadyCtrl   = StreamController<KitchenTicketEvent>.broadcast();
   final _ticketClosedCtrl  = StreamController<KitchenTicketEvent>.broadcast();
+  final _tableUpdatedCtrl  = StreamController<Map<String, dynamic>>.broadcast();
 
   /// Orders rung up elsewhere in the business. Events from this device's own
   /// terminal are filtered out — the screen that placed the order already knows.
@@ -178,6 +179,9 @@ class SocketService {
 
   /// Connection state, for the header's live/offline indicator.
   Stream<bool> get onConnectionChange => _connectionCtrl.stream;
+
+  /// Real-time table status updates (Reserved, Available, etc.)
+  Stream<Map<String, dynamic>> get onTableUpdated => _tableUpdatedCtrl.stream;
 
   // ── Kitchen-ticket streams ────────────────────────────────
 
@@ -308,6 +312,12 @@ class SocketService {
     socket.on('kitchen_ticket_closed', (data) {
       final event = _parseTicket(data);
       if (event != null) _ticketClosedCtrl.add(event);
+    });
+
+    socket.on('table.updated', (data) {
+      if (data is Map) {
+        _tableUpdatedCtrl.add(Map<String, dynamic>.from(data));
+      }
     });
 
     _socket = socket;

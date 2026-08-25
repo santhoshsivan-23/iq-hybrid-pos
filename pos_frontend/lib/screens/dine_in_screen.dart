@@ -214,6 +214,7 @@ class _DineInScreenState extends State<DineInScreen>
   bool _showProductImages = true;
 
   StreamSubscription<OrderEvent>? _orderSub;
+  StreamSubscription<Map<String, dynamic>>? _tableSub;
 
   @override
   void initState() {
@@ -229,6 +230,7 @@ class _DineInScreenState extends State<DineInScreen>
     // refetched on this screen's own actions, so the table stayed green on the
     // counter until someone changed floors or reopened the screen.
     _orderSub = SocketService.instance.onOrderChanged.listen(_onLiveOrder);
+    _tableSub = SocketService.instance.onTableUpdated.listen(_onLiveTableUpdated);
 
     startBarcodeScanning();
   }
@@ -238,6 +240,7 @@ class _DineInScreenState extends State<DineInScreen>
     _catalog.removeListener(_onCatalogChanged);
     stopBarcodeScanning();
     _orderSub?.cancel();
+    _tableSub?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -303,6 +306,12 @@ class _DineInScreenState extends State<DineInScreen>
     if (open != null && event.tableId == open.id) {
       _reloadOpenTableCart(open);
     }
+  }
+
+  void _onLiveTableUpdated(Map<String, dynamic> data) {
+    if (!mounted) return;
+    final floor = _selectedFloor;
+    if (floor != null) _loadTablesForFloor(floor.id);
   }
 
   /// Pulls the open table's order again after it changed on the server.
@@ -1370,11 +1379,7 @@ class _DineInScreenState extends State<DineInScreen>
         if (!mounted) return;
       }
 
-      // Mark table as Reserved (orange)
-      await FloorTableService.instance.updateTableStatus(table.id, 'Reserved');
-      if (!mounted) return;
-
-      // Refresh table grid to show orange Reserved state
+      // Refresh table grid to show Occupied state
       if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
 
       // A failure here is the one thing the cashier has to act on — the food
@@ -2062,6 +2067,7 @@ class _DineInScreenState extends State<DineInScreen>
 
   Widget _buildTablesCard() {
     final availableCount = _tables.where((t) => t.isAvailable).length;
+    final reservedCount = _tables.where((t) => t.isReserved).length;
 
     return Container(
       width: double.infinity,
@@ -2081,13 +2087,15 @@ class _DineInScreenState extends State<DineInScreen>
               iconBackground: const Color(0xFFFFF7ED),
               title: 'Tables — ${_selectedFloor!.name}',
               subtitle:
-                  '${_tables.length} tables  •  $availableCount available',
+                  '${_tables.length} tables  •  $availableCount available${reservedCount > 0 ? '  •  $reservedCount reserved' : ''}',
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _legendDot(const Color(0xFF10B981), 'Available'),
                   const SizedBox(width: 14),
-                  _legendDot(const Color(0xFFF97316), 'Reserved'),
+                  _legendDot(const Color(0xFF2563EB), 'Reserved'),
+                  const SizedBox(width: 14),
+                  _legendDot(const Color(0xFFF97316), 'Occupied'),
                 ],
               ),
             ),
@@ -2151,7 +2159,31 @@ class _DineInScreenState extends State<DineInScreen>
   }
 
   Widget _buildTableCard(TableModel table) {
-    final isAvail = table.isAvailable;
+    final bool isInKitchen = table.isInKitchen;
+    final bool isReserved = table.isReserved;
+
+    final Color statusColor = isInKitchen
+        ? const Color(0xFFF97316)
+        : isReserved
+            ? const Color(0xFF2563EB)
+            : const Color(0xFF10B981);
+
+    final Color statusBg = isInKitchen
+        ? const Color(0xFFFFF7ED)
+        : isReserved
+            ? const Color(0xFFEFF6FF)
+            : AppConstants.posGreenLight;
+
+    final String statusLabel = isInKitchen
+        ? 'Occupied'
+        : isReserved
+            ? 'Reserved'
+            : 'Available';
+
+    final String actionLabel = isInKitchen
+        ? 'View Order'
+        : 'Open Table';
+
     final hasCart =
         _tableCartMap.containsKey(table.id) &&
         _tableCartMap[table.id]!.items.isNotEmpty;
@@ -2161,20 +2193,19 @@ class _DineInScreenState extends State<DineInScreen>
 
     return GestureDetector(
       onTap: () => _openTableCart(table),
+      onLongPress: () => _showTableActionDialog(table),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: isAvail ? const Color(0xFF10B981) : const Color(0xFFF97316),
+            color: statusColor,
             width: 2.0,
           ),
           boxShadow: [
             BoxShadow(
-              color: isAvail
-                  ? const Color(0xFF10B981).withValues(alpha: 0.1)
-                  : const Color(0xFFF97316).withValues(alpha: 0.1),
+              color: statusColor.withValues(alpha: 0.12),
               blurRadius: 8,
               offset: const Offset(0, 2),
             ),
@@ -2194,20 +2225,16 @@ class _DineInScreenState extends State<DineInScreen>
                         height: 10,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: isAvail
-                              ? const Color(0xFF10B981)
-                              : const Color(0xFFF97316),
+                          color: statusColor,
                         ),
                       ),
                       const SizedBox(width: 6),
                       Text(
-                        isAvail ? 'Available' : 'Reserved',
+                        statusLabel,
                         style: GoogleFonts.inter(
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
-                          color: isAvail
-                              ? const Color(0xFF10B981)
-                              : const Color(0xFFF97316),
+                          color: statusColor,
                         ),
                       ),
                     ],
@@ -2234,20 +2261,16 @@ class _DineInScreenState extends State<DineInScreen>
                     width: double.infinity,
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     decoration: BoxDecoration(
-                      color: isAvail
-                          ? AppConstants.posGreenLight
-                          : const Color(0xFFFFF7ED),
+                      color: statusBg,
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Center(
                       child: Text(
-                        isAvail ? 'Open Table' : 'View Order',
+                        actionLabel,
                         style: GoogleFonts.inter(
                           fontSize: 12,
                           fontWeight: FontWeight.w700,
-                          color: isAvail
-                              ? AppConstants.posGreen
-                              : const Color(0xFFF97316),
+                          color: statusColor,
                         ),
                       ),
                     ),
@@ -2282,6 +2305,280 @@ class _DineInScreenState extends State<DineInScreen>
         ),
       ),
     );
+  }
+
+  void _showTableActionDialog(TableModel table) {
+    final bool isInKitchen = table.isInKitchen;
+    final bool isReserved = table.isReserved;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+        ),
+        titlePadding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
+        contentPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+        title: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: isInKitchen
+                    ? const Color(0xFFFFF7ED)
+                    : isReserved
+                        ? const Color(0xFFEFF6FF)
+                        : const Color(0xFFECFDF5),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(
+                isInKitchen
+                    ? Icons.kitchen_rounded
+                    : isReserved
+                        ? Icons.bookmark_added_rounded
+                        : Icons.table_restaurant_rounded,
+                color: isInKitchen
+                    ? const Color(0xFFF97316)
+                    : isReserved
+                        ? const Color(0xFF2563EB)
+                        : const Color(0xFF10B981),
+                size: 22,
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    table.tableName,
+                    style: GoogleFonts.inter(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      color: AppConstants.posTextDark,
+                    ),
+                  ),
+                  Text(
+                    '${table.floorName ?? _selectedFloor?.name ?? 'Floor'}  •  ID #${table.id}',
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      color: AppConstants.posTextLight,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Divider(height: 24, color: AppConstants.posBorder),
+
+            // If table is in kitchen (Orange): cannot reserve, disabled gray button
+            if (isInKitchen) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF3F4F6),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFE5E7EB)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.block_rounded, color: Color(0xFF9CA3AF), size: 20),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Reserve Table',
+                            style: GoogleFonts.inter(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: const Color(0xFF9CA3AF),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Cannot reserve table with an active kitchen order.',
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              color: const Color(0xFF9CA3AF),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ] else if (isReserved) ...[
+              // If table is reserved (Blue): show Unreserve Table button
+              InkWell(
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  await _toggleTableReservation(table, 'Available');
+                },
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFECFDF5),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFA7F3D0)),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.lock_open_rounded,
+                          color: Color(0xFF10B981),
+                          size: 18,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Unreserve Table',
+                              style: GoogleFonts.inter(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                                color: const Color(0xFF047857),
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Make table Available for Dine-In & QR ordering.',
+                              style: GoogleFonts.inter(
+                                fontSize: 11.5,
+                                color: const Color(0xFF059669),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Icon(
+                        Icons.arrow_forward_ios_rounded,
+                        size: 14,
+                        color: Color(0xFF10B981),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ] else ...[
+              // If table is available (Green): show Reserve Table button
+              InkWell(
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  await _toggleTableReservation(table, 'Reserved');
+                },
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEFF6FF),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFBFDBFE)),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF2563EB).withValues(alpha: 0.15),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.bookmark_add_rounded,
+                          color: Color(0xFF2563EB),
+                          size: 18,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Reserve Table',
+                              style: GoogleFonts.inter(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                                color: const Color(0xFF1D4ED8),
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Mark table as Reserved in Blue & block customer QR ordering.',
+                              style: GoogleFonts.inter(
+                                fontSize: 11.5,
+                                color: const Color(0xFF3B82F6),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Icon(
+                        Icons.arrow_forward_ios_rounded,
+                        size: 14,
+                        color: Color(0xFF2563EB),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+
+            const SizedBox(height: 12),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(
+                'Cancel',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: AppConstants.posTextLight,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _toggleTableReservation(TableModel table, String newStatus) async {
+    final res = await FloorTableService.instance.updateTableStatus(table.id, newStatus);
+    if (!mounted) return;
+    if (res['success'] == true) {
+      if (_selectedFloor != null) {
+        await _loadTablesForFloor(_selectedFloor!.id);
+      }
+      _showSnackBar(
+        newStatus == 'Reserved'
+            ? 'Table ${table.tableName} is now marked as Reserved.'
+            : 'Table ${table.tableName} is now Available.',
+      );
+    } else {
+      _showSnackBar(
+        res['message'] ?? 'Failed to update table status.',
+        isError: true,
+      );
+    }
   }
 
   Widget _legendDot(Color color, String label) {
