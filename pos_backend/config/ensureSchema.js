@@ -487,6 +487,65 @@ async function ensurePaymentMethodsSchema() {
   }
 }
 
+/**
+ * Ensures floors and tables tables exist, along with required columns on orders table.
+ */
+async function ensureFloorTableSchema() {
+  try {
+    if (!(await tableExists('floors'))) {
+      await db.query(`
+        CREATE TABLE floors (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          name VARCHAR(100) NOT NULL UNIQUE,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        )
+      `);
+      console.log('🛠️  Created table floors');
+    }
+
+    // Seed default floors if empty
+    try {
+      const [floorRows] = await db.execute('SELECT COUNT(*) AS cnt FROM floors');
+      if ((floorRows[0] && floorRows[0].cnt) === 0) {
+        await db.execute("INSERT INTO floors (name) VALUES ('Ground Floor'), ('First Floor'), ('VIP Area')");
+        console.log('🛠️  Seeded default floors');
+      }
+    } catch (_) {}
+
+    if (!(await tableExists('tables'))) {
+      await db.query(`
+        CREATE TABLE tables (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          floor_id INT NOT NULL,
+          table_name VARCHAR(100) NOT NULL,
+          status ENUM('Available', 'Reserved') NOT NULL DEFAULT 'Available',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          INDEX idx_tables_floor (floor_id)
+        )
+      `);
+      console.log('🛠️  Created table tables');
+    } else {
+      await ensureColumn('tables', 'floor_id', 'INT NOT NULL');
+      await ensureColumn('tables', 'table_name', 'VARCHAR(100) NOT NULL');
+      await ensureColumn('tables', 'status', "ENUM('Available', 'Reserved') NOT NULL DEFAULT 'Available'");
+      await ensureIndex('tables', 'idx_tables_floor', 'floor_id');
+    }
+
+    // Ensure floor & table attributes on orders table
+    if (await tableExists('orders')) {
+      await ensureColumn('orders', 'floor_id', 'INT NULL');
+      await ensureColumn('orders', 'floor_name', 'VARCHAR(100) NULL');
+      await ensureColumn('orders', 'table_id', 'INT NULL');
+      await ensureColumn('orders', 'table_name', 'VARCHAR(100) NULL');
+      await ensureColumn('orders', 'order_type', "ENUM('QuickSale', 'DineIn') NOT NULL DEFAULT 'QuickSale'");
+    }
+  } catch (error) {
+    console.error('⚠️  ensureFloorTableSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -497,6 +556,8 @@ module.exports = {
   ensureKitchenTicketsSchema,
   ensureCustomerSchema,
   ensurePaymentMethodsSchema,
+  ensureFloorTableSchema,
 };
+
 
 

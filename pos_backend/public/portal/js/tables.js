@@ -1,5 +1,5 @@
 /**
- * Tables & QR Code Generator for Smart Ordering.
+ * Tables & QR Code Generator for Smart Ordering · Admin Panel
  */
 
 (function () {
@@ -7,6 +7,7 @@
 
   var Api = Portal.Api;
   var escapeHtml = Portal.escapeHtml;
+  var toast = Portal.toast;
 
   var user = Portal.initPage('tables');
   if (!user) return;
@@ -27,15 +28,16 @@
   var searchInput = document.getElementById('search-tables');
   var addTableBtn = document.getElementById('add-table-btn');
 
-  var tableModal = document.getElementById('table-modal');
   var tableForm = document.getElementById('table-form');
   var modalTitle = document.getElementById('modal-title');
   var modalAlert = document.getElementById('modal-alert');
   var floorSelect = document.getElementById('table-floor');
   var tableNameInput = document.getElementById('table-name');
   var tableStatusSelect = document.getElementById('table-status');
+  var modalSaveBtn = document.getElementById('modal-save');
+  var modalCancelBtn = document.getElementById('modal-cancel');
+  var modalCloseBtn = document.getElementById('modal-close');
 
-  var qrModal = document.getElementById('qr-modal');
   var qrTableHeading = document.getElementById('qr-table-heading');
   var qrTableSubheading = document.getElementById('qr-table-subheading');
   var qrImageTag = document.getElementById('qr-image-tag');
@@ -43,14 +45,13 @@
   var qrCopyBtn = document.getElementById('qr-copy-btn');
   var qrDownloadBtn = document.getElementById('qr-download-btn');
   var qrPrintBtn = document.getElementById('qr-print-btn');
+  var qrModalCloseBtn = document.getElementById('qr-modal-close');
 
   var currentQRData = null;
 
   // ── Load Floors and Tables ────────────────────────────
   function loadData() {
-    tableHost.innerHTML = '<div class="empty-state">Loading tables…</div>';
-
-    Promise.all([
+    return Promise.all([
       Api.get('/api/floors'),
       Api.get('/api/tables'),
     ])
@@ -58,12 +59,19 @@
         tablesState.floors = results[0].floors || [];
         tablesState.tables = results[1].tables || [];
         renderFloorTabs();
-        renderFloorSelect();
+        renderFloorSelect(tablesState.selectedFloorId !== 'all' ? tablesState.selectedFloorId : null);
         renderTables();
         updateStats();
       })
       .catch(function (err) {
-        tableHost.innerHTML = '<div class="empty-state error">' + escapeHtml(err.message || 'Failed to load tables.') + '</div>';
+        tableHost.innerHTML =
+          '<div class="state"><span class="emoji">⚠️</span>' +
+          '<h4>Failed to load tables</h4>' +
+          '<p>' + escapeHtml(err.message || 'Cannot reach the server.') + '</p>' +
+          '<button class="btn btn-secondary" id="retry-btn">Retry</button>' +
+          '</div>';
+        var retryBtn = document.getElementById('retry-btn');
+        if (retryBtn) retryBtn.addEventListener('click', loadData);
       });
   }
 
@@ -76,17 +84,32 @@
       else res++;
     });
 
-    document.getElementById('stat-tables-total').textContent = total;
-    document.getElementById('stat-tables-available').textContent = avail;
-    document.getElementById('stat-tables-reserved').textContent = res;
+    var statTotal = document.getElementById('stat-tables-total');
+    var statAvail = document.getElementById('stat-tables-available');
+    var statRes = document.getElementById('stat-tables-reserved');
+
+    if (statTotal) statTotal.textContent = total;
+    if (statAvail) statAvail.textContent = avail;
+    if (statRes) statRes.textContent = res;
   }
 
   function renderFloorTabs() {
-    var tabsHtml = '<button class="floor-tab' + (tablesState.selectedFloorId === 'all' ? ' active' : '') + '" data-floor="all">All Floors</button>';
+    if (!floorTabsHost) return;
+
+    var allCount = tablesState.tables.length;
+    var tabsHtml =
+      '<button class="floor-tab' + (tablesState.selectedFloorId === 'all' ? ' active' : '') +
+      '" data-floor="all">All Floors (' + allCount + ')</button>';
 
     tablesState.floors.forEach(function (f) {
+      var count = tablesState.tables.filter(function (t) {
+        return String(t.floor_id) === String(f.id);
+      }).length;
       var isActive = String(tablesState.selectedFloorId) === String(f.id);
-      tabsHtml += '<button class="floor-tab' + (isActive ? ' active' : '') + '" data-floor="' + f.id + '">' + escapeHtml(f.name) + '</button>';
+      tabsHtml +=
+        '<button class="floor-tab' + (isActive ? ' active' : '') + '" data-floor="' + f.id + '">' +
+        escapeHtml(f.name) + ' (' + count + ')' +
+        '</button>';
     });
 
     floorTabsHost.innerHTML = tabsHtml;
@@ -101,15 +124,36 @@
     });
   }
 
-  function renderFloorSelect() {
-    floorSelect.innerHTML = tablesState.floors.map(function (f) {
-      return '<option value="' + f.id + '">' + escapeHtml(f.name) + '</option>';
-    }).join('');
+  function renderFloorSelect(selectedId) {
+    if (!floorSelect) return;
+
+    if (!tablesState.floors || tablesState.floors.length === 0) {
+      floorSelect.innerHTML = '<option value="" disabled selected>No floors available</option>';
+      return;
+    }
+
+    var isPlaceholderSelected = !selectedId || selectedId === 'all';
+    var optionsHtml =
+      '<option value="" disabled' + (isPlaceholderSelected ? ' selected' : '') + '>Select Floor</option>';
+
+    tablesState.floors.forEach(function (f) {
+      var isOptionSelected = !isPlaceholderSelected && String(selectedId) === String(f.id);
+      optionsHtml +=
+        '<option value="' + f.id + '"' + (isOptionSelected ? ' selected' : '') + '>' +
+        escapeHtml(f.name) +
+        '</option>';
+    });
+
+    floorSelect.innerHTML = optionsHtml;
   }
 
   function renderTables() {
+    if (!tableHost) return;
+
     var filtered = tablesState.tables.filter(function (t) {
-      var matchFloor = tablesState.selectedFloorId === 'all' || String(t.floor_id) === String(tablesState.selectedFloorId);
+      var matchFloor =
+        tablesState.selectedFloorId === 'all' ||
+        String(t.floor_id) === String(tablesState.selectedFloorId);
       var matchSearch = true;
       if (tablesState.search) {
         var query = tablesState.search.toLowerCase();
@@ -122,61 +166,72 @@
     });
 
     if (filtered.length === 0) {
+      var currentFloorObj = tablesState.floors.find(function (f) {
+        return String(f.id) === String(tablesState.selectedFloorId);
+      });
+      var floorLabel = currentFloorObj ? '"' + currentFloorObj.name + '"' : 'selected filter';
+
       tableHost.innerHTML =
-        '<div class="empty-state">' +
-          '<div style="font-size:28px;margin-bottom:8px;">🍽️</div>' +
-          '<strong>No tables found</strong>' +
-          '<p style="color:var(--text-med);font-size:13px;margin-top:4px;">Add a table to generate its unique Smart Ordering QR code.</p>' +
+        '<div class="state">' +
+        '<span class="emoji">🍽️</span>' +
+        '<h4>No tables found</h4>' +
+        '<p>No tables available under ' + escapeHtml(floorLabel) + '. Click "Create Table" to add one.</p>' +
         '</div>';
       if (paginationHost) paginationHost.innerHTML = '';
       return;
     }
 
-    // Client-side pagination on the filtered result set
+    // Client-side pagination
     var page = tablesState.page;
     var limit = tablesState.limit;
     var totalPages = Math.ceil(filtered.length / limit) || 1;
-    // Clamp page to valid range after filter changes
-    if (page > totalPages) { tablesState.page = page = totalPages; }
+    if (page > totalPages) {
+      tablesState.page = page = totalPages;
+    }
     var start = (page - 1) * limit;
     var pageItems = filtered.slice(start, start + limit);
 
-    var rows = pageItems.map(function (t) {
-      var statusBadge = t.status === 'Available'
-        ? '<span class="badge badge-primary">Available</span>'
-        : '<span class="badge badge-sub">Reserved</span>';
+    var rows = pageItems
+      .map(function (t) {
+        var statusBadge =
+          t.status === 'Available'
+            ? '<span class="badge badge-active"><span class="dot"></span>Available</span>'
+            : '<span class="badge badge-sub"><span class="dot"></span>Reserved</span>';
 
-      return (
-        '<tr>' +
+        return (
+          '<tr>' +
           '<td><strong>#' + escapeHtml(String(t.id)) + '</strong></td>' +
-          '<td><strong style="color:var(--text);">' + escapeHtml(t.table_name) + '</strong></td>' +
-          '<td>' + escapeHtml(t.floor_name || 'Ground Floor') + '</td>' +
+          '<td><div class="cell-strong">' + escapeHtml(t.table_name) + '</div></td>' +
+          '<td><span class="code-chip">' + escapeHtml(t.floor_name || 'Floor ' + t.floor_id) + '</span></td>' +
           '<td>' + statusBadge + '</td>' +
-          '<td>' +
-            '<div style="display:flex;gap:6px;">' +
-              '<button class="btn btn-secondary btn-sm" data-action="copy" data-id="' + t.id + '" title="Copy Table Link">Copy Link</button>' +
-              '<button class="btn btn-primary btn-sm" data-action="qr" data-id="' + t.id + '"><span>QR Code</span></button>' +
-              '<button class="btn btn-secondary btn-sm" data-action="edit" data-id="' + t.id + '">Edit</button>' +
-              '<button class="btn btn-danger btn-sm" data-action="delete" data-id="' + t.id + '" data-name="' + escapeHtml(t.table_name) + '">Delete</button>' +
-            '</div>' +
+          '<td class="actions-col">' +
+          '<div class="row-actions">' +
+          '<button class="btn btn-secondary btn-sm" data-action="copy" data-id="' + t.id + '" title="Copy Smart Ordering Link">Copy Link</button>' +
+          '<button class="btn btn-primary btn-sm" data-action="qr" data-id="' + t.id + '" title="View QR Placard">QR Code</button>' +
+          '<button class="btn-link edit" data-action="edit" data-id="' + t.id + '">Edit</button>' +
+          '<button class="btn-link danger" data-action="delete" data-id="' + t.id + '" data-name="' + escapeHtml(t.table_name) + '">Delete</button>' +
+          '</div>' +
           '</td>' +
-        '</tr>'
-      );
-    }).join('');
+          '</tr>'
+        );
+      })
+      .join('');
 
     tableHost.innerHTML =
-      '<table class="table">' +
-        '<thead>' +
-          '<tr>' +
-            '<th>Table ID</th>' +
-            '<th>Table Name</th>' +
-            '<th>Floor</th>' +
-            '<th>Status</th>' +
-            '<th>Actions</th>' +
-          '</tr>' +
-        '</thead>' +
-        '<tbody>' + rows + '</tbody>' +
-      '</table>';
+      '<div class="table-wrap">' +
+      '<table>' +
+      '<thead>' +
+      '<tr>' +
+      '<th style="width: 100px;">Table ID</th>' +
+      '<th>Table Name</th>' +
+      '<th>Floor</th>' +
+      '<th style="width: 130px;">Status</th>' +
+      '<th class="actions-col">Actions</th>' +
+      '</tr>' +
+      '</thead>' +
+      '<tbody>' + rows + '</tbody>' +
+      '</table>' +
+      '</div>';
 
     // Pagination controls
     if (paginationHost) {
@@ -185,22 +240,28 @@
       } else {
         var from = start + 1;
         var to = Math.min(start + limit, filtered.length);
-        var btns = '<button class="pagination-btn" data-page="' + (page - 1) + '"' +
+        var btns =
+          '<button class="pagination-btn" data-page="' + (page - 1) + '"' +
           (page <= 1 ? ' disabled' : '') + '>&#8592; Prev</button>';
+
         for (var pp = 1; pp <= totalPages; pp++) {
           if (pp === 1 || pp === totalPages || (pp >= page - 2 && pp <= page + 2)) {
-            btns += '<button class="pagination-btn' + (pp === page ? ' active' : '') + '" data-page="' + pp + '">' + pp + '</button>';
+            btns +=
+              '<button class="pagination-btn' + (pp === page ? ' active' : '') +
+              '" data-page="' + pp + '">' + pp + '</button>';
           } else if (pp === page - 3 || pp === page + 3) {
-            btns += '<span class="pagination-ellipsis">\u2026</span>';
+            btns += '<span class="pagination-ellipsis">…</span>';
           }
         }
-        btns += '<button class="pagination-btn" data-page="' + (page + 1) + '"' +
+
+        btns +=
+          '<button class="pagination-btn" data-page="' + (page + 1) + '"' +
           (page >= totalPages ? ' disabled' : '') + '>Next &#8594;</button>';
 
         paginationHost.innerHTML =
           '<div class="pagination-wrap">' +
-            '<span class="pagination-info">Showing ' + from + '\u2013' + to + ' of ' + filtered.length + ' tables</span>' +
-            '<div class="pagination-controls">' + btns + '</div>' +
+          '<span class="pagination-info">Showing ' + from + '–' + to + ' of ' + filtered.length + ' tables</span>' +
+          '<div class="pagination-controls">' + btns + '</div>' +
           '</div>';
 
         paginationHost.querySelectorAll('[data-page]').forEach(function (btn) {
@@ -215,15 +276,15 @@
       }
     }
 
+    // Attach row action listeners
     tableHost.querySelectorAll('[data-action="copy"]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         var id = btn.getAttribute('data-id');
-        var link = 'http://localhost:5173/?tableId=' + id;
+        var link = window.location.origin + '/?tableId=' + id;
         navigator.clipboard.writeText(link).then(function () {
-          var orig = btn.textContent;
-          btn.textContent = 'Copied!';
-          setTimeout(function () { btn.textContent = orig; }, 1800);
-          alert('Table link copied successfully');
+          toast('Table #' + id + ' link copied to clipboard.');
+        }).catch(function () {
+          toast('Table #' + id + ' link: ' + link);
         });
       });
     });
@@ -251,17 +312,168 @@
     });
   }
 
+  // ── Modal Alert Helpers ───────────────────────────────
+  function clearModalAlert() {
+    if (!modalAlert) return;
+    modalAlert.textContent = '';
+    modalAlert.className = 'alert alert-error';
+    modalAlert.style.display = 'none';
+  }
+
+  function showModalAlert(message) {
+    if (!modalAlert) return;
+    modalAlert.textContent = message;
+    modalAlert.className = 'alert alert-error show';
+    modalAlert.style.display = 'block';
+  }
+
+  // ── Add / Edit Table Modal ────────────────────────────
+  function openAddModal() {
+    tablesState.editingTableId = null;
+    if (modalTitle) modalTitle.textContent = 'Create Table';
+    if (modalSaveBtn) modalSaveBtn.textContent = 'Create';
+    clearModalAlert();
+
+    tableNameInput.value = '';
+    tableStatusSelect.value = 'Available';
+
+    // Pre-select active floor tab if one is chosen, otherwise show placeholder
+    var preselectedFloorId = tablesState.selectedFloorId !== 'all' ? tablesState.selectedFloorId : null;
+    renderFloorSelect(preselectedFloorId);
+
+    Portal.openModal('table-modal');
+
+    if (preselectedFloorId) {
+      tableNameInput.focus();
+    } else {
+      floorSelect.focus();
+    }
+  }
+
+  function openEditModal(tableId) {
+    var table = tablesState.tables.find(function (t) {
+      return String(t.id) === String(tableId);
+    });
+    if (!table) return;
+
+    tablesState.editingTableId = table.id;
+    if (modalTitle) modalTitle.textContent = 'Edit Table #' + table.id;
+    if (modalSaveBtn) modalSaveBtn.textContent = 'Save Changes';
+    clearModalAlert();
+
+    renderFloorSelect(table.floor_id);
+    tableNameInput.value = table.table_name || '';
+    tableStatusSelect.value = table.status || 'Available';
+
+    Portal.openModal('table-modal');
+    tableNameInput.focus();
+  }
+
+  function closeModal() {
+    Portal.closeModal('table-modal');
+    tablesState.editingTableId = null;
+    clearModalAlert();
+  }
+
+  if (addTableBtn) addTableBtn.addEventListener('click', openAddModal);
+  if (modalCloseBtn) modalCloseBtn.addEventListener('click', closeModal);
+  if (modalCancelBtn) modalCancelBtn.addEventListener('click', closeModal);
+  Portal.bindModalDismiss('table-modal', closeModal);
+
+  if (tableForm) {
+    tableForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      clearModalAlert();
+
+      var floorVal = floorSelect.value;
+      var nameVal = tableNameInput.value.trim();
+      var statusVal = tableStatusSelect.value || 'Available';
+
+      if (!floorVal || isNaN(parseInt(floorVal, 10))) {
+        showModalAlert('Please select a floor.');
+        floorSelect.focus();
+        return;
+      }
+
+      if (!nameVal) {
+        showModalAlert('Table Name is required.');
+        tableNameInput.focus();
+        return;
+      }
+
+      var fid = parseInt(floorVal, 10);
+      var payload = {
+        floor_id: fid,
+        table_name: nameVal,
+        status: statusVal,
+      };
+
+      var isEdit = !!tablesState.editingTableId;
+      modalSaveBtn.disabled = true;
+      modalSaveBtn.textContent = isEdit ? 'Saving…' : 'Creating…';
+
+      var req = isEdit
+        ? Api.put('/api/tables/' + tablesState.editingTableId, payload)
+        : Api.post('/api/tables', payload);
+
+      req
+        .then(function (res) {
+          closeModal();
+          toast(isEdit ? 'Table updated successfully.' : 'Table created successfully.');
+
+          // Switch active floor tab to the selected floor so the table immediately appears under that floor
+          tablesState.selectedFloorId = String(payload.floor_id);
+          tablesState.page = 1;
+
+          return loadData();
+        })
+        .catch(function (err) {
+          showModalAlert(err.message || 'Failed to save table.');
+        })
+        .finally(function () {
+          modalSaveBtn.disabled = false;
+          modalSaveBtn.textContent = isEdit ? 'Save Changes' : 'Create';
+        });
+    });
+  }
+
+  // ── Delete Table ──────────────────────────────────────
+  function handleDeleteTable(id, name) {
+    Portal.confirmAction({
+      title: 'Delete Table',
+      message: 'Are you sure you want to delete table "' + name + '" (ID #' + id + ')? This action cannot be undone.',
+      confirmLabel: 'Delete Table',
+      danger: true,
+    }).then(function (confirmed) {
+      if (!confirmed) return;
+
+      Api.del('/api/tables/' + id)
+        .then(function () {
+          toast('Table "' + name + '" deleted successfully.');
+          return loadData();
+        })
+        .catch(function (err) {
+          toast(err.message || 'Failed to delete table.', 'error');
+        });
+    });
+  }
+
   // ── QR Modal ──────────────────────────────────────────
   function openQRModal(tableId) {
+    if (!qrImageTag || !qrUrlInput) return;
+
     qrImageTag.src = '';
     qrUrlInput.value = 'Generating QR code…';
-    qrModal.classList.add('active');
+    Portal.openModal('qr-modal');
 
     Api.get('/api/tables/' + tableId + '/qr')
       .then(function (res) {
         currentQRData = res;
-        qrTableHeading.textContent = res.table_name;
-        qrTableSubheading.textContent = (res.floor_name || 'Floor') + ' · Unique ID: #' + res.table_id;
+        if (qrTableHeading) qrTableHeading.textContent = res.table_name;
+        if (qrTableSubheading) {
+          qrTableSubheading.textContent =
+            (res.floor_name || 'Floor') + ' · Unique ID: #' + res.table_id;
+        }
         qrImageTag.src = res.qr_data_url;
         qrUrlInput.value = res.qr_url;
       })
@@ -270,131 +482,59 @@
       });
   }
 
-  document.getElementById('qr-modal-close').addEventListener('click', function () {
-    qrModal.classList.remove('active');
-  });
-
-  qrCopyBtn.addEventListener('click', function () {
-    if (!qrUrlInput.value) return;
-    navigator.clipboard.writeText(qrUrlInput.value).then(function () {
-      var orig = qrCopyBtn.textContent;
-      qrCopyBtn.textContent = 'Copied!';
-      setTimeout(function () { qrCopyBtn.textContent = orig; }, 1800);
-      alert('Table link copied successfully');
-    });
-  });
-
-  qrDownloadBtn.addEventListener('click', function () {
-    if (!currentQRData || !currentQRData.qr_data_url) return;
-    var a = document.createElement('a');
-    a.href = currentQRData.qr_data_url;
-    a.download = 'Table-' + currentQRData.table_id + '-QR.png';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-  });
-
-  qrPrintBtn.addEventListener('click', function () {
-    window.print();
-  });
-
-  // ── Add / Edit Table Modal ────────────────────────────
-  function openAddModal() {
-    tablesState.editingTableId = null;
-    modalTitle.textContent = 'Add Table';
-    modalAlert.style.display = 'none';
-    tableNameInput.value = '';
-    tableStatusSelect.value = 'Available';
-    if (tablesState.floors.length > 0) {
-      floorSelect.value = tablesState.selectedFloorId !== 'all' ? tablesState.selectedFloorId : tablesState.floors[0].id;
-    }
-    tableModal.classList.add('active');
+  function closeQRModal() {
+    Portal.closeModal('qr-modal');
   }
 
-  function openEditModal(tableId) {
-    var table = tablesState.tables.find(function (t) { return String(t.id) === String(tableId); });
-    if (!table) return;
+  if (qrModalCloseBtn) qrModalCloseBtn.addEventListener('click', closeQRModal);
+  Portal.bindModalDismiss('qr-modal', closeQRModal);
 
-    tablesState.editingTableId = table.id;
-    modalTitle.textContent = 'Edit Table #' + table.id;
-    modalAlert.style.display = 'none';
-    floorSelect.value = table.floor_id;
-    tableNameInput.value = table.table_name;
-    tableStatusSelect.value = table.status || 'Available';
-    tableModal.classList.add('active');
-  }
-
-  function closeModal() {
-    tableModal.classList.remove('active');
-  }
-
-  addTableBtn.addEventListener('click', openAddModal);
-  document.getElementById('modal-close').addEventListener('click', closeModal);
-  document.getElementById('modal-cancel').addEventListener('click', closeModal);
-
-  tableForm.addEventListener('submit', function (e) {
-    e.preventDefault();
-    modalAlert.style.display = 'none';
-
-    var payload = {
-      floor_id: parseInt(floorSelect.value, 10),
-      table_name: tableNameInput.value.trim(),
-      status: tableStatusSelect.value,
-    };
-
-    if (!payload.table_name) {
-      modalAlert.textContent = 'Table name is required.';
-      modalAlert.style.display = 'block';
-      return;
-    }
-
-    var isEdit = !!tablesState.editingTableId;
-    var req = isEdit
-      ? Api.put('/api/tables/' + tablesState.editingTableId, payload)
-      : Api.post('/api/tables', payload);
-
-    req
-      .then(function (res) {
-        closeModal();
-        loadData();
-        // Automatically open the QR code for newly saved table!
-        if (res.table && res.table.id) {
-          openQRModal(res.table.id);
-        }
-      })
-      .catch(function (err) {
-        modalAlert.textContent = err.message || 'Failed to save table.';
-        modalAlert.style.display = 'block';
+  if (qrCopyBtn) {
+    qrCopyBtn.addEventListener('click', function () {
+      if (!qrUrlInput.value) return;
+      navigator.clipboard.writeText(qrUrlInput.value).then(function () {
+        var orig = qrCopyBtn.textContent;
+        qrCopyBtn.textContent = 'Copied!';
+        toast('QR Code URL copied.');
+        setTimeout(function () {
+          qrCopyBtn.textContent = orig;
+        }, 1800);
       });
-  });
+    });
+  }
 
-  function handleDeleteTable(id, name) {
-    Portal.confirm({
-      title: 'Delete Table',
-      message: 'Are you sure you want to delete table "' + name + '" (ID #' + id + ')?',
-      confirmText: 'Delete Table',
-      isDanger: true,
-      onConfirm: function () {
-        return Api.delete('/api/tables/' + id)
-          .then(function () {
-            loadData();
-          })
-          .catch(function (err) {
-            alert('Failed to delete table: ' + (err.message || 'Unknown error'));
-          });
-      }
+  if (qrDownloadBtn) {
+    qrDownloadBtn.addEventListener('click', function () {
+      if (!currentQRData || !currentQRData.qr_data_url) return;
+      var a = document.createElement('a');
+      a.href = currentQRData.qr_data_url;
+      a.download = 'Table-' + currentQRData.table_id + '-QR.png';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    });
+  }
+
+  if (qrPrintBtn) {
+    qrPrintBtn.addEventListener('click', function () {
+      window.print();
     });
   }
 
   // ── Search ────────────────────────────────────────────
   var searchTimer = null;
-  searchInput.addEventListener('input', function () {
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(function () {
-      tablesState.search = searchInput.value.trim();
-      renderTables();
-    }, 250);
-  });
+  if (searchInput) {
+    searchInput.addEventListener('input', function () {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(function () {
+        tablesState.search = searchInput.value.trim();
+        tablesState.page = 1;
+        renderTables();
+      }, 250);
+    });
+  }
 
+  // Initial Load
   loadData();
 })();
+

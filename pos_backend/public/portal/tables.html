@@ -6,6 +6,10 @@
   <title>Tables & QR Codes · Admin Panel</title>
   <link rel="stylesheet" href="css/portal.css" />
   <style>
+    .modal-backdrop.show,
+    .modal-backdrop.active {
+      display: flex !important;
+    }
     .qr-card-preview {
       display: flex;
       flex-direction: column;
@@ -96,7 +100,7 @@
           <p>Manage dine-in restaurant tables and generate Smart Ordering QR codes.</p>
         </div>
         <button class="btn btn-primary" id="add-table-btn">
-          <span>+</span><span>Add Table</span>
+          <span>+</span><span>Create Table</span>
         </button>
       </div>
 
@@ -135,12 +139,12 @@
     </main>
   </div>
 
-  <!-- Add / Edit Table Modal -->
+  <!-- Create / Edit Table Modal -->
   <div class="modal-backdrop" id="table-modal">
     <div class="modal">
       <div class="modal-head">
-        <h3 id="modal-title">Add Table</h3>
-        <button class="modal-close" id="modal-close">&times;</button>
+        <h3 id="modal-title">Create Table</h3>
+        <button type="button" class="modal-close" id="modal-close">&times;</button>
       </div>
 
       <form id="table-form">
@@ -148,17 +152,19 @@
           <div class="alert alert-error" id="modal-alert"></div>
 
           <div class="field">
-            <label for="table-floor">Floor / Area</label>
-            <select id="table-floor" required></select>
+            <label for="table-floor">Floor</label>
+            <select id="table-floor" required>
+              <option value="" disabled selected>Select Floor</option>
+            </select>
           </div>
 
           <div class="field">
-            <label for="table-name">Table Name / Number</label>
-            <input type="text" id="table-name" placeholder="e.g. Table 9, VIP 2" required />
+            <label for="table-name">Table Name</label>
+            <input type="text" id="table-name" placeholder="Table 1" required />
             <span class="hint">The unique Table ID from MySQL will be embedded directly into the QR code.</span>
           </div>
 
-          <div class="field">
+          <div class="field" id="table-status-field">
             <label for="table-status">Initial Status</label>
             <select id="table-status">
               <option value="Available">Available</option>
@@ -169,7 +175,7 @@
 
         <div class="modal-foot">
           <button type="button" class="btn btn-secondary" id="modal-cancel">Cancel</button>
-          <button type="submit" class="btn btn-primary" id="modal-save">Save Table & Generate QR</button>
+          <button type="submit" class="btn btn-primary" id="modal-save">Create</button>
         </div>
       </form>
     </div>
@@ -180,7 +186,7 @@
     <div class="modal" style="max-width: 480px;">
       <div class="modal-head">
         <h3 id="qr-modal-title">Table QR Code</h3>
-        <button class="modal-close" id="qr-modal-close">&times;</button>
+        <button type="button" class="modal-close" id="qr-modal-close">&times;</button>
       </div>
 
       <div class="modal-body">
@@ -189,10 +195,10 @@
             IQ Smart Ordering
           </div>
           <h2 id="qr-table-heading" style="font-size: 22px; font-weight: 800; color: #111827; margin-bottom: 2px;">
-            Table 9
+            Table 1
           </h2>
           <div id="qr-table-subheading" style="font-size: 12px; color: #6b7280; margin-bottom: 16px;">
-            Ground Floor · Unique ID: #9
+            Ground Floor · Unique ID: #1
           </div>
 
           <img id="qr-image-tag" src="" alt="Table QR Code" />
@@ -204,7 +210,7 @@
 
         <div class="qr-url-box">
           <input type="text" id="qr-url-input" readonly />
-          <button class="btn btn-secondary btn-sm" id="qr-copy-btn">Copy</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="qr-copy-btn">Copy</button>
         </div>
       </div>
 

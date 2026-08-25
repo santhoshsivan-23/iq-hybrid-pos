@@ -258,8 +258,22 @@ async function updateTable(req, res) {
     }
 
     if (floor_id) {
+      const fid = parseInt(floor_id, 10);
+      if (isNaN(fid)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Valid floor_id is required.',
+        });
+      }
+      const [floor] = await db.execute('SELECT id FROM floors WHERE id = ?', [fid]);
+      if (floor.length === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Floor not found.',
+        });
+      }
       await db.execute('UPDATE tables SET floor_id = ?, table_name = ? WHERE id = ?', [
-        parseInt(floor_id, 10),
+        fid,
         name,
         id,
       ]);
