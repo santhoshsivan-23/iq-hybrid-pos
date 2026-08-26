@@ -536,13 +536,28 @@ class _AppHeaderState extends State<AppHeader> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                'IQ POS',
-                style: GoogleFonts.inter(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w900,
-                  color: AppConstants.posTextDark,
-                  letterSpacing: 0.4,
+              Text.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(
+                      text: 'IQ',
+                      style: GoogleFonts.inter(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                        color: AppConstants.posGreen,
+                        letterSpacing: 0.4,
+                      ),
+                    ),
+                    TextSpan(
+                      text: ' POS',
+                      style: GoogleFonts.inter(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                        color: AppConstants.posTextDark,
+                        letterSpacing: 0.4,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               Text(

@@ -279,7 +279,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                                 ),
                                 Text('x$qty', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.black87)),
                                 const SizedBox(width: 12),
-                                Text('\$${total.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black)),
+                                Text('₹${total.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black)),
                               ],
                             ),
                             if (subLines.isNotEmpty)
@@ -316,7 +316,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                   children: [
                     Text('Grand Total:', style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: Colors.black)),
                     const Spacer(),
-                    Text('\$${grandTotal.toStringAsFixed(2)}',
+                    Text('₹${grandTotal.toStringAsFixed(2)}',
                         style: GoogleFonts.inter(fontSize: 17, fontWeight: FontWeight.w800, color: AppConstants.posGreen)),
                   ],
                 ),
@@ -489,7 +489,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                               ),
                               Text('x$qty', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.black87)),
                               const SizedBox(width: 12),
-                              Text('\$${total.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black)),
+                              Text('₹${total.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black)),
                             ],
                           ),
                           if (subLines.isNotEmpty)
@@ -528,7 +528,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                 children: [
                   Text('Grand Total:', style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w700, color: Colors.black)),
                   const Spacer(),
-                  Text('\$${grandTotal.toStringAsFixed(2)}',
+                  Text('₹${grandTotal.toStringAsFixed(2)}',
                       style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: AppConstants.posGreen)),
                 ],
               ),
@@ -561,7 +561,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
         children: [
           Text(label, style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w500, color: Colors.black87)),
           const Spacer(),
-          Text('$prefix\$${value.toStringAsFixed(2)}',
+          Text('$prefix₹${value.toStringAsFixed(2)}',
               style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black)),
         ],
       ),
@@ -1139,7 +1139,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
             Expanded(
               flex: 2,
               child: Text(
-                '\$${grandTotal.toStringAsFixed(2)}',
+                '₹${grandTotal.toStringAsFixed(2)}',
                 textAlign: TextAlign.right,
                 style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
               ),

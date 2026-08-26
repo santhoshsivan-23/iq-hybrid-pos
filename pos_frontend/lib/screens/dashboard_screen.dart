@@ -164,7 +164,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       RegExp(r'(\d)(?=(\d{3})+$)'),
       (m) => '${m[1]},',
     );
-    return '\$$withSeparators.${parts[1]}';
+    return '₹$withSeparators.${parts[1]}';
   }
 
   String _count(int value) {
@@ -427,12 +427,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     const gap = 16.0;
     final itemWidth = (width - (gap * (columns - 1))) / columns;
+    const double cardHeight = 142.0;
 
     return Wrap(
       spacing: gap,
       runSpacing: gap,
       children: cards
-          .map((card) => SizedBox(width: itemWidth > 0 ? itemWidth : width, child: card))
+          .map((card) => SizedBox(
+                width: itemWidth > 0 ? itemWidth : width,
+                height: cardHeight,
+                child: card,
+              ))
           .toList(),
     );
   }
@@ -444,6 +449,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final subtitleColor = data.subtitleColor ?? (highlighted ? const Color(0xFF047857) : AppConstants.posTextLight);
 
     return Container(
+      height: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: highlighted ? const Color(0xFFECFDF5) : Colors.white,
@@ -464,7 +470,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -501,7 +507,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 10),
           Text(
             data.value,
             maxLines: 1,
@@ -513,7 +518,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
               letterSpacing: -0.5,
             ),
           ),
-          const SizedBox(height: 6),
           Row(
             children: [
               if (data.subtitleIcon != null) ...[

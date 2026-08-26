@@ -262,7 +262,7 @@ class _HomeScreenState extends State<HomeScreen>
       children: [
         Expanded(
             child: _buildStatCard(
-                'Total Sales', '\$0.00', Icons.trending_up_rounded,
+                'Total Sales', '₹0.00', Icons.trending_up_rounded,
                 AppConstants.accent)),
         const SizedBox(width: 12),
         Expanded(

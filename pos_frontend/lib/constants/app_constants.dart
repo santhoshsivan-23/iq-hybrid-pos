@@ -100,6 +100,9 @@ class AppConstants {
   static const Color posRedLight = Color(0xFFFFF1F1);
   static const Color posOrange = Color(0xFFF59E0B);
 
+  // ── Currency ─────────────────────────────────────
+  static const String currencySymbol = '₹';
+
   // ── Helper Utilities ─────────────────────────────
   static double parseDouble(dynamic val, [double defaultValue = 0.0]) {
     if (val == null) return defaultValue;

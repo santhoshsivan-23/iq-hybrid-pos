@@ -1621,7 +1621,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                                 vertical: 18,
                               ),
                               child: Text(
-                                '\$${product.price.toStringAsFixed(2)}',
+                                '₹${product.price.toStringAsFixed(2)}',
                                 style: GoogleFonts.inter(
                                   fontSize: 14,
                                   fontWeight: FontWeight.w700,
@@ -2141,7 +2141,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '\$${product.price.toStringAsFixed(2)}',
+                            '₹${product.price.toStringAsFixed(2)}',
                             style: GoogleFonts.inter(
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
@@ -2265,7 +2265,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                                       ),
                                     ),
                                     child: Text(
-                                      '+ \$${mod.price.toStringAsFixed(2)}',
+                                      '+ ₹${mod.price.toStringAsFixed(2)}',
                                       style: GoogleFonts.inter(
                                         fontSize: 12,
                                         fontWeight: FontWeight.w700,
@@ -2433,7 +2433,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '\$${product.price.toStringAsFixed(2)}',
+                            '₹${product.price.toStringAsFixed(2)}',
                             style: GoogleFonts.inter(
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
@@ -2546,7 +2546,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                                   ),
                                   if (item.price > 0)
                                     Text(
-                                      '\$${item.price.toStringAsFixed(2)}',
+                                      '₹${item.price.toStringAsFixed(2)}',
                                       style: GoogleFonts.inter(
                                         fontSize: 12,
                                         color: AppConstants.posTextMedium,
@@ -2874,7 +2874,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                     const SizedBox(height: 18),
 
                     // Base Price
-                    _drawerLabel('Base Price (\$) *'),
+                    _drawerLabel('Base Price (₹) *'),
                     TextFormField(
                       controller: _priceCtrl,
                       keyboardType: TextInputType.none,
@@ -2970,7 +2970,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                             Expanded(
                               flex: 3,
                               child: Text(
-                                'Modifier Price (\$) / Value',
+                                'Modifier Price (₹) / Value',
                                 style: GoogleFonts.inter(
                                   fontSize: 12,
                                   fontWeight: FontWeight.w700,
@@ -3450,7 +3450,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                       ],
                     ),
                     subtitle: Text(
-                      '\$${prod.price.toStringAsFixed(2)} • ${prod.categoryName ?? "General"}',
+                      '₹${prod.price.toStringAsFixed(2)} • ${prod.categoryName ?? "General"}',
                       style: GoogleFonts.inter(
                         fontSize: 11,
                         color: AppConstants.posTextMedium,
@@ -3684,7 +3684,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              '\$${prod.price.toStringAsFixed(2)} • ${prod.categoryName ?? "General"}',
+                              '₹${prod.price.toStringAsFixed(2)} • ${prod.categoryName ?? "General"}',
                               style: GoogleFonts.inter(
                                 fontSize: 11,
                                 color: AppConstants.posTextMedium,
@@ -3709,7 +3709,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                                       ),
                                     ),
                                     child: Text(
-                                      '${m.name}: \$${m.price.toStringAsFixed(2)}',
+                                      '${m.name}: ₹${m.price.toStringAsFixed(2)}',
                                       style: GoogleFonts.inter(
                                         fontSize: 10,
                                         fontWeight: FontWeight.w600,

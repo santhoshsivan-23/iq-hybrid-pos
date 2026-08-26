@@ -359,13 +359,577 @@ async function seedSampleData(req, res) {
 
     return res.status(200).json({
       success: true,
-      message: `Successfully seeded ${totalOrdersCreated} sample orders across 30 days!`,
+      message: `Seeded ${totalOrdersCreated} orders across the past ${daysToSeed} days.`,
     });
   } catch (error) {
     console.error('seedSampleData error:', error);
     return res.status(500).json({
       success: false,
-      message: 'Failed to seed sample analytics data.',
+      message: 'Internal server error while seeding sample data.',
+    });
+  }
+}
+
+// GET /api/analytics/product-analysis - Product Performance Analysis
+async function getProductAnalysis(req, res) {
+  try {
+    let { from_date, to_date, start_date, end_date, business_id } = req.query;
+
+    const today = new Date();
+    const effectiveToDate = to_date || end_date || formatDate(today);
+
+    let effectiveFromDate = from_date || start_date;
+    if (!effectiveFromDate) {
+      const startDateObj = new Date(effectiveToDate + 'T00:00:00');
+      startDateObj.setDate(startDateObj.getDate() - 6);
+      effectiveFromDate = formatDate(startDateObj);
+    }
+
+    const startDateTime = `${effectiveFromDate} 00:00:00`;
+    const endDateTime = `${effectiveToDate} 23:59:59`;
+
+    // 1. Fetch active products from catalog
+    const [catalogProducts] = await db.execute(
+      `SELECT
+        p.id as product_id,
+        p.name as product_name,
+        COALESCE(c.name, 'General') as category_name,
+        COALESCE(p.image_url, '') as image_url,
+        COALESCE(p.price, 0) as selling_price
+      FROM products p
+      LEFT JOIN categories c ON p.category_id = c.id
+      WHERE p.status = 'Active' OR p.status IS NULL`
+    );
+
+    // 2. Fetch order items sold in date range for valid orders
+    const queryParams = [startDateTime, endDateTime];
+    let businessCondition = '';
+    if (business_id) {
+      businessCondition = ' AND o.business_id = ?';
+      queryParams.push(business_id);
+    }
+
+    const [soldItems] = await db.execute(
+      `SELECT
+        COALESCE(oi.product_id, p.id) as product_id,
+        oi.product_name,
+        COALESCE(MAX(c.name), 'General') as category_name,
+        COALESCE(MAX(p.image_url), '') as image_url,
+        COALESCE(MAX(p.price), MAX(oi.price), 0) as selling_price,
+        COALESCE(SUM(oi.quantity), 0) as units_sold,
+        COALESCE(SUM(oi.total), SUM(oi.quantity * oi.price), 0) as sales_amount
+      FROM order_items oi
+      JOIN orders o ON o.id = oi.order_id
+      LEFT JOIN products p ON (oi.product_id IS NOT NULL AND oi.product_id = p.id) OR (oi.product_name = p.name)
+      LEFT JOIN categories c ON p.category_id = c.id
+      WHERE o.created_at >= ? AND o.created_at <= ?
+        AND (o.order_status = 'Completed' OR o.payment_status = 'Paid' OR o.order_status = 'KitchenIn')
+        AND o.order_status NOT IN ('Cancelled', 'Canceled')
+        ${businessCondition}
+      GROUP BY COALESCE(oi.product_id, p.id), oi.product_name`,
+      queryParams
+    );
+
+    // 3. Merge catalog products with sold items
+    const productMap = new Map();
+
+    for (const p of catalogProducts) {
+      const key = (p.name || '').trim().toLowerCase();
+      productMap.set(key, {
+        product_id: p.product_id,
+        product_name: p.product_name,
+        category_name: p.category_name,
+        image_url: p.image_url,
+        selling_price: parseFloat(p.selling_price) || 0.0,
+        units_sold: 0,
+        sales_amount: 0.0,
+      });
+    }
+
+    for (const s of soldItems) {
+      const key = (s.product_name || '').trim().toLowerCase();
+      if (productMap.has(key)) {
+        const item = productMap.get(key);
+        item.units_sold += parseInt(s.units_sold, 10) || 0;
+        item.sales_amount += parseFloat(s.sales_amount) || 0.0;
+        if (s.image_url && !item.image_url) item.image_url = s.image_url;
+        if (s.selling_price > 0 && item.selling_price === 0) item.selling_price = parseFloat(s.selling_price) || 0.0;
+      } else {
+        productMap.set(key, {
+          product_id: s.product_id || null,
+          product_name: s.product_name,
+          category_name: s.category_name,
+          image_url: s.image_url,
+          selling_price: parseFloat(s.selling_price) || 0.0,
+          units_sold: parseInt(s.units_sold, 10) || 0,
+          sales_amount: parseFloat(s.sales_amount) || 0.0,
+        });
+      }
+    }
+
+    const allProducts = Array.from(productMap.values()).map((p) => {
+      const uSold = p.units_sold;
+      const sAmt = parseFloat(p.sales_amount.toFixed(2));
+      let price = parseFloat(p.selling_price.toFixed(2));
+      if (price <= 0 && uSold > 0) {
+        price = parseFloat((sAmt / uSold).toFixed(2));
+      }
+
+      return {
+        product_id: p.product_id,
+        product_name: p.product_name,
+        product_image: p.image_url,
+        image_url: p.image_url,
+        category: p.category_name,
+        category_name: p.category_name,
+        total_units_sold: uSold,
+        units_sold: uSold,
+        total_sales_value: sAmt,
+        sales_amount: sAmt,
+        selling_price: price,
+        price: price,
+      };
+    });
+
+    // 4. Fetch daily sales trend for products in date range
+    const [dailySalesRows] = await db.execute(
+      `SELECT
+        DATE_FORMAT(o.created_at, '%Y-%m-%d') as sale_date,
+        oi.product_name,
+        COALESCE(SUM(oi.quantity), 0) as units_sold,
+        COALESCE(SUM(oi.total), SUM(oi.quantity * oi.price), 0) as sales_amount
+      FROM order_items oi
+      JOIN orders o ON o.id = oi.order_id
+      WHERE o.created_at >= ? AND o.created_at <= ?
+        AND (o.order_status = 'Completed' OR o.payment_status = 'Paid' OR o.order_status = 'KitchenIn')
+        AND o.order_status NOT IN ('Cancelled', 'Canceled')
+        ${businessCondition}
+      GROUP BY DATE_FORMAT(o.created_at, '%Y-%m-%d'), oi.product_name
+      ORDER BY sale_date ASC`,
+      queryParams
+    );
+
+    // Sort descending by sales amount for High-Value Products
+    const sortedBySalesDesc = [...allProducts].sort((a, b) => {
+      if (b.sales_amount !== a.sales_amount) return b.sales_amount - a.sales_amount;
+      return b.units_sold - a.units_sold;
+    });
+
+    // Sort descending by units sold for Top Most Sold Products
+    const sortedByUnitsDesc = [...allProducts].sort((a, b) => {
+      if (b.units_sold !== a.units_sold) return b.units_sold - a.units_sold;
+      return b.sales_amount - a.sales_amount;
+    });
+
+    // Sort ascending by units sold for Low Sales
+    const sortedByUnitsAsc = [...allProducts].sort((a, b) => {
+      if (a.units_sold !== b.units_sold) return a.units_sold - b.units_sold;
+      return a.sales_amount - b.sales_amount;
+    });
+
+    const top5HighValueRaw = sortedBySalesDesc.slice(0, 5);
+    const top5ByUnitsRaw = sortedByUnitsDesc.slice(0, 5);
+    const low5 = sortedByUnitsAsc.slice(0, 5).map((p, idx) => ({ ...p, rank: idx + 1 }));
+
+    // Calculate percentage contribution among Top 5 High-Value products
+    const totalTop5HighValueSales = top5HighValueRaw.reduce((sum, p) => sum + p.sales_amount, 0);
+
+    const top5HighValue = top5HighValueRaw.map((p, idx) => {
+      const pct = totalTop5HighValueSales > 0 ? (p.sales_amount / totalTop5HighValueSales) * 100 : 0;
+      return {
+        ...p,
+        rank: idx + 1,
+        percentage: parseFloat(pct.toFixed(1)),
+        percentage_contribution: parseFloat(pct.toFixed(1)),
+        percentage_int: Math.round(pct),
+      };
+    });
+
+    const top5ByUnits = top5ByUnitsRaw.map((p, idx) => ({
+      ...p,
+      rank: idx + 1,
+    }));
+
+    // Build daily date list between start and end date
+    const dateList = [];
+    const curDate = new Date(effectiveFromDate + 'T00:00:00');
+    const endDateObj = new Date(effectiveToDate + 'T00:00:00');
+
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+    while (curDate <= endDateObj) {
+      const dStr = formatDate(curDate);
+      const m = months[curDate.getMonth()];
+      const d = curDate.getDate();
+      dateList.push({
+        date: dStr,
+        formatted_date: `${m} ${d}`,
+      });
+      curDate.setDate(curDate.getDate() + 1);
+    }
+
+    // Build trend dataset for top 5 high-value products
+    const dailyTrend = dateList.map((dObj) => {
+      const daySales = dailySalesRows.filter((r) => r.sale_date === dObj.date);
+      let totalHighValueDaySales = 0.0;
+      const productBreakdown = {};
+
+      for (const p of top5HighValue) {
+        const match = daySales.find(
+          (r) => (r.product_name || '').trim().toLowerCase() === (p.product_name || '').trim().toLowerCase()
+        );
+        const pSales = match ? parseFloat(match.sales_amount) || 0.0 : 0.0;
+        productBreakdown[p.product_name] = parseFloat(pSales.toFixed(2));
+        totalHighValueDaySales += pSales;
+      }
+
+      return {
+        date: dObj.date,
+        formatted_date: dObj.formatted_date,
+        total_sales: parseFloat(totalHighValueDaySales.toFixed(2)),
+        products: productBreakdown,
+      };
+    });
+
+    // Most Units Sold
+    const mostUnitsProduct = sortedByUnitsDesc[0] || {};
+
+    // Top Sales Value
+    const topSalesProduct = sortedBySalesDesc[0] || {};
+
+    // Attention Needed (lowest performing product)
+    const lowPerfProduct = sortedByUnitsAsc[0] || {};
+
+    // Best Performing Product (highest revenue + volume)
+    const bestProduct = sortedBySalesDesc[0] || {};
+
+    const summary = {
+      most_units_sold: {
+        product_name: mostUnitsProduct.product_name || 'None',
+        total_units_sold: mostUnitsProduct.units_sold || 0,
+        total_sales: mostUnitsProduct.sales_amount || 0.0,
+        image_url: mostUnitsProduct.image_url || '',
+        category_name: mostUnitsProduct.category_name || '-',
+      },
+      attention_needed: {
+        product_name: lowPerfProduct.product_name || 'None',
+        total_units_sold: lowPerfProduct.units_sold || 0,
+        total_sales: lowPerfProduct.sales_amount || 0.0,
+        image_url: lowPerfProduct.image_url || '',
+        category_name: lowPerfProduct.category_name || '-',
+        reason: (lowPerfProduct.units_sold || 0) === 0 ? 'Zero units sold' : `Only ${lowPerfProduct.units_sold} units sold`,
+      },
+      top_sales_value: {
+        product_name: topSalesProduct.product_name || 'None',
+        total_sales: topSalesProduct.sales_amount || 0.0,
+        total_units_sold: topSalesProduct.units_sold || 0,
+        image_url: topSalesProduct.image_url || '',
+        category_name: topSalesProduct.category_name || '-',
+      },
+      best_performer: {
+        product_name: bestProduct.product_name || 'None',
+        total_units_sold: bestProduct.units_sold || 0,
+        total_sales: bestProduct.sales_amount || 0.0,
+        image_url: bestProduct.image_url || '',
+        category_name: bestProduct.category_name || '-',
+        overall_performance: 'High Volume & Revenue',
+      },
+    };
+
+    return res.status(200).json({
+      success: true,
+      range: {
+        from_date: effectiveFromDate,
+        to_date: effectiveToDate,
+      },
+      summary,
+      top_5_high_value: top5HighValue,
+      top_5_most_sold: top5ByUnits,
+      top_5_by_units: top5ByUnits,
+      daily_trend: dailyTrend,
+      top_5: top5ByUnits, // Backwards compatibility
+      low_5: low5,
+    });
+  } catch (error) {
+    console.error('getProductAnalysis error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Internal server error while fetching product analysis.',
+    });
+  }
+}
+
+// GET /api/analytics/category-analysis - Category Performance Analysis
+async function getCategoryAnalysis(req, res) {
+  try {
+    let { from_date, to_date, start_date, end_date, business_id } = req.query;
+
+    const today = new Date();
+    const effectiveToDate = to_date || end_date || formatDate(today);
+
+    let effectiveFromDate = from_date || start_date;
+    if (!effectiveFromDate) {
+      const startDateObj = new Date(effectiveToDate + 'T00:00:00');
+      startDateObj.setDate(startDateObj.getDate() - 6);
+      effectiveFromDate = formatDate(startDateObj);
+    }
+
+    const startDateTime = `${effectiveFromDate} 00:00:00`;
+    const endDateTime = `${effectiveToDate} 23:59:59`;
+
+    // 1. Fetch active categories and their product counts & average product price
+    const [catalogCategories] = await db.execute(
+      `SELECT
+        c.id as category_id,
+        c.name as category_name,
+        COUNT(p.id) as product_count,
+        COALESCE(AVG(p.price), 0) as avg_catalog_price
+      FROM categories c
+      LEFT JOIN products p ON p.category_id = c.id AND (p.status = 'Active' OR p.status IS NULL)
+      WHERE c.status = 'Active' OR c.status IS NULL
+      GROUP BY c.id, c.name`
+    );
+
+    // 2. Fetch category sales from valid orders in date range
+    const queryParams = [startDateTime, endDateTime];
+    let businessCondition = '';
+    if (business_id) {
+      businessCondition = ' AND o.business_id = ?';
+      queryParams.push(business_id);
+    }
+
+    const [soldCategories] = await db.execute(
+      `SELECT
+        COALESCE(c.id, 0) as category_id,
+        COALESCE(c.name, 'General') as category_name,
+        COALESCE(SUM(oi.quantity), 0) as units_sold,
+        COALESCE(SUM(oi.total), SUM(oi.quantity * oi.price), 0) as sales_amount
+      FROM order_items oi
+      JOIN orders o ON o.id = oi.order_id
+      LEFT JOIN products p ON (oi.product_id IS NOT NULL AND oi.product_id = p.id) OR (oi.product_name = p.name)
+      LEFT JOIN categories c ON p.category_id = c.id
+      WHERE o.created_at >= ? AND o.created_at <= ?
+        AND (o.order_status = 'Completed' OR o.payment_status = 'Paid' OR o.order_status = 'KitchenIn')
+        AND o.order_status NOT IN ('Cancelled', 'Canceled')
+        ${businessCondition}
+      GROUP BY COALESCE(c.id, 0), COALESCE(c.name, 'General')`,
+      queryParams
+    );
+
+    // 3. Merge category catalog with sales data
+    const categoryMap = new Map();
+
+    for (const cat of catalogCategories) {
+      const key = (cat.category_name || '').trim().toLowerCase();
+      categoryMap.set(key, {
+        category_id: cat.category_id,
+        category_name: cat.category_name,
+        product_count: parseInt(cat.product_count, 10) || 0,
+        avg_catalog_price: parseFloat(cat.avg_catalog_price) || 0.0,
+        units_sold: 0,
+        sales_amount: 0.0,
+      });
+    }
+
+    for (const sc of soldCategories) {
+      const key = (sc.category_name || 'General').trim().toLowerCase();
+      if (categoryMap.has(key)) {
+        const item = categoryMap.get(key);
+        item.units_sold += parseInt(sc.units_sold, 10) || 0;
+        item.sales_amount += parseFloat(sc.sales_amount) || 0.0;
+      } else {
+        categoryMap.set(key, {
+          category_id: sc.category_id || null,
+          category_name: sc.category_name,
+          product_count: 0,
+          avg_catalog_price: 0.0,
+          units_sold: parseInt(sc.units_sold, 10) || 0,
+          sales_amount: parseFloat(sc.sales_amount) || 0.0,
+        });
+      }
+    }
+
+    const allCategories = Array.from(categoryMap.values()).map((c) => {
+      const unitsSold = c.units_sold;
+      const salesAmount = parseFloat(c.sales_amount.toFixed(2));
+      const avgSellingValue = unitsSold > 0
+        ? parseFloat((salesAmount / unitsSold).toFixed(2))
+        : parseFloat((c.avg_catalog_price || 0.0).toFixed(2));
+
+      return {
+        category_id: c.category_id,
+        category_name: c.category_name,
+        product_count: c.product_count,
+        total_units_sold: unitsSold,
+        units_sold: unitsSold,
+        total_sales_value: salesAmount,
+        sales_amount: salesAmount,
+        avg_selling_value: avgSellingValue,
+      };
+    });
+
+    // 4. Fetch daily category trend for line chart
+    const [dailyCategoryRows] = await db.execute(
+      `SELECT
+        DATE_FORMAT(o.created_at, '%Y-%m-%d') as sale_date,
+        COALESCE(c.name, 'General') as category_name,
+        COALESCE(SUM(oi.quantity), 0) as units_sold,
+        COALESCE(SUM(oi.total), SUM(oi.quantity * oi.price), 0) as sales_amount
+      FROM order_items oi
+      JOIN orders o ON o.id = oi.order_id
+      LEFT JOIN products p ON (oi.product_id IS NOT NULL AND oi.product_id = p.id) OR (oi.product_name = p.name)
+      LEFT JOIN categories c ON p.category_id = c.id
+      WHERE o.created_at >= ? AND o.created_at <= ?
+        AND (o.order_status = 'Completed' OR o.payment_status = 'Paid' OR o.order_status = 'KitchenIn')
+        AND o.order_status NOT IN ('Cancelled', 'Canceled')
+        ${businessCondition}
+      GROUP BY DATE_FORMAT(o.created_at, '%Y-%m-%d'), COALESCE(c.name, 'General')
+      ORDER BY sale_date ASC`,
+      queryParams
+    );
+
+    // Sort descending by sales amount for Top High-Value Categories
+    const sortedBySalesDesc = [...allCategories].sort((a, b) => {
+      if (b.sales_amount !== a.sales_amount) return b.sales_amount - a.sales_amount;
+      return b.units_sold - a.units_sold;
+    });
+
+    // Sort descending by units sold for Top Most Sold Categories
+    const sortedByUnitsDesc = [...allCategories].sort((a, b) => {
+      if (b.units_sold !== a.units_sold) return b.units_sold - a.units_sold;
+      return b.sales_amount - a.sales_amount;
+    });
+
+    // Sort ascending by units sold for Low Sales Categories
+    const sortedByUnitsAsc = [...allCategories].sort((a, b) => {
+      if (a.units_sold !== b.units_sold) return a.units_sold - b.units_sold;
+      return a.sales_amount - b.sales_amount;
+    });
+
+    const top5HighValueRaw = sortedBySalesDesc.slice(0, 5);
+    const top5ByUnitsRaw = sortedByUnitsDesc.slice(0, 5);
+    const low5 = sortedByUnitsAsc.slice(0, 5).map((c, idx) => ({ ...c, rank: idx + 1 }));
+
+    // Calculate percentage contribution among Top 5 High-Value categories
+    const totalTop5HighValueSales = top5HighValueRaw.reduce((sum, c) => sum + c.sales_amount, 0);
+
+    const top5HighValue = top5HighValueRaw.map((c, idx) => {
+      const pct = totalTop5HighValueSales > 0 ? (c.sales_amount / totalTop5HighValueSales) * 100 : 0;
+      return {
+        ...c,
+        rank: idx + 1,
+        percentage: parseFloat(pct.toFixed(1)),
+        percentage_contribution: parseFloat(pct.toFixed(1)),
+        percentage_int: Math.round(pct),
+      };
+    });
+
+    const top5ByUnits = top5ByUnitsRaw.map((c, idx) => ({
+      ...c,
+      rank: idx + 1,
+    }));
+
+    // Build daily date list between start and end date
+    const dateList = [];
+    const curDate = new Date(effectiveFromDate + 'T00:00:00');
+    const endDateObj = new Date(effectiveToDate + 'T00:00:00');
+
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+    while (curDate <= endDateObj) {
+      const dStr = formatDate(curDate);
+      const m = months[curDate.getMonth()];
+      const d = curDate.getDate();
+      dateList.push({
+        date: dStr,
+        formatted_date: `${m} ${d}`,
+      });
+      curDate.setDate(curDate.getDate() + 1);
+    }
+
+    // Build trend dataset for top 5 high-value categories
+    const dailyTrend = dateList.map((dObj) => {
+      const daySales = dailyCategoryRows.filter((r) => r.sale_date === dObj.date);
+      let totalHighValueDaySales = 0.0;
+      const categoryBreakdown = {};
+
+      for (const c of top5HighValue) {
+        const match = daySales.find(
+          (r) => (r.category_name || '').trim().toLowerCase() === (c.category_name || '').trim().toLowerCase()
+        );
+        const cSales = match ? parseFloat(match.sales_amount) || 0.0 : 0.0;
+        categoryBreakdown[c.category_name] = parseFloat(cSales.toFixed(2));
+        totalHighValueDaySales += cSales;
+      }
+
+      return {
+        date: dObj.date,
+        formatted_date: dObj.formatted_date,
+        total_sales: parseFloat(totalHighValueDaySales.toFixed(2)),
+        categories: categoryBreakdown,
+      };
+    });
+
+    // Most Units Sold
+    const mostUnitsCategory = sortedByUnitsDesc[0] || {};
+
+    // Top Sales Value
+    const topSalesCategory = sortedBySalesDesc[0] || {};
+
+    // Attention Needed (lowest performing category)
+    const lowPerfCategory = sortedByUnitsAsc[0] || {};
+
+    // Best Performing Category (highest revenue + volume)
+    const bestCategory = sortedBySalesDesc[0] || {};
+
+    const summary = {
+      most_units_sold: {
+        category_name: mostUnitsCategory.category_name || 'None',
+        total_units_sold: mostUnitsCategory.units_sold || 0,
+        total_sales: mostUnitsCategory.sales_amount || 0.0,
+        product_count: mostUnitsCategory.product_count || 0,
+      },
+      attention_needed: {
+        category_name: lowPerfCategory.category_name || 'None',
+        total_units_sold: lowPerfCategory.units_sold || 0,
+        total_sales: lowPerfCategory.sales_amount || 0.0,
+        product_count: lowPerfCategory.product_count || 0,
+        reason: (lowPerfCategory.units_sold || 0) === 0 ? 'Zero category units sold' : `Only ${lowPerfCategory.units_sold} units sold`,
+      },
+      top_sales_value: {
+        category_name: topSalesCategory.category_name || 'None',
+        total_sales: topSalesCategory.sales_amount || 0.0,
+        total_units_sold: topSalesCategory.units_sold || 0,
+        product_count: topSalesCategory.product_count || 0,
+      },
+      best_performer: {
+        category_name: bestCategory.category_name || 'None',
+        total_units_sold: bestCategory.units_sold || 0,
+        total_sales: bestCategory.sales_amount || 0.0,
+        product_count: bestCategory.product_count || 0,
+        overall_performance: 'Top Category Performance',
+      },
+    };
+
+    return res.status(200).json({
+      success: true,
+      range: {
+        from_date: effectiveFromDate,
+        to_date: effectiveToDate,
+      },
+      summary,
+      top_5_high_value: top5HighValue,
+      top_5_most_sold: top5ByUnits,
+      top_5_by_units: top5ByUnits,
+      daily_trend: dailyTrend,
+      top_5: top5ByUnits, // Backwards compatibility
+      low_5: low5,
+    });
+  } catch (error) {
+    console.error('getCategoryAnalysis error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Internal server error while fetching category analysis.',
     });
   }
 }
@@ -373,4 +937,7 @@ async function seedSampleData(req, res) {
 module.exports = {
   getAnalyticsData,
   seedSampleData,
+  getProductAnalysis,
+  getCategoryAnalysis,
 };
+

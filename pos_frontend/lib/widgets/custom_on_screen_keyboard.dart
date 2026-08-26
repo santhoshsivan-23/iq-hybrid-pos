@@ -608,7 +608,7 @@ class _CustomOnScreenKeyboardState extends State<CustomOnScreenKeyboard> {
   // ── SYMBOLS LAYOUT ──
   Widget _buildSymbolsLayout() {
     const row1 = ['[', ']', '{', '}', '#', '%', '^', '*', '+', '='];
-    const row2 = ['_', '\\', '|', '~', '<', '>', '\$', '€', '£', '¥'];
+    const row2 = ['_', '\\', '|', '~', '<', '>', '₹', '\$', '€', '£'];
     const row3 = ['•', '?', '!', ':', ';', '"', '\'', '(', ')', '/'];
 
     return Column(

@@ -562,7 +562,7 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
                             ),
                             const SizedBox(width: 10),
                             Text(
-                              '\$${total.toStringAsFixed(2)}',
+                              '₹${total.toStringAsFixed(2)}',
                               style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
                             ),
                           ],
@@ -603,7 +603,7 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
                       children: [
                         Text('Total Amount', style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium)),
                         Text(
-                          '\$${grandTotal.toStringAsFixed(2)}',
+                          '₹${grandTotal.toStringAsFixed(2)}',
                           style: GoogleFonts.inter(fontSize: 20, fontWeight: FontWeight.w800, color: AppConstants.posGreen),
                         ),
                       ],

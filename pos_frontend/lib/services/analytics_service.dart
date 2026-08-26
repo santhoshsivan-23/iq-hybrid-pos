@@ -43,6 +43,88 @@ class AnalyticsService {
     }
   }
 
+  /// Fetch product analysis data for given date range.
+  /// [fromDate] format: YYYY-MM-DD
+  /// [toDate] format: YYYY-MM-DD
+  Future<Map<String, dynamic>> getProductAnalysis({
+    String? fromDate,
+    String? toDate,
+    String? businessId,
+  }) async {
+    try {
+      final queryParams = <String>[];
+      if (fromDate != null && fromDate.isNotEmpty) {
+        queryParams.add('from_date=$fromDate');
+      }
+      if (toDate != null && toDate.isNotEmpty) {
+        queryParams.add('to_date=$toDate');
+      }
+      if (businessId != null && businessId.isNotEmpty) {
+        queryParams.add('business_id=$businessId');
+      }
+
+      final queryString = queryParams.isNotEmpty ? '?${queryParams.join('&')}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics/product-analysis$queryString');
+
+      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body) as Map<String, dynamic>;
+      } else {
+        return {
+          'success': false,
+          'message': 'Server error: ${response.statusCode}',
+        };
+      }
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Network error: $e',
+      };
+    }
+  }
+
+  /// Fetch category analysis data for given date range.
+  /// [fromDate] format: YYYY-MM-DD
+  /// [toDate] format: YYYY-MM-DD
+  Future<Map<String, dynamic>> getCategoryAnalysis({
+    String? fromDate,
+    String? toDate,
+    String? businessId,
+  }) async {
+    try {
+      final queryParams = <String>[];
+      if (fromDate != null && fromDate.isNotEmpty) {
+        queryParams.add('from_date=$fromDate');
+      }
+      if (toDate != null && toDate.isNotEmpty) {
+        queryParams.add('to_date=$toDate');
+      }
+      if (businessId != null && businessId.isNotEmpty) {
+        queryParams.add('business_id=$businessId');
+      }
+
+      final queryString = queryParams.isNotEmpty ? '?${queryParams.join('&')}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics/category-analysis$queryString');
+
+      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body) as Map<String, dynamic>;
+      } else {
+        return {
+          'success': false,
+          'message': 'Server error: ${response.statusCode}',
+        };
+      }
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Network error: $e',
+      };
+    }
+  }
+
   /// Seed sample data if database is empty
   Future<Map<String, dynamic>> seedSampleData() async {
     try {
@@ -57,3 +139,4 @@ class AnalyticsService {
     }
   }
 }
+

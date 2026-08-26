@@ -308,7 +308,7 @@ class _SalesLineChartPainter extends CustomPainter {
 
     final point = series[index];
     final title = point.subLabel.isNotEmpty ? point.subLabel : point.label;
-    final valueLine = '\$${point.revenue.toStringAsFixed(2)}';
+    final valueLine = '₹${point.revenue.toStringAsFixed(2)}';
     final ordersLine = '${point.orders} ${point.orders == 1 ? 'order' : 'orders'}';
 
     final titlePainter = _textPainter(
@@ -392,12 +392,12 @@ class _SalesLineChartPainter extends CustomPainter {
     painter.paint(canvas, Offset(dx, dy));
   }
 
-  /// Axis ticks stay short: $0, $850, $1.2k, $3.4M.
+  /// Axis ticks stay short: ₹0, ₹850, ₹1.2k, ₹3.4M.
   String _compactMoney(double value) {
-    if (value >= 1000000) return '\$${(value / 1000000).toStringAsFixed(1)}M';
-    if (value >= 1000) return '\$${(value / 1000).toStringAsFixed(1)}k';
-    if (value >= 100) return '\$${value.toStringAsFixed(0)}';
-    return '\$${value.toStringAsFixed(value == value.roundToDouble() ? 0 : 1)}';
+    if (value >= 1000000) return '₹${(value / 1000000).toStringAsFixed(1)}M';
+    if (value >= 1000) return '₹${(value / 1000).toStringAsFixed(1)}k';
+    if (value >= 100) return '₹${value.toStringAsFixed(0)}';
+    return '₹${value.toStringAsFixed(value == value.roundToDouble() ? 0 : 1)}';
   }
 
   @override
