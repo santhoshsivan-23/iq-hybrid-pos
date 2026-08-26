@@ -14,6 +14,7 @@ import '../services/product_service.dart';
 import '../utils/currency.dart';
 import '../widgets/barcode_product_picker.dart';
 import '../widgets/barcode_view.dart';
+import '../widgets/product_image.dart';
 
 // ══════════════════════════════════════════════════════
 //  BARCODE SCANNER SCREEN
@@ -701,72 +702,268 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          product.name,
-          style: GoogleFonts.inter(
-            fontSize: 19,
-            fontWeight: FontWeight.w700,
-            color: AppConstants.posTextDark,
+        // ── 1. Top Section: Product Image + Name + Subtitle + Status Badges ──
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: AppConstants.posBackground,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppConstants.posBorderMedium),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              // Product Image
+              Container(
+                width: 72,
+                height: 72,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppConstants.posBorderMedium),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.02),
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: ProductImage(
+                  product: product,
+                  borderRadius: BorderRadius.circular(12),
+                  fallback: Center(
+                    child: Text(
+                      product.name.isNotEmpty
+                          ? product.name.substring(0, 1).toUpperCase()
+                          : 'P',
+                      style: GoogleFonts.inter(
+                        fontSize: 26,
+                        fontWeight: FontWeight.w800,
+                        color: AppConstants.posTextLight,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              // Name, Subtitle, Badges
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      product.name,
+                      style: GoogleFonts.inter(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        color: AppConstants.posTextDark,
+                        letterSpacing: -0.2,
+                      ),
+                    ),
+                    if (product.subtitle != null &&
+                        product.subtitle!.trim().isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        product.subtitle!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          color: AppConstants.posTextMedium,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        // Availability pill
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: product.isInStock
+                                ? AppConstants.posGreenLight
+                                : AppConstants.posRedLight,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: product.isInStock
+                                      ? AppConstants.posGreen
+                                      : AppConstants.posRed,
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                product.isInStock ? 'In Stock' : 'Out of Stock',
+                                style: GoogleFonts.inter(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: product.isInStock
+                                      ? AppConstants.posGreenDark
+                                      : AppConstants.posRed,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        // Category pill
+                        if (product.categoryName != null &&
+                            product.categoryName!.trim().isNotEmpty)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(6),
+                              border:
+                                  Border.all(color: AppConstants.posBorderMedium),
+                            ),
+                            child: Text(
+                              product.categoryName!,
+                              style: GoogleFonts.inter(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: AppConstants.posTextMedium,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
-        if (product.subtitle != null && product.subtitle!.trim().isNotEmpty) ...[
-          const SizedBox(height: 2),
-          Text(
-            product.subtitle!,
-            style: GoogleFonts.inter(
-              fontSize: 13,
-              color: AppConstants.posTextMedium,
-            ),
-          ),
-        ],
         const SizedBox(height: 16),
-        // SKU and Barcode are the same string, shown as two rows on purpose:
-        // this screen exists to prove the scan resolved correctly, and seeing
-        // the scanned value sitting in the SKU row is the proof.
-        _Field(
-          label: 'SKU',
-          value: product.sku?.trim().isNotEmpty == true ? product.sku! : '—',
-        ),
-        _Field(label: 'Price', value: formatCurrency(product.price)),
-        _Field(
-          label: 'Stock',
-          value: product.isInStock ? 'In Stock' : 'Out of Stock',
-          valueColor:
-              product.isInStock ? AppConstants.posGreen : AppConstants.posRed,
-        ),
-        if (product.categoryName != null)
-          _Field(label: 'Category', value: product.categoryName!),
 
-        // The same symbol the search row shows, so the two panes can be
-        // compared by eye — and so this one can be scanned straight back to
-        // confirm the round trip.
+        // ── 2. Key Details Section (Neat 2-Column Key/Value Grid) ──
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: AppConstants.posBorderMedium),
+          ),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: _Field(
+                      label: 'Price',
+                      value: formatCurrency(product.price),
+                      valueColor: AppConstants.posGreenDark,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _Field(
+                      label: 'Stock',
+                      value: product.isInStock ? 'In Stock' : 'Out of Stock',
+                      valueColor: product.isInStock
+                          ? AppConstants.posGreen
+                          : AppConstants.posRed,
+                    ),
+                  ),
+                ],
+              ),
+              const Divider(height: 16, color: AppConstants.posBorder),
+              Row(
+                children: [
+                  Expanded(
+                    child: _Field(
+                      label: 'SKU',
+                      value: product.sku?.trim().isNotEmpty == true
+                          ? product.sku!
+                          : '—',
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _Field(
+                      label: 'Category',
+                      value: product.categoryName ?? '—',
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // ── 3. Barcode Card ──
         if (product.scanCode != null) ...[
-          Text(
-            'BARCODE',
-            style: GoogleFonts.inter(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.6,
-              color: AppConstants.posTextLight,
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppConstants.posBorderMedium),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.qr_code_2_rounded,
+                        size: 16, color: AppConstants.posTextLight),
+                    const SizedBox(width: 6),
+                    Text(
+                      'BARCODE',
+                      style: GoogleFonts.inter(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.6,
+                        color: AppConstants.posTextLight,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Center(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: BarcodeView(value: product.scanCode!),
+                  ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 4),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: BarcodeView(value: product.scanCode!),
-          ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
         ],
 
+        // ── 4. Scanner Attribution ──
         if (_lastScan != null) ...[
-          const SizedBox(height: 6),
-          Text(
-            'Read by ${_lastScan!.scannerName}'
-            '${_lastScan!.connectionType != null ? ' • ${_lastScan!.connectionType!.label}' : ''}',
-            style: GoogleFonts.inter(
-              fontSize: 11.5,
-              color: AppConstants.posTextLight,
-            ),
+          Row(
+            children: [
+              const Icon(Icons.check_circle_rounded,
+                  size: 14, color: AppConstants.posGreen),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Read by ${_lastScan!.scannerName}'
+                  '${_lastScan!.connectionType != null ? ' • ${_lastScan!.connectionType!.label}' : ''}',
+                  style: GoogleFonts.inter(
+                    fontSize: 11.5,
+                    color: AppConstants.posTextLight,
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ],
@@ -1075,31 +1272,30 @@ class _Field extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: GoogleFonts.inter(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.6,
-              color: AppConstants.posTextLight,
-            ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: GoogleFonts.inter(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.6,
+            color: AppConstants.posTextLight,
           ),
-          const SizedBox(height: 2),
-          Text(
-            value,
-            style: GoogleFonts.inter(
-              fontSize: 15,
-              fontWeight: FontWeight.w600,
-              color: valueColor ?? AppConstants.posTextDark,
-            ),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: GoogleFonts.inter(
+            fontSize: 14.5,
+            fontWeight: FontWeight.w700,
+            color: valueColor ?? AppConstants.posTextDark,
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
