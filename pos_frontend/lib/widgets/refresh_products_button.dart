@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../constants/app_constants.dart';
+import '../state/floor_plan_state.dart';
 import '../state/product_catalog.dart';
 
 // ══════════════════════════════════════════════════════
@@ -60,6 +63,8 @@ class _RefreshProductsButtonState extends State<RefreshProductsButton>
     final messenger = ScaffoldMessenger.of(context);
     _spin.repeat();
 
+    // Trigger both catalog refresh and floor/table sync in parallel
+    unawaited(FloorPlanState.instance.refresh());
     final ok = await catalog.refresh();
 
     _spin.stop();

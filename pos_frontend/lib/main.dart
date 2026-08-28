@@ -13,6 +13,7 @@ import 'services/kitchen_auto_print.dart';
 import 'services/notification_center.dart';
 import 'services/socket_service.dart';
 import 'services/terminal_service.dart';
+import 'state/floor_plan_state.dart';
 import 'state/product_catalog.dart';
 
 void main() async {
@@ -52,6 +53,10 @@ void main() async {
     // but a slow disk, or an empty cache that has to download 5,000 products,
     // must never be the thing standing between the cashier and a running till.
     unawaited(ProductCatalog.instance.ensureLoaded());
+
+    // Same pattern for the floor plan. Dine-In opens onto the cached floor
+    // map rather than showing a spinner while tables are fetched.
+    unawaited(FloorPlanState.instance.ensureLoaded());
   }
 
   runApp(POSApp(initialRoute: initialRoute));

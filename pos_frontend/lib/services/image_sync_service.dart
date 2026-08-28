@@ -153,6 +153,13 @@ class ImageSyncService {
 
   /// Resolves the directory where images are stored, creating it if needed.
   Future<Directory> _imagesDir() async {
+    if (_cachedImagesDirPath != null) {
+      final dir = Directory(_cachedImagesDirPath!);
+      if (!dir.existsSync()) {
+        await dir.create(recursive: true);
+      }
+      return dir;
+    }
     final base = await getApplicationSupportDirectory();
     final dir = Directory(p.join(base.path, 'product_images'));
     if (!dir.existsSync()) {

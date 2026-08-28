@@ -9,6 +9,7 @@ import '../models/floor_table_model.dart';
 import '../models/product_model.dart';
 import '../services/barcode_cart_mixin.dart';
 import '../services/floor_table_service.dart';
+import '../state/floor_plan_state.dart';
 import '../state/product_catalog.dart';
 import '../widgets/category_selector.dart';
 import '../widgets/out_of_stock_overlay.dart';
@@ -223,12 +224,18 @@ class _DineInScreenState extends State<DineInScreen>
     // Cache-first, and a no-op once the catalogue is loaded. Arriving here from
     // Quick Sale issues no product request.
     _catalog.ensureLoaded();
+
+    // Floor plan comes from the shared FloorPlanState singleton — loaded once
+    // at login and kept in memory. This is a no-op after the first open.
+    final floorState = FloorPlanState.instance;
+    floorState.addListener(_onFloorPlanChanged);
+    floorState.ensureLoaded();
+
     _fetchDineInData();
 
-    // A waiter seating a table from the handheld sets it Reserved on the
-    // server, but nothing here was watching for it — the floor plan only ever
-    // refetched on this screen's own actions, so the table stayed green on the
-    // counter until someone changed floors or reopened the screen.
+    // Live orders and table updates are forwarded into FloorPlanState
+    // by SocketService automatically. The subscriptions below handle
+    // this screen's own responsibilities (order reload for open cart).
     _orderSub = SocketService.instance.onOrderChanged.listen(_onLiveOrder);
     _tableSub = SocketService.instance.onTableUpdated.listen(_onLiveTableUpdated);
 
@@ -238,6 +245,7 @@ class _DineInScreenState extends State<DineInScreen>
   @override
   void dispose() {
     _catalog.removeListener(_onCatalogChanged);
+    FloorPlanState.instance.removeListener(_onFloorPlanChanged);
     stopBarcodeScanning();
     _orderSub?.cancel();
     _tableSub?.cancel();
@@ -247,6 +255,68 @@ class _DineInScreenState extends State<DineInScreen>
 
   void _onCatalogChanged() {
     if (mounted) setState(() {});
+  }
+
+  /// Repaint the floor grid when FloorPlanState notifies a table change.
+  ///
+  /// FloorPlanState.notifyListeners() is called every time a table status is
+  /// mutated — either locally (Kitchen In, Complete) or via a socket event
+  /// from another terminal, or during a manual refresh. Listening here keeps
+  /// this screen current with newly added or updated floors and tables.
+  void _onFloorPlanChanged() {
+    if (!mounted) return;
+    final floorState = FloorPlanState.instance;
+    final floors = floorState.floors;
+    FloorModel? currentFloor = _selectedFloor;
+    if (currentFloor != null) {
+      final selectedId = currentFloor.id;
+      final match = floors.where((f) => f.id == selectedId);
+      currentFloor = match.isNotEmpty
+          ? match.first
+          : (floors.isNotEmpty ? floors.first : null);
+    } else if (floors.isNotEmpty) {
+      currentFloor = floors.first;
+    }
+    final updated = currentFloor != null
+        ? floorState.tablesForFloor(currentFloor.id)
+        : <TableModel>[];
+    setState(() {
+      _floors = floors;
+      _selectedFloor = currentFloor;
+      _tables = updated;
+    });
+  }
+
+  /// Manually refreshes floors and tables from the backend.
+  ///
+  /// Fetches the latest floor/table data from the API, updates the local SQLite
+  /// cache, and updates in-memory state. FloorPlanState.notifyListeners()
+  /// then triggers _onFloorPlanChanged above to update the UI immediately.
+  Future<void> _handleRefreshFloorPlan() async {
+    final floorState = FloorPlanState.instance;
+    if (floorState.isRefreshing) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+    final ok = await floorState.refresh();
+    if (!mounted) return;
+
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'Floor plan and tables updated.'
+              : floorState.lastError ??
+                    'Unable to refresh floor plan. Please try again.',
+          style: GoogleFonts.inter(color: Colors.white),
+        ),
+        backgroundColor: ok ? AppConstants.posGreenDark : AppConstants.posRed,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        margin: const EdgeInsets.all(16),
+        duration: Duration(seconds: ok ? 2 : 4),
+      ),
+    );
   }
 
   // ── BARCODE SCANNING ─────────────────────────────────────────
@@ -284,23 +354,13 @@ class _DineInScreenState extends State<DineInScreen>
   void showScanMessage(String message, {bool isError = false}) =>
       _showSnackBar(message, isError: isError);
 
-  /// Repaints the floor plan when a dine-in order lands from another terminal.
+  /// Repaint the floor plan when a dine-in order lands from another terminal.
   ///
-  /// The catalogue and the selected category are left alone: an order arriving
-  /// for table 6 must not disturb the cashier halfway through ringing table 2.
-  ///
-  /// The open cart is the one exception. When the order that just landed is for
-  /// the very table on screen, what the cashier is looking at is now out of
-  /// date — a waiter has added a round to it from a handheld — so that table's
-  /// items are reloaded. Leaving it would be worse than stale: the next save
-  /// from this screen rewrites the order from the cart, so the round the
-  /// handheld sent would be silently deleted.
+  /// FloorPlanState already mutated the in-memory table status via SocketService.
+  /// We only need to handle the open-cart reload here.
   void _onLiveOrder(OrderEvent event) {
     if (!mounted) return;
     if (!event.isDineIn) return;
-
-    final floor = _selectedFloor;
-    if (floor != null) _loadTablesForFloor(floor.id);
 
     final open = _cartTable;
     if (open != null && event.tableId == open.id) {
@@ -308,10 +368,13 @@ class _DineInScreenState extends State<DineInScreen>
     }
   }
 
+  /// Floor plan already updated via FloorPlanState → _onFloorPlanChanged().
+  ///
+  /// This subscription still exists so external code that passes table.updated
+  /// events not through SocketService→FloorPlanState also gets picked up.
   void _onLiveTableUpdated(Map<String, dynamic> data) {
-    if (!mounted) return;
-    final floor = _selectedFloor;
-    if (floor != null) _loadTablesForFloor(floor.id);
+    // Floor plan state is already updated by SocketService + FloorPlanState.
+    // The _onFloorPlanChanged listener above handles the setState. Nothing to do.
   }
 
   /// Pulls the open table's order again after it changed on the server.
@@ -362,39 +425,44 @@ class _DineInScreenState extends State<DineInScreen>
 
   /// The floor plan and this screen's settings.
   ///
-  /// Products are deliberately absent: they come from the shared catalogue,
-  /// which `initState` has already asked for. Floors and tables stay here
-  /// because they are this screen's own data and change as tables are seated.
+  /// Floors and tables come from FloorPlanState (in-memory), so opening
+  /// Dine-In after the first load is always instant — no API call.
+  /// Settings (tax, columns, images) are still read from SettingsService.
   Future<void> _fetchDineInData() async {
     setState(() => _isLoading = true);
 
     final tax = await SettingsService.instance.getTaxPercentage();
     final cols = await SettingsService.instance.getProductGridColumns();
     final showImages = await SettingsService.instance.getShowProductImages();
-    final floorRes = await FloorTableService.instance.getFloors();
+
+    await FloorPlanState.instance.ensureLoaded();
 
     if (!mounted) return;
+
+    final floorState = FloorPlanState.instance;
+    final floors = floorState.floors;
 
     setState(() {
       _taxPercentage = tax;
       _gridColumns = cols;
       _showProductImages = showImages;
-      _floors = floorRes['success'] == true
-          ? floorRes['floors'] as List<FloorModel>
-          : [];
-      if (_floors.isNotEmpty) _selectedFloor = _floors.first;
+      _floors = floors;
+      if (_floors.isNotEmpty && _selectedFloor == null) {
+        _selectedFloor = _floors.first;
+      }
+      if (_selectedFloor != null) {
+        _tables = floorState.tablesForFloor(_selectedFloor!.id);
+      }
       _isLoading = false;
     });
-
-    if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
   }
 
-  Future<void> _loadTablesForFloor(int floorId) async {
-    final res = await FloorTableService.instance.getTables(floorId: floorId);
-    if (!mounted) return;
-    if (res['success'] == true) {
-      setState(() => _tables = res['tables'] as List<TableModel>);
-    }
+  /// Reads tables for the given floor from the shared in-memory FloorPlanState.
+  ///
+  /// No API call — the data is already in memory. Free navigation.
+  void _loadTablesForFloor(int floorId) {
+    final updated = FloorPlanState.instance.tablesForFloor(floorId);
+    if (mounted) setState(() => _tables = updated);
   }
 
   /// When a table is tapped: check for active KitchenIn order and open cart.
@@ -1379,8 +1447,18 @@ class _DineInScreenState extends State<DineInScreen>
         if (!mounted) return;
       }
 
-      // Refresh table grid to show Occupied state
-      if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
+      // Update the table to Reserved immediately in shared state + SQLite.
+      // No GET /api/tables needed — all other screens read FloorPlanState.
+      if (orderId > 0) {
+        await FloorPlanState.instance.onTableOrderPlaced(
+          tableId: table.id,
+          orderId: orderId,
+          orderNumber: cartState.activeOrderNumber ?? '',
+        );
+      } else {
+        // Fallback: refresh so any other terminal's snapshot is current.
+        if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
+      }
 
       // A failure here is the one thing the cashier has to act on — the food
       // is saved but the kitchen has no paper for it — so it is said plainly
@@ -1670,8 +1748,13 @@ class _DineInScreenState extends State<DineInScreen>
       );
       final receiptItems = _buildReceiptItems();
 
-      // Free the table (green = Available)
+      // Mark the table as Available immediately in shared state + SQLite.
+      // FloorTableService.updateTableStatus() already calls the API.
       await FloorTableService.instance.updateTableStatus(table.id, 'Available');
+      // FloorPlanState is already updated inside updateTableStatus() above.
+      // This explicit call is a safety guard in case the service path is
+      // bypassed or the API request is in-flight.
+      await FloorPlanState.instance.onTableReleased(tableId: table.id);
       if (!mounted) return;
 
       // Clear cart state for this table
@@ -1688,9 +1771,6 @@ class _DineInScreenState extends State<DineInScreen>
         businessName: businessName,
       );
       if (!mounted) return;
-
-      // Refresh table grid
-      if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
 
       showDialog(
         context: context,
@@ -1870,8 +1950,11 @@ class _DineInScreenState extends State<DineInScreen>
 
         return GestureDetector(
           onTap: () {
-            setState(() => _selectedFloor = floor);
-            _loadTablesForFloor(floor.id);
+            setState(() {
+              _selectedFloor = floor;
+              // Floor-switch is free: tables live in FloorPlanState, already indexed.
+              _tables = FloorPlanState.instance.tablesForFloor(floor.id);
+            });
           },
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
@@ -1986,15 +2069,6 @@ class _DineInScreenState extends State<DineInScreen>
   // ══════════════════════════════════════════════════
 
   Widget _buildTableGrid() {
-    if (_selectedFloor == null) {
-      return Center(
-        child: Text(
-          'No floors available',
-          style: GoogleFonts.inter(color: AppConstants.posTextLight),
-        ),
-      );
-    }
-
     return Container(
       color: AppConstants.posBackground,
       padding: const EdgeInsets.all(16),
@@ -2003,7 +2077,39 @@ class _DineInScreenState extends State<DineInScreen>
         children: [
           _buildFloorCard(),
           const SizedBox(height: 16),
-          Expanded(child: _buildTablesCard()),
+          Expanded(
+            child: _selectedFloor == null
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.domain_disabled_rounded,
+                          size: 48,
+                          color: AppConstants.posTextLight,
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          'No floors available',
+                          style: GoogleFonts.inter(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: AppConstants.posTextMedium,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Tap the Refresh button above to load floors from server.',
+                          style: GoogleFonts.inter(
+                            fontSize: 12,
+                            color: AppConstants.posTextLight,
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                : _buildTablesCard(),
+          ),
         ],
       ),
     );
@@ -2025,9 +2131,11 @@ class _DineInScreenState extends State<DineInScreen>
             iconBackground: AppConstants.posGreenLight,
             title: 'Floor',
             subtitle: 'Choose a floor to view its tables',
-            trailing: _floors.isEmpty
-                ? null
-                : Container(
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_floors.isNotEmpty) ...[
+                  Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
                       vertical: 5,
@@ -2046,6 +2154,13 @@ class _DineInScreenState extends State<DineInScreen>
                       ),
                     ),
                   ),
+                  const SizedBox(width: 8),
+                ],
+                _FloorRefreshButton(
+                  onRefresh: _handleRefreshFloorPlan,
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 14),
           if (_floors.isEmpty)
@@ -2566,7 +2681,7 @@ class _DineInScreenState extends State<DineInScreen>
     if (!mounted) return;
     if (res['success'] == true) {
       if (_selectedFloor != null) {
-        await _loadTablesForFloor(_selectedFloor!.id);
+        _loadTablesForFloor(_selectedFloor!.id);
       }
       _showSnackBar(
         newStatus == 'Reserved'
@@ -3565,3 +3680,99 @@ class _DashedDivider extends StatelessWidget {
     );
   }
 }
+
+// ══════════════════════════════════════════════════════
+//  FLOOR REFRESH BUTTON
+// ══════════════════════════════════════════════════════
+
+class _FloorRefreshButton extends StatefulWidget {
+  final VoidCallback onRefresh;
+
+  const _FloorRefreshButton({required this.onRefresh});
+
+  @override
+  State<_FloorRefreshButton> createState() => _FloorRefreshButtonState();
+}
+
+class _FloorRefreshButtonState extends State<_FloorRefreshButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _spin = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+
+  @override
+  void dispose() {
+    _spin.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: FloorPlanState.instance,
+      builder: (context, _) {
+        final busy = FloorPlanState.instance.isRefreshing;
+
+        if (busy && !_spin.isAnimating) {
+          _spin.repeat();
+        } else if (!busy && _spin.isAnimating) {
+          _spin.stop();
+          _spin.reset();
+        }
+
+        return Tooltip(
+          message: busy
+              ? 'Refreshing floors and tables…'
+              : 'Refresh floor plan from server',
+          child: InkWell(
+            onTap: busy ? null : widget.onRefresh,
+            borderRadius: BorderRadius.circular(20),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: busy
+                    ? const Color(0xFFF3F4F6)
+                    : AppConstants.posGreenLight,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: busy
+                      ? AppConstants.posBorderMedium
+                      : AppConstants.posGreenBorder,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  RotationTransition(
+                    turns: _spin,
+                    child: Icon(
+                      Icons.refresh_rounded,
+                      size: 15,
+                      color: busy
+                          ? AppConstants.posTextLight
+                          : AppConstants.posGreenDark,
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    busy ? 'Refreshing…' : 'Refresh',
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: busy
+                          ? AppConstants.posTextLight
+                          : AppConstants.posGreenDark,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+

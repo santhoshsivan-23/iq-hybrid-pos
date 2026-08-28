@@ -1,0 +1,460 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../data/floor_table_cache.dart';
+import '../data/floor_table_repository.dart';
+import '../models/floor_table_model.dart';
+import '../services/auth_service.dart';
+import '../services/socket_service.dart';
+
+// ══════════════════════════════════════════════════════
+//  FLOOR PLAN STATE  —  the shared floor/table state
+//
+//                    Dine-In ──────────▶ FloorPlanState ──▶ FloorTableRepository
+//              Settings Screen ─────────────┘                       │
+//                                     notifyListeners         Local Floor DB
+//                                                              (SQLite + Memory)
+//
+//  One state singleton for the whole POS, loaded once per login. Dine-In
+//  and Settings both read from it and neither calls the Table/Floor API
+//  on routine navigation — walking Dine-In → Settings → Dine-In costs
+//  nothing: the data is already here.
+//
+//  The split with the repository underneath is deliberate. The repository
+//  is where the floor plan *lives* (SQLite, survives restarts). This is
+//  what the app is *using* — the floors/tables currently on screen and
+//  the notification that they changed. Neither can do the other's job.
+// ══════════════════════════════════════════════════════
+
+enum FloorPlanStatus {
+  /// Nothing has asked for it yet.
+  idle,
+
+  /// A first load is in flight.
+  loading,
+
+  /// Data is ready to show. Not the same as "fresh from the server".
+  ready,
+}
+
+class FloorPlanState extends ChangeNotifier {
+  FloorPlanState._();
+  static final FloorPlanState instance = FloorPlanState._();
+
+  // ── Injectable dependencies ──────────────────────────
+
+  @visibleForTesting
+  FloorTableRepository repository = FloorTableRepository.instance;
+
+  /// How the state learns which restaurant it belongs to.
+  @visibleForTesting
+  Future<String> Function() resolveBusinessId = () async {
+    try {
+      final user = await AuthService.instance.getStoredUser();
+      return user?.businessId.trim() ?? '';
+    } catch (_) {
+      return '';
+    }
+  };
+
+  // ── In-memory state ──────────────────────────────────
+
+  String _businessId = '';
+
+  List<FloorModel> _floors = const [];
+  List<TableModel> _tables = const [];
+
+  /// Tables keyed by floor id for fast filtered lookup.
+  Map<int, List<TableModel>> _tablesByFloor = const {};
+
+  /// Tables keyed by id for O(1) lookup.
+  Map<int, TableModel> _tableById = const {};
+
+  FloorPlanStatus _status = FloorPlanStatus.idle;
+  bool _isRefreshing = false;
+  String? _lastError;
+  DateTime? _lastSyncedAt;
+
+  // ── Public getters ───────────────────────────────────
+
+  List<FloorModel> get floors => _floors;
+  List<TableModel> get tables => _tables;
+  FloorPlanStatus get status => _status;
+  bool get isLoading => _status == FloorPlanStatus.loading;
+  bool get isInitialLoading =>
+      _status == FloorPlanStatus.loading && _floors.isEmpty;
+  bool get isRefreshing => _isRefreshing;
+  bool get isReady => _status == FloorPlanStatus.ready;
+  String? get lastError => _lastError;
+  DateTime? get lastSyncedAt => _lastSyncedAt;
+  String get currentBusinessId => _businessId;
+
+  /// Tables for one floor, from the in-memory index (free — no search).
+  List<TableModel> tablesForFloor(int floorId) =>
+      _tablesByFloor[floorId] ?? const [];
+
+  /// One table by id, or null.
+  TableModel? tableById(int id) => _tableById[id];
+
+  // ── Loading ──────────────────────────────────────────
+
+  /// Ensures the floor plan is loaded exactly once per session.
+  ///
+  /// 1. If in-memory state is populated for the current business → nothing.
+  /// 2. If SQLite has rows → load them immediately (0ms, notifies listeners).
+  /// 3. Otherwise → download from API and store in SQLite + memory.
+  ///
+  /// A second concurrent call while already loading/ready is a no-op.
+  Future<void> ensureLoaded() async {
+    if (_status == FloorPlanStatus.loading || _status == FloorPlanStatus.ready) {
+      return;
+    }
+
+    final businessId = await resolveBusinessId();
+
+    // If already populated for this business, nothing more to do.
+    if (_businessId == businessId && _floors.isNotEmpty) return;
+
+    _status = FloorPlanStatus.loading;
+    _businessId = businessId;
+    _lastError = null;
+    notifyListeners();
+
+    // Step 1: read from cache (SQLite or in-memory fallback).
+    // This is near-instant and gives the UI something to show immediately.
+    final cached = await repository.loadCached(businessId);
+    if (cached.isNotEmpty) {
+      _apply(cached);
+      _status = FloorPlanStatus.ready;
+      notifyListeners();
+
+      // Step 2: trigger a background API sync to keep the cache fresh,
+      // but only when the cached data is more than a few minutes old.
+      final age = _lastSyncedAt == null
+          ? const Duration(days: 999)
+          : DateTime.now().difference(_lastSyncedAt!);
+      if (age.inMinutes > 30) {
+        unawaited(_backgroundSync(businessId));
+      }
+      return;
+    }
+
+    // Step 3: cache is empty — must go to the network.
+    final result = await repository.syncAll(businessId: businessId);
+
+    if (result.success) {
+      _applyFromSync(result);
+      _status = FloorPlanStatus.ready;
+      _lastError = null;
+    } else {
+      _lastError = result.message;
+      _status = FloorPlanStatus.ready; // show whatever we have (still empty)
+    }
+    notifyListeners();
+  }
+
+  /// Forces a full sync from the API regardless of cache state.
+  ///
+  /// Returns true on success. Leaves whatever is on screen untouched until
+  /// the new data arrives, so a Refresh never empties the floor plan mid-use.
+  Future<bool> refresh() async {
+    if (_isRefreshing) return false;
+
+    _isRefreshing = true;
+    _lastError = null;
+    notifyListeners();
+
+    final businessId = await resolveBusinessId();
+    final result = await repository.syncAll(businessId: businessId);
+
+    _isRefreshing = false;
+
+    if (result.success) {
+      _businessId = businessId;
+      _applyFromSync(result);
+      _lastError = null;
+      notifyListeners();
+      return true;
+    } else {
+      _lastError = result.message;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  // ── Immediate local mutations ─────────────────────────────────────────────
+  //
+  // All of these update BOTH the in-memory state and the SQLite cache in one
+  // call, then fire notifyListeners() for instant UI repaint.
+  // None of them call the API — they are used AFTER a successful API call.
+
+  /// Called after a Dine-In order is successfully placed (Kitchen In).
+  ///
+  /// Marks the table as Reserved with the new active order, locally and in
+  /// SQLite. No call to GET /api/tables.
+  Future<void> onTableOrderPlaced({
+    required int tableId,
+    required int orderId,
+    required String orderNumber,
+  }) async {
+    await _mutateTable(tableId, (t) => TableModel(
+          id: t.id,
+          floorId: t.floorId,
+          floorName: t.floorName,
+          tableName: t.tableName,
+          status: 'Reserved',
+          hasActiveOrder: true,
+          activeOrderId: orderId,
+          activeOrderNumber: orderNumber,
+          qrUrl: t.qrUrl,
+          qrDataUrl: t.qrDataUrl,
+          createdAt: t.createdAt,
+        ));
+
+    await _persistTableStatus(
+      tableId: tableId,
+      status: 'Reserved',
+      hasActiveOrder: true,
+      activeOrderId: orderId,
+      activeOrderNumber: orderNumber,
+    );
+  }
+
+  /// Called after a Dine-In order is completed / payment done / table released.
+  ///
+  /// Marks the table as Available locally and in SQLite. No API call.
+  Future<void> onTableReleased({required int tableId}) async {
+    await _mutateTable(tableId, (t) => TableModel(
+          id: t.id,
+          floorId: t.floorId,
+          floorName: t.floorName,
+          tableName: t.tableName,
+          status: 'Available',
+          hasActiveOrder: false,
+          activeOrderId: null,
+          activeOrderNumber: null,
+          qrUrl: t.qrUrl,
+          qrDataUrl: t.qrDataUrl,
+          createdAt: t.createdAt,
+        ));
+
+    await _persistTableStatus(
+      tableId: tableId,
+      status: 'Available',
+      hasActiveOrder: false,
+    );
+  }
+
+  /// Called after a manual reserve/unreserve toggle (Available ↔ Reserved).
+  ///
+  /// Updates locally and in SQLite. The backend already confirmed the change
+  /// before this is called, so no API call is needed here.
+  Future<void> onTableStatusChanged({
+    required int tableId,
+    required String status,
+  }) async {
+    final existing = _tableById[tableId];
+    await _mutateTable(tableId, (t) => TableModel(
+          id: t.id,
+          floorId: t.floorId,
+          floorName: t.floorName,
+          tableName: t.tableName,
+          status: status,
+          // If we're releasing a reservation manually, clear active order
+          // state as well — the toggle only applies to non-kitchen tables.
+          hasActiveOrder: existing?.hasActiveOrder ?? false,
+          activeOrderId: existing?.activeOrderId,
+          activeOrderNumber: existing?.activeOrderNumber,
+          qrUrl: t.qrUrl,
+          qrDataUrl: t.qrDataUrl,
+          createdAt: t.createdAt,
+        ));
+
+    await _persistTableStatus(
+      tableId: tableId,
+      status: status,
+      hasActiveOrder: existing?.hasActiveOrder ?? false,
+      activeOrderId: existing?.activeOrderId,
+      activeOrderNumber: existing?.activeOrderNumber,
+    );
+  }
+
+  // ── Real-time event handlers (Socket.IO) ──────────────────────────────────
+
+  /// Handles an incoming `table.updated` Socket.IO event from another terminal.
+  ///
+  /// The event payload is the minimal update the backend sends — at minimum
+  /// `table_id` and `status`. We merge it into local state immediately.
+  Future<void> handleLiveTableUpdate(Map<String, dynamic> data) async {
+    final tableId = data['table_id'] is int
+        ? data['table_id'] as int
+        : int.tryParse(data['table_id']?.toString() ?? '');
+    if (tableId == null) return;
+
+    final status = data['status'] as String?;
+    final hasActiveOrder = data['has_active_order'] == true ||
+        data['has_active_order'] == 1 ||
+        data['has_active_order'] == '1';
+    final activeOrderId = data['active_order_id'] is int
+        ? data['active_order_id'] as int?
+        : int.tryParse(data['active_order_id']?.toString() ?? '');
+    final activeOrderNumber = data['active_order_number'] as String?;
+
+    if (status != null) {
+      await _mutateTable(tableId, (t) => TableModel(
+            id: t.id,
+            floorId: t.floorId,
+            floorName: t.floorName,
+            tableName: t.tableName,
+            status: status,
+            hasActiveOrder: hasActiveOrder,
+            activeOrderId: hasActiveOrder ? (activeOrderId ?? t.activeOrderId) : null,
+            activeOrderNumber:
+                hasActiveOrder ? (activeOrderNumber ?? t.activeOrderNumber) : null,
+            qrUrl: t.qrUrl,
+            qrDataUrl: t.qrDataUrl,
+            createdAt: t.createdAt,
+          ));
+
+      await _persistTableStatus(
+        tableId: tableId,
+        status: status,
+        hasActiveOrder: hasActiveOrder,
+        activeOrderId: hasActiveOrder ? activeOrderId : null,
+        activeOrderNumber: hasActiveOrder ? activeOrderNumber : null,
+      );
+    }
+  }
+
+  /// Handles an incoming `order.created` / `order.updated` Socket.IO event.
+  ///
+  /// For Dine-In orders we reflect the table becoming Reserved immediately,
+  /// so the floor plan on all terminals stays accurate without an API refetch.
+  Future<void> handleLiveOrderEvent(OrderEvent event) async {
+    if (!event.isDineIn) return;
+    final tableId = event.tableId;
+    if (tableId == null) return;
+
+    await _mutateTable(tableId, (t) => TableModel(
+          id: t.id,
+          floorId: t.floorId,
+          floorName: t.floorName,
+          tableName: t.tableName,
+          status: 'Reserved',
+          hasActiveOrder: true,
+          activeOrderId: event.orderId,
+          activeOrderNumber: event.orderNumber,
+          qrUrl: t.qrUrl,
+          qrDataUrl: t.qrDataUrl,
+          createdAt: t.createdAt,
+        ));
+
+    await _persistTableStatus(
+      tableId: tableId,
+      status: 'Reserved',
+      hasActiveOrder: true,
+      activeOrderId: event.orderId,
+      activeOrderNumber: event.orderNumber,
+    );
+  }
+
+  // ── Session lifecycle ─────────────────────────────────────────────────────
+
+  /// Resets the in-memory state on sign-out.
+  ///
+  /// The cached SQLite rows are left on disk — the next sign-in for the
+  /// same business reads them instantly. A different business has its rows
+  /// dropped on the first load via retainOnly().
+  void endSession() {
+    _floors = const [];
+    _tables = const [];
+    _tablesByFloor = const {};
+    _tableById = const {};
+    _businessId = '';
+    _status = FloorPlanStatus.idle;
+    _isRefreshing = false;
+    _lastError = null;
+    _lastSyncedAt = null;
+    notifyListeners();
+  }
+
+  /// For tests — resets everything including status so ensureLoaded() runs fresh.
+  @visibleForTesting
+  Future<void> resetForTests() async {
+    endSession();
+  }
+
+  // ── Private helpers ───────────────────────────────────────────────────────
+
+  /// Applies a [CachedFloorPlan] (from SQLite) into in-memory state.
+  void _apply(CachedFloorPlan plan) {
+    _floors = List.unmodifiable(plan.floors);
+    _tables = List.unmodifiable(plan.tables);
+    _lastSyncedAt = plan.syncedAt;
+    _rebuildIndexes();
+  }
+
+  /// Applies a [FloorPlanSyncResult] (from API) into in-memory state.
+  void _applyFromSync(FloorPlanSyncResult result) {
+    _floors = List.unmodifiable(result.floors);
+    _tables = List.unmodifiable(result.tables);
+    _lastSyncedAt = result.syncedAt;
+    _rebuildIndexes();
+  }
+
+  void _rebuildIndexes() {
+    final byFloor = <int, List<TableModel>>{};
+    for (final t in _tables) {
+      byFloor.putIfAbsent(t.floorId, () => <TableModel>[]).add(t);
+    }
+    _tablesByFloor = Map<int, List<TableModel>>.unmodifiable(
+      byFloor.map((k, v) => MapEntry(k, List<TableModel>.unmodifiable(v))),
+    );
+    _tableById = Map<int, TableModel>.unmodifiable({for (final t in _tables) t.id: t});
+  }
+
+  /// Applies a function to one table in the in-memory list.
+  ///
+  /// If the table is not found (e.g. a socket event for a table not yet
+  /// cached), the state is left alone. The next full sync will pick it up.
+  Future<void> _mutateTable(
+      int tableId, TableModel Function(TableModel) transform) async {
+    final index = _tables.indexWhere((t) => t.id == tableId);
+    if (index == -1) return;
+
+    final updated = List<TableModel>.from(_tables);
+    updated[index] = transform(updated[index]);
+    _tables = List.unmodifiable(updated);
+    _rebuildIndexes();
+    notifyListeners();
+  }
+
+  Future<void> _persistTableStatus({
+    required int tableId,
+    required String status,
+    required bool hasActiveOrder,
+    int? activeOrderId,
+    String? activeOrderNumber,
+  }) async {
+    if (_businessId.isEmpty) return;
+    await repository.updateTableLocally(
+      businessId: _businessId,
+      tableId: tableId,
+      status: status,
+      hasActiveOrder: hasActiveOrder,
+      activeOrderId: activeOrderId,
+      activeOrderNumber: activeOrderNumber,
+    );
+  }
+
+  Future<void> _backgroundSync(String businessId) async {
+    if (_isRefreshing) return;
+    final result = await repository.syncAll(businessId: businessId);
+    if (result.success) {
+      _businessId = businessId;
+      _applyFromSync(result);
+      notifyListeners();
+    }
+  }
+}

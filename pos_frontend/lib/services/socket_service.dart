@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 import '../constants/app_constants.dart';
+import '../state/floor_plan_state.dart';
 import 'auth_service.dart';
 import 'terminal_service.dart';
 
@@ -150,6 +151,13 @@ class SocketService {
   static final SocketService instance = SocketService._();
 
   io.Socket? _socket;
+
+  // ── FloorPlanState subscriptions ─────────────────────
+  // Subscriptions that forward live table/order events into in-memory state.
+  // Stored here so they can be cancelled if the socket is rebuilt.
+  StreamSubscription<Map<String, dynamic>>? _tableUpdateSub;
+  StreamSubscription<OrderEvent>? _orderChangedFloorSub;
+  // ─────────────────────────────────────────────────────
 
   final _orderCreatedCtrl = StreamController<OrderEvent>.broadcast();
   final _orderChangedCtrl = StreamController<OrderEvent>.broadcast();
@@ -316,11 +324,26 @@ class SocketService {
 
     socket.on('table.updated', (data) {
       if (data is Map) {
-        _tableUpdatedCtrl.add(Map<String, dynamic>.from(data));
+        final payload = Map<String, dynamic>.from(data);
+        _tableUpdatedCtrl.add(payload);
+        // Forward directly into FloorPlanState so any terminal's table change
+        // is reflected on THIS device's Dine-In without a network call.
+        FloorPlanState.instance.handleLiveTableUpdate(payload);
       }
     });
 
     _socket = socket;
+
+    // ── FloorPlanState subscriptions ──────────────────
+    // Subscribe AFTER _socket is set so dispose() during a quick teardown
+    // does not leave dangling subscriptions.
+    await _tableUpdateSub?.cancel();
+    await _orderChangedFloorSub?.cancel();
+
+    // order.created / order.updated → update table status on all terminals.
+    _orderChangedFloorSub = _orderChangedCtrl.stream.listen((event) {
+      FloorPlanState.instance.handleLiveOrderEvent(event);
+    });
   }
 
   /// Decodes a broadcast payload, or null when it is not the map we expect.
@@ -336,6 +359,13 @@ class SocketService {
   }
 
   Future<void> disconnect() async {
+    // Cancel FloorPlanState subscriptions first — the stream controllers
+    // stay open because they outlive any one socket instance.
+    await _tableUpdateSub?.cancel();
+    await _orderChangedFloorSub?.cancel();
+    _tableUpdateSub = null;
+    _orderChangedFloorSub = null;
+
     final socket = _socket;
     if (socket == null) return;
 

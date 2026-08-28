@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
@@ -8,6 +10,7 @@ import '../services/session.dart';
 import '../services/kitchen_auto_print.dart';
 import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
+import '../state/floor_plan_state.dart';
 
 /// Sits between sign-in and the POS: the cashier says which station this
 /// device is before any order can be rung up.
@@ -72,6 +75,10 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
     // already in the business room before the first order can arrive.
     await SocketService.instance.connect();
     KitchenAutoPrint.instance.start();
+
+    // Pre-load the floor plan from SQLite in the background so Dine-In
+    // opens instantly without a network request.
+    unawaited(FloorPlanState.instance.ensureLoaded());
 
     if (!mounted) return;
     Navigator.of(context).pushReplacementNamed('/main');

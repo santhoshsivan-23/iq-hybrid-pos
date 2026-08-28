@@ -1,0 +1,221 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../models/floor_table_model.dart';
+import '../services/floor_table_service.dart';
+import 'floor_table_cache.dart';
+import 'floor_table_cache_unsupported.dart'
+    if (dart.library.io) 'floor_table_cache_sqlite.dart';
+
+// ══════════════════════════════════════════════════════
+//  FLOOR / TABLE REPOSITORY
+//
+//  The only thing in the app that knows the floor plan has two sources.
+//
+//      ┌──────────────────┐     ┌─────────────────────────┐
+//      │  Floor/Table API │     │  Local Floor/Table DB   │
+//      └────────┬─────────┘     └───────────┬─────────────┘
+//               └──────────────┬────────────┘
+//                              ▼
+//                  FloorTableRepository
+//                              ▼
+//                     FloorPlanState
+//
+//  Screens ask FloorPlanState; FloorPlanState asks this. Nothing above this
+//  line decides when to hit the network.
+// ══════════════════════════════════════════════════════
+
+/// What a sync attempt produced.
+class FloorPlanSyncResult {
+  final bool success;
+  final String? message;
+  final List<FloorModel> floors;
+  final List<TableModel> tables;
+  final DateTime? syncedAt;
+
+  const FloorPlanSyncResult._({
+    required this.success,
+    this.message,
+    this.floors = const [],
+    this.tables = const [],
+    this.syncedAt,
+  });
+
+  const FloorPlanSyncResult.success({
+    required List<FloorModel> floors,
+    required List<TableModel> tables,
+    required DateTime syncedAt,
+  }) : this._(
+          success: true,
+          floors: floors,
+          tables: tables,
+          syncedAt: syncedAt,
+        );
+
+  const FloorPlanSyncResult.failure(String message)
+      : this._(success: false, message: message);
+}
+
+class FloorTableRepository {
+  FloorTableRepository._();
+
+  /// Protected constructor for test subclasses.
+  @visibleForTesting
+  FloorTableRepository.forTesting();
+
+  static final FloorTableRepository instance = FloorTableRepository._();
+
+  /// Overridable so tests can run against a cache that is not a real file.
+  @visibleForTesting
+  FloorTableCache cache = createFloorTableCache();
+
+  /// How long any one cache operation may take before it is abandoned.
+  static const Duration _cacheTimeout = Duration(seconds: 5);
+
+  bool _cacheOpened = false;
+
+  /// Opens the cache once. Safe to call many times.
+  Future<void> _ensureCacheOpen() async {
+    if (_cacheOpened) return;
+    _cacheOpened = true;
+    await cache.open();
+  }
+
+  // ── Read from local storage ────────────────────────
+
+  /// Returns everything stored for [businessId], or empty if nothing cached.
+  ///
+  /// Never throws. A cache error returns the empty plan and the caller falls
+  /// back to a network sync.
+  Future<CachedFloorPlan> loadCached(String businessId) async {
+    await _ensureCacheOpen();
+    try {
+      return await cache
+          .read(businessId)
+          .timeout(_cacheTimeout, onTimeout: () => const CachedFloorPlan.empty());
+    } catch (e) {
+      debugPrint('FloorTableRepository.loadCached error: $e');
+      return const CachedFloorPlan.empty();
+    }
+  }
+
+  // ── Full sync from API ─────────────────────────────
+
+  /// Fetches all floors and all tables from the API and writes to the cache.
+  ///
+  /// Runs the two requests in parallel. On any failure the existing cached
+  /// data is left alone — a network blip must not wipe a working floor plan.
+  Future<FloorPlanSyncResult> syncAll({required String businessId}) async {
+    await _ensureCacheOpen();
+
+    try {
+      // Parallel fetch — floors and tables together.
+      final results = await Future.wait([
+        FloorTableService.instance.getFloors(forceApi: true),
+        FloorTableService.instance.getTables(),
+      ]);
+
+      final floorsResult = results[0];
+      final tablesResult = results[1];
+
+      if (floorsResult['success'] != true) {
+        return FloorPlanSyncResult.failure(
+          floorsResult['message'] as String? ?? 'Failed to fetch floors',
+        );
+      }
+
+      final floors = (floorsResult['floors'] as List<dynamic>).cast<FloorModel>();
+      final tables = tablesResult['success'] == true
+          ? (tablesResult['tables'] as List<dynamic>).cast<TableModel>()
+          : <TableModel>[];
+
+      final syncedAt = DateTime.now();
+
+      // Remove other businesses, write the new plan.
+      await _withCacheTimeout(() => cache.retainOnly(businessId));
+      await _withCacheTimeout(
+        () => cache.replaceFloorPlan(
+          businessId: businessId,
+          floors: floors,
+          tables: tables,
+          syncedAt: syncedAt,
+        ),
+      );
+
+      return FloorPlanSyncResult.success(
+        floors: floors,
+        tables: tables,
+        syncedAt: syncedAt,
+      );
+    } catch (e) {
+      return FloorPlanSyncResult.failure('Error syncing floor plan: $e');
+    }
+  }
+
+  // ── Targeted local mutations ───────────────────────
+
+  /// Updates only the status fields for one table — no network call.
+  Future<void> updateTableLocally({
+    required String businessId,
+    required int tableId,
+    required String status,
+    required bool hasActiveOrder,
+    int? activeOrderId,
+    String? activeOrderNumber,
+  }) async {
+    await _ensureCacheOpen();
+    await _withCacheTimeout(
+      () => cache.updateTableStatus(
+        businessId: businessId,
+        tableId: tableId,
+        status: status,
+        hasActiveOrder: hasActiveOrder,
+        activeOrderId: activeOrderId,
+        activeOrderNumber: activeOrderNumber,
+      ),
+    );
+  }
+
+  /// Upserts floors into the cache — used after addFloor / updateFloor.
+  Future<void> upsertFloorsLocally(
+      String businessId, List<FloorModel> floors) async {
+    await _ensureCacheOpen();
+    await _withCacheTimeout(() => cache.upsertFloors(businessId, floors));
+  }
+
+  /// Removes a floor and all its tables from the cache — used after deleteFloor.
+  Future<void> removeFloorLocally(String businessId, int floorId) async {
+    await _ensureCacheOpen();
+    await _withCacheTimeout(() => cache.removeFloor(businessId, floorId));
+  }
+
+  /// Upserts tables into the cache — used after addTable / updateTable.
+  Future<void> upsertTablesLocally(
+      String businessId, List<TableModel> tables) async {
+    await _ensureCacheOpen();
+    await _withCacheTimeout(() => cache.upsertTables(businessId, tables));
+  }
+
+  /// Removes a table from the cache — used after deleteTable.
+  Future<void> removeTableLocally(String businessId, int tableId) async {
+    await _ensureCacheOpen();
+    await _withCacheTimeout(() => cache.removeTable(businessId, tableId));
+  }
+
+  /// Clears all cached data — called on business change.
+  Future<void> clearAll() async {
+    await _ensureCacheOpen();
+    await _withCacheTimeout(() => cache.clear());
+  }
+
+  // ── Internal ──────────────────────────────────────
+
+  Future<void> _withCacheTimeout(Future<void> Function() fn) async {
+    try {
+      await fn().timeout(_cacheTimeout);
+    } catch (e) {
+      debugPrint('FloorTableRepository cache op error: $e');
+    }
+  }
+}

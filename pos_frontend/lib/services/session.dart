@@ -1,3 +1,4 @@
+import '../state/floor_plan_state.dart';
 import '../state/product_catalog.dart';
 import 'auth_service.dart';
 import 'barcode_scanner_service.dart';
@@ -34,6 +35,12 @@ Future<void> signOut() async {
   // these rows dropped before it reads. Wiping here would only make the common
   // case — the same shop opening again tomorrow — pay for a download.
   ProductCatalog.instance.endSession();
+
+  // Floor plan state follows the same logic as the product catalogue: the
+  // in-memory floors and tables go, but the SQLite rows stay on disk so the
+  // same restaurant opens instantly next time. A different business has its
+  // rows dropped by retainOnly() during the next ensureLoaded().
+  FloorPlanState.instance.endSession();
 
   // Socket next: it reads the token and the terminal, so closing it before
   // they are cleared avoids a reconnect racing the teardown.

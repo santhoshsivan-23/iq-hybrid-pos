@@ -169,61 +169,6 @@ class _AppHeaderState extends State<AppHeader> {
     );
   }
 
-  // ── Live feed badge ───────────────────────────────────────
-
-  /// Whether this terminal is receiving the live order feed.
-  ///
-  /// Earns its space because every automatic behaviour on this device depends
-  /// on it: tables turning orange when a waiter seats them, tickets appearing
-  /// on the kitchen boards, orders arriving without a Refresh press. When the
-  /// socket is down all of that silently stops and every screen still looks
-  /// perfectly healthy — just permanently a few minutes stale. Without this
-  /// badge the only symptom is "the POS feels wrong sometimes", which is not
-  /// something anyone can report or act on.
-  Widget _buildLiveBadge({required bool showLabel}) {
-    final accent =
-        _live ? AppConstants.posGreen : const Color(0xFF9CA3AF);
-
-    return Tooltip(
-      message: _live
-          ? 'Live: orders from other terminals arrive automatically.'
-          : 'Offline: this terminal is not receiving live orders. '
-              'Screens update only when refreshed.',
-      child: Container(
-        padding: EdgeInsets.symmetric(
-          horizontal: showLabel ? 10 : 7,
-          vertical: 6,
-        ),
-        decoration: BoxDecoration(
-          color: accent.withValues(alpha: 0.09),
-          borderRadius: BorderRadius.circular(9),
-          border: Border.all(color: accent.withValues(alpha: 0.25)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 8,
-              height: 8,
-              decoration: BoxDecoration(shape: BoxShape.circle, color: accent),
-            ),
-            if (showLabel) ...[
-              const SizedBox(width: 7),
-              Text(
-                _live ? 'Live' : 'Offline',
-                style: GoogleFonts.inter(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: accent,
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
   // ── Notification bell ─────────────────────────────────────
 
   /// Orders that arrived from a handheld, collected rather than announced.
@@ -431,67 +376,6 @@ class _AppHeaderState extends State<AppHeader> {
                 ),
               ),
             ),
-        ],
-      ),
-    );
-  }
-
-  // ── Terminal badge ────────────────────────────────────────
-
-  /// Which station this device is acting as.
-  ///
-  /// Worth permanent space in the header: whether receipts print here and
-  /// whether kitchen tickets are this device's job both follow from it, and a
-  /// cashier who has picked the wrong terminal otherwise finds out only when a
-  /// receipt fails to appear.
-  Widget _buildTerminalBadge() {
-    final terminal = TerminalService.instance.current;
-    if (terminal == null) return const SizedBox.shrink();
-
-    final isPrimary = terminal.isPrimary;
-    final accent = isPrimary ? AppConstants.posGreen : const Color(0xFF6366F1);
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: accent.withValues(alpha: 0.09),
-        borderRadius: BorderRadius.circular(9),
-        border: Border.all(color: accent.withValues(alpha: 0.25)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            isPrimary ? Icons.point_of_sale_rounded : Icons.tablet_mac_rounded,
-            size: 14,
-            color: accent,
-          ),
-          const SizedBox(width: 7),
-          Text(
-            terminal.terminalName,
-            style: GoogleFonts.inter(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w700,
-              color: accent,
-            ),
-          ),
-          const SizedBox(width: 6),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-            decoration: BoxDecoration(
-              color: accent.withValues(alpha: 0.16),
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Text(
-              isPrimary ? 'PRIMARY' : 'SUB',
-              style: GoogleFonts.inter(
-                fontSize: 9,
-                fontWeight: FontWeight.w800,
-                color: accent,
-                letterSpacing: 0.5,
-              ),
-            ),
-          ),
         ],
       ),
     );
