@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { resolveImageUrl } from '../api/api';
 
 function getDishIcon(name = '', type = '') {
   if (type === 'combo') return '🍱';
@@ -6,14 +7,16 @@ function getDishIcon(name = '', type = '') {
   const lower = name.toLowerCase();
   if (lower.includes('pizza')) return '🍕';
   if (lower.includes('burger')) return '🍔';
-  if (lower.includes('drink') || lower.includes('beverage') || lower.includes('cola') || lower.includes('water')) return '🥤';
-  if (lower.includes('fries') || lower.includes('finger')) return '🍟';
+  if (lower.includes('drink') || lower.includes('beverage') || lower.includes('cola') || lower.includes('water') || lower.includes('juice')) return '🥤';
+  if (lower.includes('fries') || lower.includes('finger') || lower.includes('snack')) return '🍟';
   if (lower.includes('salad')) return '🥗';
-  if (lower.includes('pasta')) return '🍝';
-  if (lower.includes('sandwich')) return '🥪';
-  if (lower.includes('taco')) return '🌮';
-  if (lower.includes('cake') || lower.includes('ice cream')) return '🍰';
+  if (lower.includes('pasta') || lower.includes('noodle')) return '🍝';
+  if (lower.includes('sandwich') || lower.includes('toast')) return '🥪';
+  if (lower.includes('taco') || lower.includes('wrap') || lower.includes('roll')) return '🌮';
+  if (lower.includes('cake') || lower.includes('ice cream') || lower.includes('dessert')) return '🍰';
   if (lower.includes('coffee') || lower.includes('tea')) return '☕';
+  if (lower.includes('biryani') || lower.includes('rice')) return '🍚';
+  if (lower.includes('soup')) return '🍲';
   return '🍽️';
 }
 
@@ -25,93 +28,121 @@ export default function ProductCard({
   onOpenModifierModal,
   onOpenComboModal,
 }) {
+  const [imgError, setImgError] = useState(false);
+
   const isModifier = product.product_type === 'modifier';
   const isCombo = product.product_type === 'combo';
-  const isVeg = !product.name.toLowerCase().includes('chicken') && !product.name.toLowerCase().includes('meat') && !product.name.toLowerCase().includes('fish');
+  const isVeg = !product.name.toLowerCase().includes('chicken') &&
+    !product.name.toLowerCase().includes('meat') &&
+    !product.name.toLowerCase().includes('fish') &&
+    !product.name.toLowerCase().includes('mutton') &&
+    !product.name.toLowerCase().includes('egg') &&
+    !product.name.toLowerCase().includes('beef') &&
+    !product.name.toLowerCase().includes('pork');
+
+  const resolvedImg = resolveImageUrl(product.image_url);
+  const showImage = resolvedImg && !imgError;
 
   return (
     <div className="product-card">
-      {isModifier && <span className="product-type-badge modifier">Customizable</span>}
-      {isCombo && <span className="product-type-badge combo">Combo Deal</span>}
+      {/* ── LEFT: Product Image & Fallback ── */}
+      <div className="product-card-left">
+        <div className="product-img-frame">
+          {showImage ? (
+            <img
+              src={resolvedImg}
+              alt={product.name}
+              className="product-img"
+              loading="lazy"
+              onError={() => setImgError(true)}
+            />
+          ) : (
+            <div className="product-img-fallback">
+              <span className="product-fallback-emoji">
+                {getDishIcon(product.name, product.product_type)}
+              </span>
+            </div>
+          )}
 
-      <div className="product-img-wrapper">
-        {product.image_url ? (
-          <img src={product.image_url} alt={product.name} className="product-img" />
-        ) : (
-          <span>{getDishIcon(product.name, product.product_type)}</span>
-        )}
+          {/* Type Badge Tagged on Image Corner */}
+          {isModifier && <span className="product-type-badge-sm modifier">Custom</span>}
+          {isCombo && <span className="product-type-badge-sm combo">Combo</span>}
+        </div>
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
-        <span
-          title={isVeg ? 'Vegetarian' : 'Non-Vegetarian'}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            width: '14px',
-            height: '14px',
-            border: `1.5px solid ${isVeg ? '#10b981' : '#ef4444'}`,
-            borderRadius: '3px',
-            padding: '2px',
-            flexShrink: 0,
-          }}
-        >
-          <span
-            style={{
-              width: '6px',
-              height: '6px',
-              borderRadius: '50%',
-              backgroundColor: isVeg ? '#10b981' : '#ef4444',
-            }}
-          />
-        </span>
-        <div className="product-name">{product.name}</div>
-      </div>
-
-      <div className="product-subtitle">{product.subtitle || 'Freshly prepared upon order.'}</div>
-
-      <div className="product-footer">
-        <div className="product-price">₹{parseFloat(product.price).toFixed(2)}</div>
-
-        {isModifier ? (
-          <button
-            className="btn-add-item"
-            onClick={() => onOpenModifierModal(product)}
-          >
-            {qtyInCart > 0 ? `Customize (${qtyInCart})` : 'Customize'}
-          </button>
-        ) : isCombo ? (
-          <button
-            className="btn-add-item"
-            onClick={() => onOpenComboModal(product)}
-          >
-            {qtyInCart > 0 ? `Combo (${qtyInCart})` : 'View Combo'}
-          </button>
-        ) : qtyInCart > 0 ? (
-          <div className="qty-counter">
-            <button
-              className="qty-btn"
-              onClick={() => onUpdateCartQty(`${product.id}__item`, -1)}
+      {/* ── RIGHT: Product Details & Action ── */}
+      <div className="product-card-right">
+        <div className="product-info-top">
+          {/* Veg / Non-Veg Indicator + Name */}
+          <div className="product-title-row">
+            <span
+              className={`diet-dot ${isVeg ? 'veg' : 'non-veg'}`}
+              title={isVeg ? 'Vegetarian' : 'Non-Vegetarian'}
             >
-              −
-            </button>
-            <span className="qty-val">{qtyInCart}</span>
-            <button
-              className="qty-btn"
-              onClick={() => onUpdateCartQty(`${product.id}__item`, 1)}
-            >
-              +
-            </button>
+              <span className="diet-dot-inner" />
+            </span>
+            <h4 className="product-name" title={product.name}>
+              {product.name}
+            </h4>
           </div>
-        ) : (
-          <button
-            className="btn-add-item"
-            onClick={() => onAddToCart(product)}
-          >
-            Add +
-          </button>
-        )}
+
+          {/* Subtitle / Description */}
+          {product.subtitle && product.subtitle.trim() && (
+            <p className="product-subtitle" title={product.subtitle}>
+              {product.subtitle}
+            </p>
+          )}
+        </div>
+
+        {/* Price & Add Button Row */}
+        <div className="product-action-row">
+          <div className="product-price">
+            ₹{parseFloat(product.price || 0).toFixed(2)}
+          </div>
+
+          <div className="product-action-btn-wrap">
+            {isModifier ? (
+              <button
+                className={`btn-add-item ${qtyInCart > 0 ? 'added' : ''}`}
+                onClick={() => onOpenModifierModal(product)}
+              >
+                {qtyInCart > 0 ? `Custom (${qtyInCart})` : 'Custom +'}
+              </button>
+            ) : isCombo ? (
+              <button
+                className={`btn-add-item ${qtyInCart > 0 ? 'added' : ''}`}
+                onClick={() => onOpenComboModal(product)}
+              >
+                {qtyInCart > 0 ? `Combo (${qtyInCart})` : 'Combo +'}
+              </button>
+            ) : qtyInCart > 0 ? (
+              <div className="qty-counter">
+                <button
+                  className="qty-btn"
+                  onClick={() => onUpdateCartQty(`${product.id}__item`, -1)}
+                  aria-label="Decrease quantity"
+                >
+                  −
+                </button>
+                <span className="qty-val">{qtyInCart}</span>
+                <button
+                  className="qty-btn"
+                  onClick={() => onUpdateCartQty(`${product.id}__item`, 1)}
+                  aria-label="Increase quantity"
+                >
+                  +
+                </button>
+              </div>
+            ) : (
+              <button
+                className="btn-add-item"
+                onClick={() => onAddToCart(product)}
+              >
+                Add +
+              </button>
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );

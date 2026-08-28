@@ -6,34 +6,57 @@ export default function Header({
   customer,
   onOpenAccount,
   onOpenAuth,
+  onOpenMenu,
 }) {
+  const userName = customer ? customer.name.split(' ')[0] : 'Sign In';
+
   return (
     <header className="app-header">
-      <div className="header-brand">
-        <div className="brand-badge">IQ</div>
-        <div>
-          <div className="brand-text">Smart Ordering</div>
-          <div className="brand-subtext">Restaurant Dine-In</div>
+      {/* ── LEFT: Brand Logo ── */}
+      <div className="header-left" onClick={onOpenMenu} title="IQ Smart Ordering">
+        <div className="header-brand-badge">IQ</div>
+        <div className="header-brand-title">
+          <span className="header-brand-name">Smart Ordering</span>
         </div>
       </div>
 
-      <div className="header-actions">
-        {/* Static Table Indicator (only visible when table is identified) */}
-        {tableId && (
-          <div className="header-table-badge" style={{ cursor: 'default' }}>
-            <span className="table-dot"></span>
-            <span>{tableNameDisplay}</span>
+      {/* ── CENTER: Prominent Current Table Name ── */}
+      <div className="header-center">
+        {tableId ? (
+          <div className="header-table-pill" title={`Ordering for ${tableNameDisplay}`}>
+            <span className="table-pulse-dot" />
+            <span className="header-table-title">{tableNameDisplay}</span>
+          </div>
+        ) : (
+          <div className="header-table-pill neutral">
+            <span>Select Table</span>
           </div>
         )}
+      </div>
 
+      {/* ── RIGHT: User Name & Profile Icon ── */}
+      <div className="header-right">
         {customer ? (
-          <button className="header-user-btn" onClick={onOpenAccount} title="View My Account / Profile">
-            <span>👤 {customer.name.split(' ')[0]}</span>
-            <span style={{ fontSize: '11px', color: 'var(--primary-hover)', fontWeight: 800 }}>Account</span>
+          <button
+            className="header-profile-btn"
+            onClick={onOpenAccount}
+            title={`Account: ${customer.name}`}
+          >
+            <span className="header-user-name">{userName}</span>
+            <div className="header-avatar-badge">
+              <span>👤</span>
+            </div>
           </button>
         ) : (
-          <button className="header-user-btn" onClick={onOpenAuth}>
-            <span>Sign In</span>
+          <button
+            className="header-profile-btn"
+            onClick={onOpenAuth}
+            title="Sign In / Register"
+          >
+            <span className="header-user-name">Sign In</span>
+            <div className="header-avatar-badge guest">
+              <span>👤</span>
+            </div>
           </button>
         )}
       </div>

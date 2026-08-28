@@ -162,23 +162,35 @@ void main() {
       );
     });
 
-    testWidgets('modifiers and combo lines are rendered as separate chips',
+    testWidgets('order items are hidden by default and expand/collapse on dropdown tap',
         (tester) async {
       await _pump(tester);
 
+      // Initially items are hidden
+      expect(find.text('Combo A'), findsNothing);
+      expect(find.text('Latte'), findsNothing);
+      expect(find.text('₹396.90'), findsOneWidget); // grand total is visible in main order info
+
+      // Tap the dropdown icon to expand
+      await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
+      await tester.pumpAndSettle();
+
+      // Now items, modifiers and sub-prices are visible
       expect(find.text('Combo A'), findsOneWidget);
       expect(find.text('Latte'), findsOneWidget);
       expect(find.text('> Burger'), findsOneWidget);
       expect(find.text('> Fries'), findsOneWidget);
       expect(find.text('• Extra shot (x2)'), findsOneWidget);
-    });
-
-    testWidgets('shows the money the Sub-Terminal sent', (tester) async {
-      await _pump(tester);
-
-      expect(find.text('₹396.90'), findsOneWidget); // grand total
       expect(find.text('₹300.00'), findsOneWidget); // 100 x 3
       expect(find.text('₹120.00'), findsOneWidget); // 60 x 2
+
+      // Tap again to collapse
+      await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
+      await tester.pumpAndSettle();
+
+      // Items are hidden again
+      expect(find.text('Combo A'), findsNothing);
+      expect(find.text('Latte'), findsNothing);
     });
 
     testWidgets('carries the customer and the handheld that rang it',

@@ -10,6 +10,7 @@ import 'package:flutter_frontend/screens/kitchen_in_screen.dart';
 import 'package:flutter_frontend/screens/kitchen_in_t_screen.dart';
 import 'package:flutter_frontend/screens/kitchen_mode_screen.dart';
 import 'package:flutter_frontend/services/order_service.dart';
+import 'package:flutter_frontend/services/settings_service.dart';
 
 late List<String> _requestedQueries;
 late List<List<String>> _statusWrites;
@@ -19,13 +20,16 @@ Map<String, dynamic> _mockDineInOrder({
   required String number,
   String status = 'KitchenIn',
   String floor = '1st Floor',
-  String table = 'T-01',
+  String table = 'Table 1',
 }) {
   return {
     'id': id,
+    'ticket_id': id,
+    'order_id': id,
     'order_number': number,
     'order_type': 'DineIn',
     'order_status': status,
+    'kitchen_ticket_status': status,
     'floor_id': 1,
     'floor_name': floor,
     'table_id': 10,
@@ -58,9 +62,12 @@ Map<String, dynamic> _mockQuickSaleOrder({
 }) {
   return {
     'id': id,
+    'ticket_id': id,
+    'order_id': id,
     'order_number': number,
     'order_type': 'QuickSale',
     'order_status': status,
+    'kitchen_ticket_status': status,
     'terminal_type': 'Primary',
     'terminal_name': terminal,
     'customer_name': customer,
@@ -101,10 +108,22 @@ http.Client _createMockClient({
       return _json({'success': true, 'claimed': true});
     }
 
-    if (path.startsWith('/api/orders/') && request.method == 'PUT') {
+    if (path.startsWith('/api/kitchen-tickets/') && path.endsWith('/ready')) {
+      final id = path.split('/')[3];
+      _statusWrites.add([id, 'Ready']);
+      return _json({'success': true, 'message': 'ready'});
+    }
+
+    if (path.startsWith('/api/kitchen-tickets/') && path.endsWith('/close')) {
+      final id = path.split('/')[3];
+      _statusWrites.add([id, 'Closed']);
+      return _json({'success': true, 'message': 'closed'});
+    }
+
+    if ((path.startsWith('/api/kitchen-tickets/') || path.startsWith('/api/orders/')) && request.method == 'PUT') {
       final id = path.split('/')[3];
       final body = jsonDecode(request.body) as Map<String, dynamic>;
-      final status = body['order_status'] as String;
+      final status = (body['status'] ?? body['order_status']) as String;
       _statusWrites.add([id, status]);
       return _json({'success': true, 'message': 'ok'});
     }
@@ -113,24 +132,33 @@ http.Client _createMockClient({
       return _json({'success': true, 'message': 'table updated'});
     }
 
-    if (path.startsWith('/api/orders')) {
+    if (path.startsWith('/api/kitchen-tickets') || path.startsWith('/api/orders')) {
       _requestedQueries.add(request.url.query);
       final status = request.url.queryParameters['status'] ?? '';
       final orderType = request.url.queryParameters['order_type'] ?? '';
 
       List<Map<String, dynamic>> orders = [];
 
-      if (orderType == 'DineIn' && status == 'KitchenIn') {
+      if (orderType == 'DineIn') {
         orders = dineInOrders ?? [_mockDineInOrder(id: 101, number: 'DIN-001')];
-      } else if (orderType == 'QuickSale' && status == 'Pending') {
-        orders = qsPendingOrders ?? [_mockQuickSaleOrder(id: 201, number: 'QS-001', status: 'Pending')];
-      } else if (orderType == 'QuickSale' && status == 'KitchenIn') {
-        orders = qsKitchenOrders ?? [_mockQuickSaleOrder(id: 202, number: 'QS-002', status: 'KitchenIn')];
+      } else if (orderType == 'QuickSale') {
+        if (qsPendingOrders != null || qsKitchenOrders != null) {
+          orders = [
+            if (qsPendingOrders != null) ...qsPendingOrders,
+            if (qsKitchenOrders != null) ...qsKitchenOrders,
+          ];
+        } else {
+          orders = [
+            _mockQuickSaleOrder(id: 201, number: 'QS-001', status: 'Pending'),
+            _mockQuickSaleOrder(id: 202, number: 'QS-002', status: 'KitchenIn'),
+          ];
+        }
       }
 
       return _json({
         'success': true,
         'orders': orders,
+        'tickets': orders,
         'pagination': {
           'total': orders.length,
           'page': 1,
@@ -162,8 +190,9 @@ void main() {
   setUp(() {
     _requestedQueries = [];
     _statusWrites = [];
-    SharedPreferences.setMockInitialValues({});
-    OrderService.instance.client = _createMockClient();
+    final client = _createMockClient();
+    OrderService.instance.client = client;
+    SettingsService.instance.client = client;
   });
 
   group('Kitchen Mode Navigation Buttons', () {
@@ -225,8 +254,7 @@ void main() {
 
       // Verify specific channel chips
       expect(find.text('Dine In'), findsWidgets);
-      expect(find.text('1st Floor'), findsOneWidget);
-      expect(find.text('T-01'), findsOneWidget);
+      expect(find.text('Table 1'), findsOneWidget);
       expect(find.text('Quick Sale'), findsWidgets);
     });
 
@@ -242,9 +270,7 @@ void main() {
       expect(find.text('DIN-001'), findsOneWidget);
       expect(find.text('QS-001'), findsNothing);
       expect(find.text('QS-002'), findsNothing);
-      expect(find.text('1st Floor'), findsOneWidget);
-      expect(find.text('T-01'), findsOneWidget);
-      expect(find.widgetWithText(ElevatedButton, 'Complete Order'), findsOneWidget);
+      expect(find.widgetWithText(ElevatedButton, 'Ready'), findsOneWidget);
     });
 
     testWidgets('Quick Sale tab shows only Quick Sale orders', (tester) async {
@@ -260,7 +286,7 @@ void main() {
       expect(find.text('QS-001'), findsOneWidget);
       expect(find.text('QS-002'), findsOneWidget);
       expect(find.text('Walk-in John'), findsWidgets);
-      expect(find.widgetWithText(ElevatedButton, 'Kitchen In'), findsOneWidget);
+      expect(find.widgetWithText(ElevatedButton, 'Ready'), findsWidgets);
     });
 
     testWidgets('Switching tabs dynamically updates view', (tester) async {
@@ -290,7 +316,7 @@ void main() {
       expect(find.text('QS-001'), findsOneWidget);
     });
 
-    testWidgets('Completing a Dine In order sends update and removes card', (tester) async {
+    testWidgets('Completing a Dine In order sends update and marks ticket Ready', (tester) async {
       OrderService.instance.client = _createMockClient(
         dineInOrders: [_mockDineInOrder(id: 101, number: 'DIN-001')],
         qsPendingOrders: [],
@@ -301,39 +327,35 @@ void main() {
 
       expect(find.text('DIN-001'), findsOneWidget);
 
-      await tester.tap(find.widgetWithText(ElevatedButton, 'Complete Order'));
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Ready'));
       await tester.pumpAndSettle();
 
       expect(_statusWrites, [
-        ['101', OrderService.statusCompleted],
+        ['101', 'Ready'],
       ]);
-      expect(find.text('DIN-001'), findsNothing);
-      expect(find.text('No Dine-In Orders'), findsOneWidget);
+      expect(find.widgetWithText(ElevatedButton, 'Close Ticket'), findsOneWidget);
     });
 
-    testWidgets('Moving Quick Sale ticket to Kitchen In updates status and changes buttons', (tester) async {
+    testWidgets('Closing a Ready Quick Sale ticket updates status and removes card', (tester) async {
       OrderService.instance.client = _createMockClient(
         dineInOrders: [],
-        qsPendingOrders: [_mockQuickSaleOrder(id: 201, number: 'QS-001', status: 'Pending')],
-        qsKitchenOrders: [],
+        qsPendingOrders: [],
+        qsKitchenOrders: [_mockQuickSaleOrder(id: 202, number: 'QS-002', status: 'Ready')],
       );
 
       await _pumpScreen(tester, const KitchenModeScreen(initialTab: KitchenModeTab.quickSale));
 
-      expect(find.text('QS-001'), findsOneWidget);
-      expect(find.text('New'), findsOneWidget);
-      expect(find.widgetWithText(ElevatedButton, 'Kitchen In'), findsOneWidget);
+      expect(find.text('QS-002'), findsOneWidget);
+      expect(find.widgetWithText(ElevatedButton, 'Close Ticket'), findsOneWidget);
 
-      await tester.tap(find.widgetWithText(ElevatedButton, 'Kitchen In'));
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Close Ticket'));
       await tester.pumpAndSettle();
 
       expect(_statusWrites, [
-        ['201', OrderService.statusKitchenIn],
+        ['202', 'Closed'],
       ]);
-      expect(find.text('QS-001'), findsOneWidget);
-      expect(find.text('New'), findsNothing);
-      expect(find.widgetWithText(ElevatedButton, 'Kitchen In'), findsNothing);
-      expect(find.widgetWithText(ElevatedButton, 'Complete Order'), findsOneWidget);
+      expect(find.text('QS-002'), findsNothing);
+      expect(find.text('No Quick Sale Tickets'), findsOneWidget);
     });
 
     testWidgets('Exit Kitchen Mode button exits the screen', (tester) async {

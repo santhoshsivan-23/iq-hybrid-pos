@@ -33,6 +33,9 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
   bool _isLoading          = true;
   List<dynamic> _orders    = [];
 
+  /// Tracks order IDs that have their item details expanded.
+  final Set<int> _expandedOrderIds = {};
+
   /// Orders with a completion in flight. Prevents double-tap and defers
   /// any live-order refresh until the write commits.
   final Set<int> _completingIds = {};
@@ -140,6 +143,7 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
           (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == orderId,
         );
         _completingIds.remove(orderId);
+        _expandedOrderIds.remove(orderId);
       });
 
       _showSnackBar('Order completed! Table is now available.');
@@ -402,6 +406,7 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
     final createdAt  = order['created_at']   as String?;
     final items      = order['items']        as List<dynamic>? ?? [];
     final isCompleting = _completingIds.contains(orderId);
+    final isExpanded   = _expandedOrderIds.contains(orderId);
 
     // Elapsed time badge
     String elapsed = '';
@@ -489,7 +494,7 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
                 const Spacer(),
 
                 // Elapsed time
-                if (elapsed.isNotEmpty)
+                if (elapsed.isNotEmpty) ...[
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(
@@ -498,6 +503,42 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
                     ),
                     child: Text(elapsed, style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w600, color: const Color(0xFF92400E))),
                   ),
+                  const SizedBox(width: 8),
+                ],
+
+                // Expand/collapse icon button
+                Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap: () {
+                      setState(() {
+                        if (_expandedOrderIds.contains(orderId)) {
+                          _expandedOrderIds.remove(orderId);
+                        } else {
+                          _expandedOrderIds.add(orderId);
+                        }
+                      });
+                    },
+                    borderRadius: BorderRadius.circular(6),
+                    child: Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFE0A3),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: AnimatedRotation(
+                        turns: isExpanded ? 0.5 : 0.0,
+                        duration: const Duration(milliseconds: 250),
+                        curve: Curves.easeInOut,
+                        child: const Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 18,
+                          color: Color(0xFF92400E),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -522,77 +563,90 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 14),
 
-                // Items list
-                Text('Items (${items.length})', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark)),
-                const SizedBox(height: 8),
-                ...items.map((item) {
-                  final it = item as Map<String, dynamic>;
-                  final rawName = it['product_name'] as String? ?? 'Product';
-                  final qty   = AppConstants.parseInt(it['quantity'], 1);
-                  final price = AppConstants.parseDouble(it['price']);
-                  final total = price * qty;
-
-                  final nameLines = rawName.split('\n');
-                  final mainName  = nameLines.first;
-                  final subLines  = nameLines.skip(1).toList();
-
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
+                // Expandable items section
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 250),
+                  curve: Curves.easeInOut,
+                  clipBehavior: Clip.hardEdge,
+                  child: isExpanded
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Container(
-                              width: 6, height: 6,
-                              decoration: const BoxDecoration(shape: BoxShape.circle, color: Color(0xFFF59E0B)),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                mainName,
-                                style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
-                              ),
-                            ),
-                            Text(
-                              '× $qty',
-                              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextMedium),
-                            ),
-                            const SizedBox(width: 10),
-                            Text(
-                              '₹${total.toStringAsFixed(2)}',
-                              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
-                            ),
-                          ],
-                        ),
-                        if (subLines.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(left: 14, top: 2),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: subLines.map((line) {
-                                final isCombo = line.trimLeft().startsWith('>');
-                                final color = isCombo ? const Color(0xFFD97706) : const Color(0xFF8B5CF6);
-                                return Text(
-                                  line,
-                                  style: GoogleFonts.inter(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: color,
-                                  ),
-                                );
-                              }).toList(),
-                            ),
-                          ),
-                      ],
-                    ),
-                  );
-                }),
+                            const SizedBox(height: 14),
+                            // Items list
+                            Text('Items (${items.length})', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark)),
+                            const SizedBox(height: 8),
+                            ...items.map((item) {
+                              final it = item as Map<String, dynamic>;
+                              final rawName = it['product_name'] as String? ?? 'Product';
+                              final qty   = AppConstants.parseInt(it['quantity'], 1);
+                              final price = AppConstants.parseDouble(it['price']);
+                              final total = price * qty;
 
-                const SizedBox(height: 14),
-                const Divider(height: 1, color: Color(0xFFF3F4F6)),
+                              final nameLines = rawName.split('\n');
+                              final mainName  = nameLines.first;
+                              final subLines  = nameLines.skip(1).toList();
+
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 4),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Container(
+                                          width: 6, height: 6,
+                                          decoration: const BoxDecoration(shape: BoxShape.circle, color: Color(0xFFF59E0B)),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            mainName,
+                                            style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                                          ),
+                                        ),
+                                        Text(
+                                          '× $qty',
+                                          style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextMedium),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Text(
+                                          '₹${total.toStringAsFixed(2)}',
+                                          style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                                        ),
+                                      ],
+                                    ),
+                                    if (subLines.isNotEmpty)
+                                      Padding(
+                                        padding: const EdgeInsets.only(left: 14, top: 2),
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: subLines.map((line) {
+                                            final isCombo = line.trimLeft().startsWith('>');
+                                            final color = isCombo ? const Color(0xFFD97706) : const Color(0xFF8B5CF6);
+                                            return Text(
+                                              line,
+                                              style: GoogleFonts.inter(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                                color: color,
+                                              ),
+                                            );
+                                          }).toList(),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              );
+                            }),
+                            const SizedBox(height: 14),
+                            const Divider(height: 1, color: Color(0xFFF3F4F6)),
+                          ],
+                        )
+                      : const SizedBox(width: double.infinity, height: 0),
+                ),
+
                 const SizedBox(height: 12),
 
                 // Total row + Complete button

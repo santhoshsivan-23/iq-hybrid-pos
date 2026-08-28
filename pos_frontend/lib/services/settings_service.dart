@@ -22,6 +22,8 @@ class SettingsService {
   static const String prefGridColumnsKey = 'configured_product_grid_columns';
   static const String prefShowProductImagesKey = 'configured_show_product_images';
   static const String prefOdsGridColumnsKey = 'configured_ods_card_grid_columns';
+  static const String prefKdsGridColumnsKey = 'configured_kds_card_grid_columns';
+  static const String prefKdsOrientationKey = 'configured_kds_orientation';
 
   // ── SQLite DB for local persistent settings ───────────────────────
   static Database? _sqliteDb;
@@ -335,6 +337,107 @@ class SettingsService {
         body: jsonEncode({
           'setting_key': 'ods_card_grid_columns',
           'setting_value': columns.toString(),
+        }),
+      ).timeout(const Duration(seconds: 5));
+    } catch (_) {}
+
+    return true;
+  }
+
+  /// Get KDS card grid column count (1, 2, or 3; default 1) from SQLite/cache
+  Future<int> getKdsCardGridColumns() async {
+    // 1. Try SQLite first
+    final sqliteVal = await _getSqliteValue('kds_card_grid_columns');
+    if (sqliteVal != null) {
+      final cols = int.tryParse(sqliteVal);
+      if (cols != null && (cols == 1 || cols == 2 || cols == 3)) {
+        return cols;
+      }
+    }
+
+    // 2. Fallback to SharedPreferences
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final cols = prefs.getInt(prefKdsGridColumnsKey);
+      if (cols != null && (cols == 1 || cols == 2 || cols == 3)) {
+        return cols;
+      }
+    } catch (_) {}
+
+    return 1; // Default 1 card per row
+  }
+
+  /// Save KDS card grid column count (1, 2, or 3) to SQLite and local cache
+  Future<bool> setKdsCardGridColumns(int columns) async {
+    if (columns != 1 && columns != 2 && columns != 3) return false;
+
+    // 1. Save to SQLite
+    await _setSqliteValue('kds_card_grid_columns', columns.toString());
+
+    // 2. Save to SharedPreferences
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(prefKdsGridColumnsKey, columns);
+    } catch (_) {}
+
+    // 3. Sync to backend setting key if available
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+      await client.post(
+        uri,
+        headers: AppConstants.jsonHeaders,
+        body: jsonEncode({
+          'setting_key': 'kds_card_grid_columns',
+          'setting_value': columns.toString(),
+        }),
+      ).timeout(const Duration(seconds: 5));
+    } catch (_) {}
+
+    return true;
+  }
+
+  /// Get KDS layout orientation ('Vertical' or 'Horizontal'; default 'Vertical')
+  Future<String> getKdsOrientation() async {
+    // 1. Try SQLite first
+    final sqliteVal = await _getSqliteValue('kds_orientation');
+    if (sqliteVal != null && (sqliteVal == 'Vertical' || sqliteVal == 'Horizontal')) {
+      return sqliteVal;
+    }
+
+    // 2. Fallback to SharedPreferences
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final ori = prefs.getString(prefKdsOrientationKey);
+      if (ori != null && (ori == 'Vertical' || ori == 'Horizontal')) {
+        return ori;
+      }
+    } catch (_) {}
+
+    return 'Vertical'; // Default Vertical
+  }
+
+  /// Save KDS layout orientation ('Vertical' or 'Horizontal') to SQLite and local cache
+  Future<bool> setKdsOrientation(String orientation) async {
+    if (orientation != 'Vertical' && orientation != 'Horizontal') return false;
+
+    // 1. Save to SQLite
+    await _setSqliteValue('kds_orientation', orientation);
+
+    // 2. Save to SharedPreferences
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(prefKdsOrientationKey, orientation);
+    } catch (_) {}
+
+    // 3. Sync to backend setting key if available
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+      await client.post(
+        uri,
+        headers: AppConstants.jsonHeaders,
+        body: jsonEncode({
+          'setting_key': 'kds_orientation',
+          'setting_value': orientation,
         }),
       ).timeout(const Duration(seconds: 5));
     } catch (_) {}

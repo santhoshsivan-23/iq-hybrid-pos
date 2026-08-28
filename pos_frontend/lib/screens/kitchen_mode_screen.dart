@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/order_service.dart';
+import '../services/settings_service.dart';
 import '../services/socket_service.dart';
 import '../utils/currency.dart';
 import 'ods_screen.dart';
@@ -59,6 +60,8 @@ class KitchenModeScreen extends StatefulWidget {
 class _KitchenModeScreenState extends State<KitchenModeScreen> {
   late KitchenModeTab _activeTab;
   bool _isLoading = true;
+  int _gridColumns = 1;
+  String _orientation = 'Vertical';
 
   List<dynamic> _dineInOrders    = [];
   List<dynamic> _quickSaleOrders = [];
@@ -77,12 +80,24 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
   void initState() {
     super.initState();
     _activeTab = widget.initialTab;
+    _loadKdsSettings();
     _fetchAllOrders();
 
     _orderSub   = SocketService.instance.onOrderChanged.listen((_) => _onLiveEvent());
     _createdSub = SocketService.instance.onTicketCreated.listen((_) => _onLiveEvent());
     _readySub   = SocketService.instance.onTicketReady.listen((_) => _onLiveEvent());
     _closedSub  = SocketService.instance.onTicketClosed.listen((_) => _onLiveEvent());
+  }
+
+  Future<void> _loadKdsSettings() async {
+    final cols = await SettingsService.instance.getKdsCardGridColumns();
+    final ori = await SettingsService.instance.getKdsOrientation();
+    if (mounted) {
+      setState(() {
+        _gridColumns = cols;
+        _orientation = ori;
+      });
+    }
   }
 
   @override
@@ -357,6 +372,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     final bothCount     = _bothOrders.length;
 
     return Container(
+      width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: const BoxDecoration(
         color: Colors.white,
@@ -369,10 +385,9 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
           ),
         ],
       ),
-      child: Row(
-        children: [
-          // Exit button
-          OutlinedButton.icon(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final exitBtn = OutlinedButton.icon(
             onPressed: () => Navigator.of(context).pop(),
             icon: const Icon(Icons.fullscreen_exit_rounded, size: 20, color: AppConstants.posTextDark),
             label: Text(
@@ -389,11 +404,9 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
               side: const BorderSide(color: Color(0xFFE5E7EB)),
               backgroundColor: const Color(0xFFF9FAFB),
             ),
-          ),
-          const SizedBox(width: 14),
+          );
 
-          // Brand badge
-          Container(
+          final brandBadge = Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
               color: const Color(0xFFFFF7ED),
@@ -414,39 +427,9 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                 ),
               ],
             ),
-          ),
+          );
 
-          const Spacer(),
-
-          // ODS Mode button — not required in Kitchen Mode (KDS)
-          /*
-          ElevatedButton.icon(
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => const OdsScreen(
-                    initialTab: OdsModeTab.both,
-                  ),
-                ),
-              ).then((_) => _fetchAllOrders(showSpinner: false));
-            },
-            icon:  const Icon(Icons.display_settings_rounded, size: 18, color: Colors.white),
-            label: Text(
-              'ODS Mode',
-              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
-            ),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF6366F1),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              elevation: 0,
-            ),
-          ),
-          const SizedBox(width: 10),
-          */
-
-          // Center Tabs: Dine In | Quick Sale | Both
-          Container(
+          final centerTabs = Container(
             padding: const EdgeInsets.all(4),
             decoration: BoxDecoration(
               color: const Color(0xFFF3F4F6),
@@ -480,12 +463,9 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                 ),
               ],
             ),
-          ),
+          );
 
-          const Spacer(),
-
-          // Live socket indicator
-          Container(
+          final liveIndicator = Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
               color: AppConstants.posGreenLight,
@@ -513,11 +493,9 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                 ),
               ],
             ),
-          ),
-          const SizedBox(width: 10),
+          );
 
-          // Refresh button
-          IconButton(
+          final refreshBtn = IconButton(
             onPressed: () => _fetchAllOrders(),
             tooltip: 'Refresh orders',
             icon: const Icon(Icons.refresh_rounded, color: AppConstants.posGreen),
@@ -526,8 +504,39 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
               side: const BorderSide(color: Color(0xFFE5E7EB)),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
             ),
-          ),
-        ],
+          );
+
+          return SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minWidth: constraints.maxWidth),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      exitBtn,
+                      const SizedBox(width: 14),
+                      brandBadge,
+                    ],
+                  ),
+                  const SizedBox(width: 16),
+                  centerTabs,
+                  const SizedBox(width: 16),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      liveIndicator,
+                      const SizedBox(width: 10),
+                      refreshBtn,
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -684,31 +693,107 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
   // ── ORDER LIST ────────────────────────────────────────────────────────────
 
   Widget _buildOrderList(List<dynamic> orders) {
+    if (_orientation == 'Horizontal') {
+      return _buildHorizontalOrderList(orders);
+    }
+    return _buildVerticalOrderList(orders);
+  }
+
+  Widget _buildVerticalOrderList(List<dynamic> orders) {
+    if (_gridColumns <= 1) {
+      return ListView.builder(
+        padding: const EdgeInsets.all(20),
+        itemCount: orders.length,
+        itemBuilder: (_, i) => _buildUnifiedCard(orders[i] as Map<String, dynamic>),
+      );
+    }
+
+    final rowCount = (orders.length / _gridColumns).ceil();
     return ListView.builder(
       padding: const EdgeInsets.all(20),
-      itemCount: orders.length,
-      itemBuilder: (_, i) => _buildUnifiedCard(orders[i] as Map<String, dynamic>),
+      itemCount: rowCount,
+      itemBuilder: (context, rowIndex) {
+        final startIndex = rowIndex * _gridColumns;
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: List.generate(_gridColumns, (colIndex) {
+              final itemIndex = startIndex + colIndex;
+              if (itemIndex < orders.length) {
+                return Expanded(
+                  child: Padding(
+                    padding: EdgeInsets.only(
+                      left: colIndex == 0 ? 0 : 8,
+                      right: colIndex == _gridColumns - 1 ? 0 : 8,
+                    ),
+                    child: _buildUnifiedCard(
+                      orders[itemIndex] as Map<String, dynamic>,
+                      isGridCard: true,
+                    ),
+                  ),
+                );
+              } else {
+                return const Expanded(child: SizedBox());
+              }
+            }),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildHorizontalOrderList(List<dynamic> orders) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final totalWidth = constraints.maxWidth;
+        final colCount = _gridColumns.clamp(1, 3);
+        const spacing = 16.0;
+        const totalHorizontalPadding = 40.0;
+        final availableWidth = totalWidth - totalHorizontalPadding - ((colCount - 1) * spacing);
+        final dynamicWidth = (availableWidth / colCount).clamp(320.0, 800.0);
+
+        return ListView.builder(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.all(20),
+          itemCount: orders.length,
+          itemBuilder: (context, index) {
+            return Container(
+              width: dynamicWidth,
+              margin: EdgeInsets.only(
+                right: index == orders.length - 1 ? 0 : spacing,
+              ),
+              child: SingleChildScrollView(
+                child: _buildUnifiedCard(
+                  orders[index] as Map<String, dynamic>,
+                  isGridCard: true,
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 
   // ── UNIFIED ORDER CARD ────────────────────────────────────────────────────
 
-  Widget _buildUnifiedCard(Map<String, dynamic> ticket) {
+  Widget _buildUnifiedCard(Map<String, dynamic> ticket, {bool isGridCard = false}) {
     // Both Dine-In and Quick Sale data comes from kitchen_tickets.
     // order_type field identifies which card style to use.
     final orderType = ticket['order_type'] as String? ?? 'DineIn';
     final isDineIn = orderType.toLowerCase() == 'dinein';
 
     if (isDineIn) {
-      return _buildDineInCard(ticket);
+      return _buildDineInCard(ticket, isGridCard: isGridCard);
     } else {
-      return _buildQuickSaleCard(ticket);
+      return _buildQuickSaleCard(ticket, isGridCard: isGridCard);
     }
   }
 
   // ── DINE IN CARD ──────────────────────────────────────────────
 
-  Widget _buildDineInCard(Map<String, dynamic> ticket) {
+  Widget _buildDineInCard(Map<String, dynamic> ticket, {bool isGridCard = false}) {
     final ticketId   = AppConstants.parseInt(ticket['ticket_id']);
     final orderNum   = ticket['order_number'] as String? ?? 'ORD-0000';
     final tableName  = ticket['table_name']   as String? ?? '—';
@@ -743,7 +828,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     final deep      = isReady ? _kReadyDeep   : (isOverdue ? const Color(0xFFBE123C) : _kKitchenDeep);
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 16),
+      margin: EdgeInsets.only(bottom: isGridCard ? 0 : 16),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
@@ -842,17 +927,16 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 // Channel + Floor & Table row
-                Row(
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     _infoChip(Icons.table_restaurant_rounded, 'Dine In', _kDineInBg, _kDineInAccent),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: _infoChip(Icons.table_bar_rounded, tableName, AppConstants.posGreenLight, AppConstants.posGreen),
-                    ),
-                    const Spacer(),
+                    _infoChip(Icons.table_bar_rounded, tableName, AppConstants.posGreenLight, AppConstants.posGreen),
                     Text(
                       _formatTime(createdAt),
-                      style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextLight),
+                      style: GoogleFonts.inter(fontSize: 11.5, color: AppConstants.posTextLight),
                     ),
                   ],
                 ),
@@ -879,21 +963,27 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                 // Total row + Action button (Ready / Close Ticket)
                 Row(
                   children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Total Amount', style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium)),
-                        Text(
-                          formatCurrency(grandTotal),
-                          style: GoogleFonts.inter(fontSize: 20, fontWeight: FontWeight.w800, color: AppConstants.posGreen),
-                        ),
-                      ],
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Total Amount', style: GoogleFonts.inter(fontSize: 11.5, color: AppConstants.posTextMedium)),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              formatCurrency(grandTotal),
+                              style: GoogleFonts.inter(fontSize: 19, fontWeight: FontWeight.w800, color: AppConstants.posGreen),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    const Spacer(),
+                    const SizedBox(width: 8),
                     isCompleting
                         ? SizedBox(
-                            width: 130,
-                            height: 44,
+                            width: 120,
+                            height: 42,
                             child: Center(
                               child: CircularProgressIndicator(color: accent, strokeWidth: 2.5),
                             ),
@@ -901,28 +991,28 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                         : (isReady
                             ? ElevatedButton.icon(
                                 onPressed: () => _closeTicket(ticket),
-                                icon: const Icon(Icons.close_rounded, size: 18, color: Colors.white),
+                                icon: const Icon(Icons.close_rounded, size: 16, color: Colors.white),
                                 label: Text(
                                   'Close Ticket',
-                                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
+                                  style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.w700, color: Colors.white),
                                 ),
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: const Color(0xFFEF4444),
-                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                                   elevation: 0,
                                 ),
                               )
                             : ElevatedButton.icon(
                                 onPressed: () => _markTicketReady(ticket),
-                                icon: const Icon(Icons.check_rounded, size: 18, color: Colors.white),
+                                icon: const Icon(Icons.check_rounded, size: 16, color: Colors.white),
                                 label: Text(
                                   'Ready',
-                                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
+                                  style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.w700, color: Colors.white),
                                 ),
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: _kKitchenAccent,
-                                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                                   elevation: 0,
                                 ),
@@ -939,7 +1029,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
 
   // ── QUICK SALE CARD ───────────────────────────────────────────
 
-  Widget _buildQuickSaleCard(Map<String, dynamic> ticket) {
+  Widget _buildQuickSaleCard(Map<String, dynamic> ticket, {bool isGridCard = false}) {
     final ticketId   = AppConstants.parseInt(ticket['ticket_id']);
     final orderNum   = ticket['order_number'] as String? ?? 'ORD-0000';
     final customer   = ticket['customer_name'] as String?;
@@ -970,7 +1060,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     }
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 16),
+      margin: EdgeInsets.only(bottom: isGridCard ? 0 : 16),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
@@ -1042,19 +1132,17 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     _infoChip(Icons.shopping_bag_rounded, 'Quick Sale', AppConstants.posGreenLight, AppConstants.posGreen),
-                    if (customer != null && customer.isNotEmpty) ...[
-                      const SizedBox(width: 6),
-                      Flexible(child: _infoChip(Icons.person_rounded, customer, const Color(0xFFEEF2FF), const Color(0xFF6366F1))),
-                    ],
-                    if (terminal != null && terminal.isNotEmpty) ...[
-                      const SizedBox(width: 6),
-                      Flexible(child: _infoChip(Icons.tablet_mac_rounded, terminal, _kPendingBg, _kPendingAccent)),
-                    ],
-                    const Spacer(),
-                    Text(_formatTime(createdAt), style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextLight)),
+                    if (customer != null && customer.isNotEmpty)
+                      _infoChip(Icons.person_rounded, customer, const Color(0xFFEEF2FF), const Color(0xFF6366F1)),
+                    if (terminal != null && terminal.isNotEmpty)
+                      _infoChip(Icons.tablet_mac_rounded, terminal, _kPendingBg, _kPendingAccent),
+                    Text(_formatTime(createdAt), style: GoogleFonts.inter(fontSize: 11.5, color: AppConstants.posTextLight)),
                   ],
                 ),
                 const SizedBox(height: 14),
@@ -1069,38 +1157,47 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
 
                 Row(
                   children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Total Amount', style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium)),
-                        Text(formatCurrency(grandTotal), style: GoogleFonts.inter(fontSize: 20, fontWeight: FontWeight.w800, color: AppConstants.posGreen)),
-                      ],
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Total Amount', style: GoogleFonts.inter(fontSize: 11.5, color: AppConstants.posTextMedium)),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              formatCurrency(grandTotal),
+                              style: GoogleFonts.inter(fontSize: 19, fontWeight: FontWeight.w800, color: AppConstants.posGreen),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    const Spacer(),
+                    const SizedBox(width: 8),
                     isBusy
                         ? SizedBox(
-                            width: 130, height: 44,
+                            width: 120, height: 42,
                             child: Center(child: CircularProgressIndicator(color: accent, strokeWidth: 2.5)),
                           )
                         : (isReady
                             ? ElevatedButton.icon(
                                 onPressed: () => _closeTicket(ticket),
-                                icon: const Icon(Icons.close_rounded, size: 18, color: Colors.white),
-                                label: Text('Close Ticket', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white)),
+                                icon: const Icon(Icons.close_rounded, size: 16, color: Colors.white),
+                                label: Text('Close Ticket', style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.w700, color: Colors.white)),
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: const Color(0xFFEF4444),
-                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                                   elevation: 0,
                                 ),
                               )
                             : ElevatedButton.icon(
                                 onPressed: () => _markTicketReady(ticket),
-                                icon: const Icon(Icons.check_rounded, size: 18, color: Colors.white),
-                                label: Text('Ready', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white)),
+                                icon: const Icon(Icons.check_rounded, size: 16, color: Colors.white),
+                                label: Text('Ready', style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.w700, color: Colors.white)),
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: _kKitchenAccent,
-                                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                                   elevation: 0,
                                 ),
@@ -1131,8 +1228,10 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
+                margin: const EdgeInsets.only(top: 5),
                 width: 6,
                 height: 6,
                 decoration: BoxDecoration(shape: BoxShape.circle, color: accent),
@@ -1141,6 +1240,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
               Expanded(
                 child: Text(
                   mainName,
+                  softWrap: true,
                   style: GoogleFonts.inter(
                     fontSize: 13,
                     fontWeight: FontWeight.w700,
@@ -1148,15 +1248,16 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                   ),
                 ),
               ),
+              const SizedBox(width: 8),
               Text(
-                'Ã— $qty',
+                '× $qty',
                 style: GoogleFonts.inter(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                   color: AppConstants.posTextMedium,
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               Text(
                 formatCurrency(total),
                 style: GoogleFonts.inter(
@@ -1179,6 +1280,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                       : const Color(0xFF8B5CF6);
                   return Text(
                     line,
+                    softWrap: true,
                     style: GoogleFonts.inter(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
@@ -1195,23 +1297,21 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
 
   Widget _infoChip(IconData icon, String label, Color bg, Color fg) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(8)),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 14, color: fg),
-          const SizedBox(width: 5),
-          Flexible(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: GoogleFonts.inter(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: fg,
-              ),
+          Icon(icon, size: 13, color: fg),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.inter(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: fg,
             ),
           ),
         ],

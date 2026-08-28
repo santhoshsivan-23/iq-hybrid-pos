@@ -2,6 +2,17 @@
 
 export const API_BASE = import.meta.env.VITE_API_URL || 'https://eleni-unjoyous-nonprovocatively.ngrok-free.dev';
 
+export function resolveImageUrl(imageUrl) {
+  if (!imageUrl || typeof imageUrl !== 'string') return null;
+  const trimmed = imageUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('data:')) {
+    return trimmed;
+  }
+  const cleanPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  return `${API_BASE}${cleanPath}`;
+}
+
 async function apiRequest(endpoint, options = {}) {
   const url = endpoint.startsWith('http') ? endpoint : `${API_BASE}${endpoint}`;
   const headers = {

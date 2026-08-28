@@ -56,6 +56,9 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
   bool _isLoading = true;
   List<dynamic> _orders = [];
 
+  /// Tracks order IDs that have their item details expanded.
+  final Set<int> _expandedOrderIds = {};
+
   /// Orders with a status change in flight, so a card cannot be double-tapped
   /// into two conflicting writes.
   final Set<int> _busyIds = {};
@@ -286,6 +289,7 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
         (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == orderId,
       );
       _finishWrite(orderId);
+      _expandedOrderIds.remove(orderId);
     });
     _showSnackBar(ticket == null
         ? 'Order completed and receipt printed.'
@@ -632,6 +636,7 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
     final isBusy       = _busyIds.contains(orderId);
     final ticketId     = _orderToTicketId[orderId];
     final isTicketBusy = ticketId != null && _busyTicketIds.contains(ticketId);
+    final isExpanded   = _expandedOrderIds.contains(orderId);
 
     final pending = _isPending(order);
     final accent = pending ? _kPendingAccent : _kKitchenAccent;
@@ -744,7 +749,7 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
                   const SizedBox(width: 10),
                 ],
 
-                if (elapsed.isNotEmpty)
+                if (elapsed.isNotEmpty) ...[
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 8,
@@ -763,6 +768,42 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
                       ),
                     ),
                   ),
+                  const SizedBox(width: 8),
+                ],
+
+                // Expand/collapse icon button
+                Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap: () {
+                      setState(() {
+                        if (_expandedOrderIds.contains(orderId)) {
+                          _expandedOrderIds.remove(orderId);
+                        } else {
+                          _expandedOrderIds.add(orderId);
+                        }
+                      });
+                    },
+                    borderRadius: BorderRadius.circular(6),
+                    child: Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: border,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: AnimatedRotation(
+                        turns: isExpanded ? 0.5 : 0.0,
+                        duration: const Duration(milliseconds: 250),
+                        curve: Curves.easeInOut,
+                        child: Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 18,
+                          color: deep,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -815,104 +856,114 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 14),
 
-                Text(
-                  'Items (${items.length})',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posTextDark,
-                  ),
-                ),
-                const SizedBox(height: 8),
-
-                // Identical rendering to Kitchen In and Sales History: the
-                // combo/modifier sub-lines are carried inside product_name.
-                ...items.map((item) {
-                  final it = item as Map<String, dynamic>;
-                  final rawName = it['product_name'] as String? ?? 'Product';
-                  final qty = AppConstants.parseInt(it['quantity'], 1);
-                  final price = AppConstants.parseDouble(it['price']);
-                  final total = price * qty;
-
-                  final nameLines = rawName.split('\n');
-                  final mainName = nameLines.first;
-                  final subLines = nameLines.skip(1).toList();
-
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
+                // Expandable items section
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 250),
+                  curve: Curves.easeInOut,
+                  clipBehavior: Clip.hardEdge,
+                  child: isExpanded
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Container(
-                              width: 6,
-                              height: 6,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: accent,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                mainName,
-                                style: GoogleFonts.inter(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppConstants.posTextDark,
-                                ),
-                              ),
-                            ),
+                            const SizedBox(height: 14),
                             Text(
-                              '× $qty',
-                              style: GoogleFonts.inter(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: AppConstants.posTextMedium,
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Text(
-                              formatCurrency(total),
+                              'Items (${items.length})',
                               style: GoogleFonts.inter(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w700,
                                 color: AppConstants.posTextDark,
                               ),
                             ),
-                          ],
-                        ),
-                        if (subLines.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(left: 14, top: 2),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: subLines.map((line) {
-                                final isCombo = line.trimLeft().startsWith('>');
-                                final color = isCombo
-                                    ? const Color(0xFFD97706)
-                                    : const Color(0xFF8B5CF6);
-                                return Text(
-                                  line,
-                                  style: GoogleFonts.inter(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: color,
-                                  ),
-                                );
-                              }).toList(),
-                            ),
-                          ),
-                      ],
-                    ),
-                  );
-                }),
+                            const SizedBox(height: 8),
+                            ...items.map((item) {
+                              final it = item as Map<String, dynamic>;
+                              final rawName = it['product_name'] as String? ?? 'Product';
+                              final qty = AppConstants.parseInt(it['quantity'], 1);
+                              final price = AppConstants.parseDouble(it['price']);
+                              final total = price * qty;
 
-                const SizedBox(height: 14),
-                const Divider(height: 1, color: Color(0xFFF3F4F6)),
+                              final nameLines = rawName.split('\n');
+                              final mainName = nameLines.first;
+                              final subLines = nameLines.skip(1).toList();
+
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 4),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Container(
+                                          width: 6,
+                                          height: 6,
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: accent,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            mainName,
+                                            style: GoogleFonts.inter(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w700,
+                                              color: AppConstants.posTextDark,
+                                            ),
+                                          ),
+                                        ),
+                                        Text(
+                                          '× $qty',
+                                          style: GoogleFonts.inter(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
+                                            color: AppConstants.posTextMedium,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Text(
+                                          formatCurrency(total),
+                                          style: GoogleFonts.inter(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppConstants.posTextDark,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    if (subLines.isNotEmpty)
+                                      Padding(
+                                        padding: const EdgeInsets.only(left: 14, top: 2),
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: subLines.map((line) {
+                                            final isCombo = line.trimLeft().startsWith('>');
+                                            final color = isCombo
+                                                ? const Color(0xFFD97706)
+                                                : const Color(0xFF8B5CF6);
+                                            return Text(
+                                              line,
+                                              style: GoogleFonts.inter(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                                color: color,
+                                              ),
+                                            );
+                                          }).toList(),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              );
+                            }),
+                            const SizedBox(height: 14),
+                            const Divider(height: 1, color: Color(0xFFF3F4F6)),
+                          ],
+                        )
+                      : const SizedBox(width: double.infinity, height: 0),
+                ),
+
                 const SizedBox(height: 12),
 
                 Row(

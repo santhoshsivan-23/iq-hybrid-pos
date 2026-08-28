@@ -37,7 +37,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int? _syncedFloorCount;
   _CardFeedback? _syncSettingsFeedback;
 
-  // ── Card 1: Product & ODS grid layout ───────────────────
+  // ── Card 1: Product, ODS & KDS grid layout ─────────────────
   bool _isLoadingGrid = true;
   bool _isSavingGrid = false;
   int _savedGridColumns = 4;
@@ -46,6 +46,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _draftShowProductImages = true;
   int _savedOdsGridColumns = 4;
   int _draftOdsGridColumns = 4;
+  int _savedKdsGridColumns = 1;
+  int _draftKdsGridColumns = 1;
+  String _savedKdsOrientation = 'Vertical';
+  String _draftKdsOrientation = 'Vertical';
   _CardFeedback? _gridFeedback;
 
   // ── Card 2: Floor & table management ────────────────────
@@ -148,6 +152,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final cols = await SettingsService.instance.getProductGridColumns();
     final showImages = await SettingsService.instance.getShowProductImages();
     final odsCols = await SettingsService.instance.getOdsCardGridColumns();
+    final kdsCols = await SettingsService.instance.getKdsCardGridColumns();
+    final kdsOri = await SettingsService.instance.getKdsOrientation();
     if (!mounted) return;
     setState(() {
       _savedGridColumns = cols;
@@ -156,6 +162,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _draftShowProductImages = showImages;
       _savedOdsGridColumns = odsCols;
       _draftOdsGridColumns = odsCols;
+      _savedKdsGridColumns = kdsCols;
+      _draftKdsGridColumns = kdsCols;
+      _savedKdsOrientation = kdsOri;
+      _draftKdsOrientation = kdsOri;
       _isLoadingGrid = false;
     });
   }
@@ -163,7 +173,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool get _isGridDirty =>
       _draftGridColumns != _savedGridColumns ||
       _draftShowProductImages != _savedShowProductImages ||
-      _draftOdsGridColumns != _savedOdsGridColumns;
+      _draftOdsGridColumns != _savedOdsGridColumns ||
+      _draftKdsGridColumns != _savedKdsGridColumns ||
+      _draftKdsOrientation != _savedKdsOrientation;
 
   Future<void> _saveGridSettings() async {
     setState(() {
@@ -174,16 +186,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final okCols = await SettingsService.instance.setProductGridColumns(_draftGridColumns);
     final okImages = await SettingsService.instance.setShowProductImages(_draftShowProductImages);
     final okOdsCols = await SettingsService.instance.setOdsCardGridColumns(_draftOdsGridColumns);
+    final okKdsCols = await SettingsService.instance.setKdsCardGridColumns(_draftKdsGridColumns);
+    final okKdsOri = await SettingsService.instance.setKdsOrientation(_draftKdsOrientation);
     if (!mounted) return;
 
     setState(() {
       _isSavingGrid = false;
-      if (okCols && okImages && okOdsCols) {
+      if (okCols && okImages && okOdsCols && okKdsCols && okKdsOri) {
         _savedGridColumns = _draftGridColumns;
         _savedShowProductImages = _draftShowProductImages;
         _savedOdsGridColumns = _draftOdsGridColumns;
+        _savedKdsGridColumns = _draftKdsGridColumns;
+        _savedKdsOrientation = _draftKdsOrientation;
         _gridFeedback = _CardFeedback(
-          'Grid settings saved — $_draftGridColumns products/row, images ${_draftShowProductImages ? "enabled" : "hidden"}, ODS $_draftOdsGridColumns cards/row (saved to SQLite).',
+          'Grid settings saved — $_draftGridColumns products/row, images ${_draftShowProductImages ? "enabled" : "hidden"}, ODS $_draftOdsGridColumns/row, KDS $_draftKdsGridColumns/row ($_draftKdsOrientation) (saved to SQLite).',
         );
       } else {
         _gridFeedback = const _CardFeedback(
@@ -1351,8 +1367,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     return _configCard(
       icon: Icons.grid_view_rounded,
-      title: 'Product Grid Layout Settings',
-      subtitle: 'Customize product card image display and column density for Quick Sale and Dine-in.',
+      title: 'Product, ODS & KDS Grid Layout Settings',
+      subtitle: 'Customize product card display, ODS density, and KDS card grid & orientation.',
       child: _isLoadingGrid
           ? _cardLoader()
           : Column(
@@ -1605,6 +1621,125 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     );
                   }).toList(),
                 ),
+                const SizedBox(height: 22),
+                const Divider(color: Color(0xFFF3F4F6), height: 1),
+                const SizedBox(height: 18),
+                // ── KDS Card Grid (Columns: 1, 2, 3) ──
+                Text(
+                  'KDS Card Grid (Kitchen Display System)',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Configure how many kitchen order cards appear per row in Kitchen Mode (KDS). Persisted in SQLite.',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    color: AppConstants.posTextMedium,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [1, 2, 3].map((cols) {
+                    final isSelected = _draftKdsGridColumns == cols;
+                    return GestureDetector(
+                      onTap: () => setState(() {
+                        _draftKdsGridColumns = cols;
+                        _gridFeedback = null;
+                      }),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: isSelected ? const Color(0xFFF59E0B) : const Color(0xFFF3F4F6),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: isSelected ? const Color(0xFFF59E0B) : const Color(0xFFE5E7EB),
+                            width: 1.5,
+                          ),
+                          boxShadow: isSelected
+                              ? [
+                                  BoxShadow(
+                                    color: const Color(0xFFF59E0B).withValues(alpha: 0.25),
+                                    blurRadius: 6,
+                                    offset: const Offset(0, 2),
+                                  )
+                                ]
+                              : [],
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.kitchen_rounded,
+                              size: 15,
+                              color: isSelected ? Colors.white : AppConstants.posTextMedium,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              '$cols per row',
+                              style: GoogleFonts.inter(
+                                fontSize: 13,
+                                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                                color: isSelected ? Colors.white : AppConstants.posTextDark,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 22),
+                const Divider(color: Color(0xFFF3F4F6), height: 1),
+                const SizedBox(height: 18),
+                // ── KDS Orientation (Vertical / Horizontal) ──
+                Text(
+                  'KDS Orientation',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Select vertical scrolling or horizontal swiping layout for Kitchen Mode (KDS).',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    color: AppConstants.posTextMedium,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    _buildKdsOrientationOption(
+                      label: 'Vertical',
+                      icon: Icons.view_agenda_rounded,
+                      isSelected: _draftKdsOrientation == 'Vertical',
+                      onTap: () => setState(() {
+                        _draftKdsOrientation = 'Vertical';
+                        _gridFeedback = null;
+                      }),
+                    ),
+                    _buildKdsOrientationOption(
+                      label: 'Horizontal',
+                      icon: Icons.view_column_rounded,
+                      isSelected: _draftKdsOrientation == 'Horizontal',
+                      onTap: () => setState(() {
+                        _draftKdsOrientation = 'Horizontal';
+                        _gridFeedback = null;
+                      }),
+                    ),
+                  ],
+                ),
               ],
             ),
       footer: _isLoadingGrid
@@ -1616,6 +1751,57 @@ class _SettingsScreenState extends State<SettingsScreen> {
               feedback: _gridFeedback,
               label: 'Save Grid Layout',
             ),
+    );
+  }
+
+  Widget _buildKdsOrientationOption({
+    required String label,
+    required IconData icon,
+    required bool isSelected,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        decoration: BoxDecoration(
+          color: isSelected ? const Color(0xFFF59E0B) : const Color(0xFFF3F4F6),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: isSelected ? const Color(0xFFF59E0B) : const Color(0xFFE5E7EB),
+            width: 1.5,
+          ),
+          boxShadow: isSelected
+              ? [
+                  BoxShadow(
+                    color: const Color(0xFFF59E0B).withValues(alpha: 0.25),
+                    blurRadius: 6,
+                    offset: const Offset(0, 2),
+                  )
+                ]
+              : [],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 15,
+              color: isSelected ? Colors.white : AppConstants.posTextMedium,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                color: isSelected ? Colors.white : AppConstants.posTextDark,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 

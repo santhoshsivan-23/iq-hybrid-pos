@@ -32,6 +32,7 @@ import ComboModal from './components/ComboModal';
 import FloatingCartBar from './components/FloatingCartBar';
 import CartDrawer from './components/CartDrawer';
 import AuthModal from './components/AuthModal';
+import BottomNav from './components/BottomNav';
 
 // Pages / Views
 import NoTableScanView from './pages/NoTableScanView';
@@ -614,8 +615,17 @@ export default function App() {
         tableId={tableId}
         tableNameDisplay={tableNameDisplay}
         customer={customer}
-        onOpenAccount={() => setViewMode('account')}
+        onOpenAccount={() => {
+          if (customer) {
+            setViewMode('account');
+          } else {
+            setShowAuthModal(true);
+          }
+        }}
         onOpenAuth={() => setShowAuthModal(true)}
+        onOpenMenu={() => {
+          if (tableId) setViewMode(activeOrder ? 'menu_continue' : 'menu');
+        }}
       />
 
       {/* ── MAIN CONTENT ── */}
@@ -688,18 +698,39 @@ export default function App() {
             tableNameDisplay={tableNameDisplay}
             tableId={tableId}
             onLogout={handleLogout}
-            onBackToMenu={() => setViewMode('menu')}
+            onBackToMenu={() => setViewMode(activeOrder ? 'menu_continue' : 'menu')}
           />
         )}
       </main>
 
-      {/* ── FLOATING CART BAR ── */}
-      {tableId && viewMode !== 'account' && viewMode !== 'no_table' && viewMode !== 'table_reserved' && (
-        <FloatingCartBar
+      {/* ── FIXED BOTTOM NAVIGATION (Menu | Cart | Account) ── */}
+      {tableId && viewMode !== 'no_table' && viewMode !== 'table_reserved' && (
+        <BottomNav
+          currentView={viewMode}
           cartItemCount={cartItemCount}
-          cartGrandTotal={cartGrandTotal}
           hasActiveOrder={!!activeOrder}
-          onOpenCart={() => setShowCartDrawer(true)}
+          onNavigateMenu={() => {
+            setShowCartDrawer(false);
+            setViewMode(activeOrder ? 'menu_continue' : 'menu');
+          }}
+          onNavigateCart={() => {
+            if (cart.length > 0) {
+              setShowCartDrawer(true);
+            } else if (activeOrder) {
+              setShowCartDrawer(false);
+              setViewMode('current_order');
+            } else {
+              setShowCartDrawer(true);
+            }
+          }}
+          onNavigateAccount={() => {
+            setShowCartDrawer(false);
+            if (customer) {
+              setViewMode('account');
+            } else {
+              setShowAuthModal(true);
+            }
+          }}
         />
       )}
 

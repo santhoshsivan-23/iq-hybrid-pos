@@ -370,6 +370,7 @@ class _OdsScreenState extends State<OdsScreen> {
     final bothCount = _preparing.length + _ready.length;
 
     return Container(
+      width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: const BoxDecoration(
         color: Colors.white,
@@ -382,139 +383,159 @@ class _OdsScreenState extends State<OdsScreen> {
           ),
         ],
       ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            // Exit button
-            OutlinedButton.icon(
-              onPressed: () => Navigator.of(context).pop(),
-              icon:  const Icon(Icons.fullscreen_exit_rounded, size: 20, color: AppConstants.posTextDark),
-              label: Text(
-                'Exit ODS Mode',
-                style: GoogleFonts.inter(
-                  fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isCompact = constraints.maxWidth < 1150;
+
+          final exitBtn = OutlinedButton.icon(
+            onPressed: () => Navigator.of(context).pop(),
+            icon:  const Icon(Icons.fullscreen_exit_rounded, size: 20, color: AppConstants.posTextDark),
+            label: Text(
+              'Exit ODS Mode',
+              style: GoogleFonts.inter(
+                fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark,
+              ),
+            ),
+            style: OutlinedButton.styleFrom(
+              padding:         const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              shape:           RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              side:            const BorderSide(color: Color(0xFFE5E7EB)),
+              backgroundColor: const Color(0xFFF9FAFB),
+            ),
+          );
+
+          final brandBadge = Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color:        const Color(0xFFEEF2FF),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.display_settings_rounded, size: 20, color: _kDineInAccent),
+                const SizedBox(width: 6),
+                Text(
+                  'ODS Mode',
+                  style: GoogleFonts.inter(
+                    fontSize: 16, fontWeight: FontWeight.w800, color: AppConstants.posTextDark,
+                  ),
                 ),
-              ),
-              style: OutlinedButton.styleFrom(
-                padding:         const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                shape:           RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                side:            const BorderSide(color: Color(0xFFE5E7EB)),
-                backgroundColor: const Color(0xFFF9FAFB),
-              ),
+              ],
             ),
-            const SizedBox(width: 14),
+          );
 
-            // Brand badge
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color:        const Color(0xFFEEF2FF),
-                borderRadius: BorderRadius.circular(8),
-              ),
+          final centerTabs = Container(
+            padding:    const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color:        const Color(0xFFF3F4F6),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _buildTabButton(
+                  tab:         OdsModeTab.dineIn,
+                  label:       'Dine In',
+                  count:       dineInCount,
+                  icon:        Icons.table_restaurant_rounded,
+                  activeColor: _kDineInAccent,
+                ),
+                const SizedBox(width: 4),
+                _buildTabButton(
+                  tab:         OdsModeTab.quickSale,
+                  label:       'Quick Sale',
+                  count:       qsCount,
+                  icon:        Icons.shopping_bag_rounded,
+                  activeColor: _kQsAccent,
+                ),
+                const SizedBox(width: 4),
+                _buildTabButton(
+                  tab:         OdsModeTab.both,
+                  label:       'Both',
+                  count:       bothCount,
+                  icon:        Icons.auto_awesome_mosaic_rounded,
+                  activeColor: AppConstants.posGreen,
+                ),
+              ],
+            ),
+          );
+
+          final prepBadge = _columnBadge('Preparing', prepCount, _kPrepAccent);
+          final readyBadge = _columnBadge('Ready', readyCount, _kReadyAccent);
+
+          final liveIndicator = Container(
+            padding:    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: AppConstants.posGreenLight,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 8, height: 8,
+                  decoration: const BoxDecoration(
+                    color: AppConstants.posGreen, shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  'Live ODS',
+                  style: GoogleFonts.inter(
+                    fontSize: 12, fontWeight: FontWeight.w700, color: AppConstants.posGreen,
+                  ),
+                ),
+              ],
+            ),
+          );
+
+          final refreshBtn = IconButton(
+            onPressed:  () => _fetchTickets(),
+            tooltip:    'Refresh tickets',
+            icon:       const Icon(Icons.refresh_rounded, color: AppConstants.posGreen),
+            style: IconButton.styleFrom(
+              backgroundColor: Colors.white,
+              side:  const BorderSide(color: Color(0xFFE5E7EB)),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+          );
+
+          return SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minWidth: constraints.maxWidth),
               child: Row(
-                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Icon(Icons.display_settings_rounded, size: 20, color: _kDineInAccent),
-                  const SizedBox(width: 6),
-                  Text(
-                    'ODS Mode',
-                    style: GoogleFonts.inter(
-                      fontSize: 16, fontWeight: FontWeight.w800, color: AppConstants.posTextDark,
-                    ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      exitBtn,
+                      const SizedBox(width: 14),
+                      brandBadge,
+                    ],
+                  ),
+                  const SizedBox(width: 16),
+                  centerTabs,
+                  const SizedBox(width: 16),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      prepBadge,
+                      const SizedBox(width: 8),
+                      readyBadge,
+                      const SizedBox(width: 10),
+                      liveIndicator,
+                      const SizedBox(width: 10),
+                      refreshBtn,
+                    ],
                   ),
                 ],
               ),
             ),
-
-            const SizedBox(width: 24),
-
-            // Tabs: Dine In | Quick Sale | Both
-            Container(
-              padding:    const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color:        const Color(0xFFF3F4F6),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _buildTabButton(
-                    tab:         OdsModeTab.dineIn,
-                    label:       'Dine In',
-                    count:       dineInCount,
-                    icon:        Icons.table_restaurant_rounded,
-                    activeColor: _kDineInAccent,
-                  ),
-                  const SizedBox(width: 4),
-                  _buildTabButton(
-                    tab:         OdsModeTab.quickSale,
-                    label:       'Quick Sale',
-                    count:       qsCount,
-                    icon:        Icons.shopping_bag_rounded,
-                    activeColor: _kQsAccent,
-                  ),
-                  const SizedBox(width: 4),
-                  _buildTabButton(
-                    tab:         OdsModeTab.both,
-                    label:       'Both',
-                    count:       bothCount,
-                    icon:        Icons.auto_awesome_mosaic_rounded,
-                    activeColor: AppConstants.posGreen,
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(width: 24),
-
-            // Column totals
-            _columnBadge('Preparing', prepCount, _kPrepAccent),
-            const SizedBox(width: 8),
-            _columnBadge('Ready', readyCount, _kReadyAccent),
-            const SizedBox(width: 10),
-
-            // Live indicator
-            Container(
-              padding:    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: AppConstants.posGreenLight,
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 8, height: 8,
-                    decoration: const BoxDecoration(
-                      color: AppConstants.posGreen, shape: BoxShape.circle,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    'Live ODS',
-                    style: GoogleFonts.inter(
-                      fontSize: 12, fontWeight: FontWeight.w700, color: AppConstants.posGreen,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 10),
-
-            // Refresh button
-            IconButton(
-              onPressed:  () => _fetchTickets(),
-              tooltip:    'Refresh tickets',
-              icon:       const Icon(Icons.refresh_rounded, color: AppConstants.posGreen),
-              style: IconButton.styleFrom(
-                backgroundColor: Colors.white,
-                side:  const BorderSide(color: Color(0xFFE5E7EB)),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              ),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
