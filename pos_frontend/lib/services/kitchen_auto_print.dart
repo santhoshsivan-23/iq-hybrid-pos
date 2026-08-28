@@ -6,13 +6,13 @@ import 'order_service.dart';
 import 'print_gate.dart';
 import 'receipt_service.dart';
 import 'socket_service.dart';
+import 'terminal_service.dart';
 
 /// Prints the kitchen copy of orders that arrive from another terminal.
 ///
-/// A waiter sending a Dine-In order from a handheld has no printer and no
-/// kitchen board in front of them; the counter has both. Without this, the food
-/// waited for someone at the till to notice the order and press a button, which
-/// is the one thing a busy pass cannot be relied on to do.
+/// Only the Primary terminal auto-prints incoming orders from external devices
+/// (such as pos_subterminal_app or Smart Ordering). Sub terminals do not
+/// auto-print incoming orders even if a printer is connected.
 ///
 /// Deliberately a service rather than a widget. Printing must not depend on
 /// which screen happens to be open — an order arriving while the cashier is in
@@ -60,10 +60,11 @@ class KitchenAutoPrint {
   }
 
   Future<void> _handle(OrderEvent event) async {
-    // Only the Primary terminal owns the printers. Every terminal in the
-    // business receives this broadcast, so without the gate a room with three
-    // tablets would send the kitchen three tickets.
-    if (!PrintGate.allowed) return;
+    // Only the Primary terminal auto-prints incoming orders from other devices
+    // (such as pos_subterminal_app, Smart Ordering, or other stations).
+    // Sub terminals must NOT print receipts for external orders.
+    final currentTerminal = TerminalService.instance.current;
+    if (currentTerminal == null || !currentTerminal.isPrimary) return;
 
     // Dine-In only. A Quick Sale rung on a handheld is acknowledged by hand on
     // the Kitchen In (T) board, where the operator decides when it starts

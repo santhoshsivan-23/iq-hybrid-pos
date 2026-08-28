@@ -32,12 +32,8 @@ class TerminalModel {
   bool get isSub => !isPrimary;
   bool get isActive => status == 'Active';
 
-  /// Whether this terminal may print receipts and kitchen tickets.
-  ///
-  /// Reads as a tautology today, but the call sites say what they mean instead
-  /// of testing the type directly, so a future third terminal type changes
-  /// this one line rather than every print button.
-  bool get canPrint => isPrimary;
+  /// Whether this terminal may print receipts and kitchen tickets for its orders.
+  bool get canPrint => isActive;
 
   factory TerminalModel.fromJson(Map<String, dynamic> json) {
     return TerminalModel(

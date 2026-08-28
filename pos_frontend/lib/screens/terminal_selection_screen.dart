@@ -15,11 +15,12 @@ import '../state/floor_plan_state.dart';
 /// Sits between sign-in and the POS: the cashier says which station this
 /// device is before any order can be rung up.
 ///
-/// The choice is not cosmetic. Picking the Primary terminal turns on receipt
-/// and kitchen printing and subscribes this device to the live order feed;
-/// picking a Sub terminal leaves printing off. That is why there is no "skip"
+/// The choice is not cosmetic. Picking the Primary terminal enables live order
+/// auto-printing for orders coming from external devices (pos_subterminal_app and
+/// Smart Ordering); picking a Sub terminal allows direct printing of local orders
+/// while preventing external auto-printing duplicates. That is why there is no "skip"
 /// — an unidentified device would be able to place orders that no report could
-/// attribute, and might print duplicates of tickets the counter already has.
+/// attribute.
 class TerminalSelectionScreen extends StatefulWidget {
   const TerminalSelectionScreen({super.key});
 
@@ -307,7 +308,7 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
                     Text(
                       isPrimary
                           ? 'Printing, kitchen tickets and live order alerts'
-                          : 'Creates and updates orders. No printing.',
+                          : 'Order entry station with direct receipt and kitchen printing',
                       style: GoogleFonts.inter(
                         fontSize: 12,
                         color: AppConstants.posTextMedium,
