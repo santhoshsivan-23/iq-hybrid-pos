@@ -66,13 +66,8 @@ class KitchenAutoPrint {
     final currentTerminal = TerminalService.instance.current;
     if (currentTerminal == null || !currentTerminal.isPrimary) return;
 
-    // Dine-In only. A Quick Sale rung on a handheld is acknowledged by hand on
-    // the Kitchen In (T) board, where the operator decides when it starts
-    // cooking — auto-printing those would take that decision away.
-    if (!event.isDineIn) return;
-
     // An order this terminal placed itself has already printed through the
-    // Dine-In screen's own Kitchen In path.
+    // screen's own print path.
     final mine = event.terminalId;
     final here = PrintGate.terminalId;
     if (mine != null && here != null && mine == here) return;
@@ -91,7 +86,11 @@ class KitchenAutoPrint {
           : null;
       if (order == null) return;
 
-      await ReceiptService.printKitchenDelta(order: order);
+      if (event.isDineIn) {
+        await ReceiptService.printKitchenDelta(order: order);
+      } else {
+        await ReceiptService.printKitchenTicket(order: order);
+      }
     } catch (err) {
       // A failed auto-print must never take the app down with it. The order is
       // still on the kitchen board and still printable by hand, which is the

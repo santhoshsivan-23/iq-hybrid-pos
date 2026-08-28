@@ -40,7 +40,7 @@ async function resolveTerminal(terminalId, businessId) {
   if (!terminalId) return null;
 
   const [rows] = await db.execute(
-    'SELECT id, terminal_name, terminal_type FROM terminals WHERE id = ? AND business_id = ?',
+    'SELECT id, terminal_name, terminal_type, print_receipt FROM terminals WHERE id = ? AND business_id = ?',
     [parseInt(terminalId, 10), String(businessId).trim()]
   );
 
@@ -319,6 +319,10 @@ async function createOrder(req, res) {
         terminal_id:   termId,
         terminal_name: termName,
         terminal_type: termType,
+        // Whether the originating terminal has receipt printing enabled.
+        // The Primary Terminal's ReceiptAutoPrint service reads this to decide
+        // whether to auto-print the customer receipt when an order completes.
+        print_receipt: terminal ? (terminal.print_receipt === 1 || terminal.print_receipt === true) : true,
         user_id:       userId,
         username:      userName,
         order_type:    typeVal,
@@ -568,12 +572,19 @@ async function updateOrderStatus(req, res) {
     // Fetch order details for table status reset and socket broadcast
     try {
       const [existingRows] = await db.execute(
-        'SELECT id, order_type, order_number, business_id, table_id, table_name, customer_name FROM orders WHERE id = ?',
+        `SELECT o.id, o.order_type, o.order_number, o.business_id, o.table_id, o.table_name,
+                o.customer_name, o.terminal_id, o.terminal_type,
+                t.print_receipt AS terminal_print_receipt
+           FROM orders o
+           LEFT JOIN terminals t ON t.id = o.terminal_id
+          WHERE o.id = ?`,
         [id]
       );
       if (existingRows.length > 0) {
         const ord = existingRows[0];
         const bId = ord.business_id || '100';
+        // Default true when terminal has no explicit record (legacy orders).
+        const printReceipt = ord.terminal_print_receipt === null ? true : ord.terminal_print_receipt === 1;
 
         // Phase 3: Table session completion teardown
         if (ord.order_type === 'DineIn' && ord.table_id && (order_status === 'Completed' || order_status === 'Cancelled')) {
@@ -619,17 +630,24 @@ async function updateOrderStatus(req, res) {
 
         // Real-time notification to all terminals and smart ordering web apps
         emitToBusiness(bId, 'order.updated', {
-          order_id: parseInt(id, 10),
+          order_id:     parseInt(id, 10),
           order_number: ord.order_number,
-          table_id: ord.table_id,
+          table_id:     ord.table_id,
           order_status: order_status,
+          terminal_id:  ord.terminal_id,
+          terminal_type: ord.terminal_type,
+          print_receipt: printReceipt,
         });
 
         if (order_status === 'Completed' || order_status === 'Cancelled') {
           emitToBusiness(bId, 'order.completed', {
-            order_id: parseInt(id, 10),
+            order_id:     parseInt(id, 10),
             order_number: ord.order_number,
-            table_id: ord.table_id,
+            table_id:     ord.table_id,
+            order_status: order_status,
+            terminal_id:  ord.terminal_id,
+            terminal_type: ord.terminal_type,
+            print_receipt: printReceipt,
           });
 
           // Notify patron's Smart Ordering device — table is now free.
@@ -1197,6 +1215,7 @@ async function getActiveOrderByTable(req, res) {
       [order.id]
     );
     order.items = items;
+    await attachKitchenSentItems([order]);
 
     return res.status(200).json({
       success: true,

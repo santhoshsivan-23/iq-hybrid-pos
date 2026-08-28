@@ -17,6 +17,7 @@ import '../widgets/product_image.dart';
 import '../widgets/product_search_bar.dart';
 import '../services/order_service.dart';
 import '../services/settings_service.dart';
+import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
 import '../utils/cart_signature.dart';
@@ -377,15 +378,8 @@ class _DineInScreenState extends State<DineInScreen>
     // The _onFloorPlanChanged listener above handles the setState. Nothing to do.
   }
 
-  /// Pulls the open table's order again after it changed on the server.
-  ///
-  /// Skipped while this terminal has unsaved edits in that cart: those are
-  /// keystrokes the cashier has made and the server has never seen, and
-  /// replacing them with the server's copy would throw them away. The floor
-  /// plan still repaints, so the table is visibly Reserved either way.
+  /// Pulls the open table's order again after it changed on the server (e.g. Sub-terminal clicked Kitchen In).
   Future<void> _reloadOpenTableCart(TableModel table) async {
-    if (_stateFor(table.id).hasLocalEdits) return;
-
     await _openTableCart(table, reopenIfClosed: false);
   }
 
@@ -1735,6 +1729,11 @@ class _DineInScreenState extends State<DineInScreen>
     }
 
     if (res['success'] == true) {
+      final finalOrderId = cartState.activeOrderId ?? orderId;
+      if (finalOrderId > 0) {
+        ReceiptAutoPrint.instance.markAsPrinted(finalOrderId);
+      }
+
       // Snapshot the receipt before the per-table cart is discarded.
       final receiptOrder = ReceiptOrder(
         orderNumber: orderNum,

@@ -6,6 +6,10 @@ import 'dart:convert';
 /// The distinction is not cosmetic: Primary owns receipt and kitchen printing
 /// and receives the live order feed, while Sub terminals only create and update
 /// orders. [isPrimary] is what the POS gates those features on.
+///
+/// [printReceipt] is set by the Primary Terminal operator in the Terminals
+/// settings screen. When true, any completed order from this terminal triggers
+/// the Primary POS to auto-print the customer receipt via its local printers.
 class TerminalModel {
   final int id;
   final String businessId;
@@ -13,6 +17,7 @@ class TerminalModel {
   final String terminalCode;
   final String terminalType;
   final String status;
+  final bool printReceipt;
   final String? createdAt;
 
   const TerminalModel({
@@ -22,6 +27,7 @@ class TerminalModel {
     required this.terminalCode,
     required this.terminalType,
     required this.status,
+    this.printReceipt = true,
     this.createdAt,
   });
 
@@ -36,6 +42,13 @@ class TerminalModel {
   bool get canPrint => isActive;
 
   factory TerminalModel.fromJson(Map<String, dynamic> json) {
+    // Backend returns TINYINT(1) as integer 0/1. Accept both bool and int.
+    bool parsePrintReceipt(dynamic v) {
+      if (v == null) return true;
+      if (v is bool) return v;
+      return v != 0;
+    }
+
     return TerminalModel(
       id: json['id'] is int
           ? json['id'] as int
@@ -45,7 +58,30 @@ class TerminalModel {
       terminalCode: json['terminal_code']?.toString() ?? '',
       terminalType: json['terminal_type']?.toString() ?? typeSub,
       status: json['status']?.toString() ?? 'Active',
+      printReceipt: parsePrintReceipt(json['print_receipt']),
       createdAt: json['created_at']?.toString(),
+    );
+  }
+
+  TerminalModel copyWith({
+    int? id,
+    String? businessId,
+    String? terminalName,
+    String? terminalCode,
+    String? terminalType,
+    String? status,
+    bool? printReceipt,
+    String? createdAt,
+  }) {
+    return TerminalModel(
+      id: id ?? this.id,
+      businessId: businessId ?? this.businessId,
+      terminalName: terminalName ?? this.terminalName,
+      terminalCode: terminalCode ?? this.terminalCode,
+      terminalType: terminalType ?? this.terminalType,
+      status: status ?? this.status,
+      printReceipt: printReceipt ?? this.printReceipt,
+      createdAt: createdAt ?? this.createdAt,
     );
   }
 
@@ -56,6 +92,7 @@ class TerminalModel {
         'terminal_code': terminalCode,
         'terminal_type': terminalType,
         'status': status,
+        'print_receipt': printReceipt,
         'created_at': createdAt,
       };
 
@@ -66,5 +103,5 @@ class TerminalModel {
 
   @override
   String toString() =>
-      'TerminalModel($id, $terminalName, $terminalType, $status)';
+      'TerminalModel($id, $terminalName, $terminalType, $status, printReceipt: $printReceipt)';
 }

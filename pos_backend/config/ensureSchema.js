@@ -185,6 +185,16 @@ async function ensureTerminalPortalSchema() {
       'stock_status',
       "ENUM('InStock','OutOfStock') NOT NULL DEFAULT 'InStock'"
     );
+
+    // Whether the Primary terminal should auto-print customer receipts for
+    // orders completed on this terminal. Defaults to 1 (enabled) so existing
+    // terminals keep their current behaviour after the migration; a Primary
+    // operator can flip it off per-terminal in the Terminals settings screen.
+    await ensureColumn(
+      'terminals',
+      'print_receipt',
+      'TINYINT(1) NOT NULL DEFAULT 1'
+    );
   } catch (error) {
     console.error('⚠️  ensureTerminalPortalSchema failed:', error.message);
   }

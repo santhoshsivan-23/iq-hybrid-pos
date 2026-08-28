@@ -8,6 +8,7 @@ import '../models/user_model.dart';
 import '../services/auth_service.dart';
 import '../services/session.dart';
 import '../services/kitchen_auto_print.dart';
+import '../services/receipt_auto_print.dart';
 import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
 import '../state/floor_plan_state.dart';
@@ -76,6 +77,9 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
     // already in the business room before the first order can arrive.
     await SocketService.instance.connect();
     KitchenAutoPrint.instance.start();
+    // Companion service: silently prints customer receipts for Sub-terminal
+    // orders on the Primary Terminal. Checks PrintGate.allowed internally.
+    ReceiptAutoPrint.instance.start();
 
     // Pre-load the floor plan from SQLite in the background so Dine-In
     // opens instantly without a network request.

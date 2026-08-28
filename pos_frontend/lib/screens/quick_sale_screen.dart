@@ -14,6 +14,7 @@ import '../widgets/out_of_stock_overlay.dart';
 import '../widgets/product_image.dart';
 import '../widgets/product_search_bar.dart';
 import '../services/order_service.dart';
+import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
 import '../models/receipt_model.dart';
 import '../widgets/receipt_preview_dialog.dart';
@@ -2101,6 +2102,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         // that is what makes calling it unconditionally safe here.
         final completedId = AppConstants.parseInt(res['order_id']);
         if (completedId > 0) {
+          ReceiptAutoPrint.instance.markAsPrinted(completedId);
           await ReceiptService.printKitchenTicket(
             order: {'id': completedId, 'order_number': orderNum},
           );

@@ -505,6 +505,12 @@ class _AppHeaderState extends State<AppHeader> {
   Widget _buildSettingsMenu({required bool showLabel}) {
     final isActive = kHeaderSettingsSections.contains(widget.activeSection);
 
+    // Terminals is only accessible from the Primary Terminal. Reading the
+    // current terminal synchronously is safe here — it has been set by the
+    // time this widget first builds, and TerminalService caches it in memory.
+    final isPrimaryTerminal =
+        TerminalService.instance.current?.isPrimary ?? false;
+
     return PopupMenuButton<PosSection>(
       tooltip: 'Settings menu',
       offset: const Offset(0, 54),
@@ -520,12 +526,14 @@ class _AppHeaderState extends State<AppHeader> {
       onSelected: widget.onSectionSelected,
       itemBuilder: (context) => [
         for (final section in kHeaderSettingsSections)
-          PopupMenuItem<PosSection>(
-            value: section,
-            padding: EdgeInsets.zero,
-            height: 46,
-            child: _buildMenuRow(section),
-          ),
+          // Hide Terminals from Sub terminals.
+          if (section != PosSection.terminals || isPrimaryTerminal)
+            PopupMenuItem<PosSection>(
+              value: section,
+              padding: EdgeInsets.zero,
+              height: 46,
+              child: _buildMenuRow(section),
+            ),
       ],
       child: _headerPill(
         icon: Icons.settings_outlined,

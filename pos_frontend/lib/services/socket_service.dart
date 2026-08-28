@@ -23,6 +23,15 @@ class OrderEvent {
 
   final String orderType;
 
+  /// The status that triggered this event (e.g. 'Completed', 'KitchenIn').
+  /// Used by [ReceiptAutoPrint] to detect when an order is fully paid.
+  final String orderStatus;
+
+  /// Whether the originating terminal has receipt printing enabled.
+  /// Forwarded from the backend `print_receipt` column so the Primary Terminal
+  /// can decide whether to print a customer receipt without an extra DB lookup.
+  final bool printReceipt;
+
   /// The dine-in table this order is for, when it has one.
   ///
   /// Carried alongside the name because that is what screens actually key on —
@@ -44,6 +53,8 @@ class OrderEvent {
     required this.terminalName,
     required this.terminalType,
     required this.orderType,
+    required this.orderStatus,
+    this.printReceipt = true,
     required this.tableId,
     required this.tableName,
     required this.customerName,
@@ -54,6 +65,9 @@ class OrderEvent {
   });
 
   bool get isDineIn => orderType == 'DineIn';
+
+  /// Whether the order is fully completed (paid/closed).
+  bool get isCompleted => orderStatus == 'Completed';
 
   /// Whether a Sub terminal — a waiter's handheld — rang this order.
   bool get isFromSubTerminal => terminalType == 'Sub';
@@ -67,6 +81,13 @@ class OrderEvent {
   }
 
   factory OrderEvent.fromJson(Map<String, dynamic> json) {
+    // parse print_receipt — backend sends bool or int 0/1
+    bool parsePR(dynamic v) {
+      if (v == null) return true;
+      if (v is bool) return v;
+      return v != 0;
+    }
+
     return OrderEvent(
       orderId: AppConstants.parseInt(json['order_id']),
       orderNumber: json['order_number']?.toString() ?? '',
@@ -76,6 +97,8 @@ class OrderEvent {
       terminalName: json['terminal_name']?.toString() ?? 'Unknown terminal',
       terminalType: json['terminal_type']?.toString(),
       orderType: json['order_type']?.toString() ?? 'QuickSale',
+      orderStatus: json['order_status']?.toString() ?? '',
+      printReceipt: parsePR(json['print_receipt']),
       tableId: json['table_id'] == null
           ? null
           : AppConstants.parseInt(json['table_id']),
@@ -170,6 +193,9 @@ class SocketService {
   final _ticketClosedCtrl  = StreamController<KitchenTicketEvent>.broadcast();
   final _tableUpdatedCtrl  = StreamController<Map<String, dynamic>>.broadcast();
 
+  // Terminal-level config changes (e.g. print_receipt toggled by the operator).
+  final _terminalUpdatedCtrl = StreamController<Map<String, dynamic>>.broadcast();
+
   /// Orders rung up elsewhere in the business. Events from this device's own
   /// terminal are filtered out — the screen that placed the order already knows.
   Stream<OrderEvent> get onOrderCreated => _orderCreatedCtrl.stream;
@@ -190,6 +216,9 @@ class SocketService {
 
   /// Real-time table status updates (Reserved, Available, etc.)
   Stream<Map<String, dynamic>> get onTableUpdated => _tableUpdatedCtrl.stream;
+
+  /// Terminal config changes — e.g. print_receipt toggled on another station.
+  Stream<Map<String, dynamic>> get onTerminalUpdated => _terminalUpdatedCtrl.stream;
 
   // ── Kitchen-ticket streams ────────────────────────────────
 
@@ -329,6 +358,12 @@ class SocketService {
         // Forward directly into FloorPlanState so any terminal's table change
         // is reflected on THIS device's Dine-In without a network call.
         FloorPlanState.instance.handleLiveTableUpdate(payload);
+      }
+    });
+
+    socket.on('terminal.updated', (data) {
+      if (data is Map) {
+        _terminalUpdatedCtrl.add(Map<String, dynamic>.from(data));
       }
     });
 

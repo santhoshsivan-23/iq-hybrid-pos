@@ -5,6 +5,7 @@ const {
   addTerminal,
   updateTerminal,
   updateTerminalStatus,
+  updateTerminalPrintReceipt,
   deleteTerminal,
 } = require('../controllers/terminalController');
 const { requireAuth } = require('../middleware/requireAuth');
@@ -22,6 +23,7 @@ router.get('/', getTerminals);
 router.post('/', requireAdmin, addTerminal);
 router.put('/:id', requireAdmin, updateTerminal);
 router.patch('/:id/status', requireAdmin, updateTerminalStatus);
+router.patch('/:id/print-receipt', updateTerminalPrintReceipt);
 router.delete('/:id', requireAdmin, deleteTerminal);
 
 module.exports = router;

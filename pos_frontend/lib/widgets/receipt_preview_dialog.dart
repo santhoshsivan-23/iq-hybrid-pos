@@ -9,6 +9,8 @@ import '../models/receipt_model.dart';
 import '../printing/esc_pos.dart';
 import '../services/print_gate.dart';
 import '../services/printer_service.dart';
+import '../services/receipt_auto_print.dart';
+import '../services/terminal_service.dart';
 import '../utils/currency.dart';
 
 // `formatCurrency` now lives in utils/currency.dart so the cart can share it;
@@ -36,6 +38,10 @@ Future<void> showReceiptPreview({
 }) {
   if (!PrintGate.allowed) {
     PrintGate.explain(context);
+    return Future<void>.value();
+  }
+
+  if (!TerminalService.instance.isCurrentTerminalReceiptPrintEnabled()) {
     return Future<void>.value();
   }
 

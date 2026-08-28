@@ -129,18 +129,42 @@ class KitchenDelta {
 /// button.
 Map<String, int> kitchenSentFromOrder(Map<String, dynamic> order) {
   final raw = order['kitchen_sent_items'];
-  if (raw is! List) return {};
-
-  final out = <String, int>{};
-  for (final entry in raw) {
-    if (entry is! Map) continue;
-    final line = KitchenLine.fromJson(Map<String, dynamic>.from(entry));
-    // Keyed locally rather than by the server's hash: the cart can only build
-    // the local form, and this map is only ever read against a cart.
-    final key = kitchenItemKey(line.productId, line.productName, line.price);
-    out[key] = (out[key] ?? 0) + line.quantity;
+  if (raw is List && raw.isNotEmpty) {
+    final out = <String, int>{};
+    for (final entry in raw) {
+      if (entry is! Map) continue;
+      final line = KitchenLine.fromJson(Map<String, dynamic>.from(entry));
+      // Keyed locally rather than by the server's hash: the cart can only build
+      // the local form, and this map is only ever read against a cart.
+      final key = kitchenItemKey(line.productId, line.productName, line.price);
+      out[key] = (out[key] ?? 0) + line.quantity;
+    }
+    return out;
   }
-  return out;
+
+  // If kitchen_sent_items is not explicitly provided, but the order is already
+  // in KitchenIn or Completed status, all items in this order have already been sent to the kitchen.
+  final status = order['order_status']?.toString();
+  if (status == 'KitchenIn' || status == 'Completed') {
+    final items = order['items'];
+    if (items is List && items.isNotEmpty) {
+      final out = <String, int>{};
+      for (final entry in items) {
+        if (entry is! Map) continue;
+        final productId = entry['product_id'] == null
+            ? null
+            : AppConstants.parseInt(entry['product_id']);
+        final productName = entry['product_name'] as String? ?? 'Product';
+        final price = AppConstants.parseDouble(entry['price']);
+        final qty = AppConstants.parseInt(entry['quantity'], 0);
+        final key = kitchenItemKey(productId, productName, price);
+        out[key] = (out[key] ?? 0) + qty;
+      }
+      return out;
+    }
+  }
+
+  return {};
 }
 
 /// Whether a cart holds anything the kitchen has not been told about.

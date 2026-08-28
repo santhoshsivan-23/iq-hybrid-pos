@@ -19,6 +19,7 @@ enum PosSection {
   printers,
   account,
   settings,
+  terminals,
 }
 
 extension PosSectionInfo on PosSection {
@@ -51,6 +52,8 @@ extension PosSectionInfo on PosSection {
         return 'Account';
       case PosSection.settings:
         return 'Settings and POS Configuration';
+      case PosSection.terminals:
+        return 'Terminals';
     }
   }
 
@@ -82,6 +85,8 @@ extension PosSectionInfo on PosSection {
         return Icons.manage_accounts_rounded;
       case PosSection.settings:
         return Icons.settings_rounded;
+      case PosSection.terminals:
+        return Icons.devices_rounded;
     }
   }
 }
@@ -106,7 +111,11 @@ const List<PosSection> kSidebarBottomSections = [
 ];
 
 /// Sections reachable only through the header's Settings dropdown.
+///
+/// [PosSection.terminals] is included here but gated in [AppHeader] to the
+/// Primary Terminal only — Sub terminals never see it in the dropdown.
 const List<PosSection> kHeaderSettingsSections = [
+  PosSection.terminals,
   PosSection.salesHistory,
   PosSection.inventory,
   PosSection.categories,

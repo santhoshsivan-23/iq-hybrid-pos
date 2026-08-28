@@ -84,6 +84,7 @@ void main() {
         terminalName: 'Waiter Mobile Handheld',
         terminalType: 'Sub',
         orderType: 'DineIn',
+        orderStatus: 'KitchenIn',
         tableId: 10,
         tableName: 'Table 10',
         customerName: 'Guest',

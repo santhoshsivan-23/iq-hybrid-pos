@@ -11,6 +11,8 @@ import 'auth_service.dart';
 import 'order_service.dart';
 import 'print_gate.dart';
 import 'printer_service.dart';
+import 'receipt_auto_print.dart';
+import 'terminal_service.dart';
 
 /// What one Kitchen In press actually did.
 ///
@@ -143,11 +145,22 @@ class ReceiptService {
     required Map<String, dynamic> order,
     String? businessName,
   }) async {
-    // Bail before the detail fetch — a Sub terminal has no use for the round
+    // Bail before the detail fetch — a terminal with no active selection has no use for the round
     // trip. showReceiptPreview enforces the same rule for callers that build
     // their receipt themselves and never come through here.
     if (!PrintGate.allowed) {
       PrintGate.explain(context);
+      return;
+    }
+
+    // Mark the order as printed so ReceiptAutoPrint does not re-print when the
+    // backend order.updated event arrives.
+    final orderId = AppConstants.parseInt(order['id']);
+    if (orderId > 0) {
+      ReceiptAutoPrint.instance.markAsPrinted(orderId);
+    }
+
+    if (!TerminalService.instance.isCurrentTerminalReceiptPrintEnabled()) {
       return;
     }
 
