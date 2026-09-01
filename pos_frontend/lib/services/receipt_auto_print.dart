@@ -4,7 +4,6 @@ import '../models/receipt_model.dart';
 import '../models/receipt_routing_model.dart';
 import '../printing/esc_pos.dart';
 import '../services/order_service.dart';
-import '../services/print_gate.dart';
 import '../services/printer_service.dart';
 import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
@@ -93,9 +92,13 @@ class ReceiptAutoPrint {
     if (_printedOrderIds.contains(orderId)) return;
 
     // Check if receipt printing is enabled for this terminal in local settings.
-    final printEnabledLocal =
-        TerminalService.instance.isReceiptPrintEnabledForTerminal(event.terminalId);
-    if (!printEnabledLocal || !event.printReceipt) return;
+    final tid = event.terminalId;
+    if (tid != null) {
+      final printEnabledLocal =
+          await TerminalService.instance.isReceiptPrintEnabledForTerminal(tid);
+      if (!printEnabledLocal) return;
+    }
+    if (!event.printReceipt) return;
 
     // By default, skip orders completed on this device — the payment screen already
     // showed (or will show) a receipt preview to the operator.

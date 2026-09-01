@@ -3,22 +3,27 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'constants/app_constants.dart';
+import 'data/database_service.dart';
 import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
 import 'screens/terminal_selection_screen.dart';
 import 'services/auth_service.dart';
 import 'services/pos_service.dart';
+import 'services/sync/local_sync_client.dart';
 import 'state/product_catalog.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  // Initialize Sub Terminal SQLite Database
+  await DatabaseService.instance.init();
+
+  // Start Local Sync Client (auto UDP discovery + WebSocket connection + offline queue)
+  await LocalSyncClient.instance.init();
+
   final isLoggedIn = await AuthService.instance.isLoggedIn();
   final terminal = await PosService.instance.loadStoredTerminal();
 
-  // A session without a terminal resumes at the picker. Every order this app
-  // sends is stamped with its terminal, so there is nothing useful to do until
-  // the device knows which station it is.
   final String initialRoute;
   if (!isLoggedIn) {
     initialRoute = '/login';
@@ -26,12 +31,6 @@ Future<void> main() async {
     initialRoute = '/terminal';
   } else {
     initialRoute = '/home';
-
-    // Deliberately not awaited. The stored catalogue is read while the first
-    // frame is drawn, so the first table a waiter opens shows a menu instead of
-    // a spinner — but a slow disk, or an empty cache that has to download 5,000
-    // products over the restaurant's wifi, must never stand between a waiter
-    // and a running app.
     unawaited(ProductCatalog.instance.ensureLoaded());
   }
 

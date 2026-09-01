@@ -8,11 +8,15 @@ import 'screens/login_screen.dart';
 import 'screens/register_screen.dart';
 import 'screens/main_screen.dart';
 import 'screens/terminal_selection_screen.dart';
+import 'data/database_service.dart';
 import 'services/auth_service.dart';
 import 'services/kitchen_auto_print.dart';
 import 'services/notification_center.dart';
 import 'services/receipt_auto_print.dart';
 import 'services/socket_service.dart';
+import 'services/sync/local_sync_server.dart';
+import 'services/sync/peer_mesh_sync_service.dart';
+import 'services/sync/udp_discovery_server.dart';
 import 'services/terminal_service.dart';
 import 'state/floor_plan_state.dart';
 import 'state/product_catalog.dart';
@@ -25,14 +29,17 @@ void main() async {
   // them to temporarily appear via system edge-swipe gestures and auto-hide afterward.
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
 
+  // Initialize Local SQLite Database
+  await DatabaseService.instance.init();
+
+  // Start Primary POS Local IP Sync Server, UDP Discovery Responder, and Peer Mesh Sync
+  await LocalSyncServer.instance.start(port: 8080);
+  await UdpDiscoveryServer.instance.start(wsPort: 8080);
+  await PeerMeshSyncService.instance.start();
+
   final isLoggedIn = await AuthService.instance.isLoggedIn();
-  // Restore the terminal before the first frame: printing and the live order
-  // feed both read it, and a screen that renders before it is loaded would
-  // briefly behave like an unidentified device.
   final terminal = await TerminalService.instance.loadStoredTerminal();
 
-  // A signed-in session that has not picked a terminal resumes at the picker,
-  // not the dashboard — the POS is unusable until the device knows what it is.
   final String initialRoute;
   if (!isLoggedIn) {
     initialRoute = '/login';
@@ -40,27 +47,11 @@ void main() async {
     initialRoute = '/terminal';
   } else {
     initialRoute = '/main';
-    await SocketService.instance.connect();
-    // Started alongside the socket, not from a screen: an order arriving from
-    // a handheld has to reach the kitchen printer whatever section the cashier
-    // happens to have open.
     KitchenAutoPrint.instance.start();
-    // Companion receipt auto-print: prints customer receipts on this device
-    // when Sub terminals complete orders (Primary Terminal only; the service
-    // checks PrintGate.allowed on every event and skips silently otherwise).
     ReceiptAutoPrint.instance.start();
-    // Same reason, for the header's bell: an order landing while the cashier
-    // is in Inventory still has to show up in the list when they come back.
     await NotificationCenter.instance.start();
 
-    // Deliberately not awaited. The stored catalogue is read while the first
-    // frame is drawn, so Quick Sale opens onto a menu instead of a spinner —
-    // but a slow disk, or an empty cache that has to download 5,000 products,
-    // must never be the thing standing between the cashier and a running till.
     unawaited(ProductCatalog.instance.ensureLoaded());
-
-    // Same pattern for the floor plan. Dine-In opens onto the cached floor
-    // map rather than showing a spinner while tables are fetched.
     unawaited(FloorPlanState.instance.ensureLoaded());
   }
 

@@ -5,7 +5,6 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/category_model.dart';
 import '../models/product_model.dart';
-import '../services/category_service.dart';
 import '../services/product_lookup_service.dart';
 import '../services/product_service.dart';
 import '../state/product_catalog.dart';

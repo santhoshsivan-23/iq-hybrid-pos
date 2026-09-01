@@ -160,7 +160,7 @@ class ReceiptService {
       ReceiptAutoPrint.instance.markAsPrinted(orderId);
     }
 
-    if (!TerminalService.instance.isCurrentTerminalReceiptPrintEnabled()) {
+    if (!await TerminalService.instance.isCurrentTerminalReceiptPrintEnabled()) {
       return;
     }
 

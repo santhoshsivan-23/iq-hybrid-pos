@@ -8,9 +8,8 @@ import '../models/user_model.dart';
 import '../services/auth_service.dart';
 import '../services/notification_center.dart';
 import '../services/session.dart';
-import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
-import 'refresh_products_button.dart';
+import 'sync_status_header.dart';
 
 // ══════════════════════════════════════════════════════
 //  FIXED APP HEADER
@@ -43,12 +42,6 @@ class _AppHeaderState extends State<AppHeader> {
   DateTime _now = DateTime.now();
   Timer? _clock;
 
-  /// Whether the live order feed is up. Seeded from the service rather than
-  /// waiting for the first event, so a header built after the socket connected
-  /// does not sit there claiming to be offline.
-  bool _live = SocketService.instance.isConnected;
-  StreamSubscription<bool>? _liveSub;
-
   static const List<String> _weekdays = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
 
   @override
@@ -59,16 +52,11 @@ class _AppHeaderState extends State<AppHeader> {
     _clock = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _now = DateTime.now());
     });
-
-    _liveSub = SocketService.instance.onConnectionChange.listen((connected) {
-      if (mounted) setState(() => _live = connected);
-    });
   }
 
   @override
   void dispose() {
     _clock?.cancel();
-    _liveSub?.cancel();
     super.dispose();
   }
 
@@ -149,12 +137,12 @@ class _AppHeaderState extends State<AppHeader> {
             children: [
               _buildBranding(showWordmark: showLabels),
               const Spacer(),
+              const PrimarySyncStatusWidget(),
+              const SizedBox(width: 10),
               if (showClock) ...[
                 _buildClock(),
                 const SizedBox(width: 10),
               ],
-              RefreshProductsButton(showLabel: showLabels),
-              const SizedBox(width: 10),
               _buildSettingsMenu(showLabel: showLabels),
               const SizedBox(width: 10),
               _buildLogoutButton(showLabel: showLabels),

@@ -1,18 +1,13 @@
-import 'dart:convert';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
-import '../constants/app_constants.dart';
+import '../data/database_service.dart';
 import '../models/category_model.dart';
+import 'sync/local_sync_server.dart';
 
 class CategoryService {
   CategoryService._();
   static final CategoryService instance = CategoryService._();
 
-  /// Overridable for tests; defaults to a plain client.
-  @visibleForTesting
-  http.Client client = http.Client();
-
-  // ── Get Categories (Paginated, 40 per page default) ──
+  // ── Get Categories (Paginated / All from SQLite) ──
   Future<Map<String, dynamic>> getCategories({
     int page = 1,
     int limit = 40,
@@ -20,34 +15,51 @@ class CategoryService {
     bool all = false,
   }) async {
     try {
-      final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/categories?page=$page&limit=$limit&search=${Uri.encodeComponent(search)}&all=$all',
+      final db = DatabaseService.instance.db;
+      final whereClauses = <String>[];
+      final whereArgs = <dynamic>[];
+
+      if (search.trim().isNotEmpty) {
+        whereClauses.add('LOWER(name) LIKE ?');
+        whereArgs.add('%${search.trim().toLowerCase()}%');
+      }
+
+      final whereStr = whereClauses.isNotEmpty ? whereClauses.join(' AND ') : null;
+
+      final countRes = await db.rawQuery(
+        'SELECT COUNT(*) as cnt FROM categories ${whereStr != null ? 'WHERE $whereStr' : ''}',
+        whereArgs,
+      );
+      final total = (countRes.first['cnt'] as int?) ?? 0;
+
+      final offset = (page - 1) * limit;
+      final rows = await db.query(
+        'categories',
+        where: whereStr,
+        whereArgs: whereArgs,
+        orderBy: 'id ASC',
+        limit: all ? null : limit,
+        offset: all ? null : offset,
       );
 
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final categories = rows.map((r) => CategoryModel.fromJson(r)).toList();
+      final totalPages = (total / limit).ceil();
 
-      if (body['success'] == true) {
-        final rawList = body['categories'] as List<dynamic>? ?? [];
-        final categories =
-            rawList.map((item) => CategoryModel.fromJson(item as Map<String, dynamic>)).toList();
-
-        return {
-          'success': true,
-          'categories': categories,
-          'pagination': body['pagination'] ?? {},
-        };
-      } else {
-        return {
-          'success': false,
-          'message': body['message'] ?? 'Failed to load categories',
-          'categories': <CategoryModel>[],
-        };
-      }
+      return {
+        'success': true,
+        'categories': categories,
+        'pagination': {
+          'total': total,
+          'page': page,
+          'limit': limit,
+          'totalPages': totalPages > 0 ? totalPages : 1,
+        },
+      };
     } catch (e) {
+      debugPrint('[CategoryService] Error loading categories: $e');
       return {
         'success': false,
-        'message': 'Error connecting to server: $e',
+        'message': 'Error loading categories: $e',
         'categories': <CategoryModel>[],
       };
     }
@@ -60,25 +72,43 @@ class CategoryService {
     String status = 'Active',
   }) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/categories');
-      final response = await client
-          .post(
-            uri,
-            headers: AppConstants.jsonHeaders,
-            body: jsonEncode({
-              'name': name,
-              'description': description,
-              'status': status,
-            }),
-          )
-          .timeout(const Duration(seconds: 15));
+      final db = DatabaseService.instance.db;
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
+      // Check unique name
+      final existing = await db.query('categories', where: 'LOWER(name) = ?', whereArgs: [name.trim().toLowerCase()]);
+      if (existing.isNotEmpty) {
+        return {
+          'success': false,
+          'message': 'Category name already exists.',
+        };
+      }
+
+      final id = await db.insert('categories', {
+        'name': name.trim(),
+        'description': description?.trim(),
+        'status': status,
+        'created_at': DateTime.now().toIso8601String(),
+        'updated_at': DateTime.now().toIso8601String(),
+      });
+
+      final category = CategoryModel(
+        id: id,
+        name: name.trim(),
+        description: description?.trim(),
+        status: status,
+      );
+
+      LocalSyncServer.instance.broadcastEvent('CATEGORY_CREATED', category.toJson());
+
+      return {
+        'success': true,
+        'message': 'Category created successfully.',
+        'category': category,
+      };
     } catch (e) {
       return {
         'success': false,
-        'message': 'Error connecting to server: $e',
+        'message': 'Error creating category: $e',
       };
     }
   }
@@ -91,25 +121,38 @@ class CategoryService {
     String status = 'Active',
   }) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/categories/$id');
-      final response = await client
-          .put(
-            uri,
-            headers: AppConstants.jsonHeaders,
-            body: jsonEncode({
-              'name': name,
-              'description': description,
-              'status': status,
-            }),
-          )
-          .timeout(const Duration(seconds: 15));
+      final db = DatabaseService.instance.db;
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
+      await db.update(
+        'categories',
+        {
+          'name': name.trim(),
+          'description': description?.trim(),
+          'status': status,
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+
+      final category = CategoryModel(
+        id: id,
+        name: name.trim(),
+        description: description?.trim(),
+        status: status,
+      );
+
+      LocalSyncServer.instance.broadcastEvent('CATEGORY_UPDATED', category.toJson());
+
+      return {
+        'success': true,
+        'message': 'Category updated successfully.',
+        'category': category,
+      };
     } catch (e) {
       return {
         'success': false,
-        'message': 'Error connecting to server: $e',
+        'message': 'Error updating category: $e',
       };
     }
   }
@@ -117,14 +160,18 @@ class CategoryService {
   // ── Delete Category ──
   Future<Map<String, dynamic>> deleteCategory(int id) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/categories/$id');
-      final response = await client.delete(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
+      final db = DatabaseService.instance.db;
+      await db.delete('categories', where: 'id = ?', whereArgs: [id]);
+      LocalSyncServer.instance.broadcastEvent('CATEGORY_DELETED', {'id': id});
+
+      return {
+        'success': true,
+        'message': 'Category deleted successfully.',
+      };
     } catch (e) {
       return {
         'success': false,
-        'message': 'Error connecting to server: $e',
+        'message': 'Error deleting category: $e',
       };
     }
   }

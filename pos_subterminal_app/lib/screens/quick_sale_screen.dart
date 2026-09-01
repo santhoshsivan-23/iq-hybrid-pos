@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/pos_service.dart';
 import '../widgets/refresh_products_button.dart';
+import '../widgets/sync_status_header.dart';
 import 'order_composer_screen.dart';
 
 /// Walk-up orders with no table.
@@ -63,7 +64,12 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
         // Reachable from here too: the catalogue this syncs is what the
         // composer opens onto, and a waiter told about a new special should not
         // have to start an order to be able to pull it down.
-        actions: const [RefreshProductsButton()],
+        actions: const [
+          SubTerminalSyncStatusWidget(),
+          SizedBox(width: 8),
+          RefreshProductsButton(),
+          SizedBox(width: 8),
+        ],
       ),
       body: Center(
         child: Padding(

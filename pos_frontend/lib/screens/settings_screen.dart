@@ -4,8 +4,11 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/floor_table_model.dart';
+import '../services/auth_service.dart';
 import '../services/floor_table_service.dart';
 import '../services/settings_service.dart';
+import '../services/sync/local_sync_server.dart';
+import '../services/sync/peer_sync_service.dart';
 import '../services/table_qr_pdf_service.dart';
 
 // ══════════════════════════════════════════════════════
@@ -1166,10 +1169,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
   //  CARD 0 — SYNC SETTINGS
   // ══════════════════════════════════════════════════
 
+  // ══════════════════════════════════════════════════
+  //  CARD 0 — SYNC SETTINGS & MULTI-DEVICE DATA SYNC
+  // ══════════════════════════════════════════════════
+
   Widget _buildSyncSettingsCard() {
     // Format the last-synced timestamp for display.
     String syncedAtLabel() {
-      final dt = _lastSyncedSettingsAt;
+      final dt = _lastSyncedSettingsAt ?? PeerSyncService.instance.lastSyncedAt;
       if (dt == null) return 'Never synced';
       final local = dt.toLocal();
       final h = local.hour.toString().padLeft(2, '0');
@@ -1179,18 +1186,79 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return 'Last synced: $d/$mo/${local.year} $h:$m';
     }
 
+    final localIp = LocalSyncServer.instance.localIp;
+    final port = LocalSyncServer.instance.port;
+    final serverRunning = LocalSyncServer.instance.isRunning;
+    final connectedClients = LocalSyncServer.instance.clientCount;
+    final lastPeerIp = PeerSyncService.instance.lastSyncedPeerIp;
+
     return _configCard(
       icon: Icons.sync_rounded,
-      title: 'Sync Settings',
-      subtitle: 'Download Tax and Floor data from the server and store them locally for offline use.',
+      title: 'Device & Data Synchronization',
+      subtitle: 'Synchronize local SQLite database across POS devices over local Wi-Fi / LAN network.',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // ── Network Device Status Strip ──
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF9FAFB),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFE5E7EB)),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  serverRunning ? Icons.wifi_tethering_rounded : Icons.portable_wifi_off_rounded,
+                  color: serverRunning ? AppConstants.posGreen : AppConstants.posOrange,
+                  size: 24,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'This Device Local IP: $localIp:$port',
+                        style: GoogleFonts.inter(fontSize: 13.5, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                      ),
+                      Text(
+                        serverRunning
+                            ? 'Sync Server Active • UDP Discovery (8888) • $connectedClients active client(s)'
+                            : 'Sync Server Inactive',
+                        style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+                      ),
+                    ],
+                  ),
+                ),
+                if (lastPeerIp != null && lastPeerIp.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: AppConstants.posGreenLight,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      'Peer: $lastPeerIp',
+                      style: GoogleFonts.inter(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppConstants.posGreenDark),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
           // ── Status chips ──
           Wrap(
             spacing: 10,
             runSpacing: 10,
             children: [
+              _syncChip(
+                icon: Icons.storage_rounded,
+                label: 'SQLite Database',
+                value: lastPeerIp != null ? 'Synced with $lastPeerIp' : 'Local Standalone',
+                synced: true,
+              ),
               _syncChip(
                 icon: Icons.receipt_long_rounded,
                 label: 'Tax',
@@ -1221,11 +1289,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Row(
             children: [
               Icon(
-                _lastSyncedSettingsAt != null
+                _lastSyncedSettingsAt != null || PeerSyncService.instance.lastSyncedAt != null
                     ? Icons.check_circle_outline_rounded
                     : Icons.info_outline_rounded,
                 size: 15,
-                color: _lastSyncedSettingsAt != null
+                color: _lastSyncedSettingsAt != null || PeerSyncService.instance.lastSyncedAt != null
                     ? AppConstants.posGreenDark
                     : AppConstants.posTextLight,
               ),
@@ -1235,7 +1303,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: GoogleFonts.inter(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w500,
-                  color: _lastSyncedSettingsAt != null
+                  color: _lastSyncedSettingsAt != null || PeerSyncService.instance.lastSyncedAt != null
                       ? AppConstants.posGreenDark
                       : AppConstants.posTextLight,
                 ),
@@ -1249,7 +1317,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Expanded(
             child: _syncSettingsFeedback == null
                 ? Text(
-                    'Tax and Floor data will be stored for offline access. Table data stays live.',
+                    'SQLite data (products, orders, tables, settings) will be replicated from peer till without data loss.',
                     style: GoogleFonts.inter(
                       fontSize: 12.5,
                       color: AppConstants.posTextLight,
@@ -1257,16 +1325,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   )
                 : _feedbackMessage(_syncSettingsFeedback!),
           ),
-          const SizedBox(width: 16),
-          ElevatedButton.icon(
+          const SizedBox(width: 12),
+          OutlinedButton.icon(
             onPressed: _isSyncingSettings ? null : _syncSettingsNow,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppConstants.posGreen,
-              foregroundColor: Colors.white,
-              disabledBackgroundColor: const Color(0xFFE5E7EB),
-              disabledForegroundColor: AppConstants.posTextLight,
-              elevation: 0,
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+            style: OutlinedButton.styleFrom(
+              side: const BorderSide(color: AppConstants.posGreen),
+              foregroundColor: AppConstants.posGreenDark,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(10),
               ),
@@ -1277,19 +1342,336 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     height: 14,
                     child: CircularProgressIndicator(
                       strokeWidth: 2,
-                      color: Colors.white,
+                      color: AppConstants.posGreen,
                     ),
                   )
-                : const Icon(Icons.sync_rounded, size: 16),
+                : const Icon(Icons.refresh_rounded, size: 16, color: AppConstants.posGreen),
             label: Text(
-              _isSyncingSettings ? 'Syncing...' : 'Sync Settings Now',
+              _isSyncingSettings ? 'Syncing...' : 'Sync Settings',
               style: GoogleFonts.inter(
-                fontSize: 13.5,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          ElevatedButton.icon(
+            onPressed: _openPeerSyncDialog,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.posGreen,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            icon: const Icon(Icons.cloud_download_rounded, size: 16),
+            label: Text(
+              'Sync Database from Peer',
+              style: GoogleFonts.inter(
+                fontSize: 13,
                 fontWeight: FontWeight.w700,
               ),
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  void _openPeerSyncDialog() async {
+    final currentUser = await AuthService.instance.getStoredUser();
+    final ipCtrl = TextEditingController(text: PeerSyncService.instance.lastSyncedPeerIp ?? '');
+    final userCtrl = TextEditingController(text: currentUser?.username ?? '');
+    final passCtrl = TextEditingController();
+
+    bool isScanning = false;
+    bool isSyncing = false;
+    String statusText = '';
+    String? dialogError;
+    List<String> discoveredIps = [];
+
+    if (!mounted) return;
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            backgroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            title: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: AppConstants.posGreenLight,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.sync_alt_rounded, color: AppConstants.posGreen, size: 22),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Sync SQLite from Network Device',
+                        style: GoogleFonts.inter(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                      Text(
+                        'Replicate complete database from another POS till',
+                        style: GoogleFonts.inter(
+                          fontSize: 12.5,
+                          color: AppConstants.posTextMedium,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (dialogError != null) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: AppConstants.posRedLight,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: AppConstants.posRed.withValues(alpha: 0.3)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.error_outline_rounded, color: AppConstants.posRed, size: 16),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              dialogError!,
+                              style: GoogleFonts.inter(color: AppConstants.posRed, fontSize: 12, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                  Text(
+                    'Peer Device IP Address',
+                    style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: ipCtrl,
+                          enabled: !isSyncing && !isScanning,
+                          style: GoogleFonts.inter(fontSize: 13.5, color: AppConstants.posTextDark),
+                          decoration: InputDecoration(
+                            hintText: 'e.g. 192.168.1.50',
+                            prefixIcon: const Icon(Icons.router_rounded, size: 18, color: AppConstants.posTextLight),
+                            filled: true,
+                            fillColor: const Color(0xFFF9FAFB),
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: Color(0xFFE5E7EB))),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        onPressed: (isSyncing || isScanning)
+                            ? null
+                            : () async {
+                                setDialogState(() {
+                                  isScanning = true;
+                                  dialogError = null;
+                                  statusText = 'Scanning local network for devices...';
+                                });
+                                final ips = await PeerSyncService.instance.discoverPeerIps();
+                                setDialogState(() {
+                                  isScanning = false;
+                                  discoveredIps = ips;
+                                  if (ips.isNotEmpty) {
+                                    ipCtrl.text = ips.first;
+                                    statusText = 'Found ${ips.length} peer device(s) on network.';
+                                  } else {
+                                    statusText = 'No peer devices found via auto-discovery.';
+                                  }
+                                });
+                              },
+                        icon: isScanning
+                            ? const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2, color: AppConstants.posGreen))
+                            : const Icon(Icons.radar_rounded, size: 16, color: AppConstants.posGreen),
+                        label: Text('Discover', style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppConstants.posGreen)),
+                        style: OutlinedButton.styleFrom(
+                          side: const BorderSide(color: AppConstants.posGreen),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (discoveredIps.length > 1) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      children: discoveredIps.map((ip) => ActionChip(
+                        label: Text(ip, style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w600)),
+                        onPressed: () => setDialogState(() => ipCtrl.text = ip),
+                        backgroundColor: ipCtrl.text == ip ? AppConstants.posGreenLight : const Color(0xFFF3F4F6),
+                      )).toList(),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  Text(
+                    'Account Username / Email',
+                    style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+                  ),
+                  const SizedBox(height: 6),
+                  TextFormField(
+                    controller: userCtrl,
+                    enabled: !isSyncing,
+                    style: GoogleFonts.inter(fontSize: 13.5, color: AppConstants.posTextDark),
+                    decoration: InputDecoration(
+                      hintText: 'Enter username or email',
+                      prefixIcon: const Icon(Icons.person_outline_rounded, size: 18, color: AppConstants.posTextLight),
+                      filled: true,
+                      fillColor: const Color(0xFFF9FAFB),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: Color(0xFFE5E7EB))),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Account Password',
+                    style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+                  ),
+                  const SizedBox(height: 6),
+                  TextFormField(
+                    controller: passCtrl,
+                    obscureText: true,
+                    enabled: !isSyncing,
+                    style: GoogleFonts.inter(fontSize: 13.5, color: AppConstants.posTextDark),
+                    decoration: InputDecoration(
+                      hintText: 'Enter password to authenticate',
+                      prefixIcon: const Icon(Icons.lock_outline_rounded, size: 18, color: AppConstants.posTextLight),
+                      filled: true,
+                      fillColor: const Color(0xFFF9FAFB),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: Color(0xFFE5E7EB))),
+                    ),
+                  ),
+                  if (statusText.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF0FDF4),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: AppConstants.posGreen.withValues(alpha: 0.2)),
+                      ),
+                      child: Row(
+                        children: [
+                          if (isSyncing || isScanning)
+                            const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: AppConstants.posGreen))
+                          else
+                            const Icon(Icons.info_outline_rounded, size: 16, color: AppConstants.posGreenDark),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              statusText,
+                              style: GoogleFonts.inter(color: AppConstants.posGreenDark, fontSize: 12, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: isSyncing ? null : () => Navigator.pop(ctx),
+                child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontWeight: FontWeight.w600)),
+              ),
+              ElevatedButton.icon(
+                onPressed: isSyncing
+                    ? null
+                    : () async {
+                        final username = userCtrl.text.trim();
+                        final password = passCtrl.text;
+                        final targetIp = ipCtrl.text.trim();
+
+                        if (username.isEmpty || password.isEmpty) {
+                          setDialogState(() => dialogError = 'Username and password are required.');
+                          return;
+                        }
+
+                        setDialogState(() {
+                          isSyncing = true;
+                          dialogError = null;
+                          statusText = 'Starting SQLite synchronization...';
+                        });
+
+                        final res = await PeerSyncService.instance.manualSync(
+                          explicitPeerIp: targetIp.isNotEmpty ? targetIp : null,
+                          emailOrUsername: username,
+                          password: password,
+                          onProgress: (status) {
+                            setDialogState(() => statusText = status);
+                          },
+                        );
+
+                        if (res['success'] == true) {
+                          if (ctx.mounted) {
+                            Navigator.pop(ctx);
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('✅ SQLite database successfully synchronized from network device!'),
+                                backgroundColor: AppConstants.posGreenDark,
+                                duration: Duration(seconds: 4),
+                              ),
+                            );
+                            _loadSyncSettingsStatus();
+                            _loadFloors();
+                            _loadTaxSettings();
+                            _loadGridSettings();
+                          }
+                        } else {
+                          setDialogState(() {
+                            isSyncing = false;
+                            dialogError = res['message'] ?? 'Synchronization failed.';
+                            statusText = '';
+                          });
+                        }
+                      },
+                icon: isSyncing
+                    ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                    : const Icon(Icons.cloud_download_rounded, size: 16, color: Colors.white),
+                label: Text(
+                  isSyncing ? 'Syncing...' : 'Start Full Sync',
+                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.posGreen,
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

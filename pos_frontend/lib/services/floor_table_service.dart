@@ -1,343 +1,237 @@
-import 'dart:convert';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
-import '../constants/app_constants.dart';
-import '../data/floor_table_repository.dart';
+import '../data/database_service.dart';
 import '../models/floor_table_model.dart';
 import '../state/floor_plan_state.dart';
-import 'auth_service.dart';
-import 'settings_service.dart';
+import 'sync/local_sync_server.dart';
 
 class FloorTableService {
   FloorTableService._();
   static final FloorTableService instance = FloorTableService._();
 
-  /// Overridable for tests; defaults to a plain client.
-  @visibleForTesting
-  http.Client client = http.Client();
+  // ── FLOOR OPERATIONS ──────────────────────────────
 
-  // ── Helpers ────────────────────────────────────────
-
-  Future<String> _resolveBusinessId() async {
-    try {
-      final user = await AuthService.instance.getStoredUser();
-      return user?.businessId.trim() ?? '';
-    } catch (_) {
-      return '';
-    }
-  }
-
-  // ── FLOOR APIs ────────────────────────────────────
-
-  /// Get list of floors.
-  ///
-  /// When [forceApi] is false (the default), the in-memory FloorPlanState
-  /// is checked first, then SQLite, and the API is only reached if both are
-  /// empty. The Repository / FloorPlanState layer handles all of that; this
-  /// method is the raw network path used by the repository itself.
   Future<Map<String, dynamic>> getFloors({bool forceApi = false}) async {
-    if (!forceApi) {
-      // 1. Check in-memory state first (free).
-      final state = FloorPlanState.instance;
-      if (state.floors.isNotEmpty) {
-        return {'success': true, 'floors': state.floors};
-      }
-      // 2. Fall back to legacy SQLite cache (settings_service path).
-      final cachedFloors = await SettingsService.instance.getFloorsFromSqlite();
-      if (cachedFloors.isNotEmpty) {
-        return {'success': true, 'floors': cachedFloors};
-      }
-    }
-
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors');
-      final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
-          .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final db = DatabaseService.instance.db;
+      final rows = await db.query('floors', orderBy: 'id ASC');
+      final floors = rows.map((r) => FloorModel.fromJson(r)).toList();
 
-      if (body['success'] == true) {
-        final rawList = body['floors'] as List<dynamic>? ?? [];
-        final floors = rawList
-            .map((item) => FloorModel.fromJson(item as Map<String, dynamic>))
-            .toList();
+      FloorPlanState.instance.setFloors(floors);
 
-        // Keep the legacy settings-service SQLite cache in sync as well,
-        // so the existing floor_tax_sqlite_sync_test continues to pass.
-        await SettingsService.instance.saveFloorsToSqlite(floors);
-
-        return {'success': true, 'floors': floors};
-      } else {
-        return {
-          'success': false,
-          'message': body['message'] ?? 'Failed to load floors',
-          'floors': <FloorModel>[],
-        };
-      }
+      return {'success': true, 'floors': floors};
     } catch (e) {
-      // Network down — try legacy SQLite fallback.
-      final fallbackFloors = await SettingsService.instance.getFloorsFromSqlite();
-      if (fallbackFloors.isNotEmpty) {
-        return {'success': true, 'floors': fallbackFloors};
-      }
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-        'floors': <FloorModel>[],
-      };
+      debugPrint('[FloorTableService] Error fetching floors: $e');
+      return {'success': false, 'message': 'Error: $e', 'floors': <FloorModel>[]};
     }
   }
 
-  /// Add new floor.
-  ///
-  /// On success, writes through to the new FloorTableRepository cache and
-  /// notifies FloorPlanState so the Dine-In screen updates instantly.
   Future<Map<String, dynamic>> addFloor(String name) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors');
-      final response = await client
-          .post(
-            uri,
-            headers: AppConstants.jsonHeaders,
-            body: jsonEncode({'name': name}),
-          )
-          .timeout(const Duration(seconds: 15));
+      final db = DatabaseService.instance.db;
+      final trimmed = name.trim();
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] == true && body['floor'] != null) {
-        final newFloor =
-            FloorModel.fromJson(body['floor'] as Map<String, dynamic>);
-        // Legacy SQLite (settings service).
-        await SettingsService.instance.insertFloorInSqlite(newFloor);
-        // New FloorTableCache.
-        final businessId = await _resolveBusinessId();
-        if (businessId.isNotEmpty) {
-          await FloorTableRepository.instance
-              .upsertFloorsLocally(businessId, [newFloor]);
-          // Mark state stale so next Dine-In open re-reads.
-          await FloorPlanState.instance.refresh();
-        }
+      final existing = await db.query('floors', where: 'LOWER(name) = ?', whereArgs: [trimmed.toLowerCase()]);
+      if (existing.isNotEmpty) {
+        return {'success': false, 'message': 'A floor with this name already exists.'};
       }
-      return body;
+
+      final id = await db.insert('floors', {
+        'name': trimmed,
+        'created_at': DateTime.now().toIso8601String(),
+        'updated_at': DateTime.now().toIso8601String(),
+      });
+
+      final floor = FloorModel(id: id, name: trimmed);
+      FloorPlanState.instance.upsertFloor(floor);
+
+      LocalSyncServer.instance.broadcastEvent('FLOOR_CREATED', floor.toJson());
+
+      return {'success': true, 'message': 'Floor created successfully.', 'floor': floor};
     } catch (e) {
-      return {'success': false, 'message': 'Error connecting to server: $e'};
+      return {'success': false, 'message': 'Error adding floor: $e'};
     }
   }
 
-  /// Update floor name.
   Future<Map<String, dynamic>> updateFloor(int id, String name) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/$id');
-      final response = await client
-          .put(
-            uri,
-            headers: AppConstants.jsonHeaders,
-            body: jsonEncode({'name': name}),
-          )
-          .timeout(const Duration(seconds: 15));
+      final db = DatabaseService.instance.db;
+      final trimmed = name.trim();
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] == true) {
-        await SettingsService.instance.updateFloorInSqlite(id, name);
-        // Refresh cache — cheapest correct approach since we don't have the
-        // full updated floor object returned here.
-        final businessId = await _resolveBusinessId();
-        if (businessId.isNotEmpty) {
-          await FloorTableRepository.instance
-              .upsertFloorsLocally(businessId,
-                  [FloorModel(id: id, name: name)]);
-          await FloorPlanState.instance.refresh();
-        }
-      }
-      return body;
+      await db.update(
+        'floors',
+        {'name': trimmed, 'updated_at': DateTime.now().toIso8601String()},
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+
+      final floor = FloorModel(id: id, name: trimmed);
+      FloorPlanState.instance.upsertFloor(floor);
+
+      LocalSyncServer.instance.broadcastEvent('FLOOR_UPDATED', floor.toJson());
+
+      return {'success': true, 'message': 'Floor updated successfully.', 'floor': floor};
     } catch (e) {
-      return {'success': false, 'message': 'Error connecting to server: $e'};
+      return {'success': false, 'message': 'Error updating floor: $e'};
     }
   }
 
-  /// Delete floor.
   Future<Map<String, dynamic>> deleteFloor(int id) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/$id');
-      final response = await client
-          .delete(uri, headers: AppConstants.apiHeaders)
-          .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] == true) {
-        await SettingsService.instance.deleteFloorFromSqlite(id);
-        final businessId = await _resolveBusinessId();
-        if (businessId.isNotEmpty) {
-          await FloorTableRepository.instance
-              .removeFloorLocally(businessId, id);
-          await FloorPlanState.instance.refresh();
-        }
-      }
-      return body;
+      final db = DatabaseService.instance.db;
+      await db.delete('floors', where: 'id = ?', whereArgs: [id]);
+      FloorPlanState.instance.removeFloor(id);
+
+      LocalSyncServer.instance.broadcastEvent('FLOOR_DELETED', {'id': id});
+
+      return {'success': true, 'message': 'Floor deleted successfully.'};
     } catch (e) {
-      return {'success': false, 'message': 'Error connecting to server: $e'};
+      return {'success': false, 'message': 'Error deleting floor: $e'};
     }
   }
 
-  // ── TABLE APIs ────────────────────────────────────
+  // ── TABLE OPERATIONS ──────────────────────────────
 
-  /// Get list of tables (filter by floorId optional).
-  ///
-  /// This is the raw network path. Screens should read from FloorPlanState
-  /// rather than calling this directly, so navigation is free.
-  Future<Map<String, dynamic>> getTables({int? floorId}) async {
+  Future<Map<String, dynamic>> getTables({int? floorId, bool forceApi = false}) async {
     try {
-      final q = floorId != null ? '?floor_id=$floorId' : '';
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables$q');
-      final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
-          .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final db = DatabaseService.instance.db;
+      final whereClause = floorId != null ? 't.floor_id = ?' : null;
+      final whereArgs = floorId != null ? [floorId] : null;
 
-      if (body['success'] == true) {
-        final rawList = body['tables'] as List<dynamic>? ?? [];
-        final tables = rawList
-            .map((item) => TableModel.fromJson(item as Map<String, dynamic>))
-            .toList();
-        return {'success': true, 'tables': tables};
-      } else {
-        return {
-          'success': false,
-          'message': body['message'] ?? 'Failed to load tables',
-          'tables': <TableModel>[],
-        };
-      }
+      final rows = await db.rawQuery('''
+        SELECT t.*, f.name AS floor_name
+        FROM tables t
+        LEFT JOIN floors f ON t.floor_id = f.id
+        ${whereClause != null ? 'WHERE $whereClause' : ''}
+        ORDER BY t.id ASC
+      ''', whereArgs);
+
+      final tables = rows.map((r) => TableModel.fromJson(r)).toList();
+      FloorPlanState.instance.setTables(tables);
+
+      return {'success': true, 'tables': tables};
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-        'tables': <TableModel>[],
-      };
+      debugPrint('[FloorTableService] Error fetching tables: $e');
+      return {'success': false, 'message': 'Error: $e', 'tables': <TableModel>[]};
     }
   }
 
-  /// Add new table under floor.
   Future<Map<String, dynamic>> addTable({
     required int floorId,
     required String tableName,
     String status = 'Available',
   }) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables');
-      final response = await client
-          .post(
-            uri,
-            headers: AppConstants.jsonHeaders,
-            body: jsonEncode({
-              'floor_id': floorId,
-              'table_name': tableName,
-              'status': status,
-            }),
-          )
-          .timeout(const Duration(seconds: 15));
+      final db = DatabaseService.instance.db;
+      final trimmed = tableName.trim();
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] == true && body['table'] != null) {
-        final newTable =
-            TableModel.fromJson(body['table'] as Map<String, dynamic>);
-        final businessId = await _resolveBusinessId();
-        if (businessId.isNotEmpty) {
-          await FloorTableRepository.instance
-              .upsertTablesLocally(businessId, [newTable]);
-          await FloorPlanState.instance.refresh();
-        }
-      }
-      return body;
+      final id = await db.insert('tables', {
+        'floor_id': floorId,
+        'table_name': trimmed,
+        'status': status,
+        'created_at': DateTime.now().toIso8601String(),
+        'updated_at': DateTime.now().toIso8601String(),
+      });
+
+      final floorRow = await db.query('floors', where: 'id = ?', whereArgs: [floorId]);
+      final floorName = floorRow.isNotEmpty ? floorRow.first['name'] as String? : null;
+
+      final table = TableModel(
+        id: id,
+        floorId: floorId,
+        tableName: trimmed,
+        floorName: floorName,
+        status: status,
+      );
+
+      FloorPlanState.instance.upsertTable(table);
+      LocalSyncServer.instance.broadcastEvent('TABLE_CREATED', table.toJson());
+
+      return {'success': true, 'message': 'Table created successfully.', 'table': table};
     } catch (e) {
-      return {'success': false, 'message': 'Error connecting to server: $e'};
+      return {'success': false, 'message': 'Error adding table: $e'};
     }
   }
 
-  /// Update table details.
   Future<Map<String, dynamic>> updateTable({
     required int id,
     int? floorId,
     required String tableName,
+    String status = 'Available',
   }) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$id');
-      final response = await client
-          .put(
-            uri,
-            headers: AppConstants.jsonHeaders,
-            body: jsonEncode({
-              'floor_id': floorId,
-              'table_name': tableName,
-            }),
-          )
-          .timeout(const Duration(seconds: 15));
+      final db = DatabaseService.instance.db;
+      final trimmed = tableName.trim();
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] == true && body['table'] != null) {
-        final updated =
-            TableModel.fromJson(body['table'] as Map<String, dynamic>);
-        final businessId = await _resolveBusinessId();
-        if (businessId.isNotEmpty) {
-          await FloorTableRepository.instance
-              .upsertTablesLocally(businessId, [updated]);
-          await FloorPlanState.instance.refresh();
+      int resolvedFloorId = floorId ?? 0;
+      if (resolvedFloorId == 0) {
+        final existingRows = await db.query('tables', where: 'id = ?', whereArgs: [id]);
+        if (existingRows.isNotEmpty) {
+          resolvedFloorId = (existingRows.first['floor_id'] as int?) ?? 0;
         }
       }
-      return body;
+
+      await db.update(
+        'tables',
+        {
+          if (resolvedFloorId > 0) 'floor_id': resolvedFloorId,
+          'table_name': trimmed,
+          'status': status,
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+
+      final floorRow = await db.query('floors', where: 'id = ?', whereArgs: [resolvedFloorId]);
+      final floorName = floorRow.isNotEmpty ? floorRow.first['name'] as String? : null;
+
+      final table = TableModel(
+        id: id,
+        floorId: resolvedFloorId,
+        tableName: trimmed,
+        floorName: floorName,
+        status: status,
+      );
+
+      FloorPlanState.instance.upsertTable(table);
+      LocalSyncServer.instance.broadcastEvent('TABLE_UPDATED', table.toJson());
+
+      return {'success': true, 'message': 'Table updated successfully.', 'table': table};
     } catch (e) {
-      return {'success': false, 'message': 'Error connecting to server: $e'};
+      return {'success': false, 'message': 'Error updating table: $e'};
     }
   }
 
-  /// Update table status ('Available' | 'Reserved').
-  ///
-  /// After the API confirms the change, updates FloorPlanState immediately
-  /// so the Dine-In grid repaints without a table refetch.
-  Future<Map<String, dynamic>> updateTableStatus(
-      int id, String status) async {
+  Future<Map<String, dynamic>> updateTableStatus(int id, String status) async {
     try {
-      final uri =
-          Uri.parse('${AppConstants.baseUrl}/api/tables/$id/status');
-      final response = await client
-          .put(
-            uri,
-            headers: AppConstants.jsonHeaders,
-            body: jsonEncode({'status': status}),
-          )
-          .timeout(const Duration(seconds: 15));
+      final db = DatabaseService.instance.db;
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] == true) {
-        // Immediate local update — no table refetch needed.
-        await FloorPlanState.instance.onTableStatusChanged(
-          tableId: id,
-          status: status,
-        );
-      }
-      return body;
+      await db.update(
+        'tables',
+        {'status': status, 'updated_at': DateTime.now().toIso8601String()},
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+
+      FloorPlanState.instance.setTableStatus(id, status);
+      LocalSyncServer.instance.broadcastEvent('TABLE_STATUS_CHANGED', {'table_id': id, 'status': status});
+
+      return {'success': true, 'message': 'Table status updated.', 'status': status};
     } catch (e) {
-      return {'success': false, 'message': 'Error connecting to server: $e'};
+      return {'success': false, 'message': 'Error: $e'};
     }
   }
 
-  /// Delete table.
   Future<Map<String, dynamic>> deleteTable(int id) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$id');
-      final response = await client
-          .delete(uri, headers: AppConstants.apiHeaders)
-          .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] == true) {
-        final businessId = await _resolveBusinessId();
-        if (businessId.isNotEmpty) {
-          await FloorTableRepository.instance
-              .removeTableLocally(businessId, id);
-          await FloorPlanState.instance.refresh();
-        }
-      }
-      return body;
+      final db = DatabaseService.instance.db;
+      await db.delete('tables', where: 'id = ?', whereArgs: [id]);
+      FloorPlanState.instance.removeTable(id);
+      LocalSyncServer.instance.broadcastEvent('TABLE_DELETED', {'id': id});
+
+      return {'success': true, 'message': 'Table deleted successfully.'};
     } catch (e) {
-      return {'success': false, 'message': 'Error connecting to server: $e'};
+      return {'success': false, 'message': 'Error deleting table: $e'};
     }
   }
 }

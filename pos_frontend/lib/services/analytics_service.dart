@@ -1,142 +1,334 @@
-import 'dart:convert';
-import 'package:http/http.dart' as http;
-import '../constants/app_constants.dart';
+import 'package:flutter/foundation.dart';
+import '../data/database_service.dart';
 
 class AnalyticsService {
   AnalyticsService._();
   static final AnalyticsService instance = AnalyticsService._();
 
-  /// Fetch analytics data for given date range.
-  /// [startDate] format: YYYY-MM-DD
-  /// [endDate] format: YYYY-MM-DD
+  static const List<String> _dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+  // ── Overview Analytics ──────────────────────────────────────
   Future<Map<String, dynamic>> getAnalytics({
     String? startDate,
     String? endDate,
   }) async {
     try {
-      final queryParams = <String>[];
-      if (startDate != null && startDate.isNotEmpty) {
-        queryParams.add('start_date=$startDate');
-      }
-      if (endDate != null && endDate.isNotEmpty) {
-        queryParams.add('end_date=$endDate');
+      final db = DatabaseService.instance.db;
+
+      final start = startDate ?? DateTime.now().subtract(const Duration(days: 6)).toIso8601String().substring(0, 10);
+      final end = endDate ?? DateTime.now().toIso8601String().substring(0, 10);
+
+      final whereClauses = <String>[];
+      final whereArgs = <dynamic>[];
+
+      whereClauses.add('created_at >= ?');
+      whereArgs.add('$start 00:00:00');
+      whereClauses.add('created_at <= ?');
+      whereArgs.add('$end 23:59:59');
+
+      final whereStr = whereClauses.join(' AND ');
+
+      // Total orders by status
+      final orderCountsRes = await db.rawQuery('''
+        SELECT COUNT(*) AS total,
+               COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN 1 ELSE 0 END), 0) AS completed,
+               COALESCE(SUM(CASE WHEN order_status IN ('Pending', 'KitchenIn') THEN 1 ELSE 0 END), 0) AS pending,
+               COALESCE(SUM(CASE WHEN order_status = 'Cancelled' THEN 1 ELSE 0 END), 0) AS cancelled,
+               COALESCE(SUM(CASE WHEN order_status != 'Cancelled' THEN grand_total ELSE 0 END), 0) AS total_revenue,
+               COALESCE(SUM(CASE WHEN order_status != 'Cancelled' THEN subtotal ELSE 0 END), 0) AS gross_sales,
+               COALESCE(SUM(CASE WHEN order_status != 'Cancelled' THEN tax_amount ELSE 0 END), 0) AS total_tax,
+               COALESCE(SUM(CASE WHEN order_status != 'Cancelled' THEN discount_amount ELSE 0 END), 0) AS total_discounts,
+               COALESCE(AVG(CASE WHEN order_status != 'Cancelled' THEN grand_total ELSE NULL END), 0) AS average_order_value
+        FROM orders
+        WHERE $whereStr
+      ''', whereArgs);
+
+      final oc = orderCountsRes.first;
+      final totalOrders = (oc['total'] as num?)?.toInt() ?? 0;
+      final completedOrders = (oc['completed'] as num?)?.toInt() ?? 0;
+      final pendingOrders = (oc['pending'] as num?)?.toInt() ?? 0;
+      final cancelledOrders = (oc['cancelled'] as num?)?.toInt() ?? 0;
+      final totalRevenue = (oc['total_revenue'] as num?)?.toDouble() ?? 0.0;
+      final grossSales = (oc['gross_sales'] as num?)?.toDouble() ?? 0.0;
+      final totalTax = (oc['total_tax'] as num?)?.toDouble() ?? 0.0;
+      final totalDiscounts = (oc['total_discounts'] as num?)?.toDouble() ?? 0.0;
+      final averageOrderValue = (oc['average_order_value'] as num?)?.toDouble() ?? 0.0;
+
+      final completionRate = totalOrders > 0 ? ((completedOrders / totalOrders) * 100).round() : 0;
+      final cancellationRate = totalOrders > 0 ? ((cancelledOrders / totalOrders) * 100).round() : 0;
+
+      // Build daily data series between start and end
+      final startDt = DateTime.tryParse(start) ?? DateTime.now().subtract(const Duration(days: 6));
+      final endDt = DateTime.tryParse(end) ?? DateTime.now();
+      final daysCount = endDt.difference(startDt).inDays + 1;
+
+      final dailyData = <Map<String, dynamic>>[];
+      for (int i = 0; i < (daysCount > 0 ? daysCount : 7); i++) {
+        final cur = startDt.add(Duration(days: i));
+        final dateStr = cur.toIso8601String().substring(0, 10);
+        final dayAbbr = _dayNames[cur.weekday - 1];
+
+        final dayRes = await db.rawQuery('''
+          SELECT COALESCE(SUM(grand_total), 0) AS revenue,
+                 COUNT(*) AS count
+          FROM orders
+          WHERE order_status != 'Cancelled' AND created_at LIKE '$dateStr%'
+        ''');
+
+        final dayRev = (dayRes.first['revenue'] as num?)?.toDouble() ?? 0.0;
+        final dayCnt = (dayRes.first['count'] as num?)?.toInt() ?? 0;
+
+        dailyData.add({
+          'date': dateStr,
+          'day': dayAbbr,
+          'revenue': dayRev,
+          'orders': dayCnt,
+        });
       }
 
-      final queryString = queryParams.isNotEmpty ? '?${queryParams.join('&')}' : '';
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics$queryString');
+      // Payment breakdown
+      final paymentRows = await db.rawQuery('''
+        SELECT payment_method,
+               COUNT(*) AS count,
+               COALESCE(SUM(grand_total), 0) AS amount
+        FROM orders
+        WHERE order_status != 'Cancelled' AND $whereStr
+        GROUP BY payment_method
+      ''', whereArgs);
 
-      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      // Order type breakdown
+      final typeRows = await db.rawQuery('''
+        SELECT order_type,
+               COUNT(*) AS count,
+               COALESCE(SUM(grand_total), 0) AS amount
+        FROM orders
+        WHERE order_status != 'Cancelled' AND $whereStr
+        GROUP BY order_type
+      ''', whereArgs);
 
-      if (response.statusCode == 200) {
-        return jsonDecode(response.body) as Map<String, dynamic>;
-      } else {
-        return {
-          'success': false,
-          'message': 'Server error: ${response.statusCode}',
-        };
-      }
+      final stats = {
+        'total_orders': totalOrders,
+        'completed_orders': completedOrders,
+        'pending_orders': pendingOrders,
+        'cancelled_orders': cancelledOrders,
+        'completion_rate': completionRate,
+        'cancellation_rate': cancellationRate,
+        'orders_growth': 0.0,
+        'revenue_growth': 0.0,
+        'total_revenue': totalRevenue,
+        'total_sales': grossSales,
+        'total_discount': totalDiscounts,
+        'total_tax': totalTax,
+        'net_sales': totalRevenue - totalTax,
+        'average_order_value': averageOrderValue,
+      };
+
+      return {
+        'success': true,
+        'stats': stats,
+        'daily_data': dailyData,
+        'summary': stats,
+        'payment_breakdown': paymentRows,
+        'order_type_breakdown': typeRows,
+      };
     } catch (e) {
+      debugPrint('[AnalyticsService] getAnalytics error: $e');
       return {
         'success': false,
-        'message': 'Network error: $e',
+        'message': 'Error: $e',
+        'stats': <String, dynamic>{},
+        'daily_data': <Map<String, dynamic>>[],
       };
     }
   }
 
-  /// Fetch product analysis data for given date range.
-  /// [fromDate] format: YYYY-MM-DD
-  /// [toDate] format: YYYY-MM-DD
+  // ── Product Analysis ─────────────────────────────────────────
   Future<Map<String, dynamic>> getProductAnalysis({
     String? fromDate,
     String? toDate,
     String? businessId,
   }) async {
     try {
-      final queryParams = <String>[];
+      final db = DatabaseService.instance.db;
+      final whereClauses = <String>["o.order_status != 'Cancelled'"];
+      final whereArgs = <dynamic>[];
+
       if (fromDate != null && fromDate.isNotEmpty) {
-        queryParams.add('from_date=$fromDate');
+        whereClauses.add('o.created_at >= ?');
+        whereArgs.add('$fromDate 00:00:00');
       }
       if (toDate != null && toDate.isNotEmpty) {
-        queryParams.add('to_date=$toDate');
-      }
-      if (businessId != null && businessId.isNotEmpty) {
-        queryParams.add('business_id=$businessId');
+        whereClauses.add('o.created_at <= ?');
+        whereArgs.add('$toDate 23:59:59');
       }
 
-      final queryString = queryParams.isNotEmpty ? '?${queryParams.join('&')}' : '';
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics/product-analysis$queryString');
+      final whereStr = whereClauses.join(' AND ');
 
-      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final rows = await db.rawQuery('''
+        SELECT oi.product_id,
+               oi.product_name AS name,
+               COALESCE(SUM(oi.quantity), 0) AS units_sold,
+               COALESCE(SUM(oi.quantity), 0) AS total_quantity,
+               COALESCE(SUM(oi.total), 0) AS revenue,
+               COALESCE(SUM(oi.total), 0) AS total_revenue,
+               AVG(oi.price) AS price
+        FROM order_items oi
+        JOIN orders o ON oi.order_id = o.id
+        WHERE $whereStr
+        GROUP BY oi.product_name
+        ORDER BY revenue DESC
+      ''', whereArgs);
 
-      if (response.statusCode == 200) {
-        return jsonDecode(response.body) as Map<String, dynamic>;
-      } else {
-        return {
-          'success': false,
-          'message': 'Server error: ${response.statusCode}',
-        };
-      }
-    } catch (e) {
+      final top5HighValue = rows.take(5).toList();
+      final sortedByUnits = List<Map<String, dynamic>>.from(rows)
+        ..sort((a, b) => ((b['units_sold'] as num?) ?? 0).compareTo((a['units_sold'] as num?) ?? 0));
+      final top5MostSold = sortedByUnits.take(5).toList();
+      final low5 = sortedByUnits.reversed.take(5).toList();
+
+      final totalUnits = rows.fold<int>(0, (sum, r) => sum + ((r['units_sold'] as num?)?.toInt() ?? 0));
+      final totalRev = rows.fold<double>(0.0, (sum, r) => sum + ((r['revenue'] as num?)?.toDouble() ?? 0.0));
+
       return {
-        'success': false,
-        'message': 'Network error: $e',
+        'success': true,
+        'summary': {
+          'total_products_sold': totalUnits,
+          'total_product_revenue': totalRev,
+          'active_products_count': rows.length,
+        },
+        'top_5_high_value': top5HighValue,
+        'top_5': top5HighValue,
+        'top_5_most_sold': top5MostSold,
+        'top_5_by_units': top5MostSold,
+        'low_5': low5,
+        'daily_trend': <Map<String, dynamic>>[],
+        'products': rows,
       };
+    } catch (e) {
+      debugPrint('[AnalyticsService] getProductAnalysis error: $e');
+      return {'success': false, 'message': 'Error: $e'};
     }
   }
 
-  /// Fetch category analysis data for given date range.
-  /// [fromDate] format: YYYY-MM-DD
-  /// [toDate] format: YYYY-MM-DD
+  // ── Category Analysis ────────────────────────────────────────
   Future<Map<String, dynamic>> getCategoryAnalysis({
     String? fromDate,
     String? toDate,
     String? businessId,
   }) async {
     try {
-      final queryParams = <String>[];
+      final db = DatabaseService.instance.db;
+      final whereClauses = <String>["o.order_status != 'Cancelled'"];
+      final whereArgs = <dynamic>[];
+
       if (fromDate != null && fromDate.isNotEmpty) {
-        queryParams.add('from_date=$fromDate');
+        whereClauses.add('o.created_at >= ?');
+        whereArgs.add('$fromDate 00:00:00');
       }
       if (toDate != null && toDate.isNotEmpty) {
-        queryParams.add('to_date=$toDate');
-      }
-      if (businessId != null && businessId.isNotEmpty) {
-        queryParams.add('business_id=$businessId');
+        whereClauses.add('o.created_at <= ?');
+        whereArgs.add('$toDate 23:59:59');
       }
 
-      final queryString = queryParams.isNotEmpty ? '?${queryParams.join('&')}' : '';
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics/category-analysis$queryString');
+      final whereStr = whereClauses.join(' AND ');
 
-      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final rows = await db.rawQuery('''
+        SELECT COALESCE(c.name, 'Uncategorized') AS category_name,
+               COALESCE(c.name, 'Uncategorized') AS name,
+               COALESCE(SUM(oi.quantity), 0) AS total_units,
+               COALESCE(SUM(oi.quantity), 0) AS total_quantity,
+               COALESCE(SUM(oi.total), 0) AS revenue,
+               COALESCE(SUM(oi.total), 0) AS total_revenue
+        FROM order_items oi
+        JOIN orders o ON oi.order_id = o.id
+        LEFT JOIN products p ON oi.product_id = p.id
+        LEFT JOIN categories c ON p.category_id = c.id
+        WHERE $whereStr
+        GROUP BY c.name
+        ORDER BY revenue DESC
+      ''', whereArgs);
 
-      if (response.statusCode == 200) {
-        return jsonDecode(response.body) as Map<String, dynamic>;
-      } else {
-        return {
-          'success': false,
-          'message': 'Server error: ${response.statusCode}',
-        };
-      }
-    } catch (e) {
+      final top5HighValue = rows.take(5).toList();
+      final sortedByUnits = List<Map<String, dynamic>>.from(rows)
+        ..sort((a, b) => ((b['total_units'] as num?) ?? 0).compareTo((a['total_units'] as num?) ?? 0));
+      final top5MostSold = sortedByUnits.take(5).toList();
+      final low5 = sortedByUnits.reversed.take(5).toList();
+
+      final totalCatRev = rows.fold<double>(0.0, (sum, r) => sum + ((r['revenue'] as num?)?.toDouble() ?? 0.0));
+
       return {
-        'success': false,
-        'message': 'Network error: $e',
+        'success': true,
+        'summary': {
+          'total_categories_count': rows.length,
+          'total_category_revenue': totalCatRev,
+          'top_category_name': rows.isNotEmpty ? rows.first['category_name'] : 'N/A',
+        },
+        'top_5_high_value': top5HighValue,
+        'top_5': top5HighValue,
+        'top_5_most_sold': top5MostSold,
+        'top_5_by_units': top5MostSold,
+        'low_5': low5,
+        'daily_trend': <Map<String, dynamic>>[],
+        'categories': rows,
       };
+    } catch (e) {
+      debugPrint('[AnalyticsService] getCategoryAnalysis error: $e');
+      return {'success': false, 'message': 'Error: $e'};
     }
   }
 
-  /// Seed sample data if database is empty
-  Future<Map<String, dynamic>> seedSampleData() async {
+  // ── Seed Sample Data (if DB has 0 orders) ───────────────────
+  Future<bool> seedSampleData() async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics/seed');
-      final response = await http.post(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 30));
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      final db = DatabaseService.instance.db;
+      final now = DateTime.now();
+
+      // Check if orders already exist
+      final countRes = await db.rawQuery('SELECT COUNT(*) AS cnt FROM orders');
+      final count = (countRes.first['cnt'] as num?)?.toInt() ?? 0;
+      if (count > 0) return true;
+
+      // Sample order seeding across the last 7 days
+      final sampleItems = [
+        {'name': 'Margherita Pizza', 'price': 250.0, 'category_id': 1},
+        {'name': 'Veg Supreme Pizza', 'price': 380.0, 'category_id': 1},
+        {'name': 'Paneer Tikka Roll', 'price': 180.0, 'category_id': 2},
+        {'name': 'Cold Coffee', 'price': 120.0, 'category_id': 3},
+        {'name': 'Chocolate Brownie', 'price': 150.0, 'category_id': 4},
+      ];
+
+      for (int i = 6; i >= 0; i--) {
+        final d = now.subtract(Duration(days: i));
+        final dtStr = d.toIso8601String().substring(0, 19).replaceAll('T', ' ');
+
+        final orderId = await db.insert('orders', {
+          'order_number': 'ORD-${1000 + i}',
+          'customer_name': 'Walk-in Guest',
+          'order_type': i % 2 == 0 ? 'DineIn' : 'QuickSale',
+          'order_status': 'Completed',
+          'payment_method': i % 3 == 0 ? 'Cash' : (i % 3 == 1 ? 'Card' : 'UPI'),
+          'subtotal': 500.0 + (i * 120.0),
+          'tax_amount': 25.0 + (i * 6.0),
+          'discount_amount': 0.0,
+          'grand_total': 525.0 + (i * 126.0),
+          'created_at': dtStr,
+          'updated_at': dtStr,
+        });
+
+        final item = sampleItems[i % sampleItems.length];
+        await db.insert('order_items', {
+          'order_id': orderId,
+          'product_name': item['name'],
+          'price': item['price'],
+          'quantity': 2,
+          'total': (item['price'] as double) * 2,
+          'created_at': dtStr,
+        });
+      }
+
+      return true;
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Failed to seed data: $e',
-      };
+      debugPrint('[AnalyticsService] seedSampleData error: $e');
+      return false;
     }
   }
 }
-

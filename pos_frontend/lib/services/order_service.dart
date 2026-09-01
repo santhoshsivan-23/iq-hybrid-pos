@@ -1,16 +1,14 @@
 import 'dart:convert';
-import 'package:http/http.dart' as http;
-import '../constants/app_constants.dart';
+import 'dart:math';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+import '../data/database_service.dart';
+import '../state/floor_plan_state.dart';
 import '../utils/kitchen_delta.dart';
-import 'auth_service.dart';
+import 'socket_service.dart';
+import 'sync/local_sync_server.dart';
 import 'terminal_service.dart';
 
-/// A kitchen print this terminal has claimed and now owes an answer for.
-///
-/// Held between the claim and the settle so the caller cannot lose track of a
-/// batch it has taken — every one of these must end in
-/// [OrderService.settleKitchenBatch], or the lines sit unprintable on the
-/// server until the claim ages out.
 class KitchenBatch {
   final int orderId;
   final int batchId;
@@ -27,38 +25,17 @@ class OrderService {
   OrderService._();
   static final OrderService instance = OrderService._();
 
-  /// Overridable for tests; defaults to a plain client.
-  http.Client client = http.Client();
-
-  /// Headers that identify who is placing the order.
-  ///
-  /// The backend reads the user from this token rather than from the body, so
-  /// an order cannot claim to have been rung up by someone else. It stays
-  /// optional: the order still saves without a token, just unattributed.
-  Future<Map<String, String>> _authedJsonHeaders() async {
-    final token = await AuthService.instance.getToken();
-    return {
-      ...AppConstants.jsonHeaders,
-      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
-    };
-  }
-
-  // ── Valid statuses ────────────────────────────────────────────
   static const String statusPending   = 'Pending';
   static const String statusKitchenIn = 'KitchenIn';
   static const String statusCompleted = 'Completed';
   static const String statusCancelled = 'Cancelled';
 
-  // ── Valid types ───────────────────────────────────────────────
   static const String typeQuickSale = 'QuickSale';
   static const String typeDineIn    = 'DineIn';
 
-  // Which station rang an order — mirrors terminals.terminal_type.
   static const String terminalTypePrimary = 'Primary';
   static const String terminalTypeSub     = 'Sub';
 
-  // ── Valid payment methods ─────────────────────────────────────
-  /// Shown in the dashboard's Recent Orders table.
   static const List<String> paymentMethods = [
     'Cash',
     'Credit Card',
@@ -68,32 +45,18 @@ class OrderService {
     'Other',
   ];
 
-  /// Create an order in backend MySQL database.
-  ///
-  /// For Quick Sale: orderType = 'QuickSale', orderStatus = 'Pending'.
-  ///                 floor/table params must be null.
-  ///
-  /// For Dine-In Kitchen In: orderType = 'DineIn', orderStatus = 'KitchenIn'.
-  ///                         floor/table params required.
-  ///
-  /// For Dine-In Complete:   orderType = 'DineIn', orderStatus = 'Completed'.
-  ///                         floor/table params required.
-  /// The tenant this device belongs to.
-  ///
-  /// Every call site used to hardcode '100'. business_id is a random 3-digit
-  /// key assigned at registration, so for any business that is not literally
-  /// 100 that value matched no terminal and no socket room — the order saved,
-  /// but nothing else in the business heard about it. The server now prefers
-  /// the session's id over whatever is sent, and this stops sending a wrong one
-  /// for the anonymous paths where it is still read.
-  ///
-  /// Falls back to the old constant rather than an empty string when no user is
-  /// stored, so a session-less caller behaves exactly as it did before.
-  Future<String> _resolveBusinessId() async {
-    final user = await AuthService.instance.getStoredUser();
-    final id = user?.businessId.trim() ?? '';
-    return id.isEmpty ? '100' : id;
+  String _generateOrderNumber() {
+    final rand = Random();
+    final num = 100000 + rand.nextInt(900000);
+    return 'ORD-$num';
   }
+
+  String _itemKeyFor(int? productId, String name, double price) {
+    final raw = '${productId ?? 0}|$name|${price.toStringAsFixed(2)}';
+    return sha1.convert(utf8.encode(raw)).toString();
+  }
+
+  // ── Place / Update Order ─────────────────────────────────────
 
   Future<Map<String, dynamic>> placeOrder({
     String? businessId,
@@ -115,164 +78,381 @@ class OrderService {
     String paymentMethod = 'Cash',
   }) async {
     try {
-      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders');
-      // Only the id is sent; the backend looks the name and type up in the
-      // terminals table so an order cannot mislabel which station rang it.
-      final terminalId = TerminalService.instance.current?.id;
-      final resolvedBusinessId = businessId ?? await _resolveBusinessId();
-      final response = await client
-          .post(
-            uri,
-            headers: await _authedJsonHeaders(),
-            body: jsonEncode({
-              'business_id':    resolvedBusinessId,
-              'terminal_id':    terminalId,
-              'items':          items,
-              'subtotal':       subtotal,
-              'discount_type':  discountType,
+      final db = DatabaseService.instance.db;
+      final nowStr = DateTime.now().toIso8601String();
+      final currentTerminal = TerminalService.instance.current;
+
+      int orderId = 0;
+      String orderNumber = '';
+
+      // Check if table already has an active Dine-In order
+      if (orderType == typeDineIn && tableId != null) {
+        final existing = await db.query(
+          'orders',
+          where: "table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn')",
+          orderBy: 'id DESC',
+          limit: 1,
+        );
+
+        if (existing.isNotEmpty) {
+          orderId = existing.first['id'] as int;
+          orderNumber = existing.first['order_number'] as String;
+
+          await db.update(
+            'orders',
+            {
+              'subtotal': subtotal,
+              'discount_type': discountType,
               'discount_value': discountValue,
               'discount_amount': discountAmount,
               'tax_percentage': taxPercentage,
-              'tax_amount':     taxAmount,
-              'grand_total':    grandTotal,
-              'order_status':   orderStatus,
-              'floor_id':       floorId,
-              'floor_name':     floorName,
-              'table_id':       tableId,
-              'table_name':     tableName,
-              'order_type':     orderType,
-              'customer_name':  customerName,
+              'tax_amount': taxAmount,
+              'grand_total': grandTotal,
+              'order_status': orderStatus,
+              'customer_name': customerName,
               'payment_method': paymentMethod,
-            }),
-          )
-          .timeout(const Duration(seconds: 15));
+              'updated_at': nowStr,
+            },
+            where: 'id = ?',
+            whereArgs: [orderId],
+          );
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
-    } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
+          await db.delete('order_items', where: 'order_id = ?', whereArgs: [orderId]);
+        }
+      }
+
+      if (orderId == 0) {
+        orderNumber = _generateOrderNumber();
+        orderId = await db.insert('orders', {
+          'order_number': orderNumber,
+          'business_id': businessId ?? '100',
+          'order_type': orderType,
+          'floor_id': floorId,
+          'floor_name': floorName,
+          'table_id': tableId,
+          'table_name': tableName,
+          'customer_name': customerName,
+          'terminal_id': currentTerminal?.id,
+          'terminal_name': currentTerminal?.terminalName ?? 'Primary Counter POS',
+          'terminal_type': currentTerminal?.terminalType ?? 'Primary',
+          'username': 'Admin',
+          'subtotal': subtotal,
+          'discount_type': discountType,
+          'discount_value': discountValue,
+          'discount_amount': discountAmount,
+          'tax_percentage': taxPercentage,
+          'tax_amount': taxAmount,
+          'grand_total': grandTotal,
+          'payment_status': 'Paid',
+          'payment_method': paymentMethod,
+          'order_status': orderStatus,
+          'created_at': nowStr,
+          'updated_at': nowStr,
+        });
+      }
+
+      // Insert line items
+      for (final rawItem in items) {
+        final prodId = rawItem['product_id'] != null ? int.tryParse(rawItem['product_id'].toString()) : null;
+        final prodName = rawItem['product_name'] as String? ?? 'Item';
+        final qty = (rawItem['quantity'] as num?)?.toInt() ?? 1;
+        final price = (rawItem['price'] as num?)?.toDouble() ?? 0.0;
+        final total = (rawItem['total'] as num?)?.toDouble() ?? (price * qty);
+
+        await db.insert('order_items', {
+          'order_id': orderId,
+          'product_id': prodId,
+          'product_name': prodName,
+          'quantity': qty,
+          'price': price,
+          'total': total,
+        });
+      }
+
+      // Update table occupancy if Dine-In
+      if (orderType == typeDineIn && tableId != null) {
+        await db.update('tables', {'status': 'Reserved'}, where: 'id = ?', whereArgs: [tableId]);
+        FloorPlanState.instance.setTableStatus(tableId, 'Reserved');
+        LocalSyncServer.instance.broadcastEvent('TABLE_STATUS_CHANGED', {'table_id': tableId, 'status': 'Reserved'});
+      }
+
+      // Update / Create kitchen display ticket
+      final ticketId = await _syncKitchenTicket(orderId, orderNumber, orderType, tableId, tableName, customerName, items);
+
+      final orderPayload = {
+        'id': orderId,
+        'order_number': orderNumber,
+        'order_type': orderType,
+        'floor_id': floorId,
+        'floor_name': floorName,
+        'table_id': tableId,
+        'table_name': tableName,
+        'customer_name': customerName,
+        'terminal_id': currentTerminal?.id,
+        'terminal_name': currentTerminal?.terminalName ?? 'Primary Counter POS',
+        'terminal_type': currentTerminal?.terminalType ?? 'Primary',
+        'subtotal': subtotal,
+        'grand_total': grandTotal,
+        'order_status': orderStatus,
+        'payment_status': 'Paid',
+        'payment_method': paymentMethod,
+        'created_at': nowStr,
+        'items': items,
       };
+
+      // Dispatch to local reactive UI streams immediately
+      final orderEvent = OrderEvent(
+        orderId: orderId,
+        orderNumber: orderNumber,
+        terminalId: currentTerminal?.id,
+        terminalName: currentTerminal?.terminalName ?? 'Counter POS',
+        terminalType: currentTerminal?.terminalType ?? 'Primary',
+        orderType: orderType,
+        orderStatus: orderStatus,
+        tableId: tableId,
+        tableName: tableName,
+        customerName: customerName,
+        username: 'Admin',
+        itemCount: items.length,
+        grandTotal: grandTotal,
+        receivedAt: DateTime.now(),
+      );
+
+      final ticketEvent = KitchenTicketEvent(
+        ticketId: ticketId,
+        orderId: orderId,
+        orderNumber: orderNumber,
+        orderType: orderType,
+        tableId: tableId,
+        tableName: tableName,
+        customerName: customerName,
+        kitchenTicketStatus: 'KitchenIn',
+        receivedAt: DateTime.now(),
+      );
+
+      SocketService.instance.dispatchOrderCreated(orderEvent);
+      SocketService.instance.dispatchTicketCreated(ticketEvent);
+
+      LocalSyncServer.instance.broadcastEvent('ORDER_CREATED', {
+        'order': orderPayload,
+        'items': items,
+      });
+
+      return {
+        'success': true,
+        'message': 'Order placed successfully.',
+        'order_id': orderId,
+        'order_number': orderNumber,
+        'order': orderPayload,
+      };
+    } catch (e) {
+      debugPrint('[OrderService] placeOrder error: $e');
+      return {'success': false, 'message': 'Error placing order: $e'};
     }
   }
 
-  /// Get order list from backend.
-  ///
-  /// [status]    Optional filter: 'Pending', 'KitchenIn', 'Completed', 'Cancelled'.
-  /// [orderType] Optional filter: 'QuickSale' or 'DineIn'.
-  /// [startDate] Optional filter: 'YYYY-MM-DD'.
-  /// [endDate]   Optional filter: 'YYYY-MM-DD'.
+  Future<int> _syncKitchenTicket(
+    int orderId,
+    String orderNumber,
+    String orderType,
+    int? tableId,
+    String? tableName,
+    String? customerName,
+    List<Map<String, dynamic>> items,
+  ) async {
+    try {
+      final db = DatabaseService.instance.db;
+      final existing = await db.query('kitchen_tickets', where: 'order_id = ?', whereArgs: [orderId]);
+      final itemsJson = jsonEncode(items);
+
+      if (existing.isNotEmpty) {
+        final tid = existing.first['id'] as int;
+        await db.update(
+          'kitchen_tickets',
+          {
+            'kitchen_ticket_status': 'KitchenIn',
+            'items': itemsJson,
+            'updated_at': DateTime.now().toIso8601String(),
+          },
+          where: 'id = ?',
+          whereArgs: [tid],
+        );
+        return tid;
+      } else {
+        final tid = await db.insert('kitchen_tickets', {
+          'order_id': orderId,
+          'order_number': orderNumber,
+          'order_type': orderType,
+          'business_id': '100',
+          'table_id': tableId,
+          'table_name': tableName,
+          'customer_name': customerName,
+          'kitchen_ticket_status': 'KitchenIn',
+          'items': itemsJson,
+          'created_at': DateTime.now().toIso8601String(),
+          'updated_at': DateTime.now().toIso8601String(),
+        });
+        return tid;
+      }
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  // ── Query Orders ─────────────────────────────────────────────
+
   Future<Map<String, dynamic>> getOrders({
-    int page       = 1,
-    int limit      = 40,
-    String status  = '',
+    int page = 1,
+    int limit = 40,
+    String status = '',
     int? floorId,
     int? tableId,
     String orderType = '',
     String startDate = '',
-    String endDate   = '',
+    String endDate = '',
     String terminalType = '',
   }) async {
     try {
-      final qParams = <String>[
-        'page=$page',
-        'limit=$limit',
-        if (status.isNotEmpty)    'status=$status',
-        if (floorId != null)      'floor_id=$floorId',
-        if (tableId != null)      'table_id=$tableId',
-        if (orderType.isNotEmpty) 'order_type=$orderType',
-        if (startDate.isNotEmpty) 'start_date=$startDate',
-        if (endDate.isNotEmpty)   'end_date=$endDate',
-        if (terminalType.isNotEmpty) 'terminal_type=$terminalType',
-      ];
-      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders?${qParams.join("&")}');
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
-      final body     = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
-    } catch (e) {
+      final db = DatabaseService.instance.db;
+      final whereClauses = <String>[];
+      final whereArgs = <dynamic>[];
+
+      if (status.isNotEmpty) {
+        whereClauses.add('order_status = ?');
+        whereArgs.add(status);
+      }
+      if (floorId != null) {
+        whereClauses.add('floor_id = ?');
+        whereArgs.add(floorId);
+      }
+      if (tableId != null) {
+        whereClauses.add('table_id = ?');
+        whereArgs.add(tableId);
+      }
+      if (orderType.isNotEmpty) {
+        whereClauses.add('order_type = ?');
+        whereArgs.add(orderType);
+      }
+      if (startDate.isNotEmpty) {
+        whereClauses.add('created_at >= ?');
+        whereArgs.add('$startDate 00:00:00');
+      }
+      if (endDate.isNotEmpty) {
+        whereClauses.add('created_at <= ?');
+        whereArgs.add('$endDate 23:59:59');
+      }
+      if (terminalType.isNotEmpty) {
+        whereClauses.add('terminal_type = ?');
+        whereArgs.add(terminalType);
+      }
+
+      final whereStr = whereClauses.isNotEmpty ? whereClauses.join(' AND ') : null;
+
+      final countRes = await db.rawQuery(
+        'SELECT COUNT(*) as cnt FROM orders ${whereStr != null ? 'WHERE $whereStr' : ''}',
+        whereArgs,
+      );
+      final total = (countRes.first['cnt'] as int?) ?? 0;
+
+      final offset = (page - 1) * limit;
+      final rows = await db.query(
+        'orders',
+        where: whereStr,
+        whereArgs: whereArgs,
+        orderBy: 'id DESC',
+        limit: limit,
+        offset: offset,
+      );
+
+      // Hydrate order_items for each row
+      final orders = <Map<String, dynamic>>[];
+      for (final r in rows) {
+        final orderId = r['id'] as int;
+        final items = await db.query('order_items', where: 'order_id = ?', whereArgs: [orderId]);
+        orders.add({
+          ...r,
+          'items': items,
+        });
+      }
+
       return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-        'orders': [],
+        'success': true,
+        'orders': orders,
+        'pagination': {
+          'total': total,
+          'page': page,
+          'limit': limit,
+          'totalPages': (total / limit).ceil(),
+        },
       };
+    } catch (e) {
+      debugPrint('[OrderService] getOrders error: $e');
+      return {'success': false, 'message': 'Error: $e', 'orders': []};
     }
   }
 
-  /// Get one full order (including its items and every money column) by id.
-  ///
-  /// Receipt printing needs `subtotal`, `discount_amount`, `tax_amount`,
-  /// `tax_percentage` and `grand_total` — the list endpoint is not guaranteed
-  /// to carry all of them, so the detail endpoint is preferred and the caller
-  /// falls back to the list row when it is unavailable.
   Future<Map<String, dynamic>> getOrderById(int orderId) async {
     try {
-      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId');
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
-      final body     = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
+      final db = DatabaseService.instance.db;
+      final rows = await db.query('orders', where: 'id = ?', whereArgs: [orderId], limit: 1);
+      if (rows.isEmpty) {
+        return {'success': false, 'message': 'Order not found.'};
+      }
+
+      final order = Map<String, dynamic>.from(rows.first);
+      final items = await db.query('order_items', where: 'order_id = ?', whereArgs: [orderId]);
+      order['items'] = items;
+
+      return {'success': true, 'order': order};
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return {'success': false, 'message': 'Error: $e'};
     }
   }
 
-  /// Get summary order counts (All, Completed, Pending, Canceled).
   Future<Map<String, dynamic>> getOrderStats() async {
     try {
-      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/stats');
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
-      final body     = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
-    } catch (e) {
+      final db = DatabaseService.instance.db;
+      final all = (await db.rawQuery('SELECT COUNT(*) as cnt FROM orders')).first['cnt'] as int? ?? 0;
+      final completed = (await db.rawQuery("SELECT COUNT(*) as cnt FROM orders WHERE order_status = 'Completed'")).first['cnt'] as int? ?? 0;
+      final pending = (await db.rawQuery("SELECT COUNT(*) as cnt FROM orders WHERE order_status IN ('Pending', 'KitchenIn')")).first['cnt'] as int? ?? 0;
+      final cancelled = (await db.rawQuery("SELECT COUNT(*) as cnt FROM orders WHERE order_status = 'Cancelled'")).first['cnt'] as int? ?? 0;
+
       return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-        'stats': {'all': 0, 'completed': 0, 'pending': 0, 'cancelled': 0},
+        'success': true,
+        'stats': {
+          'all': all,
+          'completed': completed,
+          'pending': pending,
+          'cancelled': cancelled,
+        },
       };
+    } catch (_) {
+      return {'success': false, 'stats': {'all': 0, 'completed': 0, 'pending': 0, 'cancelled': 0}};
     }
   }
 
-  /// Permanently delete all canceled orders from database.
   Future<Map<String, dynamic>> deleteCancelledOrders() async {
     try {
-      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/cancelled');
-      final response = await client.delete(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
-      final body     = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
+      final db = DatabaseService.instance.db;
+      await db.delete('orders', where: "order_status = 'Cancelled'");
+      return {'success': true, 'message': 'Cancelled orders deleted.'};
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return {'success': false, 'message': 'Error: $e'};
     }
   }
 
-  /// Convenience: get all orders with status 'KitchenIn' and type 'DineIn'.
   Future<Map<String, dynamic>> getKitchenInOrders() async {
     return getOrders(status: statusKitchenIn, orderType: typeDineIn);
   }
 
-  /// Quick Sales awaiting the kitchen, for the Kitchen In (T) board.
-  ///
-  /// Not filtered by terminal: a ticket is a ticket whether a waiter rang it on
-  /// a handheld or the cashier parked it as Pending at the counter, and the
-  /// kitchen has to cook both. Pass a [status] to get one column of the board —
-  /// Pending is a new ticket, KitchenIn is one the kitchen has already started.
-  /// Completed Quick Sales are never requested, so they drop off the board.
   Future<Map<String, dynamic>> getQuickSaleOrders({String status = ''}) async {
     return getOrders(status: status, orderType: typeQuickSale);
   }
 
-  /// Convenience: get Dine-In completed orders.
   Future<Map<String, dynamic>> getDineInCompletedOrders() async {
     return getOrders(status: statusCompleted, orderType: typeDineIn);
   }
 
-  /// Check if a given table has an active KitchenIn order.
-  /// Returns the order map (with items) or null.
   Future<Map<String, dynamic>?> getActiveOrderForTable(int tableId) async {
     try {
       final res = await getOrders(
@@ -293,255 +473,361 @@ class OrderService {
     }
   }
 
-  /// Claims the right to print this order's kitchen copy.
-  ///
-  /// Returns true only for the caller that won the claim; every later call for
-  /// the same order returns false. The kitchen must receive exactly one ticket
-  /// per order, and there are four routes to a printer — auto-print on arrival
-  /// from a sub terminal, Kitchen In on the Dine-In screen, Kitchen In on a
-  /// board, and Complete pressed with none of the above. Rather than teach each
-  /// of them about the others, they all ask this first and print only on true.
-  ///
-  /// Fails closed. A server that cannot be reached returns false, so a network
-  /// blip produces a missing ticket rather than a duplicate one: the operator
-  /// can see an order with no paper and reprint it, but nobody can un-cook the
-  /// second copy of an order the kitchen made twice.
+  Future<Map<String, dynamic>> updateOrderStatus(int orderId, String newStatus) async {
+    try {
+      final db = DatabaseService.instance.db;
+
+      final rows = await db.query('orders', where: 'id = ?', whereArgs: [orderId], limit: 1);
+      if (rows.isEmpty) return {'success': false, 'message': 'Order not found.'};
+
+      final order = rows.first;
+      final tableId = order['table_id'] as int?;
+
+      await db.update(
+        'orders',
+        {'order_status': newStatus, 'updated_at': DateTime.now().toIso8601String()},
+        where: 'id = ?',
+        whereArgs: [orderId],
+      );
+
+      // If completing or cancelling Dine-In order, free the table
+      if ((newStatus == statusCompleted || newStatus == statusCancelled) && tableId != null) {
+        await db.update('tables', {'status': 'Available'}, where: 'id = ?', whereArgs: [tableId]);
+        FloorPlanState.instance.setTableStatus(tableId, 'Available');
+        LocalSyncServer.instance.broadcastEvent('TABLE_STATUS_CHANGED', {'table_id': tableId, 'status': 'Available'});
+      }
+
+      final orderRow = Map<String, dynamic>.from(order);
+      orderRow['order_status'] = newStatus;
+      final orderEvent = OrderEvent.fromJson(orderRow);
+      SocketService.instance.dispatchOrderChanged(orderEvent);
+
+      LocalSyncServer.instance.broadcastEvent('ORDER_STATUS_CHANGED', {
+        'order_id': orderId,
+        'order_status': newStatus,
+        'table_id': tableId,
+      });
+
+      return {'success': true, 'message': 'Status updated to $newStatus.'};
+    } catch (e) {
+      return {'success': false, 'message': 'Error: $e'};
+    }
+  }
+
+  // ── Incremental Kitchen Print Batch Engine ───────────────────
+
   Future<bool> claimKitchenPrint(int orderId) async {
     try {
-      final uri =
-          Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/kitchen-print');
-      final response = await client
-          .post(uri, headers: AppConstants.jsonHeaders)
-          .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body['claimed'] == true;
+      final db = DatabaseService.instance.db;
+      final rows = await db.query('orders', where: 'id = ?', whereArgs: [orderId]);
+      if (rows.isEmpty) return false;
+
+      final printedAt = rows.first['kitchen_printed_at'];
+      if (printedAt != null) return false; // Already printed
+
+      await db.update(
+        'orders',
+        {'kitchen_printed_at': DateTime.now().toIso8601String()},
+        where: 'id = ?',
+        whereArgs: [orderId],
+      );
+      return true;
     } catch (_) {
       return false;
     }
   }
 
-  // ── INCREMENTAL KITCHEN IN ────────────────────────────────────
-  //
-  // [claimKitchenPrint] above is the one-shot claim: an order's kitchen copy
-  // prints once, ever. That is right for a Quick Sale, which is rung and gone.
-  // A Dine-In table is added to for as long as the party sits there, and the
-  // kitchen needs each round — but only each round, not the whole table again.
-  //
-  // The three calls below are that exchange: claim what is outstanding, print
-  // it, then report whether it printed. The kitchen's memory only advances on
-  // a settle that says yes, so a dead printer costs an attempt rather than the
-  // order.
-
-  /// Claims the next kitchen print for [orderId] and returns what to print.
-  ///
-  /// Returns null when there is nothing outstanding, when another terminal is
-  /// already printing this order, or when the server could not be reached —
-  /// all three mean "do not print anything here", which is the only decision
-  /// the caller has to make. On success the claim is held until
-  /// [settleKitchenBatch] is called, so every claimed batch must be settled.
   Future<KitchenBatch?> claimKitchenBatch(int orderId) async {
     if (orderId <= 0) return null;
     try {
-      final uri =
-          Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/kitchen-batch');
-      final response = await client
-          .post(
-            uri,
-            headers: await _authedJsonHeaders(),
-            body: jsonEncode({
-              'terminal_id': TerminalService.instance.current?.id,
-            }),
-          )
-          .timeout(const Duration(seconds: 15));
+      final db = DatabaseService.instance.db;
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['claimed'] != true) return null;
+      final currentItems = await db.query('order_items', where: 'order_id = ?', whereArgs: [orderId]);
+      if (currentItems.isEmpty) return null;
 
-      final batchId = AppConstants.parseInt(body['batch_id']);
-      if (batchId <= 0) return null;
+      final sentRows = await db.query('order_kitchen_items', where: 'order_id = ?', whereArgs: [orderId]);
+      final sentMap = <String, int>{};
+      for (final s in sentRows) {
+        sentMap[s['item_key'] as String] = (s['sent_quantity'] as int?) ?? 0;
+      }
+
+      final toPrintLines = <KitchenLine>[];
+      for (final it in currentItems) {
+        final prodId = it['product_id'] as int?;
+        final prodName = it['product_name'] as String;
+        final qty = it['quantity'] as int;
+        final price = (it['price'] as num).toDouble();
+
+        final key = _itemKeyFor(prodId, prodName, price);
+        final sentQty = sentMap[key] ?? 0;
+        final deltaQty = qty - sentQty;
+
+        if (deltaQty > 0) {
+          toPrintLines.add(KitchenLine(
+            itemKey: key,
+            productId: prodId,
+            productName: prodName,
+            price: price,
+            quantity: deltaQty,
+          ));
+        }
+      }
+
+      if (toPrintLines.isEmpty) return null; // No new items to cook
+
+      final delta = KitchenDelta(newItems: toPrintLines);
+
+      final batchId = await db.insert('kitchen_print_batches', {
+        'order_id': orderId,
+        'status': 'Claimed',
+        'payload': jsonEncode(toPrintLines.map((l) => {
+          'item_key': l.itemKey,
+          'product_id': l.productId,
+          'product_name': l.productName,
+          'price': l.price,
+          'quantity': l.quantity,
+        }).toList()),
+        'created_at': DateTime.now().toIso8601String(),
+      });
 
       return KitchenBatch(
         orderId: orderId,
         batchId: batchId,
-        delta: KitchenDelta.fromResponse(body),
+        delta: delta,
       );
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[OrderService] claimKitchenBatch error: $e');
       return null;
     }
   }
 
-  /// Reports the outcome of a claimed batch.
-  ///
-  /// [printed] false releases the claim without moving the kitchen's state, so
-  /// the same lines are offered again on the next press. Failing to reach the
-  /// server has the same effect a moment later: the claim ages out on its own
-  /// and nothing was ever committed.
-  Future<bool> settleKitchenBatch(
-    int orderId,
-    int batchId, {
-    required bool printed,
-  }) async {
+  Future<bool> settleKitchenBatch(int orderId, int batchId, {required bool printed}) async {
     if (orderId <= 0 || batchId <= 0) return false;
     try {
-      final uri = Uri.parse(
-          '${AppConstants.baseUrl}/api/orders/$orderId/kitchen-batch/$batchId/settle');
-      final response = await client
-          .post(
-            uri,
-            headers: AppConstants.jsonHeaders,
-            body: jsonEncode({'printed': printed}),
-          )
-          .timeout(const Duration(seconds: 15));
+      final db = DatabaseService.instance.db;
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body['success'] == true;
-    } catch (_) {
+      if (!printed) {
+        await db.update('kitchen_print_batches', {'status': 'Abandoned'}, where: 'id = ?', whereArgs: [batchId]);
+        return true;
+      }
+
+      final batchRows = await db.query('kitchen_print_batches', where: 'id = ?', whereArgs: [batchId]);
+      if (batchRows.isEmpty) return false;
+
+      final payloadJson = batchRows.first['payload'] as String;
+      final linesList = jsonDecode(payloadJson) as List<dynamic>;
+
+      for (final l in linesList) {
+        final line = l as Map<String, dynamic>;
+        final prodId = line['product_id'] as int?;
+        final prodName = line['product_name'] as String;
+        final price = (line['price'] as num?)?.toDouble() ?? 0.0;
+        final qty = line['quantity'] as int;
+
+        final key = _itemKeyFor(prodId, prodName, price);
+
+        final existing = await db.query(
+          'order_kitchen_items',
+          where: 'order_id = ? AND item_key = ?',
+          whereArgs: [orderId, key],
+        );
+
+        if (existing.isNotEmpty) {
+          final currentSent = (existing.first['sent_quantity'] as int?) ?? 0;
+          await db.update(
+            'order_kitchen_items',
+            {'sent_quantity': currentSent + qty, 'updated_at': DateTime.now().toIso8601String()},
+            where: 'order_id = ? AND item_key = ?',
+            whereArgs: [orderId, key],
+          );
+        } else {
+          await db.insert('order_kitchen_items', {
+            'order_id': orderId,
+            'item_key': key,
+            'product_id': prodId,
+            'product_name': prodName,
+            'price': price,
+            'sent_quantity': qty,
+            'created_at': DateTime.now().toIso8601String(),
+            'updated_at': DateTime.now().toIso8601String(),
+          });
+        }
+      }
+
+      await db.update(
+        'kitchen_print_batches',
+        {'status': 'Printed', 'settled_at': DateTime.now().toIso8601String()},
+        where: 'id = ?',
+        whereArgs: [batchId],
+      );
+
+      return true;
+    } catch (e) {
+      debugPrint('[OrderService] settleKitchenBatch error: $e');
       return false;
     }
   }
 
-  /// What [orderId] still owes the kitchen, without claiming it.
-  ///
-  /// Read to colour a Kitchen In button when the local cart cannot answer on
-  /// its own. Returns an empty delta on any failure — a button that wrongly
-  /// looks settled is recoverable by pressing it, which recomputes on the
-  /// server anyway.
   Future<KitchenDelta> getKitchenPending(int orderId) async {
     if (orderId <= 0) return KitchenDelta.empty;
     try {
-      final uri = Uri.parse(
-          '${AppConstants.baseUrl}/api/orders/$orderId/kitchen-pending');
-      final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
-          .timeout(const Duration(seconds: 15));
+      final db = DatabaseService.instance.db;
+      final currentItems = await db.query('order_items', where: 'order_id = ?', whereArgs: [orderId]);
+      final sentRows = await db.query('order_kitchen_items', where: 'order_id = ?', whereArgs: [orderId]);
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] != true) return KitchenDelta.empty;
-      return KitchenDelta.fromResponse(body);
+      final sentMap = <String, int>{};
+      for (final s in sentRows) {
+        sentMap[s['item_key'] as String] = (s['sent_quantity'] as int?) ?? 0;
+      }
+
+      final deltaLines = <KitchenLine>[];
+      for (final it in currentItems) {
+        final prodId = it['product_id'] as int?;
+        final prodName = it['product_name'] as String;
+        final qty = it['quantity'] as int;
+        final price = (it['price'] as num).toDouble();
+
+        final key = _itemKeyFor(prodId, prodName, price);
+        final sentQty = sentMap[key] ?? 0;
+        final diff = qty - sentQty;
+        if (diff > 0) {
+          deltaLines.add(KitchenLine(
+            itemKey: key,
+            productId: prodId,
+            productName: prodName,
+            price: price,
+            quantity: diff,
+          ));
+        }
+      }
+
+      return KitchenDelta(newItems: deltaLines);
     } catch (_) {
       return KitchenDelta.empty;
     }
   }
 
-  /// What the kitchen has been told about [orderId], by local item key.
-  ///
-  /// Returns null when the answer could not be obtained, which callers use to
-  /// leave the state they already have alone. An empty map is a real answer —
-  /// "the kitchen knows nothing about this order" — and overwriting a good
-  /// state with it because the wifi dropped would offer to reprint the table.
   Future<Map<String, int>?> getKitchenSentQuantities(int orderId) async {
     if (orderId <= 0) return null;
     try {
-      final uri = Uri.parse(
-          '${AppConstants.baseUrl}/api/orders/$orderId/kitchen-pending');
-      final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
-          .timeout(const Duration(seconds: 15));
-
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] != true) return null;
-      return kitchenSentFromOrder(body);
+      final db = DatabaseService.instance.db;
+      final sentRows = await db.query('order_kitchen_items', where: 'order_id = ?', whereArgs: [orderId]);
+      final map = <String, int>{};
+      for (final r in sentRows) {
+        map[r['item_key'] as String] = (r['sent_quantity'] as int?) ?? 0;
+      }
+      return map;
     } catch (_) {
       return null;
     }
   }
 
-  /// Update order status.
-  ///
-  /// Valid statuses: 'Pending', 'KitchenIn', 'Completed', 'Cancelled'.
-  Future<Map<String, dynamic>> updateOrderStatus(int orderId, String newStatus) async {
-    try {
-      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/status');
-      final response = await client
-          .put(
-            uri,
-            headers: AppConstants.jsonHeaders,
-            body: jsonEncode({'order_status': newStatus}),
-          )
-          .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
-    } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
-    }
-  }
+  // ── Kitchen Ticket KDS / ODS Management ──────────────────────
 
-  // ── Kitchen Ticket API ────────────────────────────────────────
-  //
-  // These methods call the separate /api/kitchen-tickets endpoints
-  // and NEVER touch orders.order_status, payment_status, or table
-  // status — the POS order lifecycle is unchanged.
-
-  /// Returns all non-Closed kitchen tickets.
-  ///
-  /// [status]    Optional: 'KitchenIn' | 'Ready'
-  /// [orderType] Optional: 'DineIn' | 'QuickSale'
   Future<Map<String, dynamic>> getKitchenTickets({
-    String status    = '',
+    String status = '',
     String orderType = '',
   }) async {
     try {
-      final qParams = <String>[
-        if (status.isNotEmpty)    'status=$status',
-        if (orderType.isNotEmpty) 'order_type=$orderType',
-      ];
-      final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/kitchen-tickets'
-        '${qParams.isNotEmpty ? '?${qParams.join('&')}' : ''}',
+      final db = DatabaseService.instance.db;
+      final whereClauses = <String>["kitchen_ticket_status != 'Closed'"];
+      final whereArgs = <dynamic>[];
+
+      if (status.isNotEmpty) {
+        whereClauses.add('kitchen_ticket_status = ?');
+        whereArgs.add(status);
+      }
+      if (orderType.isNotEmpty) {
+        whereClauses.add('order_type = ?');
+        whereArgs.add(orderType);
+      }
+
+      final rows = await db.query(
+        'kitchen_tickets',
+        where: whereClauses.join(' AND '),
+        whereArgs: whereArgs,
+        orderBy: 'id ASC',
       );
-      final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
-          .timeout(const Duration(seconds: 15));
-      return jsonDecode(response.body) as Map<String, dynamic>;
+
+      return {'success': true, 'tickets': rows};
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-        'tickets': <dynamic>[],
-      };
+      return {'success': false, 'message': 'Error: $e', 'tickets': []};
     }
   }
 
-  /// Advances a kitchen ticket from KitchenIn → Ready.
-  ///
-  /// Does NOT change the POS order_status.
   Future<Map<String, dynamic>> markTicketReady(int ticketId) async {
     try {
-      final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/kitchen-tickets/$ticketId/ready',
+      final db = DatabaseService.instance.db;
+      await db.update(
+        'kitchen_tickets',
+        {'kitchen_ticket_status': 'Ready', 'updated_at': DateTime.now().toIso8601String()},
+        where: 'id = ?',
+        whereArgs: [ticketId],
       );
-      final response = await client
-          .post(uri, headers: AppConstants.jsonHeaders)
-          .timeout(const Duration(seconds: 15));
-      return jsonDecode(response.body) as Map<String, dynamic>;
+
+      final ticketRows = await db.query('kitchen_tickets', where: 'id = ?', whereArgs: [ticketId], limit: 1);
+      if (ticketRows.isNotEmpty) {
+        final r = ticketRows.first;
+        final ticketEvent = KitchenTicketEvent(
+          ticketId: ticketId,
+          orderId: r['order_id'] as int,
+          orderNumber: r['order_number'] as String? ?? '',
+          orderType: r['order_type'] as String? ?? 'QuickSale',
+          tableId: r['table_id'] as int?,
+          tableName: r['table_name'] as String?,
+          customerName: r['customer_name'] as String?,
+          kitchenTicketStatus: 'Ready',
+          receivedAt: DateTime.now(),
+        );
+        SocketService.instance.dispatchTicketReady(ticketEvent);
+      }
+
+      LocalSyncServer.instance.broadcastEvent('KITCHEN_TICKET_UPDATED', {
+        'ticket_id': ticketId,
+        'status': 'Ready',
+      });
+
+      return {'success': true, 'message': 'Ticket marked as Ready.'};
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return {'success': false, 'message': 'Error: $e'};
     }
   }
 
-  /// Closes a kitchen ticket (any → Closed). Removes it from KDS/ODS.
-  ///
-  /// Does NOT change the POS order_status, payment status, or table status.
   Future<Map<String, dynamic>> closeTicket(int ticketId) async {
     try {
-      final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/kitchen-tickets/$ticketId/close',
+      final db = DatabaseService.instance.db;
+      await db.update(
+        'kitchen_tickets',
+        {'kitchen_ticket_status': 'Closed', 'updated_at': DateTime.now().toIso8601String()},
+        where: 'id = ?',
+        whereArgs: [ticketId],
       );
-      final response = await client
-          .post(uri, headers: AppConstants.jsonHeaders)
-          .timeout(const Duration(seconds: 15));
-      return jsonDecode(response.body) as Map<String, dynamic>;
+
+      final ticketRows = await db.query('kitchen_tickets', where: 'id = ?', whereArgs: [ticketId], limit: 1);
+      if (ticketRows.isNotEmpty) {
+        final r = ticketRows.first;
+        final ticketEvent = KitchenTicketEvent(
+          ticketId: ticketId,
+          orderId: r['order_id'] as int,
+          orderNumber: r['order_number'] as String? ?? '',
+          orderType: r['order_type'] as String? ?? 'QuickSale',
+          tableId: r['table_id'] as int?,
+          tableName: r['table_name'] as String?,
+          customerName: r['customer_name'] as String?,
+          kitchenTicketStatus: 'Closed',
+          receivedAt: DateTime.now(),
+        );
+        SocketService.instance.dispatchTicketClosed(ticketEvent);
+      }
+
+      LocalSyncServer.instance.broadcastEvent('KITCHEN_TICKET_UPDATED', {
+        'ticket_id': ticketId,
+        'status': 'Closed',
+      });
+
+      return {'success': true, 'message': 'Ticket closed.'};
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return {'success': false, 'message': 'Error: $e'};
     }
   }
 }

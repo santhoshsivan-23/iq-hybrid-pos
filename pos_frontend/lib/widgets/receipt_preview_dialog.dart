@@ -9,7 +9,6 @@ import '../models/receipt_model.dart';
 import '../printing/esc_pos.dart';
 import '../services/print_gate.dart';
 import '../services/printer_service.dart';
-import '../services/receipt_auto_print.dart';
 import '../services/terminal_service.dart';
 import '../utils/currency.dart';
 
@@ -35,14 +34,14 @@ Future<void> showReceiptPreview({
   required ReceiptOrder order,
   required List<ReceiptItem> items,
   String? businessName,
-}) {
+}) async {
   if (!PrintGate.allowed) {
     PrintGate.explain(context);
-    return Future<void>.value();
+    return;
   }
 
-  if (!TerminalService.instance.isCurrentTerminalReceiptPrintEnabled()) {
-    return Future<void>.value();
+  if (!await TerminalService.instance.isCurrentTerminalReceiptPrintEnabled()) {
+    return;
   }
 
   return showDialog<void>(

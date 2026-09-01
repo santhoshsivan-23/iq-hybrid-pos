@@ -101,6 +101,34 @@ class TableModel {
     };
   }
 
+  TableModel copyWith({
+    int? id,
+    int? floorId,
+    String? floorName,
+    String? tableName,
+    String? status,
+    bool? hasActiveOrder,
+    int? activeOrderId,
+    String? activeOrderNumber,
+    String? qrUrl,
+    String? qrDataUrl,
+    String? createdAt,
+  }) {
+    return TableModel(
+      id: id ?? this.id,
+      floorId: floorId ?? this.floorId,
+      floorName: floorName ?? this.floorName,
+      tableName: tableName ?? this.tableName,
+      status: status ?? this.status,
+      hasActiveOrder: hasActiveOrder ?? this.hasActiveOrder,
+      activeOrderId: activeOrderId ?? this.activeOrderId,
+      activeOrderNumber: activeOrderNumber ?? this.activeOrderNumber,
+      qrUrl: qrUrl ?? this.qrUrl,
+      qrDataUrl: qrDataUrl ?? this.qrDataUrl,
+      createdAt: createdAt ?? this.createdAt,
+    );
+  }
+
   bool get isAvailable => status == 'Available' && !hasActiveOrder;
   bool get isReserved => status == 'Reserved' && !hasActiveOrder;
   bool get isInKitchen => hasActiveOrder;

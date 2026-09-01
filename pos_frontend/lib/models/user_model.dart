@@ -102,6 +102,40 @@ class UserModel {
     return UserModel.fromJson(jsonDecode(jsonString) as Map<String, dynamic>);
   }
 
+  UserModel copyWith({
+    int? id,
+    String? businessId,
+    String? customerId,
+    String? companyName,
+    String? ownerName,
+    String? username,
+    String? email,
+    String? phone,
+    String? industry,
+    String? role,
+    String? status,
+    String? createdAt,
+    String? expirationDate,
+    int? licenseDaysRemaining,
+  }) {
+    return UserModel(
+      id: id ?? this.id,
+      businessId: businessId ?? this.businessId,
+      customerId: customerId ?? this.customerId,
+      companyName: companyName ?? this.companyName,
+      ownerName: ownerName ?? this.ownerName,
+      username: username ?? this.username,
+      email: email ?? this.email,
+      phone: phone ?? this.phone,
+      industry: industry ?? this.industry,
+      role: role ?? this.role,
+      status: status ?? this.status,
+      createdAt: createdAt ?? this.createdAt,
+      expirationDate: expirationDate ?? this.expirationDate,
+      licenseDaysRemaining: licenseDaysRemaining ?? this.licenseDaysRemaining,
+    );
+  }
+
   @override
   String toString() =>
       'UserModel(id: $id, businessId: $businessId, username: $username, role: $role)';

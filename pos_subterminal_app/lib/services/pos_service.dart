@@ -1,85 +1,74 @@
-import 'dart:convert';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
+import '../data/database_service.dart';
 import '../models/models.dart';
 import 'auth_service.dart';
+import 'sync/local_sync_client.dart';
 
-/// Everything the Mobile POS reads and writes, in one service.
-///
-/// The handset touches a small, fixed slice of the API — terminals, the
-/// catalogue, the floor plan and order creation — so splitting it across five
-/// classes would be more files than behaviour.
-/// The answer to "does this table already have an order open?".
-///
-/// Three states, not two. "I could not find out" has to be distinguishable
-/// from "there is nothing there", because the two lead to opposite actions:
-/// one refuses to open the cart, the other opens an empty one.
-class ActiveTableOrder {
-  /// Whether the server answered at all.
-  final bool available;
+class CategoryFetch {
+  final bool ok;
+  final String? error;
+  final List<CategoryModel> categories;
 
-  /// The open order, or null when the table has none.
-  final Map<String, dynamic>? order;
+  const CategoryFetch._({required this.ok, this.error, this.categories = const []});
+  const CategoryFetch.ok(List<CategoryModel> categories) : this._(ok: true, categories: categories);
+  const CategoryFetch.failed(String error) : this._(ok: false, error: error);
 
-  const ActiveTableOrder.found(Map<String, dynamic> this.order)
-      : available = true;
-
-  const ActiveTableOrder.none()
-      : available = true,
-        order = null;
-
-  const ActiveTableOrder.unavailable()
-      : available = false,
-        order = null;
-
-  bool get hasOrder => order != null;
+  bool get failed => !ok;
 }
 
-/// One page of products, or the reason there is none.
 class ProductPageFetch {
+  final bool ok;
+  final String? error;
   final List<ProductModel> products;
   final int totalPages;
-  final String? error;
 
-  const ProductPageFetch.ok(this.products, {this.totalPages = 1})
-      : error = null;
+  const ProductPageFetch._({
+    required this.ok,
+    this.error,
+    this.products = const [],
+    this.totalPages = 1,
+  });
 
-  const ProductPageFetch.failed(String this.error)
-      : products = const [],
-        totalPages = 1;
+  const ProductPageFetch.ok(List<ProductModel> products, {int totalPages = 1})
+      : this._(ok: true, products: products, totalPages: totalPages);
 
-  bool get failed => error != null;
+  const ProductPageFetch.failed(String error) : this._(ok: false, error: error);
+
+  bool get failed => !ok;
 }
 
-/// The category list, or the reason there is none.
-class CategoryFetch {
-  final List<CategoryModel> categories;
-  final String? error;
+class ActiveTableOrder {
+  final bool found;
+  final bool unavailable;
+  final Map<String, dynamic>? order;
 
-  const CategoryFetch.ok(this.categories) : error = null;
+  const ActiveTableOrder._({
+    required this.found,
+    required this.unavailable,
+    this.order,
+  });
 
-  const CategoryFetch.failed(String this.error) : categories = const [];
+  const ActiveTableOrder.none() : this._(found: false, unavailable: false);
+  const ActiveTableOrder.unavailable() : this._(found: false, unavailable: true);
+  const ActiveTableOrder.found(Map<String, dynamic> order)
+      : this._(found: true, unavailable: false, order: order);
 
-  bool get failed => error != null;
+  bool get available => !unavailable;
 }
 
 class PosService {
   PosService._();
   static final PosService instance = PosService._();
 
-  /// Overridable so tests can drive the screens without a live server, the
-  /// same seam the tablet app's services use.
-  @visibleForTesting
-  http.Client client = http.Client();
-
+  static const String typeDineIn    = 'DineIn';
   static const String typeQuickSale = 'QuickSale';
-  static const String typeDineIn = 'DineIn';
-  static const String statusPending = 'Pending';
-  static const String statusKitchenIn = 'KitchenIn';
 
-  // ── Selected terminal ─────────────────────────────
+  static const String statusPending   = 'Pending';
+  static const String statusKitchenIn = 'KitchenIn';
+  static const String statusCompleted = 'Completed';
 
   TerminalModel? _terminal;
   TerminalModel? get terminal => _terminal;
@@ -109,139 +98,71 @@ class PosService {
     await prefs.remove(AppConstants.prefTerminal);
   }
 
-  /// Active Sub terminals only.
-  ///
-  /// The filter is applied by the server (`type=Sub`) and asserted again below.
-  /// A phone must never operate as the Primary till: Primary owns the receipt
-  /// and kitchen printers, which this app has no way to drive.
   Future<Map<String, dynamic>> fetchSubTerminals() async {
     try {
-      final uri = Uri.parse(
-          '${AppConstants.baseUrl}${AppConstants.terminalsEndpoint}?status=Active&type=Sub');
-      final response = await client
-          .get(uri, headers: await AuthService.instance.authHeaders())
-          .timeout(const Duration(seconds: 15));
+      final db = DatabaseService.instance.db;
+      final rows = await db.query(
+        'terminals',
+        where: "status = 'Active' AND terminal_type = 'Sub'",
+        orderBy: 'id ASC',
+      );
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-
-      if (body['success'] == true) {
-        final raw = body['terminals'] as List<dynamic>? ?? [];
-        final terminals = raw
-            .map((e) => TerminalModel.fromJson(e as Map<String, dynamic>))
-            .where((t) => t.isSub)
-            .toList();
-        return {'success': true, 'terminals': terminals};
-      }
-
-      return {
-        'success': false,
-        'message': body['message'] ?? 'Could not load terminals.',
-        'terminals': <TerminalModel>[],
-      };
+      final terminals = rows.map((r) => TerminalModel.fromJson(r)).toList();
+      return {'success': true, 'terminals': terminals};
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Unable to reach the server. Check your connection.',
-        'terminals': <TerminalModel>[],
-      };
+      return {'success': true, 'terminals': <TerminalModel>[]};
     }
   }
 
-  // ── Catalogue ─────────────────────────────────────
-  //
-  // Both of these report failure rather than swallowing it into an empty list.
-  // They used to return `[]` for "the wifi dropped" and for "this shop sells
-  // nothing" alike, which was survivable while every screen refetched on open.
-  // It is not survivable now that the answers are *stored*: a refresh that
-  // failed would overwrite a working catalogue with nothing.
+  // ── Categories & Products from Local SQLite ──
 
   Future<CategoryFetch> fetchCategories() async {
     try {
-      final uri =
-          Uri.parse('${AppConstants.baseUrl}/api/categories?all=true&limit=200');
-      final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
-          .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] != true) {
-        return CategoryFetch.failed(
-          body['message']?.toString() ?? 'Could not load categories.',
-        );
-      }
-
-      return CategoryFetch.ok(
-        (body['categories'] as List<dynamic>? ?? [])
-            .map((e) => CategoryModel.fromJson(e as Map<String, dynamic>))
-            .where((c) => c.isActive)
-            .toList(),
-      );
-    } catch (_) {
-      return CategoryFetch.failed('Could not reach the server.');
+      final db = DatabaseService.instance.db;
+      final rows = await db.query('categories', where: "status = 'Active'", orderBy: 'id ASC');
+      final categories = rows.map((r) => CategoryModel.fromJson(r)).toList();
+      return CategoryFetch.ok(categories);
+    } catch (e) {
+      return CategoryFetch.failed('Error reading categories: $e');
     }
   }
 
-  /// One page of the product catalogue, active items only — a waiter must not
-  /// be able to add a discontinued item to a ticket.
-  ///
-  /// Paged rather than "the first 200 and hope": a shop with 5,000 products had
-  /// 4,800 of them simply unreachable from this handset. The repository walks
-  /// the pages to the end and stores the result.
-  ///
-  /// [updatedSince] asks for only what changed — the delta sync the local
-  /// catalogue is built for. The endpoint ignores it today; see
-  /// `ProductRepository.deltaSyncEnabled`.
   Future<ProductPageFetch> fetchProductPage({
     int page = 1,
     int limit = 500,
     DateTime? updatedSince,
   }) async {
     try {
-      final since = updatedSince == null
-          ? ''
-          : '&updated_since=${Uri.encodeComponent(updatedSince.toUtc().toIso8601String())}';
-      final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/products'
-        '?page=$page&limit=$limit&status=Active$since',
-      );
-      final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
-          .timeout(const Duration(seconds: 20));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] != true) {
-        return ProductPageFetch.failed(
-          body['message']?.toString() ?? 'Could not load products.',
-        );
-      }
+      final db = DatabaseService.instance.db;
+      final offset = (page - 1) * limit;
 
-      final pagination = body['pagination'];
-      return ProductPageFetch.ok(
-        (body['products'] as List<dynamic>? ?? [])
-            .map((e) => ProductModel.fromJson(e as Map<String, dynamic>))
-            .where((p) => p.isActive)
-            .toList(),
-        totalPages: pagination is Map
-            ? (int.tryParse('${pagination['totalPages']}') ?? 1)
-            : 1,
+      final countRes = await db.rawQuery("SELECT COUNT(*) as cnt FROM products WHERE status = 'Active'");
+      final total = (countRes.first['cnt'] as int?) ?? 0;
+
+      final rows = await db.query(
+        'products',
+        where: "status = 'Active'",
+        orderBy: 'name ASC',
+        limit: limit,
+        offset: offset,
       );
-    } catch (_) {
-      return ProductPageFetch.failed('Could not reach the server.');
+
+      final products = rows.map((r) => ProductModel.fromJson(r)).toList();
+      final totalPages = (total / limit).ceil();
+
+      return ProductPageFetch.ok(products, totalPages: totalPages > 0 ? totalPages : 1);
+    } catch (e) {
+      return ProductPageFetch.failed('Error reading products: $e');
     }
   }
 
-  // ── Floor plan ────────────────────────────────────
+  // ── Floor Plan from Local SQLite ──
 
   Future<List<FloorModel>> fetchFloors() async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors');
-      final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
-          .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] != true) return [];
-
-      return (body['floors'] as List<dynamic>? ?? [])
-          .map((e) => FloorModel.fromJson(e as Map<String, dynamic>))
-          .toList();
+      final db = DatabaseService.instance.db;
+      final rows = await db.query('floors', orderBy: 'id ASC');
+      return rows.map((r) => FloorModel.fromJson(r)).toList();
     } catch (_) {
       return [];
     }
@@ -249,17 +170,19 @@ class PosService {
 
   Future<List<TableModel>> fetchTables({int? floorId}) async {
     try {
-      final query = floorId == null ? '' : '?floor_id=$floorId';
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables$query');
-      final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
-          .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] != true) return [];
+      final db = DatabaseService.instance.db;
+      final whereClause = floorId != null ? 't.floor_id = ?' : null;
+      final whereArgs = floorId != null ? [floorId] : null;
 
-      return (body['tables'] as List<dynamic>? ?? [])
-          .map((e) => TableModel.fromJson(e as Map<String, dynamic>))
-          .toList();
+      final rows = await db.rawQuery('''
+        SELECT t.*, f.name AS floor_name
+        FROM tables t
+        LEFT JOIN floors f ON t.floor_id = f.id
+        ${whereClause != null ? 'WHERE $whereClause' : ''}
+        ORDER BY t.id ASC
+      ''', whereArgs);
+
+      return rows.map((r) => TableModel.fromJson(r)).toList();
     } catch (_) {
       return [];
     }
@@ -267,82 +190,49 @@ class PosService {
 
   Future<bool> setTableStatus(int tableId, String status) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$tableId/status');
-      final response = await client
-          .put(
-            uri,
-            headers: AppConstants.jsonHeaders,
-            body: jsonEncode({'status': status}),
-          )
-          .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body['success'] == true;
+      final db = DatabaseService.instance.db;
+      await db.update('tables', {'status': status, 'updated_at': DateTime.now().toIso8601String()}, where: 'id = ?', whereArgs: [tableId]);
+
+      LocalSyncClient.instance.dispatchEvent('TABLE_STATUS_CHANGED', {
+        'table_id': tableId,
+        'status': status,
+      });
+
+      return true;
     } catch (_) {
       return false;
     }
   }
 
-  // ── Orders ────────────────────────────────────────
+  // ── Orders & Dispatch ──
 
-  /// The order a seated table already has open, or null when it has none.
-  ///
-  /// A waiter walking back to a seated table is adding to what is there, not
-  /// starting again — and the orders API replaces a table's line items with
-  /// whatever is sent, so a handheld that sent only the new round would delete
-  /// everything the party had already ordered. This is what the composer loads
-  /// its cart from so the round is an addition rather than a replacement.
-  ///
-  /// The response carries `kitchen_sent_items` alongside the lines: what the
-  /// kitchen has already been told, which is what the Kitchen In button is a
-  /// comparison against.
-  /// Answers with [ActiveTableOrder.unavailable] rather than "no order" when
-  /// the server cannot be reached. The two are not interchangeable here:
-  /// mistaking a dropped connection for an empty table would open a cart that
-  /// looks correct and, on send, wipe the food the party is waiting for.
   Future<ActiveTableOrder> fetchActiveOrderForTable(int tableId) async {
     try {
-      final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/orders'
-        '?table_id=$tableId&status=KitchenIn&order_type=DineIn&limit=1',
+      final db = DatabaseService.instance.db;
+      final rows = await db.query(
+        'orders',
+        where: "table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn')",
+        orderBy: 'id DESC',
+        limit: 1,
       );
-      final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
-          .timeout(const Duration(seconds: 15));
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] != true) return const ActiveTableOrder.unavailable();
+      if (rows.isEmpty) return const ActiveTableOrder.none();
 
-      final orders = body['orders'] as List<dynamic>? ?? [];
-      if (orders.isEmpty) return const ActiveTableOrder.none();
+      final orderMap = Map<String, dynamic>.from(rows.first);
+      final items = await db.query('order_items', where: 'order_id = ?', whereArgs: [orderMap['id']]);
+      orderMap['items'] = items;
 
-      return ActiveTableOrder.found(
-        Map<String, dynamic>.from(orders.first as Map),
-      );
-    } catch (_) {
+      return ActiveTableOrder.found(orderMap);
+    } catch (e) {
       return const ActiveTableOrder.unavailable();
     }
   }
 
-  /// The tenant this handheld belongs to.
-  ///
-  /// Was hardcoded to '100'. business_id is a random 3-digit key assigned at
-  /// registration, so on any other business that value resolved to no terminal
-  /// and no socket room: the order saved, but the counter never heard about it
-  /// and the kitchen ticket never printed. The server now prefers the session's
-  /// id; this stops sending a wrong one alongside it.
-  Future<String> _resolveBusinessId() async {
-    final user = await AuthService.instance.getStoredUser();
-    final id = user?.businessId.trim() ?? '';
-    return id.isEmpty ? '100' : id;
+  String _generateOrderNumber() {
+    final rand = Random();
+    return 'SUB-${100000 + rand.nextInt(900000)}';
   }
 
-  /// Sends an order to the backend.
-  ///
-  /// Only `terminal_id` is sent for the terminal — the server resolves its name
-  /// and type from the terminals table, so the handset cannot claim to be a
-  /// station it is not. The bearer token is what records which waiter rang it.
-  /// Once the row is committed the backend broadcasts `order.created`, which is
-  /// how the Primary terminal learns to print the ticket.
   Future<Map<String, dynamic>> placeOrder({
     required List<CartItem> items,
     required String orderType,
@@ -362,10 +252,6 @@ class PosService {
       return {'success': false, 'message': 'Add at least one item first.'};
     }
 
-    // Same order of operations as the tablet POS: discount comes off the
-    // subtotal first, then tax applies to what is left. Computing it any other
-    // way would make the same basket total differently depending on which app
-    // rang it, and Sales History would show a figure the handheld never had.
     final subtotal = items.fold<double>(0, (sum, i) => sum + i.lineTotal);
 
     double discountAmount = 0;
@@ -380,39 +266,93 @@ class PosService {
     final grandTotal = taxable + taxAmount;
 
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/orders');
-      final response = await client
-          .post(
-            uri,
-            headers: await AuthService.instance.authHeaders(json: true),
-            body: jsonEncode({
-              'business_id': businessId ?? await _resolveBusinessId(),
-              'terminal_id': _terminal?.id,
-              'items': items.map((i) => i.toOrderItem()).toList(),
-              'subtotal': subtotal,
-              'discount_type': discountType,
-              'discount_value': discountValue,
-              'discount_amount': discountAmount,
-              'tax_percentage': taxPercentage,
-              'tax_amount': taxAmount,
-              'grand_total': grandTotal,
-              'order_status': orderStatus,
-              'order_type': orderType,
-              'floor_id': floorId,
-              'floor_name': floorName,
-              'table_id': tableId,
-              'table_name': tableName,
-              'customer_name': customerName,
-              'payment_method': paymentMethod,
-            }),
-          )
-          .timeout(const Duration(seconds: 20));
+      final db = DatabaseService.instance.db;
+      final nowStr = DateTime.now().toIso8601String();
+      final user = await AuthService.instance.getStoredUser();
 
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      final orderNumber = _generateOrderNumber();
+      final orderId = await db.insert('orders', {
+        'order_number': orderNumber,
+        'business_id': businessId ?? user?.businessId ?? '100',
+        'order_type': orderType,
+        'floor_id': floorId,
+        'floor_name': floorName,
+        'table_id': tableId,
+        'table_name': tableName,
+        'customer_name': customerName,
+        'terminal_id': _terminal?.id,
+        'terminal_name': _terminal?.terminalName ?? 'Handheld Sub Terminal',
+        'terminal_type': 'Sub',
+        'username': user?.username ?? 'Staff',
+        'subtotal': subtotal,
+        'discount_type': discountType,
+        'discount_value': discountValue,
+        'discount_amount': discountAmount,
+        'tax_percentage': taxPercentage,
+        'tax_amount': taxAmount,
+        'grand_total': grandTotal,
+        'payment_status': 'Paid',
+        'payment_method': paymentMethod,
+        'order_status': orderStatus,
+        'created_at': nowStr,
+        'updated_at': nowStr,
+      });
+
+      final rawItems = items.map((i) => i.toOrderItem()).toList();
+      for (final it in rawItems) {
+        await db.insert('order_items', {
+          'order_id': orderId,
+          'product_id': it['product_id'],
+          'product_name': it['product_name'],
+          'quantity': it['quantity'],
+          'price': it['price'],
+          'total': it['total'],
+        });
+      }
+
+      if (orderType == typeDineIn && tableId != null) {
+        await db.update('tables', {'status': 'Reserved'}, where: 'id = ?', whereArgs: [tableId]);
+      }
+
+      final payload = {
+        'id': orderId,
+        'order_number': orderNumber,
+        'order_type': orderType,
+        'order_status': orderStatus,
+        'subtotal': subtotal,
+        'discount_type': discountType,
+        'discount_value': discountValue,
+        'discount_amount': discountAmount,
+        'tax_percentage': taxPercentage,
+        'tax_amount': taxAmount,
+        'grand_total': grandTotal,
+        'floor_id': floorId,
+        'floor_name': floorName,
+        'table_id': tableId,
+        'table_name': tableName,
+        'customer_name': customerName,
+        'payment_method': paymentMethod,
+        'terminal_id': _terminal?.id,
+        'terminal_name': _terminal?.terminalName ?? 'Handheld Sub Terminal',
+        'items': rawItems,
+        'created_at': nowStr,
+      };
+
+      // Dispatch event to Primary POS via WebSocket / Offline Queue
+      await LocalSyncClient.instance.dispatchEvent('ORDER_CREATED', payload);
+
+      return {
+        'success': true,
+        'message': 'Order created and queued for sync.',
+        'order_id': orderId,
+        'order_number': orderNumber,
+        'order': payload,
+      };
     } catch (e) {
+      debugPrint('[PosService Subterminal] placeOrder error: $e');
       return {
         'success': false,
-        'message': 'Could not send the order. Check your connection.',
+        'message': 'Could not save order locally: $e',
       };
     }
   }

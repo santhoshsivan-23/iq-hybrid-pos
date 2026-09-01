@@ -232,6 +232,46 @@ class SocketService {
   /// Kitchen staff closed the ticket — remove it from all KDS/ODS boards.
   Stream<KitchenTicketEvent> get onTicketClosed => _ticketClosedCtrl.stream;
 
+  // ── Public Dispatchers for Local & Peer Real-time Events ──
+
+  /// Pushes an order creation event to local streams.
+  /// [isFromPeer] indicates this arrived from another device on the network.
+  void dispatchOrderCreated(OrderEvent event, {bool isFromPeer = false}) {
+    _orderChangedCtrl.add(event);
+    _orderCreatedCtrl.add(event);
+  }
+
+  /// Pushes an order change / update event to local streams.
+  void dispatchOrderChanged(OrderEvent event) {
+    _orderChangedCtrl.add(event);
+  }
+
+  /// Pushes a kitchen ticket creation event (KitchenIn status) to local streams.
+  void dispatchTicketCreated(KitchenTicketEvent event) {
+    _ticketCreatedCtrl.add(event);
+  }
+
+  /// Pushes a ticket ready event to local streams (ODS / KDS).
+  void dispatchTicketReady(KitchenTicketEvent event) {
+    _ticketReadyCtrl.add(event);
+  }
+
+  /// Pushes a ticket closed event to local streams (ODS / KDS).
+  void dispatchTicketClosed(KitchenTicketEvent event) {
+    _ticketClosedCtrl.add(event);
+  }
+
+  /// Pushes a table status update event to local streams and FloorPlanState.
+  void dispatchTableUpdated(Map<String, dynamic> payload) {
+    _tableUpdatedCtrl.add(payload);
+    FloorPlanState.instance.handleLiveTableUpdate(payload);
+  }
+
+  /// Pushes a terminal update event to local streams.
+  void dispatchTerminalUpdated(Map<String, dynamic> payload) {
+    _terminalUpdatedCtrl.add(payload);
+  }
+
   bool _connected = false;
   bool get isConnected => _connected;
 

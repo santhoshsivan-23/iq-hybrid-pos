@@ -21,6 +21,7 @@ class _LoginScreenState extends State<LoginScreen>
   final _passwordCtrl = TextEditingController();
 
   bool _isLoading = false;
+  String? _loadingStatus;
   String? _errorMessage;
 
   late AnimationController _animController;
@@ -54,16 +55,25 @@ class _LoginScreenState extends State<LoginScreen>
     if (!_formKey.currentState!.validate()) return;
     setState(() {
       _isLoading = true;
+      _loadingStatus = 'Authenticating...';
       _errorMessage = null;
     });
 
     final result = await AuthService.instance.login(
       emailOrUsername: _identifierCtrl.text.trim(),
       password: _passwordCtrl.text,
+      onProgress: (status) {
+        if (mounted) {
+          setState(() => _loadingStatus = status);
+        }
+      },
     );
 
     if (!mounted) return;
-    setState(() => _isLoading = false);
+    setState(() {
+      _isLoading = false;
+      _loadingStatus = null;
+    });
 
     if (result['success'] == true) {
       // Terminal selection, not the dashboard: the device has to say which
@@ -250,6 +260,40 @@ class _LoginScreenState extends State<LoginScreen>
               isLoading: _isLoading,
               onPressed: _handleLogin,
             ),
+            if (_isLoading && _loadingStatus != null) ...[
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: AppConstants.posGreenLight,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppConstants.posGreen.withValues(alpha: 0.3)),
+                ),
+                child: Row(
+                  children: [
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: AppConstants.posGreen,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _loadingStatus!,
+                        style: GoogleFonts.inter(
+                          color: AppConstants.posGreenDark,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
       ),

@@ -280,6 +280,52 @@ class FloorPlanState extends ChangeNotifier {
     );
   }
 
+  void setFloors(List<FloorModel> floors) {
+    _floors = List.unmodifiable(floors);
+    notifyListeners();
+  }
+
+  void upsertFloor(FloorModel floor) {
+    final list = _floors.where((f) => f.id != floor.id).toList()..add(floor);
+    list.sort((a, b) => a.id.compareTo(b.id));
+    _floors = List.unmodifiable(list);
+    notifyListeners();
+  }
+
+  void removeFloor(int floorId) {
+    _floors = List.unmodifiable(_floors.where((f) => f.id != floorId).toList());
+    _tables = List.unmodifiable(_tables.where((t) => t.floorId != floorId).toList());
+    _rebuildIndexes();
+    notifyListeners();
+  }
+
+  void setTables(List<TableModel> tables) {
+    _tables = List.unmodifiable(tables);
+    _rebuildIndexes();
+    notifyListeners();
+  }
+
+  void upsertTable(TableModel table) {
+    final list = _tables.where((t) => t.id != table.id).toList()..add(table);
+    list.sort((a, b) => a.id.compareTo(b.id));
+    _tables = List.unmodifiable(list);
+    _rebuildIndexes();
+    notifyListeners();
+  }
+
+  void setTableStatus(int tableId, String status) {
+    final existing = _tableById[tableId];
+    if (existing != null) {
+      upsertTable(existing.copyWith(status: status));
+    }
+  }
+
+  void removeTable(int tableId) {
+    _tables = List.unmodifiable(_tables.where((t) => t.id != tableId).toList());
+    _rebuildIndexes();
+    notifyListeners();
+  }
+
   // ── Real-time event handlers (Socket.IO) ──────────────────────────────────
 
   /// Handles an incoming `table.updated` Socket.IO event from another terminal.

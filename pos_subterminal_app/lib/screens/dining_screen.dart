@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/models.dart';
 import '../services/pos_service.dart';
+import '../widgets/sync_status_header.dart';
 import 'order_composer_screen.dart';
 
 /// Floor plan for waiters: pick a floor, pick a table, build the order.
@@ -133,7 +134,12 @@ class _DiningScreenState extends State<DiningScreen> {
         title: Text('Dining',
             style: GoogleFonts.inter(
                 fontSize: 18, fontWeight: FontWeight.w800)),
-        actions: [_TableRefreshCard(onRefresh: _loadFloors)],
+        actions: [
+          const SubTerminalSyncStatusWidget(),
+          const SizedBox(width: 8),
+          _TableRefreshCard(onRefresh: _loadFloors),
+          const SizedBox(width: 8),
+        ],
       ),
       body: Column(
         children: [
