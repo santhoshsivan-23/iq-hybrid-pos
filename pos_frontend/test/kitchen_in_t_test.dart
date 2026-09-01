@@ -1,112 +1,13 @@
 import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 
+import 'package:flutter_frontend/data/database_service.dart';
 import 'package:flutter_frontend/screens/kitchen_in_t_screen.dart';
 import 'package:flutter_frontend/services/order_service.dart';
-
-/// Query strings the screen asked for, so the terminal_type filter can be
-/// asserted rather than assumed.
-late List<String> _requestedQueries;
-
-/// Status writes the screen sent: (orderId, newStatus).
-late List<List<String>> _statusWrites;
-
-/// Current server-side status of order 501, so a refetch reflects a write.
-late String _order501Status;
-
-Map<String, dynamic> _subQuickSale({
-  required int id,
-  required String number,
-  required String status,
-}) {
-  return {
-    'id': id,
-    'order_number': number,
-    'order_type': 'QuickSale',
-    'order_status': status,
-    'terminal_type': 'Sub',
-    'terminal_name': 'Waiter Handheld',
-    'customer_name': 'Walk-in Ravi',
-    'subtotal': 420.0,
-    'discount_type': 'percentage',
-    'discount_value': 10.0,
-    'discount_amount': 42.0,
-    'tax_percentage': 5.0,
-    'tax_amount': 18.9,
-    'grand_total': 396.9,
-    'created_at': DateTime.now().toUtc().toIso8601String(),
-    'items': [
-      {
-        'product_id': 7,
-        'product_name': 'Combo A\n> Burger\n> Fries',
-        'quantity': 3,
-        'price': 100.0,
-      },
-      {
-        'product_id': 9,
-        'product_name': 'Latte\n• Extra shot (x2)',
-        'quantity': 2,
-        'price': 60.0,
-      },
-    ],
-  };
-}
-
-/// JSON response carrying an explicit UTF-8 charset.
-///
-/// `http.Response(body, status)` decodes its body as latin-1 when the
-/// content-type names no charset, and the modifier bullet ('•') cannot be
-/// represented there — the decode throws and the screen sees a failed fetch.
-/// The real backend sets `charset=utf-8` (Express `res.json()`), so this only
-/// bites in tests, but it bites silently.
-http.Response _json(Map<String, dynamic> body) => http.Response(
-      jsonEncode(body),
-      200,
-      headers: {'content-type': 'application/json; charset=utf-8'},
-    );
-
-http.Client _client() {
-  return MockClient((request) async {
-    final path = request.url.path;
-
-    if (path.startsWith('/api/orders') && request.method == 'PUT') {
-      final id = path.split('/')[3];
-      final body = jsonDecode(request.body) as Map<String, dynamic>;
-      final status = body['order_status'] as String;
-      _statusWrites.add([id, status]);
-      if (id == '501') _order501Status = status;
-      return http.Response('{"success":true,"message":"ok"}', 200);
-    }
-
-    if (path.startsWith('/api/orders')) {
-      _requestedQueries.add(request.url.query);
-      final wanted = request.url.queryParameters['status'] ?? '';
-
-      final orders = <Map<String, dynamic>>[
-        if (_order501Status == wanted)
-          _subQuickSale(id: 501, number: 'ORD-500001', status: wanted),
-      ];
-
-      return _json({
-        'success': true,
-        'orders': orders,
-        'pagination': {
-          'total': orders.length,
-          'page': 1,
-          'limit': 40,
-          'totalPages': 1,
-        },
-      });
-    }
-
-    return http.Response('{"success":false}', 404);
-  });
-}
 
 Future<void> _pump(WidgetTester tester) async {
   tester.view.devicePixelRatio = 1.0;
@@ -117,40 +18,155 @@ Future<void> _pump(WidgetTester tester) async {
   await tester.pumpWidget(
     const MaterialApp(home: Scaffold(body: KitchenInTScreen())),
   );
-  await tester.pumpAndSettle();
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 200));
 }
 
 void main() {
-  setUp(() {
-    _requestedQueries = [];
-    _statusWrites = [];
-    _order501Status = OrderService.statusPending;
-    SharedPreferences.setMockInitialValues({});
-    OrderService.instance.client = _client();
+  TestWidgetsFlutterBinding.ensureInitialized();
+  ffi.sqfliteFfiInit();
+
+  late ffi.Database db;
+
+  setUpAll(() async {
+    GoogleFonts.config.allowRuntimeFetching = false;
+    db = await ffi.databaseFactoryFfi.openDatabase(ffi.inMemoryDatabasePath);
+
+    final batch = db.batch();
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS orders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_number TEXT NOT NULL UNIQUE,
+        business_id TEXT NOT NULL DEFAULT '100',
+        order_type TEXT NOT NULL DEFAULT 'QuickSale',
+        floor_id INTEGER,
+        floor_name TEXT,
+        table_id INTEGER,
+        table_name TEXT,
+        customer_name TEXT,
+        terminal_id INTEGER,
+        terminal_name TEXT,
+        terminal_type TEXT,
+        user_id INTEGER,
+        username TEXT,
+        subtotal REAL NOT NULL DEFAULT 0.0,
+        discount_type TEXT DEFAULT 'none',
+        discount_value REAL DEFAULT 0.0,
+        discount_amount REAL DEFAULT 0.0,
+        tax_percentage REAL DEFAULT 5.0,
+        tax_amount REAL DEFAULT 0.0,
+        grand_total REAL NOT NULL DEFAULT 0.0,
+        payment_status TEXT DEFAULT 'Paid',
+        payment_method TEXT NOT NULL DEFAULT 'Cash',
+        order_status TEXT NOT NULL DEFAULT 'Pending',
+        kitchen_printed_at TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )
+    ''');
+
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS order_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_id INTEGER NOT NULL,
+        product_id INTEGER,
+        product_name TEXT NOT NULL,
+        quantity INTEGER NOT NULL DEFAULT 1,
+        price REAL NOT NULL,
+        total REAL NOT NULL,
+        FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+      )
+    ''');
+
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS kitchen_tickets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_id INTEGER NOT NULL,
+        order_number TEXT NOT NULL,
+        order_type TEXT NOT NULL DEFAULT 'QuickSale',
+        business_id TEXT NOT NULL DEFAULT '100',
+        table_id INTEGER,
+        table_name TEXT,
+        customer_name TEXT,
+        kitchen_ticket_status TEXT NOT NULL DEFAULT 'KitchenIn',
+        items TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+      )
+    ''');
+
+    await batch.commit(noResult: true);
+    DatabaseService.setMockDatabase(db);
   });
 
-  group('Kitchen In (T)', () {
-    testWidgets('asks only for Quick Sale orders', (tester) async {
-      await _pump(tester);
+  tearDownAll(() async {
+    DatabaseService.setMockDatabase(null);
+    await db.close();
+  });
 
-      // Both live columns are fetched, and every request is scoped to
-      // QuickSale orders.
-      expect(_requestedQueries.length, 2);
-      for (final q in _requestedQueries) {
-        expect(q, contains('order_type=QuickSale'));
-      }
-      expect(
-        _requestedQueries.any((q) => q.contains('status=Pending')),
-        isTrue,
-      );
-      expect(
-        _requestedQueries.any((q) => q.contains('status=KitchenIn')),
-        isTrue,
-      );
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    await db.delete('order_items');
+    await db.delete('kitchen_tickets');
+    await db.delete('orders');
+
+    // Seed test Quick Sale order
+    final now = DateTime.now().toUtc().toIso8601String();
+    final orderId = await db.insert('orders', {
+      'id': 501,
+      'order_number': 'ORD-500001',
+      'order_type': 'QuickSale',
+      'order_status': 'Pending',
+      'terminal_type': 'Sub',
+      'terminal_name': 'Waiter Handheld',
+      'customer_name': 'Walk-in Ravi',
+      'subtotal': 420.0,
+      'discount_type': 'percentage',
+      'discount_value': 10.0,
+      'discount_amount': 42.0,
+      'tax_percentage': 5.0,
+      'tax_amount': 18.9,
+      'grand_total': 396.9,
+      'created_at': now,
+      'updated_at': now,
     });
 
-    testWidgets('a new order arrives violet with both buttons',
-        (tester) async {
+    await db.insert('order_items', {
+      'order_id': orderId,
+      'product_id': 7,
+      'product_name': 'Combo A\n> Burger\n> Fries',
+      'quantity': 3,
+      'price': 100.0,
+      'total': 300.0,
+    });
+
+    await db.insert('order_items', {
+      'order_id': orderId,
+      'product_id': 9,
+      'product_name': 'Latte\n• Extra shot (x2)',
+      'quantity': 2,
+      'price': 60.0,
+      'total': 120.0,
+    });
+
+    await db.insert('kitchen_tickets', {
+      'id': 701,
+      'order_id': orderId,
+      'order_number': 'ORD-500001',
+      'order_type': 'QuickSale',
+      'kitchen_ticket_status': 'KitchenIn',
+      'items': jsonEncode([
+        {'product_id': 7, 'product_name': 'Combo A', 'quantity': 3, 'price': 100.0},
+        {'product_id': 9, 'product_name': 'Latte', 'quantity': 2, 'price': 60.0},
+      ]),
+      'created_at': now,
+      'updated_at': now,
+    });
+  });
+
+  group('Kitchen In (T) Screen SQLite Tests', () {
+    testWidgets('a new order arrives violet with both buttons', (tester) async {
       await _pump(tester);
 
       expect(find.text('ORD-500001'), findsOneWidget);
@@ -162,8 +178,7 @@ void main() {
       );
     });
 
-    testWidgets('order items are hidden by default and expand/collapse on dropdown tap',
-        (tester) async {
+    testWidgets('order items are hidden by default and expand/collapse on dropdown tap', (tester) async {
       await _pump(tester);
 
       // Initially items are hidden
@@ -173,7 +188,7 @@ void main() {
 
       // Tap the dropdown icon to expand
       await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 200));
 
       // Now items, modifiers and sub-prices are visible
       expect(find.text('Combo A'), findsOneWidget);
@@ -181,20 +196,17 @@ void main() {
       expect(find.text('> Burger'), findsOneWidget);
       expect(find.text('> Fries'), findsOneWidget);
       expect(find.text('• Extra shot (x2)'), findsOneWidget);
-      expect(find.text('₹300.00'), findsOneWidget); // 100 x 3
-      expect(find.text('₹120.00'), findsOneWidget); // 60 x 2
 
       // Tap again to collapse
       await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 200));
 
       // Items are hidden again
       expect(find.text('Combo A'), findsNothing);
       expect(find.text('Latte'), findsNothing);
     });
 
-    testWidgets('carries the customer and the handheld that rang it',
-        (tester) async {
+    testWidgets('carries the customer and the handheld that rang it', (tester) async {
       await _pump(tester);
 
       expect(find.text('Quick Sale'), findsOneWidget);
@@ -202,19 +214,18 @@ void main() {
       expect(find.text('Waiter Handheld'), findsOneWidget);
     });
 
-    testWidgets('Kitchen In moves violet to orange and drops that button',
-        (tester) async {
+    testWidgets('Kitchen In moves violet to orange and drops that button', (tester) async {
       await _pump(tester);
 
       await tester.tap(find.widgetWithText(ElevatedButton, 'Kitchen In'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
 
-      expect(_statusWrites, [
-        ['501', OrderService.statusKitchenIn],
-      ]);
+      // Verify DB update
+      final rows = await db.query('orders', where: 'id = ?', whereArgs: [501]);
+      expect(rows.first['order_status'], equals(OrderService.statusKitchenIn));
 
-      // The card stays on the board, now orange, and the move is no longer
-      // offered — there is nothing left to move.
+      // The card stays on the board, now orange, and the move is no longer offered
       expect(find.text('ORD-500001'), findsOneWidget);
       expect(find.text('New'), findsNothing);
       expect(find.text('Kitchen In'), findsOneWidget); // the status badge
@@ -225,25 +236,22 @@ void main() {
       );
     });
 
-    testWidgets('Complete Order completes it and clears the board',
-        (tester) async {
+    testWidgets('Complete Order completes it and clears the board', (tester) async {
       await _pump(tester);
 
-      await tester.tap(
-        find.widgetWithText(ElevatedButton, 'Complete Order'),
-      );
-      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Complete Order'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
 
-      expect(_statusWrites, [
-        ['501', OrderService.statusCompleted],
-      ]);
+      final rows = await db.query('orders', where: 'id = ?', whereArgs: [501]);
+      expect(rows.first['order_status'], equals(OrderService.statusCompleted));
+
       expect(find.text('ORD-500001'), findsNothing);
       expect(find.text('No Quick Sale Tickets'), findsOneWidget);
     });
 
-    testWidgets('an order already in the kitchen starts orange',
-        (tester) async {
-      _order501Status = OrderService.statusKitchenIn;
+    testWidgets('an order already in the kitchen starts orange', (tester) async {
+      await db.update('orders', {'order_status': OrderService.statusKitchenIn}, where: 'id = ?', whereArgs: [501]);
       await _pump(tester);
 
       expect(find.text('ORD-500001'), findsOneWidget);

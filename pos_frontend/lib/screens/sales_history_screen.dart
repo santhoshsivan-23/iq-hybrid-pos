@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/order_service.dart';
 import '../services/receipt_service.dart';
+import '../services/socket_service.dart';
 import '../widgets/app_dropdown.dart';
 import '../widgets/date_range_picker_popup.dart';
 
@@ -21,6 +23,7 @@ class SalesHistoryScreen extends StatefulWidget {
 
 class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   bool _isLoading = true;
+  StreamSubscription<OrderEvent>? _orderSub;
 
   // Filter state
   String _selectedStatusFilter = 'All'; // 'All' | 'Completed' | 'Pending' | 'Canceled'
@@ -45,11 +48,21 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   void initState() {
     super.initState();
     _fetchData();
+    _orderSub = SocketService.instance.onOrderChanged.listen((_) {
+      if (!mounted) return;
+      _fetchData(page: _currentPage, silent: true);
+    });
   }
 
-  Future<void> _fetchData({int? page}) async {
+  @override
+  void dispose() {
+    _orderSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _fetchData({int? page, bool silent = false}) async {
     final pageToLoad = page ?? _currentPage;
-    setState(() => _isLoading = true);
+    if (!silent) setState(() => _isLoading = true);
 
     // Format dates for API query (yyyy-MM-dd)
     final startStr = _startDate != null ? _formatDateYMD(_startDate!) : '';

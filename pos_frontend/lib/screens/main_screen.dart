@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../constants/pos_sections.dart';
 import '../models/user_model.dart';
 import '../services/auth_service.dart';
 import '../services/barcode_scanner_service.dart';
 import '../services/socket_service.dart';
+import '../services/sync/peer_mesh_sync_service.dart';
 import '../widgets/app_header.dart';
 import '../widgets/sidebar_widget.dart';
 import '../screens/barcode_scanner_screen.dart';
@@ -62,7 +64,7 @@ class _MainScreenState extends State<MainScreen> {
   void initState() {
     super.initState();
     _loadUser();
-    _orderSub = SocketService.instance.onOrderCreated.listen(_onLiveOrder);
+    _orderSub = SocketService.instance.onOrderChanged.listen(_onLiveOrder);
 
     // Started from the shell rather than from `main()`: this installs a
     // keyboard handler, and over the login screen every keystroke belongs to a
@@ -168,6 +170,46 @@ class _MainScreenState extends State<MainScreen> {
           AppHeader(
             activeSection: _selectedSection,
             onSectionSelected: _selectSection,
+          ),
+          ListenableBuilder(
+            listenable: PeerMeshSyncService.instance,
+            builder: (context, _) {
+              if (!PeerMeshSyncService.instance.isCatchupSyncing) return const SizedBox.shrink();
+              return Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [Color(0xFF6366F1), Color(0xFF8B5CF6)],
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        PeerMeshSyncService.instance.catchupSyncStatus.isNotEmpty
+                            ? PeerMeshSyncService.instance.catchupSyncStatus
+                            : 'Syncing Data... Synchronizing missing orders and catalog updates.',
+                        style: GoogleFonts.inter(
+                          color: Colors.white,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
           ),
           Expanded(
             child: Row(

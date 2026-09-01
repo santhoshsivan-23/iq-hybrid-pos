@@ -169,7 +169,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
 
     for (final order in [..._dineInOrders, ..._quickSaleOrders]) {
       final tMap = order as Map<String, dynamic>;
-      final tId = AppConstants.parseInt(tMap['ticket_id']);
+      final tId = AppConstants.parseInt(tMap['ticket_id'] ?? tMap['id']);
       final oId = AppConstants.parseInt(tMap['order_id']);
       if (tId != 0 && seenIds.add(tId)) {
         if (oId > 0 && !seenOrderIds.add(oId)) continue;
@@ -210,7 +210,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
   /// Marks a kitchen ticket as Ready.
   /// Transitions ticket: KitchenIn → Ready.
   Future<void> _markTicketReady(Map<String, dynamic> ticket) async {
-    final ticketId = AppConstants.parseInt(ticket['ticket_id']);
+    final ticketId = AppConstants.parseInt(ticket['ticket_id'] ?? ticket['id']);
     if (ticketId == 0) {
       _showSnackBar('Ticket ID missing. Try refreshing.', isError: true);
       return;
@@ -221,33 +221,37 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     // Optimistic status update in place
     setState(() {
       final dIdx = _dineInOrders.indexWhere(
-        (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id']) == ticketId,
+        (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id'] ?? (t as Map<String, dynamic>)['id']) == ticketId,
       );
       if (dIdx >= 0) {
         (_dineInOrders[dIdx] as Map<String, dynamic>)['kitchen_ticket_status'] = 'Ready';
       }
       final qIdx = _quickSaleOrders.indexWhere(
-        (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id']) == ticketId,
+        (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id'] ?? (t as Map<String, dynamic>)['id']) == ticketId,
       );
       if (qIdx >= 0) {
         (_quickSaleOrders[qIdx] as Map<String, dynamic>)['kitchen_ticket_status'] = 'Ready';
       }
     });
 
-    final res = await OrderService.instance.markTicketReady(ticketId);
+    final orderNum = ticket['order_number'] as String?;
+    final res = await OrderService.instance.markTicketReady(
+      ticketId,
+      orderNumber: orderNum,
+    );
     if (!mounted) return;
 
     if (res['success'] != true) {
       // Roll back
       setState(() {
         final dIdx = _dineInOrders.indexWhere(
-          (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id']) == ticketId,
+          (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id'] ?? (t as Map<String, dynamic>)['id']) == ticketId,
         );
         if (dIdx >= 0) {
           (_dineInOrders[dIdx] as Map<String, dynamic>)['kitchen_ticket_status'] = 'KitchenIn';
         }
         final qIdx = _quickSaleOrders.indexWhere(
-          (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id']) == ticketId,
+          (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id'] ?? (t as Map<String, dynamic>)['id']) == ticketId,
         );
         if (qIdx >= 0) {
           (_quickSaleOrders[qIdx] as Map<String, dynamic>)['kitchen_ticket_status'] = 'KitchenIn';
@@ -265,7 +269,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
   /// Closes a kitchen ticket (Ready → Closed).
   /// Removes the ticket from Kitchen Mode & ODS without modifying POS order status.
   Future<void> _closeTicket(Map<String, dynamic> ticket) async {
-    final ticketId = AppConstants.parseInt(ticket['ticket_id']);
+    final ticketId = AppConstants.parseInt(ticket['ticket_id'] ?? ticket['id']);
     if (ticketId == 0) return;
     if (_busyIds.contains(ticketId)) return;
     setState(() => _busyIds.add(ticketId));
@@ -273,14 +277,18 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     // Optimistic removal from the board.
     setState(() {
       _dineInOrders.removeWhere(
-        (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id']) == ticketId,
+        (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id'] ?? (t as Map<String, dynamic>)['id']) == ticketId,
       );
       _quickSaleOrders.removeWhere(
-        (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id']) == ticketId,
+        (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id'] ?? (t as Map<String, dynamic>)['id']) == ticketId,
       );
     });
 
-    final res = await OrderService.instance.closeTicket(ticketId);
+    final orderNum = ticket['order_number'] as String?;
+    final res = await OrderService.instance.closeTicket(
+      ticketId,
+      orderNumber: orderNum,
+    );
     if (!mounted) return;
 
     if (res['success'] != true) {
@@ -953,7 +961,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                 const SizedBox(height: 8),
 
                 // Items list
-                ...items.map((item) => _buildItemRow(item as Map<String, dynamic>, accent)),
+                ...items.map((item) => _buildItemRow(Map<String, dynamic>.from(item as Map), accent)),
 
                 const SizedBox(height: 14),
                 const Divider(height: 1, color: Color(0xFFF3F4F6)),
@@ -1148,7 +1156,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
 
                 Text('Items (${items.length})', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark)),
                 const SizedBox(height: 8),
-                ...items.map((item) => _buildItemRow(item as Map<String, dynamic>, accent)),
+                ...items.map((item) => _buildItemRow(Map<String, dynamic>.from(item as Map), accent)),
 
                 const SizedBox(height: 14),
                 const Divider(height: 1, color: Color(0xFFF3F4F6)),

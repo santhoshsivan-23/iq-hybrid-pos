@@ -169,7 +169,7 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
         for (final t in tickets) {
           final m      = t as Map<String, dynamic>;
           final ordId  = AppConstants.parseInt(m['order_id']);
-          final tickId = AppConstants.parseInt(m['ticket_id']);
+          final tickId = AppConstants.parseInt(m['id'] ?? m['ticket_id']);
           if (ordId > 0 && tickId > 0) _orderToTicketId[ordId] = tickId;
         }
       }
@@ -1042,50 +1042,6 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
                             ),
                             const SizedBox(height: 8),
                           ],
-
-                          // Ready button for KitchenIn (orange) tickets only:
-                          // advances kitchen_ticket_status → Ready without
-                          // touching order_status or printing anything.
-                          if (!pending && ticketId != null)
-                            SizedBox(
-                              width: 170,
-                              child: isTicketBusy
-                                  ? const Center(
-                                      child: SizedBox(
-                                        width: 36, height: 36,
-                                        child: CircularProgressIndicator(
-                                          color: _kKitchenAccent, strokeWidth: 2.5,
-                                        ),
-                                      ),
-                                    )
-                                  : ElevatedButton.icon(
-                                      onPressed: () => _markTicketReady(order),
-                                      icon: const Icon(
-                                        Icons.check_rounded,
-                                        size: 18,
-                                        color: Colors.white,
-                                      ),
-                                      label: Text(
-                                        'Ready',
-                                        style: GoogleFonts.inter(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w700,
-                                          color: Colors.white,
-                                        ),
-                                      ),
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: _kKitchenAccent,
-                                        padding: const EdgeInsets.symmetric(vertical: 12),
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(10),
-                                        ),
-                                        elevation: 0,
-                                      ),
-                                    ),
-                            ),
-
-                          if (!pending && ticketId != null)
-                            const SizedBox(height: 8),
 
                           SizedBox(
                             width: 170,

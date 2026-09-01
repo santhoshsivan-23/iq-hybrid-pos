@@ -19,6 +19,12 @@ class DatabaseService {
   Database? _db;
   bool _initialized = false;
 
+  @visibleForTesting
+  static void setMockDatabase(Database? mockDb) {
+    instance._db = mockDb;
+    instance._initialized = mockDb != null;
+  }
+
   Database get db {
     if (_db == null) {
       throw StateError('DatabaseService must be initialized before access. Call init() first.');
@@ -45,10 +51,11 @@ class DatabaseService {
             await _seedDefaults(db);
           },
           onUpgrade: (db, oldV, newV) async {
-            // Future schema migrations
+            await _ensureSchemaIntegrity(db);
           },
         ),
       );
+      await _ensureSchemaIntegrity(_db!);
       _initialized = true;
       debugPrint('[DatabaseService] ✅ SQLite Database initialized at $dbPath');
       return _db!;
@@ -67,6 +74,28 @@ class DatabaseService {
       return ffi.databaseFactoryFfi;
     }
     return databaseFactory;
+  }
+
+  Future<void> _ensureSchemaIntegrity(Database db) async {
+    try {
+      final tableInfo = await db.rawQuery('PRAGMA table_info(tables)');
+      final columnNames = tableInfo.map((c) => c['name'] as String).toSet();
+
+      if (!columnNames.contains('has_active_order')) {
+        await db.execute('ALTER TABLE tables ADD COLUMN has_active_order INTEGER DEFAULT 0');
+        debugPrint('[DatabaseService] ➕ Migrated tables schema: added has_active_order');
+      }
+      if (!columnNames.contains('active_order_id')) {
+        await db.execute('ALTER TABLE tables ADD COLUMN active_order_id INTEGER');
+        debugPrint('[DatabaseService] ➕ Migrated tables schema: added active_order_id');
+      }
+      if (!columnNames.contains('active_order_number')) {
+        await db.execute('ALTER TABLE tables ADD COLUMN active_order_number TEXT');
+        debugPrint('[DatabaseService] ➕ Migrated tables schema: added active_order_number');
+      }
+    } catch (e) {
+      debugPrint('[DatabaseService] ⚠️ Schema integrity check error: $e');
+    }
   }
 
   Future<void> _createTables(Database db) async {
@@ -192,6 +221,9 @@ class DatabaseService {
         floor_id INTEGER NOT NULL,
         table_name TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'Available',
+        has_active_order INTEGER DEFAULT 0,
+        active_order_id INTEGER,
+        active_order_number TEXT,
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         updated_at TEXT NOT NULL DEFAULT (datetime('now')),
         FOREIGN KEY (floor_id) REFERENCES floors(id) ON DELETE CASCADE

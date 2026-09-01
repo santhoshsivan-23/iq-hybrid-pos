@@ -68,6 +68,15 @@ class PeerMeshSyncService extends ChangeNotifier {
   String _deviceId = '';
   String get deviceId => _deviceId;
 
+  bool _isCatchupSyncing = false;
+  bool get isCatchupSyncing => _isCatchupSyncing;
+
+  String _catchupSyncStatus = '';
+  String get catchupSyncStatus => _catchupSyncStatus;
+
+  DateTime? _lastSyncedAt;
+  DateTime? get lastSyncedAt => _lastSyncedAt;
+
   final Map<String, OutboundPeerConnection> _outboundPeers = {};
   Timer? _discoveryLoopTimer;
   bool _isRunning = false;
@@ -97,7 +106,12 @@ class PeerMeshSyncService extends ChangeNotifier {
       await prefs.setString(prefDeviceId, _deviceId);
     }
 
-    debugPrint('[PeerMeshSyncService] 🚀 Starting Peer Mesh Sync (Device ID: $_deviceId)');
+    final rawLastSynced = prefs.getString('pref_last_synced_at');
+    if (rawLastSynced != null && rawLastSynced.isNotEmpty) {
+      _lastSyncedAt = DateTime.tryParse(rawLastSynced);
+    }
+
+    debugPrint('[PeerMeshSyncService] 🚀 Starting Peer Mesh Sync (Device ID: $_deviceId, Last Synced: $_lastSyncedAt)');
 
     // Start discovery and connect to peers immediately
     await connectToPeers();
@@ -188,6 +202,13 @@ class PeerMeshSyncService extends ChangeNotifier {
           'terminal_name': currentTerminal?.terminalName ?? 'POS Device',
         },
       });
+
+      // Automatically request catch-up sync for any missed offline data
+      _sendToPeer(peerConn, {
+        'type': 'REQUEST_CATCHUP_SYNC',
+        'deviceId': _deviceId,
+        'since': _lastSyncedAt?.toIso8601String(),
+      });
     } catch (e) {
       debugPrint('[PeerMeshSyncService] Failed to connect to peer $peerIp: $e');
       peerConn.dispose();
@@ -255,6 +276,22 @@ class PeerMeshSyncService extends ChangeNotifier {
       }
 
       if (eventType == 'ACK') {
+        return;
+      }
+
+      if (eventType == 'REQUEST_CATCHUP_SYNC') {
+        final since = (payload['since'] as String?) ?? (message['since'] as String?);
+        final catchupData = await buildCatchupSyncPayload(since: since);
+        _sendToPeer(conn, {
+          'type': 'CATCHUP_SYNC_RESPONSE',
+          'deviceId': _deviceId,
+          'payload': catchupData,
+        });
+        return;
+      }
+
+      if (eventType == 'CATCHUP_SYNC_RESPONSE') {
+        await applyCatchupSyncData(payload);
         return;
       }
 
@@ -393,18 +430,33 @@ class PeerMeshSyncService extends ChangeNotifier {
     int orderId = 0;
 
     // Check if table has active DineIn order or existing order number
-    final existingOrders = await db.query(
+    List<Map<String, dynamic>> existingOrders = await db.query(
       'orders',
       where: 'order_number = ?',
       whereArgs: [orderNumber],
       limit: 1,
     );
 
+    // If matching order_number wasn't found but this is a DineIn order for a table,
+    // check if there's already an active DineIn order for this table to update in place
+    if (existingOrders.isEmpty && orderType == 'DineIn' && tableId != null) {
+      final activeTableOrders = await db.query(
+        'orders',
+        where: "table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn')",
+        orderBy: 'id DESC',
+        limit: 1,
+      );
+      if (activeTableOrders.isNotEmpty) {
+        existingOrders = activeTableOrders;
+      }
+    }
+
     if (existingOrders.isNotEmpty) {
       orderId = existingOrders.first['id'] as int;
       await db.update(
         'orders',
         {
+          'order_number': orderNumber,
           'subtotal': subtotal,
           'discount_type': discountType,
           'discount_value': discountValue,
@@ -473,8 +525,8 @@ class PeerMeshSyncService extends ChangeNotifier {
     final itemsJson = jsonEncode(items);
     final existingTicket = await db.query(
       'kitchen_tickets',
-      where: 'order_id = ?',
-      whereArgs: [orderId],
+      where: 'order_id = ? OR order_number = ?',
+      whereArgs: [orderId, orderNumber],
       limit: 1,
     );
 
@@ -484,6 +536,8 @@ class PeerMeshSyncService extends ChangeNotifier {
       await db.update(
         'kitchen_tickets',
         {
+          'order_id': orderId,
+          'order_number': orderNumber,
           'kitchen_ticket_status': 'KitchenIn',
           'items': itemsJson,
           'updated_at': updatedAt,
@@ -521,6 +575,7 @@ class PeerMeshSyncService extends ChangeNotifier {
         whereArgs: [tableId],
       );
 
+      FloorPlanState.instance.setTableStatus(tableId, 'Reserved');
       FloorPlanState.instance.onTableOrderPlaced(
         tableId: tableId,
         orderId: orderId,
@@ -569,31 +624,100 @@ class PeerMeshSyncService extends ChangeNotifier {
 
   Future<void> _ingestOrderStatusChanged(Map<String, dynamic> payload) async {
     final db = DatabaseService.instance.db;
-    final orderId = int.tryParse(payload['order_id'].toString()) ?? 0;
+    final orderNumber = payload['order_number'] as String?;
+    final orderId = int.tryParse(payload['order_id']?.toString() ?? '0') ?? 0;
     final newStatus = payload['order_status'] as String? ?? 'Completed';
     final tableId = payload['table_id'] != null ? int.tryParse(payload['table_id'].toString()) : null;
 
-    if (orderId <= 0) return;
+    // Find local order: try order_number first (canonical), then fallback to order_id
+    List<Map<String, dynamic>> rows = [];
+    if (orderNumber != null && orderNumber.isNotEmpty) {
+      rows = await db.query('orders', where: 'order_number = ?', whereArgs: [orderNumber], limit: 1);
+    }
+    if (rows.isEmpty && orderId > 0) {
+      rows = await db.query('orders', where: 'id = ?', whereArgs: [orderId], limit: 1);
+    }
+
+    if (rows.isEmpty) {
+      debugPrint('[PeerMeshSyncService] ⚠️ Order not found for status change: $orderNumber (id: $orderId)');
+      return;
+    }
+
+    final localOrder = rows.first;
+    final localOrderId = localOrder['id'] as int;
+    final localTableId = localOrder['table_id'] as int? ?? tableId;
+    final localOrderNumber = localOrder['order_number'] as String? ?? orderNumber ?? '';
+    final nowIso = DateTime.now().toIso8601String();
 
     await db.update(
       'orders',
-      {'order_status': newStatus, 'updated_at': DateTime.now().toIso8601String()},
+      {'order_status': newStatus, 'updated_at': nowIso},
       where: 'id = ?',
-      whereArgs: [orderId],
+      whereArgs: [localOrderId],
     );
+
+    // Synchronize associated kitchen ticket in local SQLite
+    // Note: Completed orders keep their tickets on ODS/KDS until staff clicks "Close Ticket" in ODS or KDS.
+    // Cancelled orders immediately close the kitchen ticket.
+    if (newStatus == 'Cancelled') {
+      await db.update(
+        'kitchen_tickets',
+        {'kitchen_ticket_status': 'Closed', 'updated_at': nowIso},
+        where: 'order_id = ? OR order_number = ?',
+        whereArgs: [localOrderId, localOrderNumber],
+      );
+    } else if (newStatus == 'KitchenIn') {
+      await db.update(
+        'kitchen_tickets',
+        {'kitchen_ticket_status': 'KitchenIn', 'updated_at': nowIso},
+        where: 'order_id = ? OR order_number = ?',
+        whereArgs: [localOrderId, localOrderNumber],
+      );
+    }
 
     // If completed or cancelled, free the table
     if (newStatus == 'Completed' || newStatus == 'Cancelled') {
-      if (tableId != null) {
-        await db.update('tables', {'status': 'Available'}, where: 'id = ?', whereArgs: [tableId]);
-        FloorPlanState.instance.setTableStatus(tableId, 'Available');
+      if (localTableId != null) {
+        await db.update(
+          'tables',
+          {
+            'status': 'Available',
+            'has_active_order': 0,
+            'active_order_id': null,
+            'active_order_number': null,
+            'updated_at': nowIso,
+          },
+          where: 'id = ?',
+          whereArgs: [localTableId],
+        );
+        FloorPlanState.instance.setTableStatus(localTableId, 'Available');
+        FloorPlanState.instance.onTableReleased(tableId: localTableId);
       }
+    } else if (newStatus == 'KitchenIn' && localTableId != null) {
+      await db.update(
+        'tables',
+        {
+          'status': 'Reserved',
+          'has_active_order': 1,
+          'active_order_id': localOrderId,
+          'active_order_number': localOrderNumber,
+          'updated_at': nowIso,
+        },
+        where: 'id = ?',
+        whereArgs: [localTableId],
+      );
+      FloorPlanState.instance.setTableStatus(localTableId, 'Reserved');
+      FloorPlanState.instance.onTableOrderPlaced(
+        tableId: localTableId,
+        orderId: localOrderId,
+        orderNumber: localOrderNumber,
+      );
     }
 
-    // Fetch order details and dispatch to UI
-    final rows = await db.query('orders', where: 'id = ?', whereArgs: [orderId], limit: 1);
-    if (rows.isNotEmpty) {
-      final r = rows.first;
+    // Fetch updated order details and dispatch to UI
+    final updatedRows = await db.query('orders', where: 'id = ?', whereArgs: [localOrderId], limit: 1);
+    if (updatedRows.isNotEmpty) {
+      final r = updatedRows.first;
       final event = OrderEvent.fromJson(Map<String, dynamic>.from(r));
       SocketService.instance.dispatchOrderChanged(event);
     }
@@ -601,39 +725,37 @@ class PeerMeshSyncService extends ChangeNotifier {
 
   Future<void> _ingestKitchenTicketUpdated(Map<String, dynamic> payload) async {
     final db = DatabaseService.instance.db;
-    final ticketId = int.tryParse(payload['ticket_id'].toString()) ?? 0;
+    final orderNumber = payload['order_number'] as String?;
+    final ticketId = int.tryParse(payload['ticket_id']?.toString() ?? '0') ?? 0;
     final status = payload['status'] as String? ?? 'Ready';
     final orderId = int.tryParse(payload['order_id']?.toString() ?? '0') ?? 0;
+    final nowIso = DateTime.now().toIso8601String();
 
-    if (ticketId > 0) {
-      await db.update(
-        'kitchen_tickets',
-        {'kitchen_ticket_status': status, 'updated_at': DateTime.now().toIso8601String()},
-        where: 'id = ?',
-        whereArgs: [ticketId],
-      );
-    } else if (orderId > 0) {
-      await db.update(
-        'kitchen_tickets',
-        {'kitchen_ticket_status': status, 'updated_at': DateTime.now().toIso8601String()},
-        where: 'order_id = ?',
-        whereArgs: [orderId],
-      );
+    List<Map<String, dynamic>> ticketRows = [];
+    if (orderNumber != null && orderNumber.isNotEmpty) {
+      ticketRows = await db.query('kitchen_tickets', where: 'order_number = ?', whereArgs: [orderNumber], limit: 1);
+    }
+    if (ticketRows.isEmpty && ticketId > 0) {
+      ticketRows = await db.query('kitchen_tickets', where: 'id = ?', whereArgs: [ticketId], limit: 1);
+    }
+    if (ticketRows.isEmpty && orderId > 0) {
+      ticketRows = await db.query('kitchen_tickets', where: 'order_id = ?', whereArgs: [orderId], limit: 1);
     }
 
-    final ticketRows = await db.query(
-      'kitchen_tickets',
-      where: ticketId > 0 ? 'id = ?' : 'order_id = ?',
-      whereArgs: [ticketId > 0 ? ticketId : orderId],
-      limit: 1,
-    );
-
     if (ticketRows.isNotEmpty) {
+      final localTicketId = ticketRows.first['id'] as int;
+      await db.update(
+        'kitchen_tickets',
+        {'kitchen_ticket_status': status, 'updated_at': nowIso},
+        where: 'id = ?',
+        whereArgs: [localTicketId],
+      );
+
       final r = ticketRows.first;
       final ticketEvent = KitchenTicketEvent(
-        ticketId: r['id'] as int,
+        ticketId: localTicketId,
         orderId: r['order_id'] as int,
-        orderNumber: r['order_number'] as String? ?? '',
+        orderNumber: r['order_number'] as String? ?? orderNumber ?? '',
         orderType: r['order_type'] as String? ?? 'QuickSale',
         tableId: r['table_id'] as int?,
         tableName: r['table_name'] as String?,
@@ -654,18 +776,38 @@ class PeerMeshSyncService extends ChangeNotifier {
 
   Future<void> _ingestTableStatusChanged(Map<String, dynamic> payload) async {
     final db = DatabaseService.instance.db;
-    final tableId = int.tryParse(payload['table_id'].toString());
+    final tableId = int.tryParse(payload['table_id']?.toString() ?? '');
     final status = payload['status'] as String?;
+    final hasActiveOrder = payload['has_active_order'] == 1 || payload['has_active_order'] == true || status == 'Reserved';
+    final activeOrderId = int.tryParse(payload['active_order_id']?.toString() ?? '');
+    final activeOrderNumber = payload['active_order_number'] as String?;
 
     if (tableId != null && status != null) {
       await db.update(
         'tables',
-        {'status': status, 'updated_at': DateTime.now().toIso8601String()},
+        {
+          'status': status,
+          'has_active_order': hasActiveOrder ? 1 : 0,
+          'active_order_id': hasActiveOrder ? activeOrderId : null,
+          'active_order_number': hasActiveOrder ? activeOrderNumber : null,
+          'updated_at': DateTime.now().toIso8601String(),
+        },
         where: 'id = ?',
         whereArgs: [tableId],
       );
 
-      FloorPlanState.instance.setTableStatus(tableId, status);
+      if (status == 'Available') {
+        FloorPlanState.instance.setTableStatus(tableId, 'Available');
+        FloorPlanState.instance.onTableReleased(tableId: tableId);
+      } else if (hasActiveOrder && activeOrderId != null && activeOrderNumber != null) {
+        FloorPlanState.instance.onTableOrderPlaced(
+          tableId: tableId,
+          orderId: activeOrderId,
+          orderNumber: activeOrderNumber,
+        );
+      } else {
+        FloorPlanState.instance.setTableStatus(tableId, status);
+      }
       SocketService.instance.dispatchTableUpdated(payload);
     }
   }
@@ -781,6 +923,263 @@ class PeerMeshSyncService extends ChangeNotifier {
 
     // 3. Mark event as processed so this device ignores its own echo
     _markEventProcessed(eventId, eventType, _deviceId);
+  }
+
+  // ── Offline Catch-up Data Synchronization ──────────────────
+
+  /// Builds a complete catchup sync payload for peer devices that were offline.
+  Future<Map<String, dynamic>> buildCatchupSyncPayload({String? since}) async {
+    try {
+      final db = DatabaseService.instance.db;
+
+      final orders = since != null && since.isNotEmpty
+          ? await db.query('orders', where: 'updated_at > ? OR created_at > ?', whereArgs: [since, since])
+          : await db.query('orders');
+
+      final orderIds = orders.map((o) => o['id'] as int).toList();
+      List<Map<String, dynamic>> orderItems = [];
+      if (orderIds.isNotEmpty) {
+        final placeholders = List.filled(orderIds.length, '?').join(',');
+        orderItems = await db.query('order_items', where: 'order_id IN ($placeholders)', whereArgs: orderIds);
+      }
+
+      final kitchenTickets = since != null && since.isNotEmpty
+          ? await db.query('kitchen_tickets', where: 'updated_at > ? OR created_at > ?', whereArgs: [since, since])
+          : await db.query('kitchen_tickets');
+
+      final tables = await db.query('tables');
+      final floors = await db.query('floors');
+      final categories = await db.query('categories');
+      final products = await db.query('products');
+      final modifiers = await db.query('product_modifiers');
+      final comboItems = await db.query('combo_items');
+      final paymentMethods = await db.query('payment_methods');
+      final settings = await db.query('settings');
+      final processedEvents = await db.query('processed_events');
+
+      return {
+        'orders': orders,
+        'order_items': orderItems,
+        'kitchen_tickets': kitchenTickets,
+        'tables': tables,
+        'floors': floors,
+        'categories': categories,
+        'products': products,
+        'product_modifiers': modifiers,
+        'combo_items': comboItems,
+        'payment_methods': paymentMethods,
+        'settings': settings,
+        'processed_events': processedEvents,
+        'synced_at': DateTime.now().toIso8601String(),
+      };
+    } catch (e) {
+      debugPrint('[PeerMeshSyncService] Error building catchup sync payload: $e');
+      return {};
+    }
+  }
+
+  /// Ingests and atomically merges catchup data after a device reconnects from an offline period.
+  Future<void> applyCatchupSyncData(Map<String, dynamic> data) async {
+    try {
+      _isCatchupSyncing = true;
+      _catchupSyncStatus = 'Synchronizing missing data from network...';
+      notifyListeners();
+
+      final db = DatabaseService.instance.db;
+
+      final orders = (data['orders'] as List<dynamic>?) ?? [];
+      final orderItems = (data['order_items'] as List<dynamic>?) ?? [];
+      final kitchenTickets = (data['kitchen_tickets'] as List<dynamic>?) ?? [];
+      final tables = (data['tables'] as List<dynamic>?) ?? [];
+      final floors = (data['floors'] as List<dynamic>?) ?? [];
+      final categories = (data['categories'] as List<dynamic>?) ?? [];
+      final products = (data['products'] as List<dynamic>?) ?? [];
+      final modifiers = (data['product_modifiers'] as List<dynamic>?) ?? [];
+      final comboItems = (data['combo_items'] as List<dynamic>?) ?? [];
+      final paymentMethods = (data['payment_methods'] as List<dynamic>?) ?? [];
+      final settings = (data['settings'] as List<dynamic>?) ?? [];
+      final processedEvents = (data['processed_events'] as List<dynamic>?) ?? [];
+
+      debugPrint('[PeerMeshSyncService] 📥 Applying catch-up sync payload (${orders.length} orders, ${kitchenTickets.length} tickets, ${products.length} products)...');
+
+      await db.transaction((txn) async {
+        // 1. Master tables upsert
+        for (final f in floors) {
+          final row = Map<String, dynamic>.from(f as Map);
+          await txn.insert('floors', row, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+        for (final t in tables) {
+          final row = Map<String, dynamic>.from(t as Map);
+          await txn.insert('tables', row, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+        for (final c in categories) {
+          final row = Map<String, dynamic>.from(c as Map);
+          await txn.insert('categories', row, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+        for (final p in products) {
+          final row = Map<String, dynamic>.from(p as Map);
+          await txn.insert('products', row, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+        for (final m in modifiers) {
+          final row = Map<String, dynamic>.from(m as Map);
+          await txn.insert('product_modifiers', row, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+        for (final ci in comboItems) {
+          final row = Map<String, dynamic>.from(ci as Map);
+          await txn.insert('combo_items', row, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+        for (final pm in paymentMethods) {
+          final row = Map<String, dynamic>.from(pm as Map);
+          await txn.insert('payment_methods', row, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+        for (final s in settings) {
+          final row = Map<String, dynamic>.from(s as Map);
+          await txn.insert('settings', row, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+
+        // Group incoming order items by incoming order_id
+        final itemsByIncomingOrderId = <dynamic, List<Map<String, dynamic>>>{};
+        for (final item in orderItems) {
+          final iMap = Map<String, dynamic>.from(item as Map);
+          final incomingOrderId = iMap['order_id'];
+          itemsByIncomingOrderId.putIfAbsent(incomingOrderId, () => []).add(iMap);
+        }
+
+        // 2. Orders Merging (Canonical order_number matching + Last-Write-Wins)
+        for (final o in orders) {
+          final oMap = Map<String, dynamic>.from(o as Map);
+          final orderNum = oMap['order_number'] as String?;
+          if (orderNum == null || orderNum.isEmpty) continue;
+
+          final incomingId = oMap['id'];
+          final incomingUpdatedAt = oMap['updated_at'] as String? ?? oMap['created_at'] as String? ?? '';
+
+          final existingOrders = await txn.query(
+            'orders',
+            where: 'order_number = ?',
+            whereArgs: [orderNum],
+            limit: 1,
+          );
+
+          int localOrderId = 0;
+          if (existingOrders.isNotEmpty) {
+            final localOrder = existingOrders.first;
+            localOrderId = localOrder['id'] as int;
+            final localUpdatedAt = localOrder['updated_at'] as String? ?? localOrder['created_at'] as String? ?? '';
+
+            // Last-Write-Wins: if incoming is newer or same, update
+            if (incomingUpdatedAt.compareTo(localUpdatedAt) >= 0) {
+              final updatePayload = Map<String, dynamic>.from(oMap);
+              updatePayload.remove('id'); // Retain local PK
+              await txn.update('orders', updatePayload, where: 'id = ?', whereArgs: [localOrderId]);
+              await txn.delete('order_items', where: 'order_id = ?', whereArgs: [localOrderId]);
+
+              final lineItems = itemsByIncomingOrderId[incomingId] ?? [];
+              for (final item in lineItems) {
+                final itemToInsert = Map<String, dynamic>.from(item);
+                itemToInsert.remove('id');
+                itemToInsert['order_id'] = localOrderId;
+                await txn.insert('order_items', itemToInsert);
+              }
+            }
+          } else {
+            // New order: insert into local database
+            final insertPayload = Map<String, dynamic>.from(oMap);
+            insertPayload.remove('id'); // Auto-generate local ID
+            localOrderId = await txn.insert('orders', insertPayload);
+
+            final lineItems = itemsByIncomingOrderId[incomingId] ?? [];
+            for (final item in lineItems) {
+              final itemToInsert = Map<String, dynamic>.from(item);
+              itemToInsert.remove('id');
+              itemToInsert['order_id'] = localOrderId;
+              await txn.insert('order_items', itemToInsert);
+            }
+          }
+        }
+
+        // 3. Kitchen Tickets Merging
+        for (final kt in kitchenTickets) {
+          final ktMap = Map<String, dynamic>.from(kt as Map);
+          final orderNum = ktMap['order_number'] as String?;
+          if (orderNum == null || orderNum.isEmpty) continue;
+
+          final existingTickets = await txn.query(
+            'kitchen_tickets',
+            where: 'order_number = ?',
+            whereArgs: [orderNum],
+            limit: 1,
+          );
+
+          final linkedOrders = await txn.query(
+            'orders',
+            where: 'order_number = ?',
+            whereArgs: [orderNum],
+            limit: 1,
+          );
+          final localOrderId = linkedOrders.isNotEmpty ? linkedOrders.first['id'] as int : 0;
+
+          if (existingTickets.isNotEmpty) {
+            final localTicketId = existingTickets.first['id'] as int;
+            final updatePayload = Map<String, dynamic>.from(ktMap);
+            updatePayload.remove('id');
+            if (localOrderId > 0) updatePayload['order_id'] = localOrderId;
+            await txn.update('kitchen_tickets', updatePayload, where: 'id = ?', whereArgs: [localTicketId]);
+          } else {
+            final insertPayload = Map<String, dynamic>.from(ktMap);
+            insertPayload.remove('id');
+            if (localOrderId > 0) insertPayload['order_id'] = localOrderId;
+            await txn.insert('kitchen_tickets', insertPayload);
+          }
+        }
+
+        // 4. Processed Events Tracking
+        for (final pe in processedEvents) {
+          final peMap = Map<String, dynamic>.from(pe as Map);
+          await txn.insert('processed_events', peMap, conflictAlgorithm: ConflictAlgorithm.ignore);
+        }
+      });
+
+      // 5. Update local last_synced_at
+      _lastSyncedAt = DateTime.now();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('pref_last_synced_at', _lastSyncedAt!.toIso8601String());
+
+      // 6. Refresh in-memory state
+      try {
+        await ProductCatalog.instance.refresh();
+        await FloorPlanState.instance.refresh();
+      } catch (_) {}
+
+      // 7. Dispatch UI update
+      SocketService.instance.dispatchOrderChanged(OrderEvent(
+        orderId: 0,
+        orderNumber: '',
+        terminalId: 0,
+        terminalName: 'Catchup Sync',
+        terminalType: 'Sync',
+        orderType: 'Sync',
+        orderStatus: 'Synced',
+        tableId: null,
+        tableName: null,
+        customerName: null,
+        username: null,
+        itemCount: 0,
+        grandTotal: 0.0,
+        receivedAt: DateTime.now(),
+      ));
+
+      _catchupSyncStatus = 'Synchronization complete.';
+      _isCatchupSyncing = false;
+      notifyListeners();
+
+      debugPrint('[PeerMeshSyncService] ✅ Catch-up sync completed successfully at ${_lastSyncedAt!.toIso8601String()}');
+    } catch (e) {
+      debugPrint('[PeerMeshSyncService] ⚠️ Catch-up sync error: $e');
+      _catchupSyncStatus = 'Sync error: $e';
+      _isCatchupSyncing = false;
+      notifyListeners();
+    }
   }
 
   // ── Utilities ────────────────────────────────────────────────

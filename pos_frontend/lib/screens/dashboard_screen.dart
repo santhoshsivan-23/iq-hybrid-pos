@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/dashboard_model.dart';
 import '../services/dashboard_service.dart';
+import '../services/socket_service.dart';
 import '../widgets/sales_line_chart.dart';
 
 // ══════════════════════════════════════════════════════
@@ -49,6 +51,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   _Async<List<TopProduct>> _topProducts = const _Async.initial();
   _Async<RecentOrdersPage> _orders = const _Async.initial();
 
+  StreamSubscription<OrderEvent>? _orderSub;
+
   /// Chart granularity: last 7 days, or last 7 weeks.
   String _chartMode = 'daily';
 
@@ -69,6 +73,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
   void initState() {
     super.initState();
     _loadAll();
+    _orderSub = SocketService.instance.onOrderChanged.listen((_) {
+      if (!mounted) return;
+      _loadAll();
+    });
+  }
+
+  @override
+  void dispose() {
+    _orderSub?.cancel();
+    super.dispose();
   }
 
   // ── Data loading ──────────────────────────────────────────

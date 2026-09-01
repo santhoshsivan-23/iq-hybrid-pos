@@ -7,6 +7,7 @@ import '../state/floor_plan_state.dart';
 import '../utils/kitchen_delta.dart';
 import 'socket_service.dart';
 import 'sync/local_sync_server.dart';
+import 'sync/peer_mesh_sync_service.dart';
 import 'terminal_service.dart';
 
 class KitchenBatch {
@@ -171,9 +172,25 @@ class OrderService {
 
       // Update table occupancy if Dine-In
       if (orderType == typeDineIn && tableId != null) {
-        await db.update('tables', {'status': 'Reserved'}, where: 'id = ?', whereArgs: [tableId]);
+        await db.update('tables', {
+          'status': 'Reserved',
+          'has_active_order': 1,
+          'active_order_id': orderId,
+          'active_order_number': orderNumber,
+        }, where: 'id = ?', whereArgs: [tableId]);
         FloorPlanState.instance.setTableStatus(tableId, 'Reserved');
-        LocalSyncServer.instance.broadcastEvent('TABLE_STATUS_CHANGED', {'table_id': tableId, 'status': 'Reserved'});
+        FloorPlanState.instance.onTableOrderPlaced(
+          tableId: tableId,
+          orderId: orderId,
+          orderNumber: orderNumber,
+        );
+        PeerMeshSyncService.instance.broadcastEvent('TABLE_STATUS_CHANGED', {
+          'table_id': tableId,
+          'status': 'Reserved',
+          'has_active_order': 1,
+          'active_order_id': orderId,
+          'active_order_number': orderNumber,
+        });
       }
 
       // Update / Create kitchen display ticket
@@ -233,7 +250,7 @@ class OrderService {
       SocketService.instance.dispatchOrderCreated(orderEvent);
       SocketService.instance.dispatchTicketCreated(ticketEvent);
 
-      LocalSyncServer.instance.broadcastEvent('ORDER_CREATED', {
+      PeerMeshSyncService.instance.broadcastEvent('ORDER_CREATED', {
         'order': orderPayload,
         'items': items,
       });
@@ -262,7 +279,12 @@ class OrderService {
   ) async {
     try {
       final db = DatabaseService.instance.db;
-      final existing = await db.query('kitchen_tickets', where: 'order_id = ?', whereArgs: [orderId]);
+      final existing = await db.query(
+        'kitchen_tickets',
+        where: 'order_id = ? OR order_number = ?',
+        whereArgs: [orderId, orderNumber],
+        limit: 1,
+      );
       final itemsJson = jsonEncode(items);
 
       if (existing.isNotEmpty) {
@@ -270,6 +292,8 @@ class OrderService {
         await db.update(
           'kitchen_tickets',
           {
+            'order_id': orderId,
+            'order_number': orderNumber,
             'kitchen_ticket_status': 'KitchenIn',
             'items': itemsJson,
             'updated_at': DateTime.now().toIso8601String(),
@@ -455,17 +479,20 @@ class OrderService {
 
   Future<Map<String, dynamic>?> getActiveOrderForTable(int tableId) async {
     try {
-      final res = await getOrders(
-        tableId: tableId,
-        status: statusKitchenIn,
-        orderType: typeDineIn,
+      final db = DatabaseService.instance.db;
+      final rows = await db.query(
+        'orders',
+        where: "table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn')",
+        orderBy: 'id DESC',
         limit: 1,
       );
-      if (res['success'] == true) {
-        final orders = res['orders'] as List<dynamic>? ?? [];
-        if (orders.isNotEmpty) {
-          return orders.first as Map<String, dynamic>;
-        }
+      if (rows.isNotEmpty) {
+        final orderId = rows.first['id'] as int;
+        final items = await db.query('order_items', where: 'order_id = ?', whereArgs: [orderId]);
+        return {
+          ...rows.first,
+          'items': items,
+        };
       }
       return null;
     } catch (_) {
@@ -482,19 +509,85 @@ class OrderService {
 
       final order = rows.first;
       final tableId = order['table_id'] as int?;
+      final orderNumber = order['order_number'] as String? ?? '';
+      final orderType = order['order_type'] as String? ?? typeQuickSale;
 
+      final nowIso = DateTime.now().toIso8601String();
       await db.update(
         'orders',
-        {'order_status': newStatus, 'updated_at': DateTime.now().toIso8601String()},
+        {'order_status': newStatus, 'updated_at': nowIso},
         where: 'id = ?',
         whereArgs: [orderId],
       );
 
+      // Synchronize associated kitchen ticket status in local SQLite
+      // Note: Completed orders keep their tickets on ODS/KDS until staff clicks "Close Ticket" in ODS or KDS.
+      // Cancelled orders immediately close the kitchen ticket.
+      if (newStatus == statusCancelled) {
+        await db.update(
+          'kitchen_tickets',
+          {'kitchen_ticket_status': 'Closed', 'updated_at': nowIso},
+          where: 'order_id = ? OR order_number = ?',
+          whereArgs: [orderId, orderNumber],
+        );
+      } else if (newStatus == statusKitchenIn) {
+        await db.update(
+          'kitchen_tickets',
+          {'kitchen_ticket_status': 'KitchenIn', 'updated_at': nowIso},
+          where: 'order_id = ? OR order_number = ?',
+          whereArgs: [orderId, orderNumber],
+        );
+      }
+
       // If completing or cancelling Dine-In order, free the table
       if ((newStatus == statusCompleted || newStatus == statusCancelled) && tableId != null) {
-        await db.update('tables', {'status': 'Available'}, where: 'id = ?', whereArgs: [tableId]);
+        await db.update(
+          'tables',
+          {
+            'status': 'Available',
+            'has_active_order': 0,
+            'active_order_id': null,
+            'active_order_number': null,
+            'updated_at': nowIso,
+          },
+          where: 'id = ?',
+          whereArgs: [tableId],
+        );
         FloorPlanState.instance.setTableStatus(tableId, 'Available');
-        LocalSyncServer.instance.broadcastEvent('TABLE_STATUS_CHANGED', {'table_id': tableId, 'status': 'Available'});
+        FloorPlanState.instance.onTableReleased(tableId: tableId);
+        PeerMeshSyncService.instance.broadcastEvent('TABLE_STATUS_CHANGED', {
+          'table_id': tableId,
+          'status': 'Available',
+          'has_active_order': 0,
+          'active_order_id': null,
+          'active_order_number': null,
+        });
+      } else if (newStatus == statusKitchenIn && tableId != null) {
+        await db.update(
+          'tables',
+          {
+            'status': 'Reserved',
+            'has_active_order': 1,
+            'active_order_id': orderId,
+            'active_order_number': orderNumber,
+            'updated_at': nowIso,
+          },
+          where: 'id = ?',
+          whereArgs: [tableId],
+        );
+        FloorPlanState.instance.setTableStatus(tableId, 'Reserved');
+        FloorPlanState.instance.onTableOrderPlaced(
+          tableId: tableId,
+          orderId: orderId,
+          orderNumber: orderNumber,
+        );
+        PeerMeshSyncService.instance.broadcastEvent('TABLE_STATUS_CHANGED', {
+          'table_id': tableId,
+          'status': 'Reserved',
+          'has_active_order': 1,
+          'active_order_id': orderId,
+          'active_order_number': orderNumber,
+        });
       }
 
       final orderRow = Map<String, dynamic>.from(order);
@@ -502,8 +595,10 @@ class OrderService {
       final orderEvent = OrderEvent.fromJson(orderRow);
       SocketService.instance.dispatchOrderChanged(orderEvent);
 
-      LocalSyncServer.instance.broadcastEvent('ORDER_STATUS_CHANGED', {
+      PeerMeshSyncService.instance.broadcastEvent('ORDER_STATUS_CHANGED', {
         'order_id': orderId,
+        'order_number': orderNumber,
+        'order_type': orderType,
         'order_status': newStatus,
         'table_id': tableId,
       });
@@ -730,12 +825,14 @@ class OrderService {
   }) async {
     try {
       final db = DatabaseService.instance.db;
-      final whereClauses = <String>["kitchen_ticket_status != 'Closed'"];
+      final whereClauses = <String>[];
       final whereArgs = <dynamic>[];
 
       if (status.isNotEmpty) {
         whereClauses.add('kitchen_ticket_status = ?');
         whereArgs.add(status);
+      } else {
+        whereClauses.add("kitchen_ticket_status != 'Closed'");
       }
       if (orderType.isNotEmpty) {
         whereClauses.add('order_type = ?');
@@ -744,34 +841,122 @@ class OrderService {
 
       final rows = await db.query(
         'kitchen_tickets',
-        where: whereClauses.join(' AND '),
-        whereArgs: whereArgs,
+        where: whereClauses.isNotEmpty ? whereClauses.join(' AND ') : null,
+        whereArgs: whereArgs.isNotEmpty ? whereArgs : null,
         orderBy: 'id ASC',
       );
 
-      return {'success': true, 'tickets': rows};
+      final mappedRows = <Map<String, dynamic>>[];
+      for (final r in rows) {
+        final m = Map<String, dynamic>.from(r);
+        m['ticket_id'] = r['id'];
+
+        // Hydrate items list safely
+        List<dynamic> itemsList = [];
+        if (r['items'] != null && r['items'] is String && (r['items'] as String).trim().isNotEmpty) {
+          try {
+            final decoded = jsonDecode(r['items'] as String);
+            if (decoded is List) {
+              itemsList = decoded;
+            }
+          } catch (_) {}
+        } else if (r['items'] is List) {
+          itemsList = r['items'] as List<dynamic>;
+        }
+
+        // If itemsList is empty, look up from order_items table
+        final orderId = r['order_id'] as int? ?? 0;
+        final orderNum = r['order_number'] as String? ?? '';
+        if (itemsList.isEmpty) {
+          if (orderId > 0) {
+            final dbItems = await db.query('order_items', where: 'order_id = ?', whereArgs: [orderId]);
+            if (dbItems.isNotEmpty) {
+              itemsList = dbItems;
+            }
+          } else if (orderNum.isNotEmpty) {
+            final orderRows = await db.query('orders', where: 'order_number = ?', whereArgs: [orderNum], limit: 1);
+            if (orderRows.isNotEmpty) {
+              final oId = orderRows.first['id'] as int;
+              final dbItems = await db.query('order_items', where: 'order_id = ?', whereArgs: [oId]);
+              if (dbItems.isNotEmpty) {
+                itemsList = dbItems;
+              }
+            }
+          }
+        }
+
+        m['items'] = itemsList;
+
+        // Hydrate grand_total, table_name, customer_name from orders if missing
+        if (m['grand_total'] == null || m['grand_total'] == 0 || m['table_name'] == null || (m['table_name'] as String).isEmpty) {
+          Map<String, dynamic>? linkedOrder;
+          if (orderId > 0) {
+            final oRows = await db.query('orders', where: 'id = ?', whereArgs: [orderId], limit: 1);
+            if (oRows.isNotEmpty) linkedOrder = oRows.first;
+          }
+          if (linkedOrder == null && orderNum.isNotEmpty) {
+            final oRows = await db.query('orders', where: 'order_number = ?', whereArgs: [orderNum], limit: 1);
+            if (oRows.isNotEmpty) linkedOrder = oRows.first;
+          }
+          if (linkedOrder != null) {
+            if (m['grand_total'] == null || m['grand_total'] == 0) {
+              m['grand_total'] = linkedOrder['grand_total'];
+            }
+            if (m['table_name'] == null || (m['table_name'] as String).isEmpty) {
+              m['table_name'] = linkedOrder['table_name'];
+            }
+            if (m['customer_name'] == null || (m['customer_name'] as String).isEmpty) {
+              m['customer_name'] = linkedOrder['customer_name'];
+            }
+          }
+        }
+
+        mappedRows.add(m);
+      }
+
+      return {'success': true, 'tickets': mappedRows};
     } catch (e) {
       return {'success': false, 'message': 'Error: $e', 'tickets': []};
     }
   }
 
-  Future<Map<String, dynamic>> markTicketReady(int ticketId) async {
+  Future<Map<String, dynamic>> markTicketReady(int? ticketId, {String? orderNumber, int? orderId}) async {
     try {
       final db = DatabaseService.instance.db;
+      final nowIso = DateTime.now().toIso8601String();
+
+      final whereClauses = <String>[];
+      final whereArgs = <dynamic>[];
+      if (ticketId != null && ticketId > 0) {
+        whereClauses.add('id = ?');
+        whereArgs.add(ticketId);
+      } else if (orderNumber != null && orderNumber.isNotEmpty) {
+        whereClauses.add('order_number = ?');
+        whereArgs.add(orderNumber);
+      } else if (orderId != null && orderId > 0) {
+        whereClauses.add('order_id = ?');
+        whereArgs.add(orderId);
+      }
+
+      if (whereClauses.isEmpty) return {'success': false, 'message': 'No ticket identifier provided.'};
+
       await db.update(
         'kitchen_tickets',
-        {'kitchen_ticket_status': 'Ready', 'updated_at': DateTime.now().toIso8601String()},
-        where: 'id = ?',
-        whereArgs: [ticketId],
+        {'kitchen_ticket_status': 'Ready', 'updated_at': nowIso},
+        where: whereClauses.join(' AND '),
+        whereArgs: whereArgs,
       );
 
-      final ticketRows = await db.query('kitchen_tickets', where: 'id = ?', whereArgs: [ticketId], limit: 1);
+      final ticketRows = await db.query('kitchen_tickets', where: whereClauses.join(' AND '), whereArgs: whereArgs, limit: 1);
       if (ticketRows.isNotEmpty) {
         final r = ticketRows.first;
+        final resolvedTicketId = r['id'] as int;
+        final resolvedOrderId = r['order_id'] as int? ?? 0;
+        final resolvedOrderNumber = r['order_number'] as String? ?? '';
         final ticketEvent = KitchenTicketEvent(
-          ticketId: ticketId,
-          orderId: r['order_id'] as int,
-          orderNumber: r['order_number'] as String? ?? '',
+          ticketId: resolvedTicketId,
+          orderId: resolvedOrderId,
+          orderNumber: resolvedOrderNumber,
           orderType: r['order_type'] as String? ?? 'QuickSale',
           tableId: r['table_id'] as int?,
           tableName: r['table_name'] as String?,
@@ -780,12 +965,14 @@ class OrderService {
           receivedAt: DateTime.now(),
         );
         SocketService.instance.dispatchTicketReady(ticketEvent);
-      }
 
-      LocalSyncServer.instance.broadcastEvent('KITCHEN_TICKET_UPDATED', {
-        'ticket_id': ticketId,
-        'status': 'Ready',
-      });
+        PeerMeshSyncService.instance.broadcastEvent('KITCHEN_TICKET_UPDATED', {
+          'ticket_id': resolvedTicketId,
+          'order_id': resolvedOrderId,
+          'order_number': resolvedOrderNumber,
+          'status': 'Ready',
+        });
+      }
 
       return {'success': true, 'message': 'Ticket marked as Ready.'};
     } catch (e) {
@@ -793,23 +980,104 @@ class OrderService {
     }
   }
 
-  Future<Map<String, dynamic>> closeTicket(int ticketId) async {
+  Future<Map<String, dynamic>> markTicketPreparing(int? ticketId, {String? orderNumber, int? orderId}) async {
     try {
       final db = DatabaseService.instance.db;
+      final nowIso = DateTime.now().toIso8601String();
+
+      final whereClauses = <String>[];
+      final whereArgs = <dynamic>[];
+      if (ticketId != null && ticketId > 0) {
+        whereClauses.add('id = ?');
+        whereArgs.add(ticketId);
+      } else if (orderNumber != null && orderNumber.isNotEmpty) {
+        whereClauses.add('order_number = ?');
+        whereArgs.add(orderNumber);
+      } else if (orderId != null && orderId > 0) {
+        whereClauses.add('order_id = ?');
+        whereArgs.add(orderId);
+      }
+
+      if (whereClauses.isEmpty) return {'success': false, 'message': 'No ticket identifier provided.'};
+
       await db.update(
         'kitchen_tickets',
-        {'kitchen_ticket_status': 'Closed', 'updated_at': DateTime.now().toIso8601String()},
-        where: 'id = ?',
-        whereArgs: [ticketId],
+        {'kitchen_ticket_status': 'KitchenIn', 'updated_at': nowIso},
+        where: whereClauses.join(' AND '),
+        whereArgs: whereArgs,
       );
 
-      final ticketRows = await db.query('kitchen_tickets', where: 'id = ?', whereArgs: [ticketId], limit: 1);
+      final ticketRows = await db.query('kitchen_tickets', where: whereClauses.join(' AND '), whereArgs: whereArgs, limit: 1);
       if (ticketRows.isNotEmpty) {
         final r = ticketRows.first;
+        final resolvedTicketId = r['id'] as int;
+        final resolvedOrderId = r['order_id'] as int? ?? 0;
+        final resolvedOrderNumber = r['order_number'] as String? ?? '';
         final ticketEvent = KitchenTicketEvent(
-          ticketId: ticketId,
-          orderId: r['order_id'] as int,
-          orderNumber: r['order_number'] as String? ?? '',
+          ticketId: resolvedTicketId,
+          orderId: resolvedOrderId,
+          orderNumber: resolvedOrderNumber,
+          orderType: r['order_type'] as String? ?? 'QuickSale',
+          tableId: r['table_id'] as int?,
+          tableName: r['table_name'] as String?,
+          customerName: r['customer_name'] as String?,
+          kitchenTicketStatus: 'KitchenIn',
+          receivedAt: DateTime.now(),
+        );
+        SocketService.instance.dispatchTicketCreated(ticketEvent);
+
+        PeerMeshSyncService.instance.broadcastEvent('KITCHEN_TICKET_UPDATED', {
+          'ticket_id': resolvedTicketId,
+          'order_id': resolvedOrderId,
+          'order_number': resolvedOrderNumber,
+          'status': 'KitchenIn',
+        });
+      }
+
+      return {'success': true, 'message': 'Ticket moved back to Preparing.'};
+    } catch (e) {
+      return {'success': false, 'message': 'Error: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> closeTicket(int? ticketId, {String? orderNumber, int? orderId}) async {
+    try {
+      final db = DatabaseService.instance.db;
+      final nowIso = DateTime.now().toIso8601String();
+
+      final whereClauses = <String>[];
+      final whereArgs = <dynamic>[];
+      if (ticketId != null && ticketId > 0) {
+        whereClauses.add('id = ?');
+        whereArgs.add(ticketId);
+      } else if (orderNumber != null && orderNumber.isNotEmpty) {
+        whereClauses.add('order_number = ?');
+        whereArgs.add(orderNumber);
+      } else if (orderId != null && orderId > 0) {
+        whereClauses.add('order_id = ?');
+        whereArgs.add(orderId);
+      }
+
+      if (whereClauses.isEmpty) return {'success': false, 'message': 'No ticket identifier provided.'};
+
+      final ticketRows = await db.query('kitchen_tickets', where: whereClauses.join(' AND '), whereArgs: whereArgs, limit: 1);
+
+      await db.update(
+        'kitchen_tickets',
+        {'kitchen_ticket_status': 'Closed', 'updated_at': nowIso},
+        where: whereClauses.join(' AND '),
+        whereArgs: whereArgs,
+      );
+
+      if (ticketRows.isNotEmpty) {
+        final r = ticketRows.first;
+        final resolvedTicketId = r['id'] as int;
+        final resolvedOrderId = r['order_id'] as int? ?? 0;
+        final resolvedOrderNumber = r['order_number'] as String? ?? '';
+        final ticketEvent = KitchenTicketEvent(
+          ticketId: resolvedTicketId,
+          orderId: resolvedOrderId,
+          orderNumber: resolvedOrderNumber,
           orderType: r['order_type'] as String? ?? 'QuickSale',
           tableId: r['table_id'] as int?,
           tableName: r['table_name'] as String?,
@@ -818,12 +1086,14 @@ class OrderService {
           receivedAt: DateTime.now(),
         );
         SocketService.instance.dispatchTicketClosed(ticketEvent);
-      }
 
-      LocalSyncServer.instance.broadcastEvent('KITCHEN_TICKET_UPDATED', {
-        'ticket_id': ticketId,
-        'status': 'Closed',
-      });
+        PeerMeshSyncService.instance.broadcastEvent('KITCHEN_TICKET_UPDATED', {
+          'ticket_id': resolvedTicketId,
+          'order_id': resolvedOrderId,
+          'order_number': resolvedOrderNumber,
+          'status': 'Closed',
+        });
+      }
 
       return {'success': true, 'message': 'Ticket closed.'};
     } catch (e) {

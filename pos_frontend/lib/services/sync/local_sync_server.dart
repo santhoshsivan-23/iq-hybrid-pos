@@ -213,7 +213,13 @@ class LocalSyncServer extends ChangeNotifier {
       final eventType = message['type'] as String? ?? '';
       final eventId = message['eventId'] as String?;
       final terminalCode = message['terminalCode'] as String? ?? 'SUB';
+      final originDeviceId = message['deviceId'] as String?;
       final payload = (message['payload'] as Map<String, dynamic>?) ?? {};
+
+      // Ignore echoes from self
+      if (originDeviceId != null && originDeviceId == PeerMeshSyncService.instance.deviceId) {
+        return;
+      }
 
       client.terminalCode = terminalCode;
 
@@ -256,6 +262,20 @@ class LocalSyncServer extends ChangeNotifier {
 
         case 'SYNC_FULL_DB_REQUEST':
           await _handleFullDatabaseSyncWs(client, payload);
+          break;
+
+        case 'REQUEST_CATCHUP_SYNC':
+          final since = (payload['since'] as String?) ?? (message['since'] as String?);
+          final catchupData = await PeerMeshSyncService.instance.buildCatchupSyncPayload(since: since);
+          _sendToClient(client, {
+            'type': 'CATCHUP_SYNC_RESPONSE',
+            'deviceId': PeerMeshSyncService.instance.deviceId,
+            'payload': catchupData,
+          });
+          break;
+
+        case 'CATCHUP_SYNC_RESPONSE':
+          await PeerMeshSyncService.instance.applyCatchupSyncData(payload);
           break;
 
         case 'QUEUE_DRAIN':

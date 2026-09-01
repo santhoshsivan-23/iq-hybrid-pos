@@ -64,6 +64,7 @@ class _OdsScreenState extends State<OdsScreen> {
   final Set<int> _busyTicketIds = {};
 
   // Socket.IO subscriptions — cancelled on dispose
+  StreamSubscription<OrderEvent>? _orderSub;
   StreamSubscription<KitchenTicketEvent>? _createdSub;
   StreamSubscription<KitchenTicketEvent>? _readySub;
   StreamSubscription<KitchenTicketEvent>? _closedSub;
@@ -88,6 +89,7 @@ class _OdsScreenState extends State<OdsScreen> {
   void dispose() {
     // Cancel all ODS-specific socket subscriptions.
     // Does NOT disconnect the main socket — other screens still use it.
+    _orderSub?.cancel();
     _createdSub?.cancel();
     _readySub?.cancel();
     _closedSub?.cancel();
@@ -100,18 +102,45 @@ class _OdsScreenState extends State<OdsScreen> {
     _createdSub = SocketService.instance.onTicketCreated.listen(_onTicketCreated);
     _readySub   = SocketService.instance.onTicketReady.listen(_onTicketReady);
     _closedSub  = SocketService.instance.onTicketClosed.listen(_onTicketClosed);
+    _orderSub   = SocketService.instance.onOrderChanged.listen(_onOrderChanged);
+  }
+
+  void _onOrderChanged(OrderEvent event) {
+    if (!mounted) return;
+    // When cancelled, dismiss the ticket. (Completed orders keep their tickets on ODS until Close Ticket is clicked)
+    if (event.orderStatus == 'Cancelled') {
+      final ticketEvent = KitchenTicketEvent(
+        ticketId: 0,
+        orderId: event.orderId,
+        orderNumber: event.orderNumber,
+        orderType: event.orderType,
+        tableId: event.tableId,
+        tableName: event.tableName,
+        customerName: event.customerName,
+        kitchenTicketStatus: 'Closed',
+        receivedAt: DateTime.now(),
+      );
+      _onTicketClosed(ticketEvent);
+    }
   }
 
   /// A ticket arrived or reopened to KitchenIn — move it to Preparing.
-  /// Deduplicates across both Preparing and Ready by ticketId and orderId so
+  /// Deduplicates across both Preparing and Ready by ticketId, orderId, and orderNumber so
   /// the same order is NEVER displayed in both sections.
   void _onTicketCreated(KitchenTicketEvent event) {
     if (!mounted) return;
     if (!_matchesTab(event.orderType)) return;
 
+    final evtOrderNum = event.orderNumber;
     setState(() {
-      _preparing.removeWhere((t) => _ticketId(t) == event.ticketId || _orderId(t) == event.orderId);
-      _ready.removeWhere((t) => _ticketId(t) == event.ticketId || _orderId(t) == event.orderId);
+      _preparing.removeWhere((t) =>
+          (_ticketId(t) > 0 && _ticketId(t) == event.ticketId) ||
+          (_orderId(t) > 0 && _orderId(t) == event.orderId) ||
+          (evtOrderNum.isNotEmpty && _orderNumber(t) == evtOrderNum));
+      _ready.removeWhere((t) =>
+          (_ticketId(t) > 0 && _ticketId(t) == event.ticketId) ||
+          (_orderId(t) > 0 && _orderId(t) == event.orderId) ||
+          (evtOrderNum.isNotEmpty && _orderNumber(t) == evtOrderNum));
       _preparing.insert(0, _ticketFromEvent(event, 'KitchenIn'));
       _busyTicketIds.remove(event.ticketId);
     });
@@ -120,8 +149,12 @@ class _OdsScreenState extends State<OdsScreen> {
   /// A ticket moved to Ready — shift it from Preparing to Ready.
   void _onTicketReady(KitchenTicketEvent event) {
     if (!mounted) return;
+    final evtOrderNum = event.orderNumber;
     setState(() {
-      final pIdx = _preparing.indexWhere((t) => _ticketId(t) == event.ticketId || _orderId(t) == event.orderId);
+      final pIdx = _preparing.indexWhere((t) =>
+          (_ticketId(t) > 0 && _ticketId(t) == event.ticketId) ||
+          (_orderId(t) > 0 && _orderId(t) == event.orderId) ||
+          (evtOrderNum.isNotEmpty && _orderNumber(t) == evtOrderNum));
       Map<String, dynamic> ticket;
       if (pIdx >= 0) {
         ticket = Map<String, dynamic>.from(_preparing[pIdx]);
@@ -133,7 +166,10 @@ class _OdsScreenState extends State<OdsScreen> {
         ticket = _ticketFromEvent(event, 'Ready');
       }
       ticket['kitchen_ticket_status'] = 'Ready';
-      _ready.removeWhere((t) => _ticketId(t) == event.ticketId || _orderId(t) == event.orderId);
+      _ready.removeWhere((t) =>
+          (_ticketId(t) > 0 && _ticketId(t) == event.ticketId) ||
+          (_orderId(t) > 0 && _orderId(t) == event.orderId) ||
+          (evtOrderNum.isNotEmpty && _orderNumber(t) == evtOrderNum));
       _ready.insert(0, ticket);
       _busyTicketIds.remove(event.ticketId);
     });
@@ -142,9 +178,16 @@ class _OdsScreenState extends State<OdsScreen> {
   /// A ticket was closed — remove it from both Ready and Preparing.
   void _onTicketClosed(KitchenTicketEvent event) {
     if (!mounted) return;
+    final evtOrderNum = event.orderNumber;
     setState(() {
-      _preparing.removeWhere((t) => _ticketId(t) == event.ticketId || _orderId(t) == event.orderId);
-      _ready.removeWhere((t) => _ticketId(t) == event.ticketId || _orderId(t) == event.orderId);
+      _preparing.removeWhere((t) =>
+          (_ticketId(t) > 0 && _ticketId(t) == event.ticketId) ||
+          (_orderId(t) > 0 && _orderId(t) == event.orderId) ||
+          (evtOrderNum.isNotEmpty && _orderNumber(t) == evtOrderNum));
+      _ready.removeWhere((t) =>
+          (_ticketId(t) > 0 && _ticketId(t) == event.ticketId) ||
+          (_orderId(t) > 0 && _orderId(t) == event.orderId) ||
+          (evtOrderNum.isNotEmpty && _orderNumber(t) == evtOrderNum));
       _busyTicketIds.remove(event.ticketId);
     });
   }
@@ -152,10 +195,13 @@ class _OdsScreenState extends State<OdsScreen> {
   // ── Helpers ───────────────────────────────────────────────
 
   int _ticketId(Map<String, dynamic> t) =>
-      AppConstants.parseInt(t['ticket_id']);
+      AppConstants.parseInt(t['ticket_id'] ?? t['id']);
 
   int _orderId(Map<String, dynamic> t) =>
       AppConstants.parseInt(t['order_id']);
+
+  String _orderNumber(Map<String, dynamic> t) =>
+      t['order_number']?.toString() ?? '';
 
   bool _matchesTab(String orderType) {
     switch (_activeTab) {
@@ -200,13 +246,13 @@ class _OdsScreenState extends State<OdsScreen> {
 
       final rawPrep = results[0]['success'] == true
           ? (results[0]['tickets'] as List<dynamic>? ?? [])
-              .map((t) => t as Map<String, dynamic>)
+              .map((t) => Map<String, dynamic>.from(t as Map))
               .toList()
           : <Map<String, dynamic>>[];
 
       final rawReady = results[1]['success'] == true
           ? (results[1]['tickets'] as List<dynamic>? ?? [])
-              .map((t) => t as Map<String, dynamic>)
+              .map((t) => Map<String, dynamic>.from(t as Map))
               .toList()
           : <Map<String, dynamic>>[];
 
@@ -246,58 +292,125 @@ class _OdsScreenState extends State<OdsScreen> {
   Future<void> _markReady(Map<String, dynamic> ticket) async {
     final ticketId = _ticketId(ticket);
     final orderId  = _orderId(ticket);
-    if (_busyTicketIds.contains(ticketId)) return;
-    setState(() => _busyTicketIds.add(ticketId));
+    final orderNum = _orderNumber(ticket);
+    if (ticketId > 0 && _busyTicketIds.contains(ticketId)) return;
+    if (ticketId > 0) setState(() => _busyTicketIds.add(ticketId));
 
-    // Optimistic: move immediately before the server confirms
+    bool matchesExact(Map<String, dynamic> t) {
+      if (ticketId > 0 && _ticketId(t) > 0) return _ticketId(t) == ticketId;
+      if (orderNum.isNotEmpty && _orderNumber(t).isNotEmpty) return _orderNumber(t) == orderNum;
+      if (orderId > 0 && _orderId(t) > 0) return _orderId(t) == orderId;
+      return false;
+    }
+
+    // Optimistic: move Preparing → Ready
     setState(() {
-      _preparing.removeWhere((t) => _ticketId(t) == ticketId || (orderId > 0 && _orderId(t) == orderId));
+      _preparing.removeWhere(matchesExact);
       final updated = Map<String, dynamic>.from(ticket);
       updated['kitchen_ticket_status'] = 'Ready';
-      _ready.removeWhere((t) => _ticketId(t) == ticketId || (orderId > 0 && _orderId(t) == orderId));
+      _ready.removeWhere(matchesExact);
       _ready.insert(0, updated);
     });
 
-    final res = await OrderService.instance.markTicketReady(ticketId);
+    final res = await OrderService.instance.markTicketReady(
+      ticketId > 0 ? ticketId : null,
+      orderNumber: orderNum,
+      orderId: orderId > 0 ? orderId : null,
+    );
     if (!mounted) return;
 
     if (res['success'] != true) {
       // Roll back on failure
       setState(() {
-        _ready.removeWhere((t) => _ticketId(t) == ticketId || (orderId > 0 && _orderId(t) == orderId));
+        _ready.removeWhere(matchesExact);
         _preparing.insert(0, ticket);
-        _busyTicketIds.remove(ticketId);
+        if (ticketId > 0) _busyTicketIds.remove(ticketId);
       });
       _showSnackBar(res['message'] as String? ?? 'Failed to mark as ready.', isError: true);
     } else {
-      setState(() => _busyTicketIds.remove(ticketId));
+      if (ticketId > 0) setState(() => _busyTicketIds.remove(ticketId));
+    }
+  }
+
+  Future<void> _markPreparing(Map<String, dynamic> ticket) async {
+    final ticketId = _ticketId(ticket);
+    final orderId  = _orderId(ticket);
+    final orderNum = _orderNumber(ticket);
+    if (ticketId > 0 && _busyTicketIds.contains(ticketId)) return;
+    if (ticketId > 0) setState(() => _busyTicketIds.add(ticketId));
+
+    bool matchesExact(Map<String, dynamic> t) {
+      if (ticketId > 0 && _ticketId(t) > 0) return _ticketId(t) == ticketId;
+      if (orderNum.isNotEmpty && _orderNumber(t).isNotEmpty) return _orderNumber(t) == orderNum;
+      if (orderId > 0 && _orderId(t) > 0) return _orderId(t) == orderId;
+      return false;
+    }
+
+    // Optimistic: move Ready → Preparing
+    setState(() {
+      _ready.removeWhere(matchesExact);
+      final updated = Map<String, dynamic>.from(ticket);
+      updated['kitchen_ticket_status'] = 'KitchenIn';
+      _preparing.removeWhere(matchesExact);
+      _preparing.insert(0, updated);
+    });
+
+    final res = await OrderService.instance.markTicketPreparing(
+      ticketId > 0 ? ticketId : null,
+      orderNumber: orderNum,
+      orderId: orderId > 0 ? orderId : null,
+    );
+    if (!mounted) return;
+
+    if (res['success'] != true) {
+      // Roll back on failure
+      setState(() {
+        _preparing.removeWhere(matchesExact);
+        _ready.insert(0, ticket);
+        if (ticketId > 0) _busyTicketIds.remove(ticketId);
+      });
+      _showSnackBar(res['message'] as String? ?? 'Failed to move back to preparing.', isError: true);
+    } else {
+      if (ticketId > 0) setState(() => _busyTicketIds.remove(ticketId));
     }
   }
 
   Future<void> _closeTicket(Map<String, dynamic> ticket) async {
     final ticketId = _ticketId(ticket);
     final orderId  = _orderId(ticket);
-    if (_busyTicketIds.contains(ticketId)) return;
-    setState(() => _busyTicketIds.add(ticketId));
+    final orderNum = _orderNumber(ticket);
+    if (ticketId > 0 && _busyTicketIds.contains(ticketId)) return;
+    if (ticketId > 0) setState(() => _busyTicketIds.add(ticketId));
+
+    bool matchesExact(Map<String, dynamic> t) {
+      if (ticketId > 0 && _ticketId(t) > 0) return _ticketId(t) == ticketId;
+      if (orderNum.isNotEmpty && _orderNumber(t).isNotEmpty) return _orderNumber(t) == orderNum;
+      if (orderId > 0 && _orderId(t) > 0) return _orderId(t) == orderId;
+      return false;
+    }
 
     // Optimistic: remove immediately
     setState(() {
-      _preparing.removeWhere((t) => _ticketId(t) == ticketId || (orderId > 0 && _orderId(t) == orderId));
-      _ready.removeWhere((t) => _ticketId(t) == ticketId || (orderId > 0 && _orderId(t) == orderId));
+      _preparing.removeWhere(matchesExact);
+      _ready.removeWhere(matchesExact);
     });
 
-    final res = await OrderService.instance.closeTicket(ticketId);
+    final res = await OrderService.instance.closeTicket(
+      ticketId > 0 ? ticketId : null,
+      orderNumber: orderNum,
+      orderId: orderId > 0 ? orderId : null,
+    );
     if (!mounted) return;
 
     if (res['success'] != true) {
       // Roll back
       setState(() {
         _ready.insert(0, ticket);
-        _busyTicketIds.remove(ticketId);
+        if (ticketId > 0) _busyTicketIds.remove(ticketId);
       });
       _showSnackBar(res['message'] as String? ?? 'Failed to close ticket.', isError: true);
     } else {
-      setState(() => _busyTicketIds.remove(ticketId));
+      if (ticketId > 0) setState(() => _busyTicketIds.remove(ticketId));
     }
   }
 
@@ -783,9 +896,9 @@ class _OdsScreenState extends State<OdsScreen> {
             ? null
             : () {
                 if (isReady) {
-                  _closeTicket(ticket);
+                  _markPreparing(ticket); // Ready → Preparing
                 } else {
-                  _markReady(ticket);
+                  _markReady(ticket);     // Preparing → Ready
                 }
               },
         borderRadius: BorderRadius.circular(14),
@@ -802,56 +915,88 @@ class _OdsScreenState extends State<OdsScreen> {
               ),
             ],
           ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-            child: isBusy
-                ? Center(
-                    child: SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: CircularProgressIndicator(color: accent, strokeWidth: 2.5),
-                    ),
-                  )
-                : Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      // Top: Order Number - always clearly in black, wraps to next line if long
-                      Text(
-                        orderNum,
-                        softWrap: true,
-                        maxLines: 2,
-                        textAlign: TextAlign.center,
-                        style: GoogleFonts.inter(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w900,
-                          color: Colors.black, // High-contrast solid black text
-                          letterSpacing: -0.3,
+          child: Stack(
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                child: isBusy
+                    ? Center(
+                        child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(color: accent, strokeWidth: 2.5),
                         ),
-                      ),
-                      const SizedBox(height: 8),
+                      )
+                    : Center(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            // Top: Order Number - always clearly in black, wraps to next line if long
+                            Text(
+                              orderNum,
+                              softWrap: true,
+                              maxLines: 2,
+                              textAlign: TextAlign.center,
+                              style: GoogleFonts.inter(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w900,
+                                color: Colors.black, // High-contrast solid black text
+                                letterSpacing: -0.3,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
 
-                      // Bottom: Table Name or Quick Sale / Customer Name
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: bg,
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          subLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          style: GoogleFonts.inter(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: deep,
-                          ),
+                            // Bottom: Table Name or Quick Sale / Customer Name
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: bg,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                subLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                                style: GoogleFonts.inter(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: deep,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ],
+              ),
+
+              // Optional close button on Ready cards
+              if (isReady && !isBusy)
+                Positioned(
+                  top: 6,
+                  right: 6,
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      onTap: () => _closeTicket(ticket),
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEE2E2),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.close_rounded,
+                          size: 13,
+                          color: Color(0xFFEF4444),
+                        ),
+                      ),
+                    ),
                   ),
+                ),
+            ],
           ),
         ),
       ),

@@ -3,6 +3,7 @@ import '../data/database_service.dart';
 import '../models/floor_table_model.dart';
 import '../state/floor_plan_state.dart';
 import 'sync/local_sync_server.dart';
+import 'sync/peer_mesh_sync_service.dart';
 
 class FloorTableService {
   FloorTableService._();
@@ -44,7 +45,7 @@ class FloorTableService {
       final floor = FloorModel(id: id, name: trimmed);
       FloorPlanState.instance.upsertFloor(floor);
 
-      LocalSyncServer.instance.broadcastEvent('FLOOR_CREATED', floor.toJson());
+      PeerMeshSyncService.instance.broadcastEvent('FLOOR_CREATED', floor.toJson());
 
       return {'success': true, 'message': 'Floor created successfully.', 'floor': floor};
     } catch (e) {
@@ -67,7 +68,7 @@ class FloorTableService {
       final floor = FloorModel(id: id, name: trimmed);
       FloorPlanState.instance.upsertFloor(floor);
 
-      LocalSyncServer.instance.broadcastEvent('FLOOR_UPDATED', floor.toJson());
+      PeerMeshSyncService.instance.broadcastEvent('FLOOR_UPDATED', floor.toJson());
 
       return {'success': true, 'message': 'Floor updated successfully.', 'floor': floor};
     } catch (e) {
@@ -81,7 +82,7 @@ class FloorTableService {
       await db.delete('floors', where: 'id = ?', whereArgs: [id]);
       FloorPlanState.instance.removeFloor(id);
 
-      LocalSyncServer.instance.broadcastEvent('FLOOR_DELETED', {'id': id});
+      PeerMeshSyncService.instance.broadcastEvent('FLOOR_DELETED', {'id': id});
 
       return {'success': true, 'message': 'Floor deleted successfully.'};
     } catch (e) {
@@ -144,7 +145,7 @@ class FloorTableService {
       );
 
       FloorPlanState.instance.upsertTable(table);
-      LocalSyncServer.instance.broadcastEvent('TABLE_CREATED', table.toJson());
+      PeerMeshSyncService.instance.broadcastEvent('TABLE_CREATED', table.toJson());
 
       return {'success': true, 'message': 'Table created successfully.', 'table': table};
     } catch (e) {
@@ -194,7 +195,7 @@ class FloorTableService {
       );
 
       FloorPlanState.instance.upsertTable(table);
-      LocalSyncServer.instance.broadcastEvent('TABLE_UPDATED', table.toJson());
+      PeerMeshSyncService.instance.broadcastEvent('TABLE_UPDATED', table.toJson());
 
       return {'success': true, 'message': 'Table updated successfully.', 'table': table};
     } catch (e) {
@@ -205,16 +206,32 @@ class FloorTableService {
   Future<Map<String, dynamic>> updateTableStatus(int id, String status) async {
     try {
       final db = DatabaseService.instance.db;
+      final isAvailable = status == 'Available';
 
       await db.update(
         'tables',
-        {'status': status, 'updated_at': DateTime.now().toIso8601String()},
+        {
+          'status': status,
+          if (isAvailable) 'has_active_order': 0,
+          if (isAvailable) 'active_order_id': null,
+          if (isAvailable) 'active_order_number': null,
+          'updated_at': DateTime.now().toIso8601String(),
+        },
         where: 'id = ?',
         whereArgs: [id],
       );
 
       FloorPlanState.instance.setTableStatus(id, status);
-      LocalSyncServer.instance.broadcastEvent('TABLE_STATUS_CHANGED', {'table_id': id, 'status': status});
+      if (isAvailable) {
+        FloorPlanState.instance.onTableReleased(tableId: id);
+      }
+      PeerMeshSyncService.instance.broadcastEvent('TABLE_STATUS_CHANGED', {
+        'table_id': id,
+        'status': status,
+        if (isAvailable) 'has_active_order': 0,
+        if (isAvailable) 'active_order_id': null,
+        if (isAvailable) 'active_order_number': null,
+      });
 
       return {'success': true, 'message': 'Table status updated.', 'status': status};
     } catch (e) {
@@ -227,7 +244,7 @@ class FloorTableService {
       final db = DatabaseService.instance.db;
       await db.delete('tables', where: 'id = ?', whereArgs: [id]);
       FloorPlanState.instance.removeTable(id);
-      LocalSyncServer.instance.broadcastEvent('TABLE_DELETED', {'id': id});
+      PeerMeshSyncService.instance.broadcastEvent('TABLE_DELETED', {'id': id});
 
       return {'success': true, 'message': 'Table deleted successfully.'};
     } catch (e) {
