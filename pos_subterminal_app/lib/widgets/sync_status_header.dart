@@ -113,6 +113,9 @@ class SubTerminalSyncStatusWidget extends StatelessWidget {
             children: [
               _infoRow('Status', client.state.name.toUpperCase()),
               _infoRow('Terminal Code', client.terminalCode),
+              _infoRow('Last Sync', client.lastSyncTime != null 
+                  ? client.lastSyncTime!.toIso8601String().split('.').first.replaceAll('T', ' ')
+                  : 'Never'),
               _infoRow('Offline Queue Backlog', '${queue.pendingCount} pending events'),
               const Divider(height: 20),
               const Text('Primary POS IP Address:', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),

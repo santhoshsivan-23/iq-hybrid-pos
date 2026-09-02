@@ -270,33 +270,75 @@ class PosService {
       final nowStr = DateTime.now().toIso8601String();
       final user = await AuthService.instance.getStoredUser();
 
-      final orderNumber = _generateOrderNumber();
-      final orderId = await db.insert('orders', {
-        'order_number': orderNumber,
-        'business_id': businessId ?? user?.businessId ?? '100',
-        'order_type': orderType,
-        'floor_id': floorId,
-        'floor_name': floorName,
-        'table_id': tableId,
-        'table_name': tableName,
-        'customer_name': customerName,
-        'terminal_id': _terminal?.id,
-        'terminal_name': _terminal?.terminalName ?? 'Handheld Sub Terminal',
-        'terminal_type': 'Sub',
-        'username': user?.username ?? 'Staff',
-        'subtotal': subtotal,
-        'discount_type': discountType,
-        'discount_value': discountValue,
-        'discount_amount': discountAmount,
-        'tax_percentage': taxPercentage,
-        'tax_amount': taxAmount,
-        'grand_total': grandTotal,
-        'payment_status': 'Paid',
-        'payment_method': paymentMethod,
-        'order_status': orderStatus,
-        'created_at': nowStr,
-        'updated_at': nowStr,
-      });
+      int orderId = 0;
+      String orderNumber = '';
+
+      // Check if table already has an active Dine-In order
+      if (orderType == typeDineIn && tableId != null) {
+        final existing = await db.query(
+          'orders',
+          where: "table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn')",
+          orderBy: 'id DESC',
+          limit: 1,
+        );
+
+        if (existing.isNotEmpty) {
+          orderId = existing.first['id'] as int;
+          orderNumber = existing.first['order_number'] as String;
+
+          await db.update(
+            'orders',
+            {
+              'subtotal': subtotal,
+              'discount_type': discountType,
+              'discount_value': discountValue,
+              'discount_amount': discountAmount,
+              'tax_percentage': taxPercentage,
+              'tax_amount': taxAmount,
+              'grand_total': grandTotal,
+              'order_status': orderStatus,
+              'customer_name': customerName,
+              'payment_method': paymentMethod,
+              'updated_at': nowStr,
+            },
+            where: 'id = ?',
+            whereArgs: [orderId],
+          );
+
+          await db.delete('order_items', where: 'order_id = ?', whereArgs: [orderId]);
+        }
+      }
+
+      final isUpdate = orderId > 0;
+      if (orderId == 0) {
+        orderNumber = _generateOrderNumber();
+        orderId = await db.insert('orders', {
+          'order_number': orderNumber,
+          'business_id': businessId ?? user?.businessId ?? '100',
+          'order_type': orderType,
+          'floor_id': floorId,
+          'floor_name': floorName,
+          'table_id': tableId,
+          'table_name': tableName,
+          'customer_name': customerName,
+          'terminal_id': _terminal?.id,
+          'terminal_name': _terminal?.terminalName ?? 'Handheld Sub Terminal',
+          'terminal_type': 'Sub',
+          'username': user?.username ?? 'Staff',
+          'subtotal': subtotal,
+          'discount_type': discountType,
+          'discount_value': discountValue,
+          'discount_amount': discountAmount,
+          'tax_percentage': taxPercentage,
+          'tax_amount': taxAmount,
+          'grand_total': grandTotal,
+          'payment_status': 'Paid',
+          'payment_method': paymentMethod,
+          'order_status': orderStatus,
+          'created_at': nowStr,
+          'updated_at': nowStr,
+        });
+      }
 
       final rawItems = items.map((i) => i.toOrderItem()).toList();
       for (final it in rawItems) {
@@ -311,7 +353,12 @@ class PosService {
       }
 
       if (orderType == typeDineIn && tableId != null) {
-        await db.update('tables', {'status': 'Reserved'}, where: 'id = ?', whereArgs: [tableId]);
+        await db.update('tables', {
+          'status': 'Reserved',
+          'has_active_order': 1,
+          'active_order_id': orderId,
+          'active_order_number': orderNumber,
+        }, where: 'id = ?', whereArgs: [tableId]);
       }
 
       final payload = {
@@ -339,11 +386,14 @@ class PosService {
       };
 
       // Dispatch event to Primary POS via WebSocket / Offline Queue
-      await LocalSyncClient.instance.dispatchEvent('ORDER_CREATED', payload);
+      await LocalSyncClient.instance.dispatchEvent(
+        isUpdate ? 'ORDER_UPDATED' : 'ORDER_CREATED',
+        payload,
+      );
 
       return {
         'success': true,
-        'message': 'Order created and queued for sync.',
+        'message': isUpdate ? 'Order updated and sent to kitchen.' : 'Order created and queued for sync.',
         'order_id': orderId,
         'order_number': orderNumber,
         'order': payload,

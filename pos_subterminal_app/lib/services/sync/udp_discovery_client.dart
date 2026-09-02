@@ -29,14 +29,24 @@ class UdpDiscoveryClient {
 
   static const int discoveryPort = 8888;
 
-  /// Scans the local subnet for an active Primary POS server.
+  /// Scans the local subnet for an active POS server.
   Future<DiscoveredPrimary?> discoverPrimary({Duration timeout = const Duration(seconds: 4)}) async {
+    final nodes = await discoverAllServers(timeout: timeout);
+    if (nodes.isEmpty) return null;
+    return nodes.first;
+  }
+
+  /// Discovers ALL currently active POS nodes on the local network and sorts them by priority/availability.
+  Future<List<DiscoveredPrimary>> discoverAllServers({Duration timeout = const Duration(seconds: 4)}) async {
     RawDatagramSocket? socket;
+    final List<DiscoveredPrimary> discoveredNodes = [];
+    final Set<String> seenIps = {};
+
     try {
       socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
       socket.broadcastEnabled = true;
 
-      final completer = Completer<DiscoveredPrimary?>();
+      final completer = Completer<List<DiscoveredPrimary>>();
 
       socket.listen((RawSocketEvent event) {
         if (event == RawSocketEvent.read) {
@@ -47,36 +57,30 @@ class UdpDiscoveryClient {
             final raw = utf8.decode(datagram.data).trim();
             final json = jsonDecode(raw) as Map<String, dynamic>;
 
-            if (json['type'] == 'PRIMARY_ANNOUNCE') {
+            if (json['type'] == 'PRIMARY_ANNOUNCE' || json['type'] == 'PEER_ANNOUNCE') {
               final ip = json['serverIp'] as String? ?? datagram.address.address;
               final port = (json['serverPort'] as num?)?.toInt() ?? 8080;
-              final name = json['terminalName'] as String? ?? 'Primary POS';
-              final code = json['terminalCode'] as String? ?? 'POS-01';
+              final name = json['terminalName'] as String? ?? 'POS Node';
+              final code = json['terminalCode'] as String? ?? 'POS-NODE';
 
-              final result = DiscoveredPrimary(
-                ip: ip,
-                port: port,
-                name: name,
-                code: code,
-              );
-
-              debugPrint('[UdpDiscoveryClient] 🎯 Found Primary POS: $name ($ip:$port)');
-              if (!completer.isCompleted) {
-                completer.complete(result);
+              if (!seenIps.contains('$ip:$port')) {
+                seenIps.add('$ip:$port');
+                discoveredNodes.add(DiscoveredPrimary(
+                  ip: ip,
+                  port: port,
+                  name: name,
+                  code: code,
+                ));
+                debugPrint('[UdpDiscoveryClient] 🎯 Discovered active POS node: $name ($ip:$port)');
               }
             }
-          } catch (e) {
-            // Ignore non-matching packets
-          }
+          } catch (_) {}
         }
       });
 
-      // Send discovery broadcast
       final queryBytes = utf8.encode(jsonEncode({'type': 'DISCOVER_PRIMARY'}));
       socket.send(queryBytes, InternetAddress('255.255.255.255'), discoveryPort);
-      debugPrint('[UdpDiscoveryClient] 📡 Broadcasted DISCOVER_PRIMARY packet on port $discoveryPort');
 
-      // Also try directed subnet broadcast if available
       try {
         final interfaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
         for (final iface in interfaces) {
@@ -92,20 +96,18 @@ class UdpDiscoveryClient {
         }
       } catch (_) {}
 
-      // Timeout handler
-      Future.delayed(timeout, () {
+      Timer(timeout, () {
         if (!completer.isCompleted) {
-          completer.complete(null);
+          socket?.close();
+          completer.complete(discoveredNodes);
         }
       });
 
-      final result = await completer.future;
-      socket.close();
-      return result;
+      return await completer.future;
     } catch (e) {
-      debugPrint('[UdpDiscoveryClient] Discovery error: $e');
+      debugPrint('[UdpDiscoveryClient] Error discovering POS nodes: $e');
       socket?.close();
-      return null;
+      return [];
     }
   }
 }

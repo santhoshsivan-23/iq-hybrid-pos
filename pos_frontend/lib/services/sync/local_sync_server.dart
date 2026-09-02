@@ -309,9 +309,14 @@ class LocalSyncServer extends ChangeNotifier {
           break;
       }
 
-      // Mark event as processed if eventId present
+      // Mark event as processed and ACK back to sender
       if (eventId != null) {
         await _markEventProcessed(eventId, eventType, terminalCode);
+        _sendToClient(client, {
+          'type': 'ACK',
+          'eventId': eventId,
+          'status': 'SUCCESS',
+        });
       }
     } catch (e) {
       debugPrint('[LocalSyncServer] Error parsing message: $e');
@@ -763,6 +768,7 @@ class LocalSyncServer extends ChangeNotifier {
     final events = (payload['events'] as List?) ?? [];
     debugPrint('[LocalSyncServer] 📥 Draining ${events.length} queued offline transactions from ${client.terminalCode}');
 
+    final ackedIds = <String>[];
     for (final raw in events) {
       final ev = raw as Map<String, dynamic>;
       final type = ev['event_type'] as String;
@@ -775,7 +781,13 @@ class LocalSyncServer extends ChangeNotifier {
         originDeviceId: ev['device_id'] as String?,
         payload: evPayload,
       );
+      ackedIds.add(evId);
     }
+
+    _sendToClient(client, {
+      'type': 'QUEUE_DRAIN_ACK',
+      'ackedEventIds': ackedIds,
+    });
   }
 
   // ── Public Broadcasting ──────────────────────────────────────

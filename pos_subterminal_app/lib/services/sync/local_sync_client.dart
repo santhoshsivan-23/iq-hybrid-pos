@@ -27,6 +27,7 @@ class LocalSyncClient extends ChangeNotifier {
   static const String prefPrimaryPort = 'primary_server_port';
   static const String prefTerminalCode = 'terminal_code';
   static const String prefTerminalName = 'terminal_name';
+  static const String prefLastSyncedAt = 'pref_last_synced_at';
 
   WebSocket? _socket;
   Timer? _heartbeatTimer;
@@ -60,6 +61,11 @@ class LocalSyncClient extends ChangeNotifier {
     _serverPort = prefs.getInt(prefPrimaryPort) ?? 8080;
     _terminalCode = prefs.getString(prefTerminalCode) ?? 'SUB-01';
     _terminalName = prefs.getString(prefTerminalName) ?? 'Mobile POS';
+    
+    final lastSyncStr = prefs.getString(prefLastSyncedAt);
+    if (lastSyncStr != null && lastSyncStr.isNotEmpty) {
+      _lastSyncTime = DateTime.tryParse(lastSyncStr);
+    }
 
     // Start discovery and connect
     connect();
@@ -141,7 +147,7 @@ class LocalSyncClient extends ChangeNotifier {
         },
       });
 
-      // Trigger automatic sync
+      // Trigger automatic catch-up sync
       await syncNow();
     } catch (e) {
       debugPrint('[LocalSyncClient] ❌ Connection failed: $e');
@@ -206,7 +212,6 @@ class LocalSyncClient extends ChangeNotifier {
 
       switch (type) {
         case 'SYNC_PONG':
-          // Heartbeat healthy
           break;
 
         case 'HANDSHAKE_ACK':
@@ -214,6 +219,7 @@ class LocalSyncClient extends ChangeNotifier {
           break;
 
         case 'SYNC_FULL_RESPONSE':
+        case 'CATCHUP_SYNC_RESPONSE':
           await _ingestFullSync(payload);
           break;
 
@@ -227,8 +233,8 @@ class LocalSyncClient extends ChangeNotifier {
         case 'QUEUE_DRAIN_ACK':
           final acked = (msg['ackedEventIds'] as List?)?.map((e) => e.toString()).toList() ?? [];
           await OfflineSyncQueue.instance.acknowledgeEvents(acked);
+          await _updateLastSyncTimestamp();
           _setState(SyncConnectionState.synced);
-          _lastSyncTime = DateTime.now();
           notifyListeners();
           break;
 
@@ -250,108 +256,174 @@ class LocalSyncClient extends ChangeNotifier {
     }
   }
 
+  Future<void> _updateLastSyncTimestamp() async {
+    _lastSyncTime = DateTime.now();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(prefLastSyncedAt, _lastSyncTime!.toIso8601String());
+  }
+
   Future<void> _ingestFullSync(Map<String, dynamic> payload) async {
     try {
       final db = DatabaseService.instance.db;
-      final batch = db.batch();
 
-      // 1. Categories
-      final categories = (payload['categories'] as List?) ?? [];
-      batch.delete('categories');
-      for (final c in categories) {
-        final row = c as Map<String, dynamic>;
-        batch.insert('categories', {
-          'id': row['id'],
-          'name': row['name'],
-          'description': row['description'],
-          'status': row['status'] ?? 'Active',
-        });
-      }
+      await db.transaction((txn) async {
+        // 1. Categories (Upsert)
+        final categories = (payload['categories'] as List?) ?? [];
+        for (final c in categories) {
+          final row = c as Map<String, dynamic>;
+          await txn.insert('categories', {
+            'id': row['id'],
+            'name': row['name'],
+            'description': row['description'],
+            'status': row['status'] ?? 'Active',
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
 
-      // 2. Products
-      final products = (payload['products'] as List?) ?? [];
-      batch.delete('products');
-      for (final p in products) {
-        final row = p as Map<String, dynamic>;
-        batch.insert('products', {
-          'id': row['id'],
-          'name': row['name'],
-          'subtitle': row['subtitle'],
-          'category_id': row['category_id'],
-          'sku': row['sku'],
-          'barcode': row['barcode'],
-          'brand': row['brand'],
-          'price': row['price'],
-          'stock': row['stock'],
-          'stock_status': row['stock_status'] ?? 'InStock',
-          'product_type': row['product_type'] ?? 'normal',
-          'status': row['status'] ?? 'Active',
-          'image_url': row['image_url'],
-          'local_image_path': row['local_image_path'],
-        });
-      }
+        // 2. Products (Upsert)
+        final products = (payload['products'] as List?) ?? [];
+        for (final p in products) {
+          final row = p as Map<String, dynamic>;
+          await txn.insert('products', {
+            'id': row['id'],
+            'name': row['name'],
+            'subtitle': row['subtitle'],
+            'category_id': row['category_id'],
+            'sku': row['sku'],
+            'barcode': row['barcode'],
+            'brand': row['brand'],
+            'price': row['price'],
+            'stock': row['stock'],
+            'stock_status': row['stock_status'] ?? 'InStock',
+            'product_type': row['product_type'] ?? 'normal',
+            'status': row['status'] ?? 'Active',
+            'image_url': row['image_url'],
+            'local_image_path': row['local_image_path'],
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
 
-      // 3. Modifiers & Combos
-      final modifiers = (payload['modifiers'] as List?) ?? [];
-      batch.delete('product_modifiers');
-      for (final m in modifiers) {
-        final row = m as Map<String, dynamic>;
-        batch.insert('product_modifiers', {
-          'id': row['id'],
-          'product_id': row['product_id'],
-          'name': row['name'],
-          'price': row['price'],
-        });
-      }
+        // 3. Modifiers & Combos (Upsert)
+        final modifiers = (payload['modifiers'] as List?) ?? (payload['product_modifiers'] as List?) ?? [];
+        for (final m in modifiers) {
+          final row = m as Map<String, dynamic>;
+          await txn.insert('product_modifiers', {
+            'id': row['id'],
+            'product_id': row['product_id'],
+            'name': row['name'],
+            'price': row['price'],
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
 
-      final combos = (payload['combo_items'] as List?) ?? [];
-      batch.delete('combo_items');
-      for (final cb in combos) {
-        final row = cb as Map<String, dynamic>;
-        batch.insert('combo_items', {
-          'id': row['id'],
-          'combo_id': row['combo_id'],
-          'item_product_id': row['item_product_id'],
-        });
-      }
+        final combos = (payload['combo_items'] as List?) ?? [];
+        for (final cb in combos) {
+          final row = cb as Map<String, dynamic>;
+          await txn.insert('combo_items', {
+            'id': row['id'],
+            'combo_id': row['combo_id'],
+            'item_product_id': row['item_product_id'],
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
 
-      // 4. Floors & Tables
-      final floors = (payload['floors'] as List?) ?? [];
-      batch.delete('floors');
-      for (final f in floors) {
-        final row = f as Map<String, dynamic>;
-        batch.insert('floors', {
-          'id': row['id'],
-          'name': row['name'],
-        });
-      }
+        // 4. Floors & Tables (Upsert)
+        final floors = (payload['floors'] as List?) ?? [];
+        for (final f in floors) {
+          final row = f as Map<String, dynamic>;
+          await txn.insert('floors', {
+            'id': row['id'],
+            'name': row['name'],
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
 
-      final tables = (payload['tables'] as List?) ?? [];
-      batch.delete('tables');
-      for (final t in tables) {
-        final row = t as Map<String, dynamic>;
-        batch.insert('tables', {
-          'id': row['id'],
-          'floor_id': row['floor_id'],
-          'table_name': row['table_name'],
-          'status': row['status'] ?? 'Available',
-        });
-      }
+        final tables = (payload['tables'] as List?) ?? [];
+        for (final t in tables) {
+          final row = t as Map<String, dynamic>;
+          await txn.insert('tables', {
+            'id': row['id'],
+            'floor_id': row['floor_id'],
+            'table_name': row['table_name'],
+            'status': row['status'] ?? 'Available',
+            'has_active_order': row['has_active_order'] ?? 0,
+            'active_order_id': row['active_order_id'],
+            'active_order_number': row['active_order_number'],
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
 
-      // 5. Settings
-      final settings = (payload['settings'] as Map<String, dynamic>?) ?? {};
-      for (final entry in settings.entries) {
-        batch.rawInsert(
-          'INSERT OR REPLACE INTO settings (setting_key, setting_value) VALUES (?, ?)',
-          [entry.key, entry.value.toString()],
-        );
-      }
+        // 5. Orders & Line Items (Last-Write-Wins)
+        final orders = (payload['orders'] as List?) ?? [];
+        final orderItems = (payload['order_items'] as List?) ?? [];
+        final itemsByIncomingOrderId = <dynamic, List<Map<String, dynamic>>>{};
+        for (final item in orderItems) {
+          final iMap = Map<String, dynamic>.from(item as Map);
+          itemsByIncomingOrderId.putIfAbsent(iMap['order_id'], () => []).add(iMap);
+        }
 
-      await batch.commit(noResult: true);
+        for (final o in orders) {
+          final oMap = Map<String, dynamic>.from(o as Map);
+          final orderNum = oMap['order_number'] as String?;
+          if (orderNum == null || orderNum.isEmpty) continue;
 
-      _lastSyncTime = DateTime.now();
+          final incomingId = oMap['id'];
+          final incomingUpdatedAt = oMap['updated_at'] as String? ?? oMap['created_at'] as String? ?? '';
+
+          final existingOrders = await txn.query('orders', where: 'order_number = ?', whereArgs: [orderNum], limit: 1);
+          int localOrderId = 0;
+
+          if (existingOrders.isNotEmpty) {
+            final localOrder = existingOrders.first;
+            localOrderId = localOrder['id'] as int;
+            final localUpdatedAt = localOrder['updated_at'] as String? ?? localOrder['created_at'] as String? ?? '';
+
+            if (incomingUpdatedAt.compareTo(localUpdatedAt) >= 0) {
+              final updatePayload = Map<String, dynamic>.from(oMap);
+              updatePayload.remove('id');
+              await txn.update('orders', updatePayload, where: 'id = ?', whereArgs: [localOrderId]);
+              await txn.delete('order_items', where: 'order_id = ?', whereArgs: [localOrderId]);
+
+              final lineItems = itemsByIncomingOrderId[incomingId] ?? [];
+              for (final item in lineItems) {
+                final itemToInsert = Map<String, dynamic>.from(item);
+                itemToInsert.remove('id');
+                itemToInsert['order_id'] = localOrderId;
+                await txn.insert('order_items', itemToInsert);
+              }
+            }
+          } else {
+            final insertPayload = Map<String, dynamic>.from(oMap);
+            insertPayload.remove('id');
+            localOrderId = await txn.insert('orders', insertPayload);
+
+            final lineItems = itemsByIncomingOrderId[incomingId] ?? [];
+            for (final item in lineItems) {
+              final itemToInsert = Map<String, dynamic>.from(item);
+              itemToInsert.remove('id');
+              itemToInsert['order_id'] = localOrderId;
+              await txn.insert('order_items', itemToInsert);
+            }
+          }
+        }
+
+        // 6. Settings
+        final settings = payload['settings'];
+        if (settings is Map) {
+          for (final entry in settings.entries) {
+            await txn.rawInsert(
+              'INSERT OR REPLACE INTO settings (setting_key, setting_value) VALUES (?, ?)',
+              [entry.key, entry.value.toString()],
+            );
+          }
+        } else if (settings is List) {
+          for (final s in settings) {
+            final row = s as Map<String, dynamic>;
+            await txn.rawInsert(
+              'INSERT OR REPLACE INTO settings (setting_key, setting_value) VALUES (?, ?)',
+              [row['setting_key'], row['setting_value'].toString()],
+            );
+          }
+        }
+      });
+
+      await _updateLastSyncTimestamp();
       _setState(SyncConnectionState.synced);
-      debugPrint('[LocalSyncClient] 📥 Full snapshot ingested (${products.length} products, ${tables.length} tables)');
+      debugPrint('[LocalSyncClient] 📥 Snapshot merged cleanly (${products.length} products, ${tables.length} tables) at ${_lastSyncTime!.toIso8601String()}');
       notifyListeners();
     } catch (e) {
       debugPrint('[LocalSyncClient] Error ingesting full sync: $e');
@@ -394,7 +466,12 @@ class LocalSyncClient extends ChangeNotifier {
       });
     }
 
-    // 2. Request updated catalog & floor plan
+    // 2. Request catchup or full catalog & table snapshot based on lastSyncTime
+    _send({
+      'type': 'REQUEST_CATCHUP_SYNC',
+      'terminalCode': _terminalCode,
+      'since': _lastSyncTime?.toIso8601String(),
+    });
     _send({
       'type': 'SYNC_FULL_REQUEST',
       'terminalCode': _terminalCode,

@@ -932,15 +932,32 @@ class PeerMeshSyncService extends ChangeNotifier {
     try {
       final db = DatabaseService.instance.db;
 
+      final users = since != null && since.isNotEmpty
+          ? await db.query('users', where: 'updated_at > ? OR created_at > ?', whereArgs: [since, since])
+          : await db.query('users');
+
+      final terminals = since != null && since.isNotEmpty
+          ? await db.query('terminals', where: 'updated_at > ? OR created_at > ?', whereArgs: [since, since])
+          : await db.query('terminals');
+
       final orders = since != null && since.isNotEmpty
           ? await db.query('orders', where: 'updated_at > ? OR created_at > ?', whereArgs: [since, since])
           : await db.query('orders');
 
       final orderIds = orders.map((o) => o['id'] as int).toList();
       List<Map<String, dynamic>> orderItems = [];
+      List<Map<String, dynamic>> orderKitchenItems = [];
+      List<Map<String, dynamic>> kitchenPrintBatches = [];
+
       if (orderIds.isNotEmpty) {
         final placeholders = List.filled(orderIds.length, '?').join(',');
         orderItems = await db.query('order_items', where: 'order_id IN ($placeholders)', whereArgs: orderIds);
+        orderKitchenItems = await db.query('order_kitchen_items', where: 'order_id IN ($placeholders)', whereArgs: orderIds);
+        kitchenPrintBatches = await db.query('kitchen_print_batches', where: 'order_id IN ($placeholders)', whereArgs: orderIds);
+      } else if (since == null || since.isEmpty) {
+        orderItems = await db.query('order_items');
+        orderKitchenItems = await db.query('order_kitchen_items');
+        kitchenPrintBatches = await db.query('kitchen_print_batches');
       }
 
       final kitchenTickets = since != null && since.isNotEmpty
@@ -958,8 +975,12 @@ class PeerMeshSyncService extends ChangeNotifier {
       final processedEvents = await db.query('processed_events');
 
       return {
+        'users': users,
+        'terminals': terminals,
         'orders': orders,
         'order_items': orderItems,
+        'order_kitchen_items': orderKitchenItems,
+        'kitchen_print_batches': kitchenPrintBatches,
         'kitchen_tickets': kitchenTickets,
         'tables': tables,
         'floors': floors,
@@ -987,8 +1008,12 @@ class PeerMeshSyncService extends ChangeNotifier {
 
       final db = DatabaseService.instance.db;
 
+      final users = (data['users'] as List<dynamic>?) ?? [];
+      final terminals = (data['terminals'] as List<dynamic>?) ?? [];
       final orders = (data['orders'] as List<dynamic>?) ?? [];
       final orderItems = (data['order_items'] as List<dynamic>?) ?? [];
+      final orderKitchenItems = (data['order_kitchen_items'] as List<dynamic>?) ?? [];
+      final kitchenPrintBatches = (data['kitchen_print_batches'] as List<dynamic>?) ?? [];
       final kitchenTickets = (data['kitchen_tickets'] as List<dynamic>?) ?? [];
       final tables = (data['tables'] as List<dynamic>?) ?? [];
       final floors = (data['floors'] as List<dynamic>?) ?? [];
@@ -1000,10 +1025,74 @@ class PeerMeshSyncService extends ChangeNotifier {
       final settings = (data['settings'] as List<dynamic>?) ?? [];
       final processedEvents = (data['processed_events'] as List<dynamic>?) ?? [];
 
-      debugPrint('[PeerMeshSyncService] 📥 Applying catch-up sync payload (${orders.length} orders, ${kitchenTickets.length} tickets, ${products.length} products)...');
+      debugPrint('[PeerMeshSyncService] 📥 Applying catch-up sync payload (${orders.length} orders, ${kitchenTickets.length} tickets, ${products.length} products, ${users.length} users)...');
 
       await db.transaction((txn) async {
-        // 1. Master tables upsert
+        // 1. Users merging (by username/email, Last-Write-Wins)
+        for (final u in users) {
+          final uMap = Map<String, dynamic>.from(u as Map);
+          final username = (uMap['username'] as String?)?.toLowerCase();
+          final email = (uMap['email'] as String?)?.toLowerCase();
+          if (username == null || username.isEmpty) continue;
+
+          final existingUsers = await txn.query(
+            'users',
+            where: 'LOWER(username) = ? OR LOWER(email) = ?',
+            whereArgs: [username, email ?? username],
+            limit: 1,
+          );
+
+          if (existingUsers.isNotEmpty) {
+            final localUser = existingUsers.first;
+            final localUserId = localUser['id'] as int;
+            final localUpdatedAt = localUser['updated_at'] as String? ?? '';
+            final incomingUpdatedAt = uMap['updated_at'] as String? ?? uMap['created_at'] as String? ?? '';
+
+            if (incomingUpdatedAt.compareTo(localUpdatedAt) >= 0) {
+              final updatePayload = Map<String, dynamic>.from(uMap);
+              updatePayload.remove('id');
+              await txn.update('users', updatePayload, where: 'id = ?', whereArgs: [localUserId]);
+            }
+          } else {
+            final insertPayload = Map<String, dynamic>.from(uMap);
+            insertPayload.remove('id');
+            await txn.insert('users', insertPayload);
+          }
+        }
+
+        // 2. Terminals merging (by terminal_code, Last-Write-Wins)
+        for (final term in terminals) {
+          final tMap = Map<String, dynamic>.from(term as Map);
+          final code = tMap['terminal_code'] as String?;
+          final busId = tMap['business_id'] as String? ?? '100';
+          if (code == null || code.isEmpty) continue;
+
+          final existingTerminals = await txn.query(
+            'terminals',
+            where: 'business_id = ? AND terminal_code = ?',
+            whereArgs: [busId, code],
+            limit: 1,
+          );
+
+          if (existingTerminals.isNotEmpty) {
+            final localTerm = existingTerminals.first;
+            final localTermId = localTerm['id'] as int;
+            final localUpdatedAt = localTerm['updated_at'] as String? ?? '';
+            final incomingUpdatedAt = tMap['updated_at'] as String? ?? tMap['created_at'] as String? ?? '';
+
+            if (incomingUpdatedAt.compareTo(localUpdatedAt) >= 0) {
+              final updatePayload = Map<String, dynamic>.from(tMap);
+              updatePayload.remove('id');
+              await txn.update('terminals', updatePayload, where: 'id = ?', whereArgs: [localTermId]);
+            }
+          } else {
+            final insertPayload = Map<String, dynamic>.from(tMap);
+            insertPayload.remove('id');
+            await txn.insert('terminals', insertPayload);
+          }
+        }
+
+        // 3. Master tables upsert
         for (final f in floors) {
           final row = Map<String, dynamic>.from(f as Map);
           await txn.insert('floors', row, conflictAlgorithm: ConflictAlgorithm.replace);
@@ -1045,7 +1134,21 @@ class PeerMeshSyncService extends ChangeNotifier {
           itemsByIncomingOrderId.putIfAbsent(incomingOrderId, () => []).add(iMap);
         }
 
-        // 2. Orders Merging (Canonical order_number matching + Last-Write-Wins)
+        final kitchenItemsByIncomingOrderId = <dynamic, List<Map<String, dynamic>>>{};
+        for (final ki in orderKitchenItems) {
+          final kiMap = Map<String, dynamic>.from(ki as Map);
+          final incomingOrderId = kiMap['order_id'];
+          kitchenItemsByIncomingOrderId.putIfAbsent(incomingOrderId, () => []).add(kiMap);
+        }
+
+        final batchesByIncomingOrderId = <dynamic, List<Map<String, dynamic>>>{};
+        for (final kb in kitchenPrintBatches) {
+          final kbMap = Map<String, dynamic>.from(kb as Map);
+          final incomingOrderId = kbMap['order_id'];
+          batchesByIncomingOrderId.putIfAbsent(incomingOrderId, () => []).add(kbMap);
+        }
+
+        // 4. Orders Merging (Canonical order_number matching + Last-Write-Wins)
         for (final o in orders) {
           final oMap = Map<String, dynamic>.from(o as Map);
           final orderNum = oMap['order_number'] as String?;
@@ -1073,6 +1176,7 @@ class PeerMeshSyncService extends ChangeNotifier {
               updatePayload.remove('id'); // Retain local PK
               await txn.update('orders', updatePayload, where: 'id = ?', whereArgs: [localOrderId]);
               await txn.delete('order_items', where: 'order_id = ?', whereArgs: [localOrderId]);
+              await txn.delete('order_kitchen_items', where: 'order_id = ?', whereArgs: [localOrderId]);
 
               final lineItems = itemsByIncomingOrderId[incomingId] ?? [];
               for (final item in lineItems) {
@@ -1080,6 +1184,22 @@ class PeerMeshSyncService extends ChangeNotifier {
                 itemToInsert.remove('id');
                 itemToInsert['order_id'] = localOrderId;
                 await txn.insert('order_items', itemToInsert);
+              }
+
+              final kItems = kitchenItemsByIncomingOrderId[incomingId] ?? [];
+              for (final ki in kItems) {
+                final kiToInsert = Map<String, dynamic>.from(ki);
+                kiToInsert.remove('id');
+                kiToInsert['order_id'] = localOrderId;
+                await txn.insert('order_kitchen_items', kiToInsert, conflictAlgorithm: ConflictAlgorithm.replace);
+              }
+
+              final kBatches = batchesByIncomingOrderId[incomingId] ?? [];
+              for (final kb in kBatches) {
+                final kbToInsert = Map<String, dynamic>.from(kb);
+                kbToInsert.remove('id');
+                kbToInsert['order_id'] = localOrderId;
+                await txn.insert('kitchen_print_batches', kbToInsert, conflictAlgorithm: ConflictAlgorithm.ignore);
               }
             }
           } else {
@@ -1095,10 +1215,26 @@ class PeerMeshSyncService extends ChangeNotifier {
               itemToInsert['order_id'] = localOrderId;
               await txn.insert('order_items', itemToInsert);
             }
+
+            final kItems = kitchenItemsByIncomingOrderId[incomingId] ?? [];
+            for (final ki in kItems) {
+              final kiToInsert = Map<String, dynamic>.from(ki);
+              kiToInsert.remove('id');
+              kiToInsert['order_id'] = localOrderId;
+              await txn.insert('order_kitchen_items', kiToInsert, conflictAlgorithm: ConflictAlgorithm.replace);
+            }
+
+            final kBatches = batchesByIncomingOrderId[incomingId] ?? [];
+            for (final kb in kBatches) {
+              final kbToInsert = Map<String, dynamic>.from(kb);
+              kbToInsert.remove('id');
+              kbToInsert['order_id'] = localOrderId;
+              await txn.insert('kitchen_print_batches', kbToInsert, conflictAlgorithm: ConflictAlgorithm.ignore);
+            }
           }
         }
 
-        // 3. Kitchen Tickets Merging
+        // 5. Kitchen Tickets Merging
         for (final kt in kitchenTickets) {
           final ktMap = Map<String, dynamic>.from(kt as Map);
           final orderNum = ktMap['order_number'] as String?;
@@ -1121,10 +1257,15 @@ class PeerMeshSyncService extends ChangeNotifier {
 
           if (existingTickets.isNotEmpty) {
             final localTicketId = existingTickets.first['id'] as int;
-            final updatePayload = Map<String, dynamic>.from(ktMap);
-            updatePayload.remove('id');
-            if (localOrderId > 0) updatePayload['order_id'] = localOrderId;
-            await txn.update('kitchen_tickets', updatePayload, where: 'id = ?', whereArgs: [localTicketId]);
+            final localUpdatedAt = existingTickets.first['updated_at'] as String? ?? existingTickets.first['created_at'] as String? ?? '';
+            final incomingUpdatedAt = ktMap['updated_at'] as String? ?? ktMap['created_at'] as String? ?? '';
+
+            if (incomingUpdatedAt.compareTo(localUpdatedAt) >= 0) {
+              final updatePayload = Map<String, dynamic>.from(ktMap);
+              updatePayload.remove('id');
+              if (localOrderId > 0) updatePayload['order_id'] = localOrderId;
+              await txn.update('kitchen_tickets', updatePayload, where: 'id = ?', whereArgs: [localTicketId]);
+            }
           } else {
             final insertPayload = Map<String, dynamic>.from(ktMap);
             insertPayload.remove('id');
@@ -1133,7 +1274,7 @@ class PeerMeshSyncService extends ChangeNotifier {
           }
         }
 
-        // 4. Processed Events Tracking
+        // 6. Processed Events Tracking
         for (final pe in processedEvents) {
           final peMap = Map<String, dynamic>.from(pe as Map);
           await txn.insert('processed_events', peMap, conflictAlgorithm: ConflictAlgorithm.ignore);

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import '../constants/app_constants.dart';
 import '../data/database_service.dart';
 import '../state/floor_plan_state.dart';
 import '../utils/kitchen_delta.dart';
@@ -374,7 +375,7 @@ class OrderService {
 
       final countRes = await db.rawQuery(
         'SELECT COUNT(*) as cnt FROM orders ${whereStr != null ? 'WHERE $whereStr' : ''}',
-        whereArgs,
+        whereArgs.isNotEmpty ? whereArgs : null,
       );
       final total = (countRes.first['cnt'] as int?) ?? 0;
 
@@ -382,7 +383,7 @@ class OrderService {
       final rows = await db.query(
         'orders',
         where: whereStr,
-        whereArgs: whereArgs,
+        whereArgs: whereArgs.isNotEmpty ? whereArgs : null,
         orderBy: 'id DESC',
         limit: limit,
         offset: offset,
@@ -888,7 +889,11 @@ class OrderService {
         m['items'] = itemsList;
 
         // Hydrate grand_total, table_name, customer_name from orders if missing
-        if (m['grand_total'] == null || m['grand_total'] == 0 || m['table_name'] == null || (m['table_name'] as String).isEmpty) {
+        final currentGrandTotal = AppConstants.parseDouble(m['grand_total']);
+        final currentTableName = (m['table_name'] as String?)?.trim() ?? '';
+        final currentCustomerName = (m['customer_name'] as String?)?.trim() ?? '';
+
+        if (currentGrandTotal == 0 || currentTableName.isEmpty || currentCustomerName.isEmpty) {
           Map<String, dynamic>? linkedOrder;
           if (orderId > 0) {
             final oRows = await db.query('orders', where: 'id = ?', whereArgs: [orderId], limit: 1);
@@ -899,13 +904,13 @@ class OrderService {
             if (oRows.isNotEmpty) linkedOrder = oRows.first;
           }
           if (linkedOrder != null) {
-            if (m['grand_total'] == null || m['grand_total'] == 0) {
+            if (currentGrandTotal == 0) {
               m['grand_total'] = linkedOrder['grand_total'];
             }
-            if (m['table_name'] == null || (m['table_name'] as String).isEmpty) {
+            if (currentTableName.isEmpty) {
               m['table_name'] = linkedOrder['table_name'];
             }
-            if (m['customer_name'] == null || (m['customer_name'] as String).isEmpty) {
+            if (currentCustomerName.isEmpty) {
               m['customer_name'] = linkedOrder['customer_name'];
             }
           }
