@@ -79,9 +79,11 @@ class ReceiptAutoPrint {
   // ── Core logic ────────────────────────────────────────────────────────────
 
   Future<void> _handleEvent(OrderEvent event) async {
-    // Only the Primary terminal auto-prints customer receipts for external orders.
+    // Only the Primary terminal auto-prints customer receipts for external orders;
+    // Sub-terminals stay silent.
     final currentTerminal = TerminalService.instance.current;
     if (currentTerminal == null || !currentTerminal.isPrimary) return;
+    if (!PrintGate.allowed) return;
 
     // Only act on orders that have reached Completed status.
     if (!event.isCompleted) return;
@@ -92,16 +94,23 @@ class ReceiptAutoPrint {
     // Deduplication: if this order was already printed, skip it.
     if (_printedOrderIds.contains(orderId)) return;
 
-    // Check if receipt printing is enabled for this terminal in local settings.
-    final printEnabledLocal =
-        TerminalService.instance.isReceiptPrintEnabledForTerminal(event.terminalId);
-    if (!printEnabledLocal || !event.printReceipt) return;
-
-    // By default, skip orders completed on this device — the payment screen already
-    // showed (or will show) a receipt preview to the operator.
-    if (skipOwnTerminal) {
-      if (event.terminalId != null && event.terminalId == currentTerminal.id) return;
+    // Check if receipt printing is enabled for the originating terminal.
+    if (!event.printReceipt) return;
+    if (!TerminalService.instance.isReceiptPrintEnabledForTerminal(event.terminalId)) {
+      return;
     }
+
+    // By default, skip orders completed on this device — the payment/completion screen
+    // already handled the direct receipt preview/print for the local operator.
+    if (skipOwnTerminal) {
+      final here = currentTerminal.id;
+      if (event.terminalId != null && event.terminalId == here) return;
+    }
+
+    // Check that the Order Receipt role is active and a printer is available locally.
+    final roleActive =
+        await PrinterService.instance.isRoleActive(ReceiptRole.orderReceipt);
+    if (!roleActive) return;
 
     if (!_inFlight.add(orderId)) return;
 

@@ -149,7 +149,6 @@ class ReceiptService {
     // trip. showReceiptPreview enforces the same rule for callers that build
     // their receipt themselves and never come through here.
     if (!PrintGate.allowed) {
-      PrintGate.explain(context);
       return;
     }
 
@@ -202,6 +201,10 @@ class ReceiptService {
     String? businessName,
   }) async {
     if (!PrintGate.allowed) return null;
+
+    if (!TerminalService.instance.isCurrentTerminalReceiptPrintEnabled()) {
+      return null;
+    }
 
     final orderId = AppConstants.parseInt(order['id']);
     if (orderId <= 0) return null;
@@ -256,11 +259,11 @@ class ReceiptService {
     final orderId = AppConstants.parseInt(order['id']);
     if (orderId <= 0) return const KitchenDeltaResult.nothingPending();
 
-    // A Sub terminal never prints, and must not consume a claim either: the
-    // Primary is about to auto-print the very same delta when the order
-    // broadcast reaches it, and a claim taken here would make that print
-    // nothing at all.
     if (!PrintGate.allowed) return const KitchenDeltaResult.notThisTerminal();
+
+    if (!TerminalService.instance.isCurrentTerminalReceiptPrintEnabled()) {
+      return const KitchenDeltaResult.notThisTerminal();
+    }
 
     if (!await PrinterService.instance.hasKitchenPrinter()) {
       return const KitchenDeltaResult.noPrinter();

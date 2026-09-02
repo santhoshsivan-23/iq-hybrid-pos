@@ -440,14 +440,67 @@ class _TerminalCard extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 20),
-          // Print Receipt toggle
-          _PrintReceiptToggle(
-            value: terminal.printReceipt,
-            isLoading: isToggling,
-            onChanged: onToggle,
-          ),
+          // Print Receipt toggle (Sub-terminals only; Primary is always enabled)
+          if (isPrimary)
+            const _PrimaryPrintAlwaysOnBadge()
+          else
+            _PrintReceiptToggle(
+              value: terminal.printReceipt,
+              isLoading: isToggling,
+              onChanged: onToggle,
+            ),
         ],
       ),
+    );
+  }
+}
+
+class _PrimaryPrintAlwaysOnBadge extends StatelessWidget {
+  const _PrimaryPrintAlwaysOnBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          'Print Receipt',
+          style: GoogleFonts.inter(
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            color: AppConstants.posTextMedium,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: AppConstants.posGreenLight,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: AppConstants.posGreenBorder),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.check_circle_rounded,
+                size: 14,
+                color: AppConstants.posGreenDark,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                'Always ON',
+                style: GoogleFonts.inter(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: AppConstants.posGreenDark,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

@@ -86,9 +86,10 @@ void main() {
       expect(PrintGate.allowed, isTrue);
     });
 
-    test('a Sub terminal may print its direct orders', () async {
+    test('a Sub terminal may not print directly and explains reason', () async {
       await TerminalService.instance.selectTerminal(sub);
-      expect(PrintGate.allowed, isTrue);
+      expect(PrintGate.allowed, isFalse);
+      expect(PrintGate.reason, contains('Sub terminal'));
     });
 
     test('an inactive terminal may not print', () async {
@@ -133,7 +134,7 @@ void main() {
 
       expect(sub.isPrimary, isFalse);
       expect(sub.isSub, isTrue);
-      expect(sub.canPrint, isTrue);
+      expect(sub.canPrint, isFalse);
       expect(sub.isActive, isTrue);
 
       final inactive = TerminalModel.fromJson(const {
@@ -165,7 +166,7 @@ void main() {
 
       expect(restored, isNotNull);
       expect(restored!.terminalName, 'Bar Station');
-      expect(restored.canPrint, isTrue);
+      expect(restored.canPrint, isFalse);
     });
   });
 
@@ -229,12 +230,12 @@ void main() {
       status: 'Active',
     );
 
-    test('ReceiptService.canPrintHere is true for both Primary and Sub terminals', () async {
+    test('ReceiptService.canPrintHere is true for Primary and false for Sub terminals', () async {
       await TerminalService.instance.selectTerminal(primary);
       expect(ReceiptService.canPrintHere, isTrue);
 
       await TerminalService.instance.selectTerminal(sub);
-      expect(ReceiptService.canPrintHere, isTrue);
+      expect(ReceiptService.canPrintHere, isFalse);
 
       await TerminalService.instance.clearTerminal();
       expect(ReceiptService.canPrintHere, isFalse);

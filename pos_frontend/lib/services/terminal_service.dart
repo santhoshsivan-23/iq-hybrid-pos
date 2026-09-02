@@ -146,22 +146,28 @@ class TerminalService {
   }
 
   /// Checks whether receipt printing is enabled for a given terminal ID.
-  /// Reads local SharedPreferences state first.
+  /// The Primary POS is always considered enabled for printing.
+  /// For Sub-terminals, reads local SharedPreferences state first.
   bool isReceiptPrintEnabledForTerminal(int? terminalId) {
     if (terminalId == null) return true;
+    if (_current != null && _current!.id == terminalId && _current!.isPrimary) {
+      return true;
+    }
     if (_localPrintReceiptMap != null && _localPrintReceiptMap!.containsKey(terminalId)) {
       return _localPrintReceiptMap![terminalId]!;
     }
     if (_current != null && _current!.id == terminalId) {
-      return _current!.printReceipt;
+      return _current!.isPrimary ? true : _current!.printReceipt;
     }
     return true;
   }
 
   /// Checks whether receipt printing is enabled for the currently active terminal on this device.
+  /// The Primary POS is always enabled.
   bool isCurrentTerminalReceiptPrintEnabled() {
     final cur = _current;
     if (cur == null) return false;
+    if (cur.isPrimary) return true;
     return isReceiptPrintEnabledForTerminal(cur.id);
   }
 

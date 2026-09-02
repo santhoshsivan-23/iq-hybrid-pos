@@ -4,16 +4,17 @@ import 'terminal_service.dart';
 
 /// The one place that decides whether this device may print.
 ///
-/// Both Primary and Sub terminals in the POS app can print receipts and kitchen
-/// tickets for orders placed directly on this station when a printer is connected.
+/// Only the Primary terminal in the POS app can print receipts and kitchen
+/// tickets. Sub-terminals synchronize their orders/actions to the backend and
+/// Primary POS without printing locally.
 ///
 /// Both the receipt preview and [ReceiptService] route through here, so a print
 /// path added later inherits the rule instead of having to remember it.
 class PrintGate {
   PrintGate._();
 
-  /// True when an active terminal has been selected. False when no terminal has
-  /// been selected — printing is never assumed.
+  /// True when an active Primary terminal has been selected. False when no
+  /// terminal or a Sub-terminal has been selected — printing belongs to Primary.
   static bool get allowed => TerminalService.instance.canPrint;
 
   /// Which terminal this device is acting as, or null when none is chosen.
@@ -29,7 +30,7 @@ class PrintGate {
     if (terminal == null) {
       return 'No terminal is selected on this device.';
     }
-    return 'Printing is unavailable on ${terminal.terminalName}.';
+    return '${terminal.terminalName} is a Sub terminal. Printing happens on the Primary terminal.';
   }
 
   /// Shows [reason] as a snackbar. Call when something reached a print action

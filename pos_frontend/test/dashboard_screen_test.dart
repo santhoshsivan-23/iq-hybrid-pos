@@ -89,6 +89,46 @@ http.Client _stubClient({bool fail = false}) {
       );
     }
 
+    if (path.endsWith('/category-sales')) {
+      return http.Response(
+        jsonEncode({
+          'success': true,
+          'date': '2026-08-01',
+          'total_sales': 4250.00,
+          'categories': [
+            {
+              'category_id': 1,
+              'category_name': 'Main Course',
+              'sales_amount': 2125.00,
+              'units_sold': 58,
+              'orders_count': 45,
+              'percentage': 50.0,
+              'color': '#10B981',
+            },
+            {
+              'category_id': 2,
+              'category_name': 'Beverages',
+              'sales_amount': 1275.00,
+              'units_sold': 42,
+              'orders_count': 38,
+              'percentage': 30.0,
+              'color': '#3B82F6',
+            },
+            {
+              'category_id': 3,
+              'category_name': 'Desserts',
+              'sales_amount': 850.00,
+              'units_sold': 24,
+              'orders_count': 20,
+              'percentage': 20.0,
+              'color': '#F59E0B',
+            },
+          ],
+        }),
+        200,
+      );
+    }
+
     if (path.endsWith('/recent-orders')) {
       final page = int.tryParse(request.url.queryParameters['page'] ?? '1') ?? 1;
       return http.Response(
@@ -147,23 +187,33 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(find.text('Dashboard'), findsOneWidget);
         expect(find.text('Recent Orders'), findsOneWidget);
+        expect(find.text('Category Sales'), findsOneWidget);
       });
     }
   });
 
-  testWidgets('summary cards show the values returned by the API', (tester) async {
+  testWidgets('summary cards and category sales donut chart show the values returned by the API', (tester) async {
     await _pumpDashboard(tester, const Size(1600, 1000));
 
-    expect(find.text('\$4,250.00'), findsOneWidget); // Today's Sales
+    expect(find.text('₹4,250.00'), findsOneWidget); // Today's Sales
     expect(find.text('142'), findsOneWidget); // Total Orders
-    expect(find.text('\$3,840.00'), findsOneWidget); // Today's Revenue
-    expect(find.text('\$27.04'), findsOneWidget); // Avg. Order Value
-    expect(find.text('\$120.00'), findsOneWidget); // Discounts Given
-    expect(find.text('\$384.00'), findsOneWidget); // Tax Collected
-    expect(find.text('\$3,411.00'), findsOneWidget); // Net Sales
+    expect(find.text('₹3,840.00'), findsOneWidget); // Today's Revenue
+    expect(find.text('₹27.04'), findsOneWidget); // Avg. Order Value
+    expect(find.text('₹120.00'), findsOneWidget); // Discounts Given
+    expect(find.text('₹384.00'), findsOneWidget); // Tax Collected
+    expect(find.text('₹3,411.00'), findsOneWidget); // Net Sales
     // Top Product's value, and again as the Top Sold Qty card's sub-label.
     expect(find.text('Spicy Ramen'), findsNWidgets(2));
     expect(find.text('48 units'), findsOneWidget); // Top Sold Qty
+
+    // Category Sales Donut Card
+    expect(find.text('Category Sales'), findsOneWidget);
+    expect(find.text('Main Course'), findsOneWidget);
+    expect(find.text('50.0%'), findsOneWidget);
+    expect(find.text('Beverages'), findsOneWidget);
+    expect(find.text('30.0%'), findsOneWidget);
+    expect(find.text('Desserts'), findsOneWidget);
+    expect(find.text('20.0%'), findsOneWidget);
   });
 
   testWidgets('recent orders pagination requests the next page server-side',
@@ -193,3 +243,4 @@ void main() {
     expect(find.text('Try Again'), findsWidgets);
   });
 }
+

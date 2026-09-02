@@ -278,9 +278,6 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
       return;
     }
 
-    final ticket = await ReceiptService.printKitchenTicket(order: order);
-    if (!mounted) return;
-
     await ReceiptService.printOrderReceipt(context: context, order: order);
     if (!mounted) return;
 
@@ -291,9 +288,7 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
       _finishWrite(orderId);
       _expandedOrderIds.remove(orderId);
     });
-    _showSnackBar(ticket == null
-        ? 'Order completed and receipt printed.'
-        : 'Order completed. Kitchen ticket and receipt printed.');
+    _showSnackBar('Order completed and receipt printed.');
   }
 
   /// Marks the kitchen-display ticket for a KitchenIn Quick Sale as Ready.

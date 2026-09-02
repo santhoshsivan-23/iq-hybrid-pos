@@ -38,8 +38,9 @@ class TerminalModel {
   bool get isSub => !isPrimary;
   bool get isActive => status == 'Active';
 
-  /// Whether this terminal may print receipts and kitchen tickets for its orders.
-  bool get canPrint => isActive;
+  /// Whether this terminal may print receipts and kitchen tickets.
+  /// Only the Primary terminal owns printing.
+  bool get canPrint => isPrimary && isActive;
 
   factory TerminalModel.fromJson(Map<String, dynamic> json) {
     // Backend returns TINYINT(1) as integer 0/1. Accept both bool and int.

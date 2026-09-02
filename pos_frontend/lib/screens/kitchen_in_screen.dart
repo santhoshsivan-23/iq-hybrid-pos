@@ -130,11 +130,8 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
       }
       if (!mounted) return;
 
-      // Print kitchen delta first (whatever the kitchen hasn't seen yet),
-      // then the customer receipt.
-      await ReceiptService.printKitchenDelta(order: order);
-      if (!mounted) return;
-
+      // Print customer receipt upon completion. The kitchen was already
+      // notified when the order entered Kitchen In.
       await ReceiptService.printOrderReceipt(context: context, order: order);
       if (!mounted) return;
 

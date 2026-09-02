@@ -463,9 +463,84 @@ async function getRecentOrders(req, res) {
   }
 }
 
+// ── GET /api/dashboard/category-sales ─────────────────────────
+// Query: date=YYYY-MM-DD (defaults to today)
+//
+// Category-wise sales contribution for the donut chart.
+const CATEGORY_CHART_COLORS = [
+  '#10B981', // Emerald
+  '#3B82F6', // Blue
+  '#8B5CF6', // Purple
+  '#F59E0B', // Amber
+  '#06B6D4', // Cyan
+  '#EC4899', // Pink
+  '#6366F1', // Indigo
+  '#14B8A6', // Teal
+  '#F97316', // Orange
+];
+
+async function getCategorySales(req, res) {
+  try {
+    const day = parseDate(req.query.date);
+    const dayStr = formatDate(day);
+    const startDateTime = `${dayStr} 00:00:00`;
+    const endDateTime = `${dayStr} 23:59:59`;
+
+    const [rows] = await db.execute(
+      `SELECT
+         COALESCE(c.id, 0) AS category_id,
+         COALESCE(c.name, 'General') AS category_name,
+         COALESCE(SUM(oi.quantity), 0) AS units_sold,
+         COALESCE(SUM(oi.total), SUM(oi.quantity * oi.price), 0) AS sales_amount,
+         COUNT(DISTINCT oi.order_id) AS orders_count
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       LEFT JOIN products p ON (oi.product_id IS NOT NULL AND oi.product_id = p.id) OR (oi.product_name = p.name)
+       LEFT JOIN categories c ON p.category_id = c.id
+       WHERE o.created_at >= ? AND o.created_at <= ?
+         AND (o.order_status = 'Completed' OR o.payment_status = 'Paid')
+         AND o.order_status NOT IN ('Cancelled', 'Canceled')
+       GROUP BY COALESCE(c.id, 0), COALESCE(c.name, 'General')
+       ORDER BY sales_amount DESC`,
+      [startDateTime, endDateTime]
+    );
+
+    const totalSales = rows.reduce((sum, r) => sum + num(r.sales_amount), 0);
+
+    const categories = rows.map((row, index) => {
+      const amount = round2(row.sales_amount);
+      const percentage = totalSales > 0 ? round2((amount / totalSales) * 100) : 0;
+      return {
+        category_id: int(row.category_id),
+        category_name: row.category_name,
+        sales_amount: amount,
+        units_sold: int(row.units_sold),
+        orders_count: int(row.orders_count),
+        percentage,
+        color: CATEGORY_CHART_COLORS[index % CATEGORY_CHART_COLORS.length],
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      date: dayStr,
+      total_sales: round2(totalSales),
+      categories,
+    });
+  } catch (error) {
+    console.error('getCategorySales error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Internal server error while fetching category sales.',
+    });
+  }
+}
+
 module.exports = {
   getSummary,
   getSalesTrend,
   getTopProducts,
   getRecentOrders,
+  getCategorySales,
 };
+

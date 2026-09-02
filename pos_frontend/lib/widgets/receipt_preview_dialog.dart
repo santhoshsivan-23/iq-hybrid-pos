@@ -37,7 +37,6 @@ Future<void> showReceiptPreview({
   String? businessName,
 }) {
   if (!PrintGate.allowed) {
-    PrintGate.explain(context);
     return Future<void>.value();
   }
 

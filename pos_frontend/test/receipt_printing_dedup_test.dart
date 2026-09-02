@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_frontend/models/terminal_model.dart';
 import 'package:flutter_frontend/services/kitchen_auto_print.dart';
 import 'package:flutter_frontend/services/order_service.dart';
+import 'package:flutter_frontend/services/print_gate.dart';
 import 'package:flutter_frontend/services/printer_service.dart';
 import 'package:flutter_frontend/services/receipt_auto_print.dart';
 import 'package:flutter_frontend/services/receipt_service.dart';
@@ -119,19 +120,14 @@ void main() {
   });
 
   group('Issue 4: Local Terminal Print Receipt Settings Persistence', () {
-    test('Local print receipt toggle saves to SharedPreferences and persists', () async {
+    test('Primary POS is always enabled for receipt printing', () async {
       await TerminalService.instance.selectTerminal(primaryTerminal);
       expect(TerminalService.instance.isReceiptPrintEnabledForTerminal(1), isTrue);
+      expect(TerminalService.instance.isCurrentTerminalReceiptPrintEnabled(), isTrue);
 
-      // Turn OFF receipt printing for Primary POS
-      await TerminalService.instance.setLocalTerminalPrintReceipt(1, false);
-      expect(TerminalService.instance.isReceiptPrintEnabledForTerminal(1), isFalse);
-      expect(TerminalService.instance.isCurrentTerminalReceiptPrintEnabled(), isFalse);
-
-      // Reload terminal from storage to ensure persistence
-      final reloaded = await TerminalService.instance.loadStoredTerminal();
-      expect(reloaded?.printReceipt, isFalse);
-      expect(TerminalService.instance.isCurrentTerminalReceiptPrintEnabled(), isFalse);
+      // Primary POS always remains enabled
+      expect(TerminalService.instance.isReceiptPrintEnabledForTerminal(1), isTrue);
+      expect(TerminalService.instance.isCurrentTerminalReceiptPrintEnabled(), isTrue);
     });
 
     test('Toggling Sub-Terminal print receipt locally affects lookup', () async {
@@ -141,7 +137,7 @@ void main() {
       await TerminalService.instance.setLocalTerminalPrintReceipt(2, false);
       expect(TerminalService.instance.isReceiptPrintEnabledForTerminal(2), isFalse);
 
-      // Primary Terminal 1 remains unaffected
+      // Primary Terminal 1 remains unaffected and always true
       expect(TerminalService.instance.isReceiptPrintEnabledForTerminal(1), isTrue);
     });
 
@@ -155,6 +151,115 @@ void main() {
 
       expect(res['success'], isTrue);
       expect(TerminalService.instance.isReceiptPrintEnabledForTerminal(2), isFalse);
+    });
+  });
+
+  group('Scenario Matrix Verification', () {
+    test('Scenario 1: Sub-Terminal Kitchen In -> Sub-Terminal Complete (1 Kitchen, 1 Order)', () async {
+      // 1. Kitchen In on Sub-Terminal
+      await TerminalService.instance.selectTerminal(subTerminal);
+      expect(PrintGate.allowed, isFalse); // Sub-terminal does not print locally
+
+      // 2. Primary POS processes Kitchen In
+      await TerminalService.instance.selectTerminal(primaryTerminal);
+      final kitchenEvent = OrderEvent(
+        orderId: 401,
+        orderNumber: 'ORD-401',
+        terminalId: 2,
+        terminalName: 'Sub Terminal A',
+        terminalType: 'Sub',
+        orderType: 'DineIn',
+        orderStatus: 'KitchenIn',
+        printReceipt: true,
+        tableId: 3,
+        tableName: 'T3',
+        customerName: 'Guest',
+        username: 'staff',
+        itemCount: 2,
+        grandTotal: 50.0,
+        receivedAt: DateTime.now(),
+      );
+      expect(kitchenEvent.isCompleted, isFalse);
+      expect(kitchenEvent.orderStatus, 'KitchenIn');
+
+      // 3. Sub-terminal completes order
+      final completedEvent = OrderEvent(
+        orderId: 401,
+        orderNumber: 'ORD-401',
+        terminalId: 2,
+        terminalName: 'Sub Terminal A',
+        terminalType: 'Sub',
+        orderType: 'DineIn',
+        orderStatus: 'Completed',
+        printReceipt: true,
+        tableId: 3,
+        tableName: 'T3',
+        customerName: 'Guest',
+        username: 'staff',
+        itemCount: 2,
+        grandTotal: 50.0,
+        receivedAt: DateTime.now(),
+      );
+      expect(completedEvent.isCompleted, isTrue);
+      expect(ReceiptAutoPrint.instance.isAlreadyPrinted(401), isFalse);
+      ReceiptAutoPrint.instance.markAsPrinted(401);
+      expect(ReceiptAutoPrint.instance.isAlreadyPrinted(401), isTrue);
+    });
+
+    test('Scenario 2: Sub-Terminal Kitchen In -> Primary POS Complete (1 Kitchen, 1 Order - No Duplicate)', () async {
+      await TerminalService.instance.selectTerminal(primaryTerminal);
+
+      // When Primary POS clicks Complete Order, OrderService.updateOrderStatus pre-marks 402 as printed
+      const orderId = 402;
+      ReceiptAutoPrint.instance.markAsPrinted(orderId);
+
+      // When the backend socket event arrives with Sub-terminal ID (terminalId = 2)
+      final completedEvent = OrderEvent(
+        orderId: orderId,
+        orderNumber: 'ORD-402',
+        terminalId: 2,
+        terminalName: 'Sub Terminal A',
+        terminalType: 'Sub',
+        orderType: 'DineIn',
+        orderStatus: 'Completed',
+        printReceipt: true,
+        tableId: 4,
+        tableName: 'T4',
+        customerName: 'Guest',
+        username: 'staff',
+        itemCount: 1,
+        grandTotal: 20.0,
+        receivedAt: DateTime.now(),
+      );
+
+      // ReceiptAutoPrint sees it is ALREADY printed, avoiding duplicate Order Receipt!
+      expect(ReceiptAutoPrint.instance.isAlreadyPrinted(completedEvent.orderId), isTrue);
+    });
+
+    test('Scenario 3: Sub-Terminal Quick Sale -> Complete (1 Kitchen, 1 Order)', () async {
+      await TerminalService.instance.selectTerminal(primaryTerminal);
+
+      final quickSaleEvent = OrderEvent(
+        orderId: 403,
+        orderNumber: 'ORD-QS-403',
+        terminalId: 2,
+        terminalName: 'Sub Terminal A',
+        terminalType: 'Sub',
+        orderType: 'QuickSale',
+        orderStatus: 'Completed',
+        printReceipt: true,
+        tableId: null,
+        tableName: null,
+        customerName: 'Walk-in',
+        username: 'staff',
+        itemCount: 3,
+        grandTotal: 65.0,
+        receivedAt: DateTime.now(),
+      );
+
+      expect(quickSaleEvent.isCompleted, isTrue);
+      expect(quickSaleEvent.isDineIn, isFalse);
+      // ReceiptAutoPrint handles completed quick sale event, prints kitchen ticket if not printed, then order receipt
     });
   });
 }

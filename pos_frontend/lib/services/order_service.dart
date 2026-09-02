@@ -3,6 +3,7 @@ import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../utils/kitchen_delta.dart';
 import 'auth_service.dart';
+import 'receipt_auto_print.dart';
 import 'terminal_service.dart';
 
 /// A kitchen print this terminal has claimed and now owes an answer for.
@@ -450,6 +451,13 @@ class OrderService {
   ///
   /// Valid statuses: 'Pending', 'KitchenIn', 'Completed', 'Cancelled'.
   Future<Map<String, dynamic>> updateOrderStatus(int orderId, String newStatus) async {
+    // If Primary POS is completing this order, pre-mark as printed to prevent socket race duplicate
+    if (newStatus == statusCompleted &&
+        (TerminalService.instance.current?.isPrimary ?? false) &&
+        orderId > 0) {
+      ReceiptAutoPrint.instance.markAsPrinted(orderId);
+    }
+
     try {
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/status');
       final response = await client

@@ -1351,7 +1351,10 @@ class _DineInScreenState extends State<DineInScreen>
   Future<void> _refreshKitchenSent(int tableId, int orderId) async {
     final sent = await OrderService.instance.getKitchenSentQuantities(orderId);
     if (sent == null || !mounted) return;
-    setState(() => _stateFor(tableId).kitchenSent = sent);
+    setState(() {
+      _stateFor(tableId).kitchenSent = sent;
+      _stateFor(tableId).hasLocalEdits = false;
+    });
   }
 
   /// Saves the current cart onto this table's open order and prints whatever
@@ -1652,68 +1655,80 @@ class _DineInScreenState extends State<DineInScreen>
     final table = _cartTable!;
     final cartState = _stateFor(table.id);
 
-    String orderNum = 'ORD-DINEIN';
+    String orderNum = cartState.activeOrderNumber ?? 'ORD-DINEIN';
+    final existingOrderId = cartState.activeOrderId;
+    int orderId = existingOrderId ?? 0;
 
-    // The cart is saved first, whether or not Kitchen In was ever pressed.
-    //
-    // Completing used to write only the status when a Kitchen In order already
-    // existed, which left the stored order holding the items as they were at
-    // the last Kitchen In. A round added after it was charged for on the
-    // receipt — built from this cart — and missing from Sales History, and the
-    // kitchen was never told about it either. One save closes all three gaps.
-    //
-    // Sent as KitchenIn rather than Completed so it folds into the table's open
-    // order instead of opening a second one; the status is moved on below.
-    final saveRes = await OrderService.instance.placeOrder(
-      items: _currentCart.map((i) => i.toOrderItem()).toList(),
-      subtotal: _subtotal,
-      discountType: cartState.discountType,
-      discountValue: cartState.discountValue,
-      discountAmount: _discountAmount,
-      taxPercentage: _taxPercentage,
-      taxAmount: _taxAmount,
-      grandTotal: _grandTotal,
-      orderStatus: OrderService.statusKitchenIn,
-      orderType: OrderService.typeDineIn,
-      floorId: table.floorId,
-      floorName: table.floorName,
-      tableId: table.id,
-      tableName: table.tableName,
-    );
+    // If the table was already sent to Kitchen In and has no pending unsent kitchen items:
+    // Complete the order directly without re-saving as KitchenIn or reprinting the kitchen ticket.
+    final alreadySentToKitchen = (existingOrderId != null && existingOrderId > 0) && !cartState.hasPendingKitchenWork;
 
-    if (!mounted) return;
+    KitchenDeltaResult? kitchenResult;
+    Map<String, dynamic> res;
 
-    if (saveRes['success'] != true) {
-      Navigator.pop(context);
-      _showSnackBar(
-        saveRes['message'] ?? 'Failed to save the order',
-        isError: true,
+    if (alreadySentToKitchen) {
+      final finalOrderId = existingOrderId;
+      ReceiptAutoPrint.instance.markAsPrinted(finalOrderId);
+
+      res = await OrderService.instance.updateOrderStatus(
+        finalOrderId,
+        OrderService.statusCompleted,
       );
-      return;
+    } else {
+      // Direct checkout or table with newly added items: save changes.
+      final saveRes = await OrderService.instance.placeOrder(
+        items: _currentCart.map((i) => i.toOrderItem()).toList(),
+        subtotal: _subtotal,
+        discountType: cartState.discountType,
+        discountValue: cartState.discountValue,
+        discountAmount: _discountAmount,
+        taxPercentage: _taxPercentage,
+        taxAmount: _taxAmount,
+        grandTotal: _grandTotal,
+        orderStatus: OrderService.statusKitchenIn,
+        orderType: OrderService.typeDineIn,
+        floorId: table.floorId,
+        floorName: table.floorName,
+        tableId: table.id,
+        tableName: table.tableName,
+      );
+
+      if (!mounted) return;
+
+      if (saveRes['success'] != true) {
+        Navigator.pop(context);
+        _showSnackBar(
+          saveRes['message'] ?? 'Failed to save the order',
+          isError: true,
+        );
+        return;
+      }
+
+      orderId = AppConstants.parseInt(saveRes['order_id']);
+      cartState.activeOrderId = orderId > 0 ? orderId : cartState.activeOrderId;
+      orderNum = saveRes['order_number'] as String? ??
+          cartState.activeOrderNumber ??
+          orderNum;
+      cartState.activeOrderNumber = orderNum;
+
+      // Print any pending unsent items for the kitchen
+      kitchenResult = orderId > 0
+          ? await ReceiptService.printKitchenDelta(
+              order: {'id': orderId, 'order_number': orderNum},
+            )
+          : null;
+      if (!mounted) return;
+
+      final finalOrderId = cartState.activeOrderId ?? orderId;
+      if (finalOrderId > 0) {
+        ReceiptAutoPrint.instance.markAsPrinted(finalOrderId);
+      }
+
+      res = await OrderService.instance.updateOrderStatus(
+        finalOrderId,
+        OrderService.statusCompleted,
+      );
     }
-
-    final orderId = AppConstants.parseInt(saveRes['order_id']);
-    cartState.activeOrderId = orderId > 0 ? orderId : cartState.activeOrderId;
-    orderNum = saveRes['order_number'] as String? ??
-        cartState.activeOrderNumber ??
-        orderNum;
-    cartState.activeOrderNumber = orderNum;
-
-    // Anything the kitchen has not seen goes out now, before the order closes.
-    // Ordinarily there is nothing: Kitchen In has already sent it, and this
-    // prints nothing at all. It matters for a table charged straight from the
-    // counter — the food still has to be cooked from something.
-    final kitchenResult = orderId > 0
-        ? await ReceiptService.printKitchenDelta(
-            order: {'id': orderId, 'order_number': orderNum},
-          )
-        : null;
-    if (!mounted) return;
-
-    final res = await OrderService.instance.updateOrderStatus(
-      cartState.activeOrderId ?? orderId,
-      OrderService.statusCompleted,
-    );
 
     if (!mounted) return;
     Navigator.pop(context);

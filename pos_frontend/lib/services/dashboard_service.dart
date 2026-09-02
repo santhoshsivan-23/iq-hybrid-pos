@@ -126,4 +126,14 @@ class DashboardService {
       ),
     );
   }
+
+  /// Category-wise sales contribution for [date] (defaults to today on the server).
+  Future<CategorySalesData> getCategorySales({String? date}) async {
+    final body = await _get('/api/dashboard/category-sales', {
+      if (date != null && date.isNotEmpty) 'date': date,
+    });
+
+    return CategorySalesData.fromJson(body);
+  }
 }
+
