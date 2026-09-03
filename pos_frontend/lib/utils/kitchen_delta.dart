@@ -28,7 +28,8 @@ import '../constants/app_constants.dart';
 /// Terminal app builds the same key. A disagreement anywhere here reads as
 /// "this line is brand new" and reprints something the kitchen already has.
 String kitchenItemKey(int? productId, String formattedName, double price) {
-  return '${productId ?? 0}|$formattedName|${price.toStringAsFixed(2)}';
+  final cleanName = formattedName.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  return '${productId ?? 0}|$cleanName|${price.toStringAsFixed(2)}';
 }
 
 /// One line of a kitchen ticket: what to cook, or what to cancel.

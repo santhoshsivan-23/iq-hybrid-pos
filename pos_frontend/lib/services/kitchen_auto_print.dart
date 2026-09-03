@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'order_service.dart';
 import 'print_gate.dart';
 import 'printer_service.dart';
+import 'receipt_auto_print.dart';
 import 'receipt_service.dart';
 import 'socket_service.dart';
 import 'terminal_service.dart';
@@ -53,22 +54,13 @@ class KitchenAutoPrint {
     if (currentTerminal == null || !currentTerminal.isPrimary) return;
     if (!PrintGate.allowed) return;
 
-    // For Dine-In orders, KitchenAutoPrint acts only when entering the kitchen (KitchenIn / Pending / New).
-    // A Dine-In order reaching Completed status must NEVER trigger an automatic kitchen print
-    // because the kitchen already received the food ticket during Kitchen In.
-    if (event.isDineIn && event.isCompleted) return;
+    // Any order reaching Completed status must NEVER trigger an automatic kitchen print
+    // because kitchen tickets are printed during Kitchen In / creation, and Completed
+    // should print ONLY the Customer Order Receipt.
+    if (event.isCompleted) return;
 
-    // An order this terminal placed/handled itself has already printed through
-    // the local screen's own print path.
-    final mine = event.terminalId;
-    final here = currentTerminal.id;
-    if (mine != null && here != null && mine == here) return;
-
-    // Check if receipt/ticket printing is enabled for the originating terminal.
-    if (!event.printReceipt) return;
-    if (!TerminalService.instance.isReceiptPrintEnabledForTerminal(event.terminalId)) {
-      return;
-    }
+    // If this order was completed on Primary POS via local screen UI, skip.
+    if (ReceiptAutoPrint.instance.isAlreadyPrinted(event.orderId)) return;
 
     // Check if this device actually has an active kitchen printer configured.
     // If no kitchen printer is connected to this terminal, skip quietly.

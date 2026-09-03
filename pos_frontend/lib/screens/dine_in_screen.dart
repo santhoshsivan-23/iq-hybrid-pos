@@ -1655,6 +1655,15 @@ class _DineInScreenState extends State<DineInScreen>
     final table = _cartTable!;
     final cartState = _stateFor(table.id);
 
+    if (cartState.activeOrderId == null || cartState.activeOrderId! <= 0) {
+      final active = await OrderService.instance.getActiveOrderForTable(table.id);
+      if (active != null) {
+        cartState.activeOrderId = AppConstants.parseInt(active['id']);
+        cartState.activeOrderNumber = active['order_number'] as String?;
+        cartState.kitchenSent = kitchenSentFromOrder(active);
+      }
+    }
+
     String orderNum = cartState.activeOrderNumber ?? 'ORD-DINEIN';
     final existingOrderId = cartState.activeOrderId;
     int orderId = existingOrderId ?? 0;

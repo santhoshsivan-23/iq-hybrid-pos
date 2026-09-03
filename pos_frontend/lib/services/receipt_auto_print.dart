@@ -31,28 +31,35 @@ class ReceiptAutoPrint {
   /// Orders currently in flight to prevent concurrent duplicate print jobs.
   final Set<int> _inFlight = {};
 
-  /// Order IDs that have already had an order receipt printed (either via
-  /// auto-print or local payment completion).
+  /// Orders this device has already put a customer receipt on paper for —
+  /// either through this listener or through a local checkout screen that
+  /// printed the receipt itself before saving the status change.
+  ///
+  /// This is the guard that actually matters for cross-terminal duplicates:
+  /// `event.terminalId` on an `order.updated` broadcast reflects the order's
+  /// *originating* terminal (set once, at creation), not whoever just
+  /// changed its status. A table that was Kitchen In'd from a Sub Terminal
+  /// and then completed on this Primary POS still carries the Sub's
+  /// terminal id, so the `terminalId == here` check below cannot catch it —
+  /// without this cache the local checkout print and this listener's print
+  /// both fire for the same order.
   final Set<int> _printedOrderIds = {};
 
-  static const int _maxHistory = 500;
-
-  /// Marks an order ID as printed so ReceiptAutoPrint will never print a duplicate copy.
+  /// Call right before (or immediately after) a local screen prints an
+  /// order's customer receipt itself, so this listener does not print a
+  /// second copy when the resulting `order.updated` event bounces back.
   void markAsPrinted(int orderId) {
-    if (orderId <= 0) return;
-    if (_printedOrderIds.length >= _maxHistory) {
-      _printedOrderIds.clear();
-    }
-    _printedOrderIds.add(orderId);
+    if (orderId > 0) _printedOrderIds.add(orderId);
   }
 
-  /// Whether an order ID has already been marked as printed.
+  /// Whether [orderId] has already had its customer receipt printed on this
+  /// device this session.
   bool isAlreadyPrinted(int orderId) => _printedOrderIds.contains(orderId);
 
-  /// Clears the printed order cache (for testing or reset).
+  /// Clears in-flight tasks and the printed-order cache.
   void clearPrintedHistory() {
-    _printedOrderIds.clear();
     _inFlight.clear();
+    _printedOrderIds.clear();
   }
 
   /// Starts listening for completed Sub-terminal orders and prints their receipts.
@@ -72,6 +79,7 @@ class ReceiptAutoPrint {
     _sub?.cancel();
     _sub = null;
     _inFlight.clear();
+    _printedOrderIds.clear();
   }
 
   bool get isRunning => _running;
@@ -91,21 +99,8 @@ class ReceiptAutoPrint {
     final orderId = event.orderId;
     if (orderId <= 0) return;
 
-    // Deduplication: if this order was already printed, skip it.
-    if (_printedOrderIds.contains(orderId)) return;
-
-    // Check if receipt printing is enabled for the originating terminal.
-    if (!event.printReceipt) return;
-    if (!TerminalService.instance.isReceiptPrintEnabledForTerminal(event.terminalId)) {
-      return;
-    }
-
-    // By default, skip orders completed on this device — the payment/completion screen
-    // already handled the direct receipt preview/print for the local operator.
-    if (skipOwnTerminal) {
-      final here = currentTerminal.id;
-      if (event.terminalId != null && event.terminalId == here) return;
-    }
+    // If local checkout UI on Primary POS already printed this order's receipt, skip.
+    if (isAlreadyPrinted(orderId)) return;
 
     // Check that the Order Receipt role is active and a printer is available locally.
     final roleActive =
@@ -116,7 +111,6 @@ class ReceiptAutoPrint {
 
     try {
       await _printReceiptForOrder(orderId);
-      markAsPrinted(orderId);
     } finally {
       _inFlight.remove(orderId);
     }

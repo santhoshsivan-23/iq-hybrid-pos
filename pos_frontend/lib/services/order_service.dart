@@ -451,7 +451,7 @@ class OrderService {
   ///
   /// Valid statuses: 'Pending', 'KitchenIn', 'Completed', 'Cancelled'.
   Future<Map<String, dynamic>> updateOrderStatus(int orderId, String newStatus) async {
-    // If Primary POS is completing this order, pre-mark as printed to prevent socket race duplicate
+    // If Primary POS is completing this order, pre-mark as printed to prevent socket race duplicates
     if (newStatus == statusCompleted &&
         (TerminalService.instance.current?.isPrimary ?? false) &&
         orderId > 0) {
@@ -459,12 +459,16 @@ class OrderService {
     }
 
     try {
-      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/status');
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/status');
+      final currentTerminal = TerminalService.instance.current;
       final response = await client
           .put(
             uri,
-            headers: AppConstants.jsonHeaders,
-            body: jsonEncode({'order_status': newStatus}),
+            headers: await _authedJsonHeaders(),
+            body: jsonEncode({
+              'order_status': newStatus,
+              if (currentTerminal != null) 'terminal_id': currentTerminal.id,
+            }),
           )
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;

@@ -260,8 +260,8 @@ class SocketService {
           .setTransports(['websocket', 'polling'])
           .enableAutoConnect()
           .enableReconnection()
-          .setReconnectionDelay(2000)
-          .setReconnectionDelayMax(10000)
+          .setReconnectionDelay(500)
+          .setReconnectionDelayMax(2000)
           // Skip the ngrok browser-warning page and the Cloudflare tunnel
           // reminder that would otherwise intercept the initial HTTP request
           // and return HTML instead of a Socket.IO handshake response.
@@ -327,12 +327,18 @@ class SocketService {
       _orderCreatedCtrl.add(event);
     });
 
-    // Items added to a table's already-open order. The backend folds those into
-    // the existing row and emits `order.updated` instead of `order.created`, so
-    // a board that only listened for the latter never saw the second round.
+    // Items added to a table's already-open order or status updates (e.g. Kitchen In).
     socket.on('order.updated', (data) {
       final event = _parseOrder(data);
-      if (event != null) _orderChangedCtrl.add(event);
+      if (event == null) return;
+
+      _orderChangedCtrl.add(event);
+
+      // Forward external order update notifications so header alerts & notification bell fire.
+      final mine = TerminalService.instance.current?.id;
+      if (mine != null && event.terminalId == mine) return;
+
+      _orderCreatedCtrl.add(event);
     });
 
     // ── Kitchen-ticket events (additive — order events above untouched) ───

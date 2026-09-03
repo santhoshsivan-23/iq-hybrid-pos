@@ -336,15 +336,21 @@ class FloorPlanState extends ChangeNotifier {
     final tableId = event.tableId;
     if (tableId == null) return;
 
+    final isClosed = event.isCompleted || event.orderStatus == 'Cancelled';
+    final targetStatus = isClosed ? 'Available' : 'Reserved';
+    final hasActive = !isClosed;
+    final activeId = isClosed ? null : event.orderId;
+    final activeNum = isClosed ? null : event.orderNumber;
+
     await _mutateTable(tableId, (t) => TableModel(
           id: t.id,
           floorId: t.floorId,
           floorName: t.floorName,
           tableName: t.tableName,
-          status: 'Reserved',
-          hasActiveOrder: true,
-          activeOrderId: event.orderId,
-          activeOrderNumber: event.orderNumber,
+          status: targetStatus,
+          hasActiveOrder: hasActive,
+          activeOrderId: activeId,
+          activeOrderNumber: activeNum,
           qrUrl: t.qrUrl,
           qrDataUrl: t.qrDataUrl,
           createdAt: t.createdAt,
@@ -352,10 +358,10 @@ class FloorPlanState extends ChangeNotifier {
 
     await _persistTableStatus(
       tableId: tableId,
-      status: 'Reserved',
-      hasActiveOrder: true,
-      activeOrderId: event.orderId,
-      activeOrderNumber: event.orderNumber,
+      status: targetStatus,
+      hasActiveOrder: hasActive,
+      activeOrderId: activeId,
+      activeOrderNumber: activeNum,
     );
   }
 

@@ -116,11 +116,11 @@ class NotificationCenter extends ChangeNotifier {
     // the list stays what it says it is — orders from the floor.
     if (!event.isFromSubTerminal) return;
 
-    // A reconnecting socket can redeliver a broadcast, and the same order
-    // arriving twice would spend two of the ten slots saying the same thing.
-    if (_items.any((n) => n.orderId == event.orderId)) return;
-
+    // Play notification sound on arrival of external order/update event
     NotificationSound.instance.playNewOrder();
+
+    // Remove older entry for the same order if present so the update moves to the top
+    _items.removeWhere((n) => n.orderId == event.orderId);
 
     _items.insert(
       0,

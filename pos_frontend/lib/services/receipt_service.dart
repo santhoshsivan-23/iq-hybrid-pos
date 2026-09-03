@@ -272,6 +272,12 @@ class ReceiptService {
     final batch = await OrderService.instance.claimKitchenBatch(orderId);
     if (batch == null) return const KitchenDeltaResult.nothingPending();
 
+    if (batch.delta.isEmpty) {
+      await OrderService.instance
+          .settleKitchenBatch(orderId, batch.batchId, printed: true);
+      return const KitchenDeltaResult.nothingPending();
+    }
+
     var printed = false;
     String? error;
 
