@@ -99,6 +99,8 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
     if (!mounted) return;
     // Dine-In belongs to the Kitchen In board, not this one.
     if (event.isDineIn) return;
+    // Completed Quick Sale orders are never shown on this board; skip refetch.
+    if (event.isCompleted) return;
 
     if (_busyIds.isNotEmpty) {
       _refreshQueued = true;
@@ -278,6 +280,8 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
       return;
     }
 
+    // Print kitchen ticket if not claimed/printed yet (Case 4: Complete without Kitchen In)
+    await ReceiptService.printKitchenTicket(order: order);
     await ReceiptService.printOrderReceipt(context: context, order: order);
     if (!mounted) return;
 

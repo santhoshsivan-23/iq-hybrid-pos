@@ -400,6 +400,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   /// Sends an order's receipt to every enabled USB / LAN printer, using the
   /// same receipt layout as the JavaScript implementation.
   Future<void> _printReceiptFor(Map<String, dynamic> order) async {
+    await ReceiptService.printKitchenTicket(order: order);
     await ReceiptService.printOrderReceipt(context: context, order: order);
   }
 

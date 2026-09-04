@@ -68,6 +68,8 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
     if (!mounted) return;
     // Quick Sales belong to the Kitchen In (T) board, not this one.
     if (!event.isDineIn) return;
+    // Completed Dine-In orders leave the kitchen queue; skip refetch.
+    if (event.isCompleted) return;
 
     // A refetch mid-completion would resurrect the card the optimistic removal
     // has just taken off the board, before the server has committed the status.

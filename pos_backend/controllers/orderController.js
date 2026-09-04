@@ -22,7 +22,7 @@ async function generateOrderNumber() {
 
 // ── Valid statuses & types ──────────────────────────────────────
 const VALID_STATUSES = ['Pending', 'KitchenIn', 'Completed', 'Cancelled', 'Canceled'];
-const VALID_TYPES    = ['QuickSale', 'DineIn'];
+const VALID_TYPES = ['QuickSale', 'DineIn'];
 const VALID_PAYMENTS = ['Cash', 'Credit Card', 'Debit Card', 'UPI', 'Wallet', 'Other'];
 // Mirrors terminals.terminal_type. Whitelisted rather than interpolated so the
 // filter cannot be used to smuggle SQL through the query string.
@@ -51,24 +51,24 @@ async function resolveTerminal(terminalId, businessId) {
 async function createOrder(req, res) {
   try {
     const {
-      business_id    = '100',
-      items          = [],
-      subtotal       = 0,
-      discount_type  = 'none',
+      business_id = '100',
+      items = [],
+      subtotal = 0,
+      discount_type = 'none',
       discount_value = 0,
       discount_amount = 0,
-      tax_percentage  = 5.0,
-      tax_amount      = 0,
-      grand_total     = 0,
-      order_status    = 'Pending',
-      floor_id        = null,
-      floor_name      = null,
-      table_id        = null,
-      table_name      = null,
-      order_type      = 'QuickSale',
-      customer_name   = null,
-      payment_method  = 'Cash',
-      terminal_id     = null,
+      tax_percentage = 5.0,
+      tax_amount = 0,
+      grand_total = 0,
+      order_status = 'Pending',
+      floor_id = null,
+      floor_name = null,
+      table_id = null,
+      table_name = null,
+      order_type = 'QuickSale',
+      customer_name = null,
+      payment_method = 'Cash',
+      terminal_id = null,
     } = req.body;
 
     if (!Array.isArray(items) || items.length === 0) {
@@ -105,12 +105,12 @@ async function createOrder(req, res) {
       : String(business_id || '100').trim();
 
     const discountTypeVal = (typeof discount_type === 'string' && discount_type) ? discount_type : 'none';
-    const subtotalVal   = parseFloat(subtotal)        || 0;
-    const discountVal   = parseFloat(discount_value)  || 0;
-    const discountAmt   = parseFloat(discount_amount) || 0;
-    const taxPct        = parseFloat(tax_percentage)  || 0;
-    const taxAmt        = parseFloat(tax_amount)      || 0;
-    const totalVal      = parseFloat(grand_total)     || 0;
+    const subtotalVal = parseFloat(subtotal) || 0;
+    const discountVal = parseFloat(discount_value) || 0;
+    const discountAmt = parseFloat(discount_amount) || 0;
+    const taxPct = parseFloat(tax_percentage) || 0;
+    const taxAmt = parseFloat(tax_amount) || 0;
+    const totalVal = parseFloat(grand_total) || 0;
 
     // Normalize status (accept Canceled -> Cancelled or vice versa)
     let statusVal = 'Pending';
@@ -123,21 +123,21 @@ async function createOrder(req, res) {
 
     // Customer + payment method surface on the dashboard's Recent Orders table.
     const customerVal = customer_name ? String(customer_name).trim().substring(0, 150) : (req.customer?.name ?? null);
-    const paymentVal  = VALID_PAYMENTS.includes(payment_method) ? payment_method : 'Cash';
+    const paymentVal = VALID_PAYMENTS.includes(payment_method) ? payment_method : 'Cash';
 
     // For QuickSale, floor/table must always be NULL
-    const fId   = (typeVal === 'DineIn' && floor_id != null) ? parseInt(floor_id, 10) : null;
+    const fId = (typeVal === 'DineIn' && floor_id != null) ? parseInt(floor_id, 10) : null;
     const fName = (typeVal === 'DineIn' && floor_name) ? String(floor_name).trim() : null;
-    const tId   = (typeVal === 'DineIn' && table_id != null) ? parseInt(table_id, 10) : null;
+    const tId = (typeVal === 'DineIn' && table_id != null) ? parseInt(table_id, 10) : null;
     const tName = (typeVal === 'DineIn' && table_name) ? String(table_name).trim() : null;
 
     // Who placed this, and from where. `req.user` is set by attachUser when the
     // client sent a token; both stay null for the older unauthenticated callers.
     const terminal = await resolveTerminal(terminal_id, businessId);
-    const termId   = terminal?.id ?? null;
+    const termId = terminal?.id ?? null;
     const termName = terminal?.terminal_name ?? null;
     const termType = terminal?.terminal_type ?? null;
-    const userId   = req.user?.id ?? null;
+    const userId = req.user?.id ?? null;
     const userName = req.user?.username ?? null;
 
     // Check if an active KitchenIn order already exists for this DineIn table
@@ -171,9 +171,9 @@ async function createOrder(req, res) {
             user_id = COALESCE(user_id, ?), username = COALESCE(username, ?)
            WHERE id = ?`,
           [subtotalVal, discountTypeVal, discountVal, discountAmt, taxPct, taxAmt, totalVal,
-           customerVal, paymentVal,
-           termId, termName, termType, userId, userName,
-           orderId]
+            customerVal, paymentVal,
+            termId, termName, termType, userId, userName,
+            orderId]
         );
 
         // Clear existing items to insert updated list
@@ -221,10 +221,10 @@ async function createOrder(req, res) {
 
     // Insert order items
     for (const item of items) {
-      const prodId    = item.product_id ? parseInt(item.product_id, 10) : null;
-      const prodName  = String(item.product_name || 'Product').trim();
-      const qty       = parseInt(item.quantity, 10) || 1;
-      const price     = parseFloat(item.price) || 0;
+      const prodId = item.product_id ? parseInt(item.product_id, 10) : null;
+      const prodName = String(item.product_name || 'Product').trim();
+      const qty = parseInt(item.quantity, 10) || 1;
+      const price = parseFloat(item.price) || 0;
       const itemTotal = price * qty;
 
       await db.execute(
@@ -281,28 +281,28 @@ async function createOrder(req, res) {
           if (newItems && newItems.length > 0) {
             ticketItems = newItems;
           }
-        } catch (_) {}
+        } catch (_) { }
       }
       await createTicketForOrder({
         orderId,
-        orderNumber:  finalOrderNum,
-        orderType:    typeVal,
+        orderNumber: finalOrderNum,
+        orderType: typeVal,
         businessId,
-        tableId:      tId,
-        tableName:    tName,
+        tableId: tId,
+        tableName: tName,
         customerName: customerVal,
-        items:        ticketItems,
+        items: ticketItems,
       });
     } else if (typeVal === 'QuickSale' && (statusVal === 'Completed' || statusVal === 'KitchenIn')) {
       await createTicketForOrder({
         orderId,
-        orderNumber:  finalOrderNum,
-        orderType:    typeVal,
+        orderNumber: finalOrderNum,
+        orderType: typeVal,
         businessId,
-        tableId:      null,
-        tableName:    null,
+        tableId: null,
+        tableName: null,
         customerName: customerVal,
-        items:        items,
+        items: items,
       });
     }
 
@@ -313,57 +313,57 @@ async function createOrder(req, res) {
     const isUpdate = !!existingOrderId;
     try {
       emitToBusiness(businessId, isUpdate ? 'order.updated' : 'order.created', {
-        order_id:      orderId,
-        order_number:  finalOrderNum,
-        business_id:   businessId,
-        terminal_id:   termId,
+        order_id: orderId,
+        order_number: finalOrderNum,
+        business_id: businessId,
+        terminal_id: termId,
         terminal_name: termName,
         terminal_type: termType,
         // Whether the originating terminal has receipt printing enabled.
         // The Primary Terminal's ReceiptAutoPrint service reads this to decide
         // whether to auto-print the customer receipt when an order completes.
         print_receipt: terminal ? (terminal.print_receipt === 1 || terminal.print_receipt === true) : true,
-        user_id:       userId,
-        username:      userName,
-        order_type:    typeVal,
-        order_status:  statusVal,
-        table_id:      tId,
-        table_name:    tName,
+        user_id: userId,
+        username: userName,
+        order_type: typeVal,
+        order_status: statusVal,
+        table_id: tId,
+        table_name: tName,
         customer_name: customerVal,
-        item_count:    items.length,
-        grand_total:   totalVal,
-        timestamp:     new Date().toISOString(),
+        item_count: items.length,
+        grand_total: totalVal,
+        timestamp: new Date().toISOString(),
       });
     } catch (emitError) {
       console.error('order broadcast failed:', emitError.message);
     }
 
     return res.status(201).json({
-      success:      true,
-      message:      'Order placed successfully.',
-      order_id:     orderId,
+      success: true,
+      message: 'Order placed successfully.',
+      order_id: orderId,
       order_number: finalOrderNum,
-      grand_total:  totalVal,
+      grand_total: totalVal,
       order_status: statusVal,
-      order_type:   typeVal,
-      table_name:   tName,
-      terminal_id:   termId,
+      order_type: typeVal,
+      table_name: tName,
+      terminal_id: termId,
       terminal_name: termName,
       terminal_type: termType,
       order: {
-        id:             orderId,
-        order_number:   finalOrderNum,
-        grand_total:    totalVal,
-        subtotal:       subtotalVal,
+        id: orderId,
+        order_number: finalOrderNum,
+        grand_total: totalVal,
+        subtotal: subtotalVal,
         tax_percentage: taxPct,
-        tax_amount:     taxAmt,
-        order_status:   statusVal,
-        order_type:     typeVal,
-        table_id:       tId,
-        table_name:     tName,
-        customer_name:  customerVal,
+        tax_amount: taxAmt,
+        order_status: statusVal,
+        order_type: typeVal,
+        table_id: tId,
+        table_name: tName,
+        customer_name: customerVal,
         payment_method: paymentVal,
-        items:          items,
+        items: items,
       },
     });
   } catch (error) {
@@ -380,25 +380,25 @@ async function createOrder(req, res) {
 async function getOrders(req, res) {
   try {
     const {
-      page       = 1,
-      limit      = 40,
-      status     = '',
-      floor_id   = '',
-      table_id   = '',
+      page = 1,
+      limit = 40,
+      status = '',
+      floor_id = '',
+      table_id = '',
       order_type = '',
       start_date = '',
-      end_date   = '',
+      end_date = '',
       terminal_type = '',
     } = req.query;
 
-    const pageNum  = Math.max(1, parseInt(page, 10)  || 1);
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.max(1, parseInt(limit, 10) || 40);
-    const offset   = (pageNum - 1) * limitNum;
+    const offset = (pageNum - 1) * limitNum;
 
-    let sql      = 'SELECT * FROM orders';
+    let sql = 'SELECT * FROM orders';
     let countSql = 'SELECT COUNT(*) as total FROM orders';
     const whereClauses = [];
-    const params       = [];
+    const params = [];
 
     if (status && VALID_STATUSES.includes(status)) {
       const matchStatus = (status === 'Canceled') ? 'Cancelled' : status;
@@ -441,15 +441,15 @@ async function getOrders(req, res) {
 
     if (whereClauses.length > 0) {
       const whereStr = ' WHERE ' + whereClauses.join(' AND ');
-      sql      += whereStr;
+      sql += whereStr;
       countSql += whereStr;
     }
 
     sql += ` ORDER BY created_at DESC LIMIT ${limitNum} OFFSET ${offset}`;
 
-    const [orders]   = await db.execute(sql, params);
+    const [orders] = await db.execute(sql, params);
     const [countRes] = await db.execute(countSql, params);
-    const total      = countRes[0].total;
+    const total = countRes[0].total;
 
     // Fetch line items for each order
     for (const ord of orders) {
@@ -470,8 +470,8 @@ async function getOrders(req, res) {
       orders,
       pagination: {
         total,
-        page:       pageNum,
-        limit:      limitNum,
+        page: pageNum,
+        limit: limitNum,
         totalPages: Math.ceil(total / limitNum) || 1,
       },
     });
@@ -491,7 +491,7 @@ async function getOrderStats(req, res) {
     const [compRes] = await db.execute('SELECT COUNT(*) as cnt FROM orders WHERE order_status = "Completed"');
     const [pendRes] = await db.execute('SELECT COUNT(*) as cnt FROM orders WHERE order_status = "Pending"');
     const [cancRes] = await db.execute('SELECT COUNT(*) as cnt FROM orders WHERE order_status IN ("Cancelled", "Canceled")');
-    const [kitRes]  = await db.execute('SELECT COUNT(*) as cnt FROM orders WHERE order_status = "KitchenIn"');
+    const [kitRes] = await db.execute('SELECT COUNT(*) as cnt FROM orders WHERE order_status = "KitchenIn"');
 
     return res.status(200).json({
       success: true,
@@ -547,8 +547,8 @@ async function deleteCancelledOrders(req, res) {
 // PUT /api/orders/:id/status - Update Order Status
 async function updateOrderStatus(req, res) {
   try {
-    const { id }           = req.params;
-    let { order_status }   = req.body;
+    const { id } = req.params;
+    let { order_status } = req.body;
 
     if (!order_status || !VALID_STATUSES.includes(order_status)) {
       return res.status(400).json({
@@ -615,39 +615,58 @@ async function updateOrderStatus(req, res) {
                 [id]
               );
               await createTicketForOrder({
-                orderId:      parseInt(id, 10),
-                orderNumber:  ord.order_number,
-                orderType:    ord.order_type,
-                businessId:   ord.business_id,
-                tableId:      ord.table_id,
-                tableName:    ord.table_name,
+                orderId: parseInt(id, 10),
+                orderNumber: ord.order_number,
+                orderType: ord.order_type,
+                businessId: ord.business_id,
+                tableId: ord.table_id,
+                tableName: ord.table_name,
                 customerName: ord.customer_name,
-                items:        orderItems,
+                items: orderItems,
               });
             }
           }
         }
 
+        // Determine which terminal performed this update (if passed in request body)
+        const reqTermId = req.body?.terminal_id ? parseInt(req.body.terminal_id, 10) : null;
+        const actingTerminal = reqTermId ? await resolveTerminal(reqTermId, bId) : null;
+
+        const broadcastTermId       = actingTerminal?.id ?? ord.terminal_id;
+        const broadcastTermName     = actingTerminal?.terminal_name ?? null;
+        const broadcastTermType     = actingTerminal?.terminal_type ?? ord.terminal_type;
+        const broadcastPrintReceipt = actingTerminal
+          ? (actingTerminal.print_receipt === 1 || actingTerminal.print_receipt === true)
+          : printReceipt;
+
         // Real-time notification to all terminals and smart ordering web apps
         emitToBusiness(bId, 'order.updated', {
-          order_id:     parseInt(id, 10),
-          order_number: ord.order_number,
-          table_id:     ord.table_id,
-          order_status: order_status,
-          terminal_id:  ord.terminal_id,
-          terminal_type: ord.terminal_type,
-          print_receipt: printReceipt,
+          order_id:      parseInt(id, 10),
+          order_number:  ord.order_number,
+          table_id:      ord.table_id,
+          table_name:    ord.table_name,
+          customer_name: ord.customer_name,
+          order_type:    ord.order_type,
+          order_status:  order_status,
+          terminal_id:   broadcastTermId,
+          terminal_name: broadcastTermName,
+          terminal_type: broadcastTermType,
+          print_receipt: broadcastPrintReceipt,
         });
 
         if (order_status === 'Completed' || order_status === 'Cancelled') {
           emitToBusiness(bId, 'order.completed', {
-            order_id:     parseInt(id, 10),
-            order_number: ord.order_number,
-            table_id:     ord.table_id,
-            order_status: order_status,
-            terminal_id:  ord.terminal_id,
-            terminal_type: ord.terminal_type,
-            print_receipt: printReceipt,
+            order_id:      parseInt(id, 10),
+            order_number:  ord.order_number,
+            table_id:      ord.table_id,
+            table_name:    ord.table_name,
+            customer_name: ord.customer_name,
+            order_type:    ord.order_type,
+            order_status:  order_status,
+            terminal_id:   broadcastTermId,
+            terminal_name: broadcastTermName,
+            terminal_type: broadcastTermType,
+            print_receipt: broadcastPrintReceipt,
           });
 
           // Notify patron's Smart Ordering device — table is now free.
@@ -1371,8 +1390,8 @@ async function appendItemsToTableOrder(req, res) {
     const bId = (req.user && req.user.business_id)
       ? String(req.user.business_id).trim()
       : (order.business_id
-          ? String(order.business_id).trim()
-          : (bodyBusinessId ? String(bodyBusinessId).trim() : '100'));
+        ? String(order.business_id).trim()
+        : (bodyBusinessId ? String(bodyBusinessId).trim() : '100'));
     emitToBusiness(bId, 'table.updated', {
       table_id: tId,
       status: 'Reserved',

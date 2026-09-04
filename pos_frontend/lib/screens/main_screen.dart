@@ -117,12 +117,7 @@ class _MainScreenState extends State<MainScreen> {
       case PosSection.quickSale:
         return const QuickSaleScreen();
       case PosSection.kitchenIn:
-        // Keyed on the live-order counter so an incoming order rebuilds the
-        // kitchen queue — that is the screen a Primary terminal is watching.
-        return KitchenInScreen(
-          key: ValueKey('kitchen-$_liveOrderRevision'),
-          onMenuToggle: _toggleSidebar,
-        );
+        return KitchenInScreen(onMenuToggle: _toggleSidebar);
       case PosSection.kitchenInT:
         // Not keyed on the live-order counter: this board subscribes to the
         // order stream itself and merges arrivals in place. Remounting it here

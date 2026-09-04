@@ -2103,9 +2103,17 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         final completedId = AppConstants.parseInt(res['order_id']);
         if (completedId > 0) {
           ReceiptAutoPrint.instance.markAsPrinted(completedId);
-          await ReceiptService.printKitchenTicket(
-            order: {'id': completedId, 'order_number': orderNum},
+          final fullOrderMap = Map<String, dynamic>.from(
+            res['order'] is Map ? res['order'] as Map : {},
           );
+          fullOrderMap['id'] = completedId;
+          fullOrderMap['order_number'] = orderNum;
+          if (!fullOrderMap.containsKey('items') ||
+              (fullOrderMap['items'] is List &&
+                  (fullOrderMap['items'] as List).isEmpty)) {
+            fullOrderMap['items'] = itemsPayload;
+          }
+          await ReceiptService.printKitchenTicket(order: fullOrderMap);
           if (!mounted) return;
         }
 
