@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { resolveImageUrl } from '../api/api';
+import React, { useState, useEffect } from 'react';
+import { fetchImageBlobUrl } from '../api/api';
 
 function getDishIcon(name = '', type = '') {
   if (type === 'combo') return '🍱';
@@ -28,7 +28,33 @@ export default function ProductCard({
   onOpenModifierModal,
   onOpenComboModal,
 }) {
+  const [imgSrc, setImgSrc] = useState(null);
   const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    let isMounted = true;
+    if (!product.image_url) {
+      setImgError(true);
+      return;
+    }
+
+    setImgError(false);
+
+    fetchImageBlobUrl(product.image_url).then((url) => {
+      if (isMounted) {
+        if (url) {
+          setImgSrc(url);
+          setImgError(false);
+        } else {
+          setImgError(true);
+        }
+      }
+    });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [product.image_url]);
 
   const isModifier = product.product_type === 'modifier';
   const isCombo = product.product_type === 'combo';
@@ -40,8 +66,7 @@ export default function ProductCard({
     !product.name.toLowerCase().includes('beef') &&
     !product.name.toLowerCase().includes('pork');
 
-  const resolvedImg = resolveImageUrl(product.image_url);
-  const showImage = resolvedImg && !imgError;
+  const showImage = imgSrc && !imgError;
 
   return (
     <div className="product-card">
@@ -50,7 +75,7 @@ export default function ProductCard({
         <div className="product-img-frame">
           {showImage ? (
             <img
-              src={resolvedImg}
+              src={imgSrc}
               alt={product.name}
               className="product-img"
               loading="lazy"

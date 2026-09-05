@@ -1,16 +1,85 @@
 // export const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 
 // export const API_BASE = import.meta.env.VITE_API_URL || 'https://eleni-unjoyous-nonprovocatively.ngrok-free.dev';
-export const API_BASE = import.meta.env.VITE_API_URL || 'https://unissued-facecloth-stole.ngrok-free.dev';
+export const API_BASE = import.meta.env.VITE_API_URL || 'https://couch-durably-mankind.ngrok-free.dev';
 export function resolveImageUrl(imageUrl) {
   if (!imageUrl || typeof imageUrl !== 'string') return null;
   const trimmed = imageUrl.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('data:')) {
+
+  if (trimmed.startsWith('data:')) {
     return trimmed;
   }
-  const cleanPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
-  return `${API_BASE}${cleanPath}`;
+
+  const cleanBase = API_BASE.endsWith('/')
+    ? API_BASE.slice(0, -1)
+    : API_BASE;
+
+  let resolved = '';
+
+  const uploadsIdx = trimmed.indexOf('/uploads/');
+  if (uploadsIdx !== -1) {
+    const uploadPath = trimmed.substring(uploadsIdx);
+    resolved = `${cleanBase}${uploadPath}`;
+  } else if (trimmed.startsWith('uploads/')) {
+    resolved = `${cleanBase}/${trimmed}`;
+  } else if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    resolved = trimmed;
+  } else {
+    const cleanPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+    resolved = `${cleanBase}${cleanPath}`;
+  }
+
+  // Bypass ngrok browser warning for <img> tags
+  if (resolved.includes('ngrok-free.dev') || resolved.includes('ngrok.io')) {
+    if (!resolved.includes('ngrok-skip-browser-warning')) {
+      const sep = resolved.includes('?') ? '&' : '?';
+      resolved = `${resolved}${sep}ngrok-skip-browser-warning=true`;
+    }
+  }
+
+  return resolved;
+}
+
+const blobUrlCache = new Map();
+
+export async function fetchImageBlobUrl(imageUrl) {
+  const resolved = resolveImageUrl(imageUrl);
+  if (!resolved) return null;
+
+  if (resolved.startsWith('data:') || resolved.startsWith('blob:')) {
+    return resolved;
+  }
+
+  if (blobUrlCache.has(resolved)) {
+    return blobUrlCache.get(resolved);
+  }
+
+  try {
+    const res = await fetch(resolved, {
+      headers: {
+        'ngrok-skip-browser-warning': 'true',
+        'bypass-tunnel-reminder': 'true',
+      },
+    });
+
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+
+    const contentType = res.headers.get('content-type');
+    if (contentType && contentType.includes('text/html')) {
+      throw new Error('Received HTML page instead of image');
+    }
+
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    blobUrlCache.set(resolved, objectUrl);
+    return objectUrl;
+  } catch (err) {
+    console.error('Failed to fetch image blob:', err);
+    return null;
+  }
 }
 
 async function apiRequest(endpoint, options = {}) {
