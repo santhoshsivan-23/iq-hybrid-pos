@@ -629,5 +629,40 @@ class DatabaseService {
 
     debugPrint('[DatabaseService] ✅ Full Database Snapshot successfully imported into SQLite.');
   }
+
+  /// Returns total number of products stored in local SQLite database.
+  Future<int> getProductCount() async {
+    final result = await db.rawQuery('SELECT COUNT(*) FROM products');
+    return Sqflite.firstIntValue(result) ?? 0;
+  }
+
+  /// Fetches all raw product rows with category names joined for export.
+  Future<List<Map<String, dynamic>>> getAllProductsRaw() async {
+    return await db.rawQuery('''
+      SELECT p.*, c.name as category_name
+      FROM products p
+      LEFT JOIN categories c ON p.category_id = c.id
+      ORDER BY p.id ASC
+    ''');
+  }
+
+  /// Checks if a product exists by ID OR SKU in SQLite.
+  Future<bool> productExistsByIdOrSku(int? id, String? sku) async {
+    final database = db;
+    if (id != null && id > 0) {
+      final resById = await database.query('products', where: 'id = ?', whereArgs: [id], limit: 1);
+      if (resById.isNotEmpty) return true;
+    }
+    if (sku != null && sku.trim().isNotEmpty) {
+      final resBySku = await database.query('products', where: 'LOWER(sku) = LOWER(?)', whereArgs: [sku.trim()], limit: 1);
+      if (resBySku.isNotEmpty) return true;
+    }
+    return false;
+  }
+
+  /// Inserts a product row into local SQLite database.
+  Future<int> insertProductRaw(Map<String, dynamic> row) async {
+    return await db.insert('products', row, conflictAlgorithm: ConflictAlgorithm.ignore);
+  }
 }
 

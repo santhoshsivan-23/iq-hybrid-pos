@@ -66,6 +66,12 @@ class ExportStorage {
   /// `IQ POS/Table QR Codes`, as path segments.
   static const List<String> tableQrPdfPath = [appFolder, tableQrPdfFolder];
 
+  /// The product excel sheets' folder inside it.
+  static const String productExcelFolder = 'Product Excel';
+
+  /// `IQ POS/Product Excel`, as path segments.
+  static const List<String> productExcelPath = [appFolder, productExcelFolder];
+
   static const MethodChannel _channel = MethodChannel('pos/file_export');
 
   /// Stands in for the platform's document root, for tests.
@@ -101,6 +107,20 @@ class ExportStorage {
       fileName: fileName,
       folders: tableQrPdfPath,
       mimeType: 'application/pdf',
+    );
+  }
+
+  /// Writes [bytes] into `IQ POS/Product Excel`, creating the folder if it is not
+  /// already there.
+  Future<SavedExport> saveProductExcel({
+    required Uint8List bytes,
+    required String fileName,
+  }) {
+    return save(
+      bytes: bytes,
+      fileName: fileName,
+      folders: productExcelPath,
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     );
   }
 

@@ -1,10 +1,13 @@
 import 'dart:convert';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
+import '../data/database_service.dart';
 import '../models/floor_table_model.dart';
 import '../services/floor_table_service.dart';
+import '../services/product_excel_service.dart';
 import '../services/settings_service.dart';
 import '../services/table_qr_pdf_service.dart';
 
@@ -76,13 +79,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _smartOrderingUrlCtrl = TextEditingController();
   _CardFeedback? _smartOrderingFeedback;
 
+  int _productCount = 0;
+  bool _isExportingProducts = false;
+  bool _isImportingProducts = false;
+  _CardFeedback? _productDataFeedback;
+
   @override
   void initState() {
     super.initState();
-    // Five independent fetches â€” a card never waits on, or refetches for,
-    // another card's data.
+    // Independent fetches — a card never waits on another card's data.
     _loadSyncSettingsStatus();
     _loadGridSettings();
+    _loadProductCount();
     _loadFloors();
     _loadTaxSettings();
     _loadSmartOrderingSettings();
@@ -906,6 +914,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _buildSyncSettingsCard(),
                   const SizedBox(height: 24),
                   _buildProductGridSettingsCard(),
+                  const SizedBox(height: 24),
+                  _buildProductDataManagementCard(),
                   const SizedBox(height: 24),
                   _buildFloorAndTableManagementCard(),
                   const SizedBox(height: 24),
@@ -1785,9 +1795,290 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-  //  CARD 2 â€” FLOOR & TABLE MANAGEMENT
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+  Future<void> _loadProductCount() async {
+    final count = await DatabaseService.instance.getProductCount();
+    if (!mounted) return;
+    setState(() => _productCount = count);
+  }
+
+  // ══════════════════════════════════════════════════════
+  //  CARD 1B — PRODUCT DATA MANAGEMENT (EXCEL IMPORT / EXPORT)
+  // ══════════════════════════════════════════════════════
+
+  Widget _buildProductDataManagementCard() {
+    return _configCard(
+      icon: Icons.table_chart_rounded,
+      title: 'Product Data Management (Excel Import / Export)',
+      subtitle: 'Export product catalog to Excel backup or batch import products from Excel spreadsheet.',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Unique Product Count Card
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2563EB).withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(
+                    Icons.inventory_2_rounded,
+                    color: Color(0xFF1D4ED8),
+                    size: 24,
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Total Products in Local SQLite',
+                        style: GoogleFonts.inter(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: AppConstants.posTextLight,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '$_productCount Products',
+                        style: GoogleFonts.inter(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                ElevatedButton.icon(
+                  onPressed: _loadProductCount,
+                  style: ElevatedButton.styleFrom(
+                    elevation: 0,
+                    backgroundColor: Colors.white,
+                    foregroundColor: AppConstants.posTextDark,
+                    side: const BorderSide(color: Color(0xFFCBD5E1)),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  label: Text(
+                    'Refresh Count',
+                    style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
+
+          // Action Buttons
+          Row(
+            children: [
+              // Export Products Button
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _isExportingProducts ? null : _exportProductsToExcel,
+                  style: OutlinedButton.styleFrom(
+                    side: const BorderSide(color: Color(0xFF2563EB), width: 1.5),
+                    foregroundColor: const Color(0xFF1D4ED8),
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  icon: _isExportingProducts
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF2563EB)),
+                        )
+                      : const Icon(Icons.file_upload_outlined, size: 18),
+                  label: Text(
+                    _isExportingProducts ? 'Exporting Excel...' : 'Export Products (.xlsx)',
+                    style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 16),
+              // Import Products Button
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: _isImportingProducts ? null : _importProductsFromExcel,
+                  style: ElevatedButton.styleFrom(
+                    elevation: 0,
+                    backgroundColor: const Color(0xFF2563EB),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  icon: _isImportingProducts
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Icon(Icons.file_download_outlined, size: 18),
+                  label: Text(
+                    _isImportingProducts ? 'Importing Excel...' : 'Import Products (.xlsx)',
+                    style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          if (_productDataFeedback != null) ...[
+            const SizedBox(height: 16),
+            _feedbackMessage(_productDataFeedback!),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _exportProductsToExcel() async {
+    setState(() {
+      _isExportingProducts = true;
+      _productDataFeedback = null;
+    });
+
+    try {
+      final exportResult = await ProductExcelService.instance.exportProductsToExcel();
+      if (!mounted) return;
+      setState(() {
+        _isExportingProducts = false;
+        _productDataFeedback = _CardFeedback(
+          'Products exported successfully into "IQ POS/Product Excel/": ${exportResult.path}',
+        );
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isExportingProducts = false;
+        _productDataFeedback = _CardFeedback('Failed to export products: $e', isError: true);
+      });
+    }
+  }
+
+  Future<void> _importProductsFromExcel() async {
+    try {
+      final result = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['xlsx'],
+        withData: true,
+      );
+
+      if (result == null || result.files.isEmpty) return;
+
+      final file = result.files.first;
+      final bytes = file.bytes;
+
+      if (bytes == null || bytes.isEmpty) {
+        setState(() {
+          _productDataFeedback = const _CardFeedback(
+            'Selected Excel file is empty or could not be read.',
+            isError: true,
+          );
+        });
+        return;
+      }
+
+      setState(() {
+        _isImportingProducts = true;
+        _productDataFeedback = null;
+      });
+
+      final summary = await ProductExcelService.instance.importProductsFromExcel(bytes);
+      await _loadProductCount();
+
+      if (!mounted) return;
+
+      setState(() {
+        _isImportingProducts = false;
+        _productDataFeedback = _CardFeedback(
+          'Import finished: ${summary.added} added, ${summary.skipped} skipped (duplicates), ${summary.invalid} invalid out of ${summary.total} total.',
+        );
+      });
+
+      _showImportSummaryDialog(summary);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isImportingProducts = false;
+        _productDataFeedback = _CardFeedback('Failed to import products: $e', isError: true);
+      });
+    }
+  }
+
+  void _showImportSummaryDialog(ProductImportSummary summary) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(Icons.analytics_rounded, color: Color(0xFF1D4ED8)),
+            const SizedBox(width: 10),
+            Text(
+              'Product Import Summary',
+              style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 18),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _summaryRow('Total Processed', '${summary.total}', Colors.black87),
+            const Divider(height: 16),
+            _summaryRow('Added (New Products)', '${summary.added}', AppConstants.posGreenDark),
+            const SizedBox(height: 8),
+            _summaryRow('Skipped (Duplicate ID / SKU)', '${summary.skipped}', Colors.orange.shade800),
+            const SizedBox(height: 8),
+            _summaryRow('Invalid Rows', '${summary.invalid}', Colors.red.shade700),
+          ],
+        ),
+        actions: [
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF2563EB),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _summaryRow(String label, String value, Color color) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(
+          label,
+          style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+        ),
+        Text(
+          value,
+          style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w800, color: color),
+        ),
+      ],
+    );
+  }
+
+  // ──────────────────────────────────────────────────────────────────
+  //  CARD 2 — FLOOR & TABLE MANAGEMENT
+  // ──────────────────────────────────────────────────────────────────
 
   Widget _buildFloorAndTableManagementCard() {
     return _configCard(
