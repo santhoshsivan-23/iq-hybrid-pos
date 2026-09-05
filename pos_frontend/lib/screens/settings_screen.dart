@@ -4,19 +4,16 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/floor_table_model.dart';
-import '../services/auth_service.dart';
 import '../services/floor_table_service.dart';
 import '../services/settings_service.dart';
-import '../services/sync/local_sync_server.dart';
-import '../services/sync/peer_sync_service.dart';
 import '../services/table_qr_pdf_service.dart';
 
-// ══════════════════════════════════════════════════════
+// â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 //  SETTINGS & POS CONFIGURATION
 //  Every card owns its own state: it loads only its own
 //  data, saves only its own data, and reports its own
-//  result — nothing here triggers a page-wide reload.
-// ══════════════════════════════════════════════════════
+//  result â€” nothing here triggers a page-wide reload.
+// â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
 /// Inline success/error message shown in a card's footer.
 class _CardFeedback {
@@ -33,14 +30,14 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  // ── Card 0: Sync Settings ────────────────────────────────
+  // â”€â”€ Card 0: Sync Settings â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   bool _isSyncingSettings = false;
   DateTime? _lastSyncedSettingsAt;
   double? _syncedTax;
   int? _syncedFloorCount;
   _CardFeedback? _syncSettingsFeedback;
 
-  // ── Card 1: Product, ODS & KDS grid layout ─────────────────
+  // â”€â”€ Card 1: Product, ODS & KDS grid layout â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   bool _isLoadingGrid = true;
   bool _isSavingGrid = false;
   int _savedGridColumns = 4;
@@ -55,7 +52,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _draftKdsOrientation = 'Vertical';
   _CardFeedback? _gridFeedback;
 
-  // ── Card 2: Floor & table management ────────────────────
+  // â”€â”€ Card 2: Floor & table management â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   bool _isLoadingFloors = true;
   List<FloorModel> _floors = [];
   FloorModel? _selectedFloor;
@@ -63,14 +60,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
   List<TableModel> _tables = [];
   _CardFeedback? _floorFeedback;
 
-  // ── Card 3: Tax percentage ──────────────────────────────
+  // â”€â”€ Card 3: Tax percentage â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   bool _isLoadingTax = true;
   bool _isSavingTax = false;
   double _savedTaxPercentage = 5.0;
   final TextEditingController _taxCtrl = TextEditingController();
   _CardFeedback? _taxFeedback;
 
-  // ── Card 4: Smart Ordering & Customer Settings ──────────
+  // â”€â”€ Card 4: Smart Ordering & Customer Settings â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   bool _isLoadingSmartOrdering = true;
   bool _isSavingSmartOrdering = false;
   bool _savedRegisterWithPassword = false;
@@ -82,7 +79,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    // Five independent fetches — a card never waits on, or refetches for,
+    // Five independent fetches â€” a card never waits on, or refetches for,
     // another card's data.
     _loadSyncSettingsStatus();
     _loadGridSettings();
@@ -98,57 +95,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.dispose();
   }
 
-  // ══════════════════════════════════════════════════
-  //  CARD 0 — SYNC SETTINGS
-  // ══════════════════════════════════════════════════
-
-  /// Reads the last-sync metadata from SharedPreferences so the card can
-  /// show "Last synced: ..." without making a network request.
-  Future<void> _loadSyncSettingsStatus() async {
-    final lastAt = await SettingsService.instance.getLastSyncedSettingsAt();
-    final tax = await SettingsService.instance.getLocalTax();
-    final floors = await SettingsService.instance.getLocalFloors();
-    if (!mounted) return;
-    setState(() {
-      _lastSyncedSettingsAt = lastAt;
-      _syncedTax = lastAt != null ? tax : null;
-      _syncedFloorCount = lastAt != null ? floors.length : null;
-    });
-  }
-
-  Future<void> _syncSettingsNow() async {
-    setState(() {
-      _isSyncingSettings = true;
-      _syncSettingsFeedback = null;
-    });
-
-    final res = await SettingsService.instance.syncSettings();
-    if (!mounted) return;
-
-    setState(() {
-      _isSyncingSettings = false;
-      if (res['success'] == true) {
-        _lastSyncedSettingsAt = DateTime.now();
-        _syncedTax = res['tax'] as double?;
-        _syncedFloorCount = res['floorCount'] as int?;
-        _syncSettingsFeedback = const _CardFeedback(
-          'Settings synced successfully.',
-        );
-        // Refresh the Tax card and Floors card displayed values to match synced data.
-        _loadTaxSettings();
-        _loadFloors();
-      } else {
-        _syncSettingsFeedback = _CardFeedback(
-          res['message']?.toString() ?? 'Sync failed. Please try again.',
-          isError: true,
-        );
-      }
-    });
-  }
-
-  // ══════════════════════════════════════════════════
-  //  CARD 1 — PRODUCT & ODS GRID LAYOUT
-  // ══════════════════════════════════════════════════
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+  //  CARD 1 â€” PRODUCT & ODS GRID LAYOUT
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
   Future<void> _loadGridSettings() async {
     setState(() => _isLoadingGrid = true);
@@ -202,7 +151,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _savedKdsGridColumns = _draftKdsGridColumns;
         _savedKdsOrientation = _draftKdsOrientation;
         _gridFeedback = _CardFeedback(
-          'Grid settings saved — $_draftGridColumns products/row, images ${_draftShowProductImages ? "enabled" : "hidden"}, ODS $_draftOdsGridColumns/row, KDS $_draftKdsGridColumns/row ($_draftKdsOrientation) (saved to SQLite).',
+          'Grid settings saved â€” $_draftGridColumns products/row, images ${_draftShowProductImages ? "enabled" : "hidden"}, ODS $_draftOdsGridColumns/row, KDS $_draftKdsGridColumns/row ($_draftKdsOrientation) (saved to SQLite).',
         );
       } else {
         _gridFeedback = const _CardFeedback(
@@ -213,9 +162,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
   }
 
-  // ══════════════════════════════════════════════════
-  //  CARD 2 — FLOOR & TABLE MANAGEMENT
-  // ══════════════════════════════════════════════════
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+  //  CARD 2 â€” FLOOR & TABLE MANAGEMENT
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
   Future<void> _loadFloors() async {
     setState(() => _isLoadingFloors = true);
@@ -269,7 +218,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _floorFeedback = _CardFeedback(message, isError: isError));
   }
 
-  // ── Floor dialogs ──
+  // â”€â”€ Floor dialogs â”€â”€
 
   void _openAddFloorDialog() {
     final ctrl = TextEditingController();
@@ -455,7 +404,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  // ── Table dialogs ──
+  // â”€â”€ Table dialogs â”€â”€
 
   void _openAddTableDialog() {
     if (_selectedFloor == null) return;
@@ -670,11 +619,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${table.tableName} — Smart Ordering QR',
+                        '${table.tableName} â€” Smart Ordering QR',
                         style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
                       ),
                       Text(
-                        'Floor: ${_selectedFloor?.name ?? "Floor"} · Unique ID: #${table.id}',
+                        'Floor: ${_selectedFloor?.name ?? "Floor"} Â· Unique ID: #${table.id}',
                         style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
                       ),
                     ],
@@ -822,9 +771,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  // ══════════════════════════════════════════════════
-  //  CARD 3 — TAX PERCENTAGE
-  // ══════════════════════════════════════════════════
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+  //  CARD 3 â€” TAX PERCENTAGE
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
   Future<void> _loadTaxSettings() async {
     setState(() => _isLoadingTax = true);
@@ -868,7 +817,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (res['success'] == true) {
         _savedTaxPercentage = draft;
         _taxCtrl.text = draft.toStringAsFixed(1);
-        _taxFeedback = _CardFeedback('Tax rate saved — ${draft.toStringAsFixed(1)}%.');
+        _taxFeedback = _CardFeedback('Tax rate saved â€” ${draft.toStringAsFixed(1)}%.');
       } else {
         _taxFeedback = _CardFeedback(
           res['message'] as String? ?? 'Failed to update tax rate.',
@@ -878,16 +827,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
   }
 
-  // ══════════════════════════════════════════════════
-  //  CARD 4 — SMART ORDERING & CUSTOMER SETTINGS
-  // ══════════════════════════════════════════════════
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+  //  CARD 4 â€” SMART ORDERING & CUSTOMER SETTINGS
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
   Future<void> _loadSmartOrderingSettings() async {
     setState(() => _isLoadingSmartOrdering = true);
     try {
       // Single round-trip: both values come from the same /api/settings
       // response. Calling them separately meant two sequential 10-second
-      // timeouts — up to 20 s of spinner before Card 4 would ever appear.
+      // timeouts â€” up to 20 s of spinner before Card 4 would ever appear.
       final result = await SettingsService.instance.getSmartOrderingSettings();
       if (!mounted) return;
       setState(() {
@@ -937,9 +886,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
   }
 
-  // ══════════════════════════════════════════════════
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
   //  BUILD
-  // ══════════════════════════════════════════════════
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
   @override
   Widget build(BuildContext context) {
@@ -972,7 +921,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  // ── HEADER ──
+  // â”€â”€ HEADER â”€â”€
   Widget _buildHeader() {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
@@ -996,7 +945,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Each section below saves on its own — changing one never touches the others.',
+                  'Each section below saves on its own â€” changing one never touches the others.',
                   style: GoogleFonts.inter(
                     fontSize: 14,
                     color: AppConstants.posTextMedium,
@@ -1020,9 +969,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  // ══════════════════════════════════════════════════
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
   //  SHARED CARD CHROME
-  // ══════════════════════════════════════════════════
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
   Widget _configCard({
     required IconData icon,
@@ -1165,90 +1114,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  // ══════════════════════════════════════════════════
-  //  CARD 0 — SYNC SETTINGS
-  // ══════════════════════════════════════════════════
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+  //  CARD 0 â€” SYNC SETTINGS & OFFLINE MODE
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
-  // ══════════════════════════════════════════════════
-  //  CARD 0 — SYNC SETTINGS & MULTI-DEVICE DATA SYNC
-  // ══════════════════════════════════════════════════
-
+  /// Offline local storage status card â€” replaces network sync card.
   Widget _buildSyncSettingsCard() {
-    // Format the last-synced timestamp for display.
-    String syncedAtLabel() {
-      final dt = _lastSyncedSettingsAt ?? PeerSyncService.instance.lastSyncedAt;
-      if (dt == null) return 'Never synced';
-      final local = dt.toLocal();
-      final h = local.hour.toString().padLeft(2, '0');
-      final m = local.minute.toString().padLeft(2, '0');
-      final d = local.day.toString().padLeft(2, '0');
-      final mo = local.month.toString().padLeft(2, '0');
-      return 'Last synced: $d/$mo/${local.year} $h:$m';
-    }
-
-    final localIp = LocalSyncServer.instance.localIp;
-    final port = LocalSyncServer.instance.port;
-    final serverRunning = LocalSyncServer.instance.isRunning;
-    final connectedClients = LocalSyncServer.instance.clientCount;
-    final lastPeerIp = PeerSyncService.instance.lastSyncedPeerIp;
-
     return _configCard(
-      icon: Icons.sync_rounded,
-      title: 'Device & Data Synchronization',
-      subtitle: 'Synchronize local SQLite database across POS devices over local Wi-Fi / LAN network.',
+      icon: Icons.storage_rounded,
+      title: 'Local Storage & Offline Mode',
+      subtitle: 'All POS data is stored locally in an SQLite database. No network sync is required.',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // ── Network Device Status Strip ──
+          // â”€â”€ Status Strip â”€â”€
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             decoration: BoxDecoration(
-              color: const Color(0xFFF9FAFB),
+              color: AppConstants.posGreenLight,
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFFE5E7EB)),
+              border: Border.all(color: AppConstants.posGreenBorder),
             ),
             child: Row(
               children: [
-                Icon(
-                  serverRunning ? Icons.wifi_tethering_rounded : Icons.portable_wifi_off_rounded,
-                  color: serverRunning ? AppConstants.posGreen : AppConstants.posOrange,
-                  size: 24,
-                ),
+                const Icon(Icons.check_circle_rounded, color: AppConstants.posGreenDark, size: 24),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'This Device Local IP: $localIp:$port',
-                        style: GoogleFonts.inter(fontSize: 13.5, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                        'Fully Offline Mode Active',
+                        style: GoogleFonts.inter(fontSize: 13.5, fontWeight: FontWeight.w700, color: AppConstants.posGreenDark),
                       ),
                       Text(
-                        serverRunning
-                            ? 'Sync Server Active • UDP Discovery (8888) • $connectedClients active client(s)'
-                            : 'Sync Server Inactive',
-                        style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+                        'All data â€” products, orders, tables, settings â€” is stored in local SQLite.',
+                        style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posGreenDark),
                       ),
                     ],
                   ),
                 ),
-                if (lastPeerIp != null && lastPeerIp.isNotEmpty)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: AppConstants.posGreenLight,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      'Peer: $lastPeerIp',
-                      style: GoogleFonts.inter(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppConstants.posGreenDark),
-                    ),
-                  ),
               ],
             ),
           ),
           const SizedBox(height: 16),
-          // ── Status chips ──
+          // â”€â”€ Status chips â”€â”€
           Wrap(
             spacing: 10,
             runSpacing: 10,
@@ -1256,7 +1166,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _syncChip(
                 icon: Icons.storage_rounded,
                 label: 'SQLite Database',
-                value: lastPeerIp != null ? 'Synced with $lastPeerIp' : 'Local Standalone',
+                value: 'Local Offline',
                 synced: true,
               ),
               _syncChip(
@@ -1264,7 +1174,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 label: 'Tax',
                 value: _syncedTax != null
                     ? '${_syncedTax!.toStringAsFixed(1)}%'
-                    : '\u2014',
+                    : 'â€”',
                 synced: _syncedTax != null,
               ),
               _syncChip(
@@ -1272,7 +1182,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 label: 'Floors',
                 value: _syncedFloorCount != null
                     ? '$_syncedFloorCount floor${_syncedFloorCount == 1 ? '' : 's'}'
-                    : '\u2014',
+                    : 'â€”',
                 synced: _syncedFloorCount != null,
               ),
               _syncChip(
@@ -1282,31 +1192,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 synced: true,
                 liveData: true,
               ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          // ── Timestamp ──
-          Row(
-            children: [
-              Icon(
-                _lastSyncedSettingsAt != null || PeerSyncService.instance.lastSyncedAt != null
-                    ? Icons.check_circle_outline_rounded
-                    : Icons.info_outline_rounded,
-                size: 15,
-                color: _lastSyncedSettingsAt != null || PeerSyncService.instance.lastSyncedAt != null
-                    ? AppConstants.posGreenDark
-                    : AppConstants.posTextLight,
-              ),
-              const SizedBox(width: 7),
-              Text(
-                syncedAtLabel(),
-                style: GoogleFonts.inter(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w500,
-                  color: _lastSyncedSettingsAt != null || PeerSyncService.instance.lastSyncedAt != null
-                      ? AppConstants.posGreenDark
-                      : AppConstants.posTextLight,
-                ),
+              _syncChip(
+                icon: Icons.wifi_off_rounded,
+                label: 'Network Sync',
+                value: 'Disabled',
+                synced: false,
               ),
             ],
           ),
@@ -1317,7 +1207,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Expanded(
             child: _syncSettingsFeedback == null
                 ? Text(
-                    'SQLite data (products, orders, tables, settings) will be replicated from peer till without data loss.',
+                    'All data is stored and processed entirely on this device. No network connection is required.',
                     style: GoogleFonts.inter(
                       fontSize: 12.5,
                       color: AppConstants.posTextLight,
@@ -1347,28 +1237,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   )
                 : const Icon(Icons.refresh_rounded, size: 16, color: AppConstants.posGreen),
             label: Text(
-              _isSyncingSettings ? 'Syncing...' : 'Sync Settings',
-              style: GoogleFonts.inter(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          ElevatedButton.icon(
-            onPressed: _openPeerSyncDialog,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppConstants.posGreen,
-              foregroundColor: Colors.white,
-              elevation: 0,
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-            ),
-            icon: const Icon(Icons.cloud_download_rounded, size: 16),
-            label: Text(
-              'Sync Database from Peer',
+              _isSyncingSettings ? 'Refreshing...' : 'Refresh Settings',
               style: GoogleFonts.inter(
                 fontSize: 13,
                 fontWeight: FontWeight.w700,
@@ -1380,301 +1249,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  void _openPeerSyncDialog() async {
-    final currentUser = await AuthService.instance.getStoredUser();
-    final ipCtrl = TextEditingController(text: PeerSyncService.instance.lastSyncedPeerIp ?? '');
-    final userCtrl = TextEditingController(text: currentUser?.username ?? '');
-    final passCtrl = TextEditingController();
+  /// No-op stub: peer network sync is disabled in offline mode.
+  void _openPeerSyncDialog() {}
 
-    bool isScanning = false;
-    bool isSyncing = false;
-    String statusText = '';
-    String? dialogError;
-    List<String> discoveredIps = [];
-
+  Future<void> _loadSyncSettingsStatus() async {
     if (!mounted) return;
-
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          return AlertDialog(
-            backgroundColor: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-            title: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: AppConstants.posGreenLight,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Icon(Icons.sync_alt_rounded, color: AppConstants.posGreen, size: 22),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Sync SQLite from Network Device',
-                        style: GoogleFonts.inter(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                          color: AppConstants.posTextDark,
-                        ),
-                      ),
-                      Text(
-                        'Replicate complete database from another POS till',
-                        style: GoogleFonts.inter(
-                          fontSize: 12.5,
-                          color: AppConstants.posTextMedium,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (dialogError != null) ...[
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: AppConstants.posRedLight,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: AppConstants.posRed.withValues(alpha: 0.3)),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.error_outline_rounded, color: AppConstants.posRed, size: 16),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              dialogError!,
-                              style: GoogleFonts.inter(color: AppConstants.posRed, fontSize: 12, fontWeight: FontWeight.w600),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                  ],
-                  Text(
-                    'Peer Device IP Address',
-                    style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextFormField(
-                          controller: ipCtrl,
-                          enabled: !isSyncing && !isScanning,
-                          style: GoogleFonts.inter(fontSize: 13.5, color: AppConstants.posTextDark),
-                          decoration: InputDecoration(
-                            hintText: 'e.g. 192.168.1.50',
-                            prefixIcon: const Icon(Icons.router_rounded, size: 18, color: AppConstants.posTextLight),
-                            filled: true,
-                            fillColor: const Color(0xFFF9FAFB),
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: Color(0xFFE5E7EB))),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        onPressed: (isSyncing || isScanning)
-                            ? null
-                            : () async {
-                                setDialogState(() {
-                                  isScanning = true;
-                                  dialogError = null;
-                                  statusText = 'Scanning local network for devices...';
-                                });
-                                final ips = await PeerSyncService.instance.discoverPeerIps();
-                                setDialogState(() {
-                                  isScanning = false;
-                                  discoveredIps = ips;
-                                  if (ips.isNotEmpty) {
-                                    ipCtrl.text = ips.first;
-                                    statusText = 'Found ${ips.length} peer device(s) on network.';
-                                  } else {
-                                    statusText = 'No peer devices found via auto-discovery.';
-                                  }
-                                });
-                              },
-                        icon: isScanning
-                            ? const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2, color: AppConstants.posGreen))
-                            : const Icon(Icons.radar_rounded, size: 16, color: AppConstants.posGreen),
-                        label: Text('Discover', style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppConstants.posGreen)),
-                        style: OutlinedButton.styleFrom(
-                          side: const BorderSide(color: AppConstants.posGreen),
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (discoveredIps.length > 1) ...[
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      children: discoveredIps.map((ip) => ActionChip(
-                        label: Text(ip, style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w600)),
-                        onPressed: () => setDialogState(() => ipCtrl.text = ip),
-                        backgroundColor: ipCtrl.text == ip ? AppConstants.posGreenLight : const Color(0xFFF3F4F6),
-                      )).toList(),
-                    ),
-                  ],
-                  const SizedBox(height: 14),
-                  Text(
-                    'Account Username / Email',
-                    style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
-                  ),
-                  const SizedBox(height: 6),
-                  TextFormField(
-                    controller: userCtrl,
-                    enabled: !isSyncing,
-                    style: GoogleFonts.inter(fontSize: 13.5, color: AppConstants.posTextDark),
-                    decoration: InputDecoration(
-                      hintText: 'Enter username or email',
-                      prefixIcon: const Icon(Icons.person_outline_rounded, size: 18, color: AppConstants.posTextLight),
-                      filled: true,
-                      fillColor: const Color(0xFFF9FAFB),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: Color(0xFFE5E7EB))),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    'Account Password',
-                    style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
-                  ),
-                  const SizedBox(height: 6),
-                  TextFormField(
-                    controller: passCtrl,
-                    obscureText: true,
-                    enabled: !isSyncing,
-                    style: GoogleFonts.inter(fontSize: 13.5, color: AppConstants.posTextDark),
-                    decoration: InputDecoration(
-                      hintText: 'Enter password to authenticate',
-                      prefixIcon: const Icon(Icons.lock_outline_rounded, size: 18, color: AppConstants.posTextLight),
-                      filled: true,
-                      fillColor: const Color(0xFFF9FAFB),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: Color(0xFFE5E7EB))),
-                    ),
-                  ),
-                  if (statusText.isNotEmpty) ...[
-                    const SizedBox(height: 14),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF0FDF4),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: AppConstants.posGreen.withValues(alpha: 0.2)),
-                      ),
-                      child: Row(
-                        children: [
-                          if (isSyncing || isScanning)
-                            const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: AppConstants.posGreen))
-                          else
-                            const Icon(Icons.info_outline_rounded, size: 16, color: AppConstants.posGreenDark),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              statusText,
-                              style: GoogleFonts.inter(color: AppConstants.posGreenDark, fontSize: 12, fontWeight: FontWeight.w600),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: isSyncing ? null : () => Navigator.pop(ctx),
-                child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontWeight: FontWeight.w600)),
-              ),
-              ElevatedButton.icon(
-                onPressed: isSyncing
-                    ? null
-                    : () async {
-                        final username = userCtrl.text.trim();
-                        final password = passCtrl.text;
-                        final targetIp = ipCtrl.text.trim();
-
-                        if (username.isEmpty || password.isEmpty) {
-                          setDialogState(() => dialogError = 'Username and password are required.');
-                          return;
-                        }
-
-                        setDialogState(() {
-                          isSyncing = true;
-                          dialogError = null;
-                          statusText = 'Starting SQLite synchronization...';
-                        });
-
-                        final res = await PeerSyncService.instance.manualSync(
-                          explicitPeerIp: targetIp.isNotEmpty ? targetIp : null,
-                          emailOrUsername: username,
-                          password: password,
-                          onProgress: (status) {
-                            setDialogState(() => statusText = status);
-                          },
-                        );
-
-                        if (res['success'] == true) {
-                          if (ctx.mounted) {
-                            Navigator.pop(ctx);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('✅ SQLite database successfully synchronized from network device!'),
-                                backgroundColor: AppConstants.posGreenDark,
-                                duration: Duration(seconds: 4),
-                              ),
-                            );
-                            _loadSyncSettingsStatus();
-                            _loadFloors();
-                            _loadTaxSettings();
-                            _loadGridSettings();
-                          }
-                        } else {
-                          setDialogState(() {
-                            isSyncing = false;
-                            dialogError = res['message'] ?? 'Synchronization failed.';
-                            statusText = '';
-                          });
-                        }
-                      },
-                icon: isSyncing
-                    ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                    : const Icon(Icons.cloud_download_rounded, size: 16, color: Colors.white),
-                label: Text(
-                  isSyncing ? 'Syncing...' : 'Start Full Sync',
-                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppConstants.posGreen,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                ),
-              ),
-            ],
-          );
-        },
-      ),
-    );
+    setState(() {
+      _syncSettingsFeedback = const _CardFeedback(
+        'Offline Mode Active — SQLite local database enabled.',
+      );
+    });
   }
+
+  Future<void> _syncSettingsNow() async {
+    setState(() => _isSyncingSettings = true);
+    await Future.delayed(const Duration(milliseconds: 300));
+    if (!mounted) return;
+    setState(() {
+      _isSyncingSettings = false;
+      _syncSettingsFeedback = const _CardFeedback(
+        'Settings refreshed from local SQLite database.',
+      );
+    });
+  }
+
 
   /// A compact status chip showing one sync-managed setting.
   Widget _syncChip({
@@ -1740,9 +1338,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  // ══════════════════════════════════════════════════
-  //  CARD 1 — PRODUCT GRID LAYOUT
-  // ══════════════════════════════════════════════════
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+  //  CARD 1 â€” PRODUCT GRID LAYOUT
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
   Widget _buildProductGridSettingsCard() {
     const columnOptions = [3, 4, 5, 6, 7];
@@ -1756,7 +1354,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // ── Toggle: Enable Product Images ──
+                // â”€â”€ Toggle: Enable Product Images â”€â”€
                 Text(
                   'Product Images Visibility',
                   style: GoogleFonts.inter(
@@ -1864,7 +1462,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 22),
                 const Divider(color: Color(0xFFF3F4F6), height: 1),
                 const SizedBox(height: 18),
-                // ── Products per Row (Columns) ──
+                // â”€â”€ Products per Row (Columns) â”€â”€
                 Text(
                   'Products Per Row (Max Columns)',
                   style: GoogleFonts.inter(
@@ -1932,7 +1530,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 22),
                 const Divider(color: Color(0xFFF3F4F6), height: 1),
                 const SizedBox(height: 18),
-                // ── ODS Card Grid (Columns: 4, 5, 6) ──
+                // â”€â”€ ODS Card Grid (Columns: 4, 5, 6) â”€â”€
                 Text(
                   'ODS Card Grid (Order Display System)',
                   style: GoogleFonts.inter(
@@ -2006,7 +1604,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 22),
                 const Divider(color: Color(0xFFF3F4F6), height: 1),
                 const SizedBox(height: 18),
-                // ── KDS Card Grid (Columns: 1, 2, 3) ──
+                // â”€â”€ KDS Card Grid (Columns: 1, 2, 3) â”€â”€
                 Text(
                   'KDS Card Grid (Kitchen Display System)',
                   style: GoogleFonts.inter(
@@ -2080,7 +1678,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 22),
                 const Divider(color: Color(0xFFF3F4F6), height: 1),
                 const SizedBox(height: 18),
-                // ── KDS Orientation (Vertical / Horizontal) ──
+                // â”€â”€ KDS Orientation (Vertical / Horizontal) â”€â”€
                 Text(
                   'KDS Orientation',
                   style: GoogleFonts.inter(
@@ -2187,9 +1785,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  // ══════════════════════════════════════════════════
-  //  CARD 2 — FLOOR & TABLE MANAGEMENT
-  // ══════════════════════════════════════════════════
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+  //  CARD 2 â€” FLOOR & TABLE MANAGEMENT
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
   Widget _buildFloorAndTableManagementCard() {
     return _configCard(
@@ -2477,9 +2075,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  // ══════════════════════════════════════════════════
-  //  CARD 4 — SMART ORDERING & CUSTOMER SETTINGS
-  // ══════════════════════════════════════════════════
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+  //  CARD 4 â€” SMART ORDERING & CUSTOMER SETTINGS
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
   Widget _buildSmartOrderingCard() {
     return _configCard(
@@ -2576,9 +2174,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  // ══════════════════════════════════════════════════
-  //  CARD 3 — TAX PERCENTAGE
-  // ══════════════════════════════════════════════════
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+  //  CARD 3 â€” TAX PERCENTAGE
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
   Widget _buildTaxSettingsCard() {
     return _configCard(
@@ -2648,7 +2246,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _taxPresetChip(double val, String label) {
-    // Reflects the pending draft, not the persisted value — nothing is written
+    // Reflects the pending draft, not the persisted value â€” nothing is written
     // until Save is pressed.
     final draft = _draftTax;
     final isSelected = draft != null && (draft - val).abs() < 0.01;

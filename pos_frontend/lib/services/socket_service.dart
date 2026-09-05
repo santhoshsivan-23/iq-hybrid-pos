@@ -1,11 +1,8 @@
 import 'dart:async';
-import 'package:socket_io_client/socket_io_client.dart' as io;
 import '../constants/app_constants.dart';
 import '../state/floor_plan_state.dart';
-import 'auth_service.dart';
-import 'terminal_service.dart';
 
-/// A live order pushed from the backend when another terminal rings one up.
+/// A live order pushed from another terminal (or sub-terminal) via local dispatch.
 class OrderEvent {
   final int orderId;
   final String orderNumber;
@@ -28,15 +25,9 @@ class OrderEvent {
   final String orderStatus;
 
   /// Whether the originating terminal has receipt printing enabled.
-  /// Forwarded from the backend `print_receipt` column so the Primary Terminal
-  /// can decide whether to print a customer receipt without an extra DB lookup.
   final bool printReceipt;
 
   /// The dine-in table this order is for, when it has one.
-  ///
-  /// Carried alongside the name because that is what screens actually key on —
-  /// two floors may both have a "Table 1", and refreshing the wrong one is
-  /// indistinguishable from not refreshing at all.
   final int? tableId;
 
   final String? tableName;
@@ -114,7 +105,7 @@ class OrderEvent {
 
 // ─────────────────────────────────────────────────────────────
 //  KITCHEN TICKET EVENT
-//  Represents a push from the backend's kitchen_ticket_* events.
+//  Represents a kitchen ticket state change pushed via local event bus.
 //  Lifecycle is independent of POS order_status.
 // ─────────────────────────────────────────────────────────────
 
@@ -162,80 +153,64 @@ class KitchenTicketEvent {
   }
 }
 
-/// Keeps one authenticated Socket.IO connection open for the whole app.
+/// Local in-memory event bus for real-time UI updates within a single device.
 ///
-/// Only the Primary terminal acts on the order stream, but every terminal
-/// connects: the connection is also how a Sub terminal will receive future
-/// broadcasts, and joining is cheap. Filtering happens where the events are
-/// consumed rather than here, so the stream stays a faithful mirror of what
-/// the business is doing.
+/// In offline single-device mode, the remote Socket.IO connection to an
+/// external backend has been completely removed. All event dispatching is
+/// 100% local — services write to SQLite and then call the appropriate
+/// dispatch method here; all subscribed screens receive the update instantly
+/// without any network round-trip.
+///
+/// The public API (streams, dispatchers, connect/disconnect) is preserved
+/// identically so that every screen and service that subscribes to these
+/// streams continues to work without modification.
 class SocketService {
   SocketService._();
   static final SocketService instance = SocketService._();
 
-  io.Socket? _socket;
-
-  // ── FloorPlanState subscriptions ─────────────────────
-  // Subscriptions that forward live table/order events into in-memory state.
-  // Stored here so they can be cancelled if the socket is rebuilt.
-  StreamSubscription<Map<String, dynamic>>? _tableUpdateSub;
+  // ── FloorPlanState subscription ───────────────────────────────
   StreamSubscription<OrderEvent>? _orderChangedFloorSub;
-  // ─────────────────────────────────────────────────────
 
+  // ── In-memory event streams ───────────────────────────────────
   final _orderCreatedCtrl = StreamController<OrderEvent>.broadcast();
   final _orderChangedCtrl = StreamController<OrderEvent>.broadcast();
   final _connectionCtrl   = StreamController<bool>.broadcast();
 
-  // ── Kitchen-ticket & Table streams ───────────────────────
-  // Additive — the existing order streams above are untouched.
   final _ticketCreatedCtrl = StreamController<KitchenTicketEvent>.broadcast();
   final _ticketReadyCtrl   = StreamController<KitchenTicketEvent>.broadcast();
   final _ticketClosedCtrl  = StreamController<KitchenTicketEvent>.broadcast();
   final _tableUpdatedCtrl  = StreamController<Map<String, dynamic>>.broadcast();
-
-  // Terminal-level config changes (e.g. print_receipt toggled by the operator).
   final _terminalUpdatedCtrl = StreamController<Map<String, dynamic>>.broadcast();
 
-  /// Orders rung up elsewhere in the business. Events from this device's own
-  /// terminal are filtered out — the screen that placed the order already knows.
+  // ── Public stream getters (identical to original API) ─────────
+
+  /// Orders rung up on this same device (from any terminal).
   Stream<OrderEvent> get onOrderCreated => _orderCreatedCtrl.stream;
 
-  /// Every order write in the business: new orders and additions to an already
-  /// open one, this terminal's included.
-  ///
-  /// Separate from [onOrderCreated] because the two answer different questions.
-  /// That one asks "should I announce this to the cashier", which is why it
-  /// drops your own orders and updates. This one asks "is the list on screen
-  /// still true", and the answer is no for a second round of drinks sent to a
-  /// table just as much as for a brand-new ticket. Refetching after your own
-  /// write is harmless; missing someone else's is a stale board.
+  /// Every order write: new orders and additions to an already open one.
   Stream<OrderEvent> get onOrderChanged => _orderChangedCtrl.stream;
 
-  /// Connection state, for the header's live/offline indicator.
+  /// Connection state — always true in offline mode once connect() is called.
   Stream<bool> get onConnectionChange => _connectionCtrl.stream;
 
-  /// Real-time table status updates (Reserved, Available, etc.)
+  /// Real-time table status updates.
   Stream<Map<String, dynamic>> get onTableUpdated => _tableUpdatedCtrl.stream;
 
-  /// Terminal config changes — e.g. print_receipt toggled on another station.
+  /// Terminal config changes.
   Stream<Map<String, dynamic>> get onTerminalUpdated => _terminalUpdatedCtrl.stream;
 
-  // ── Kitchen-ticket streams ────────────────────────────────
-
-  /// A new kitchen ticket was created (fired immediately after an order is
-  /// placed). The ticket starts at KitchenIn status.
+  /// A new kitchen ticket was created (KitchenIn status).
   Stream<KitchenTicketEvent> get onTicketCreated => _ticketCreatedCtrl.stream;
 
-  /// Kitchen staff tapped Ready — the ticket moved KitchenIn → Ready.
+  /// Kitchen staff tapped Ready — ticket moved KitchenIn → Ready.
   Stream<KitchenTicketEvent> get onTicketReady => _ticketReadyCtrl.stream;
 
-  /// Kitchen staff closed the ticket — remove it from all KDS/ODS boards.
+  /// Kitchen staff closed the ticket.
   Stream<KitchenTicketEvent> get onTicketClosed => _ticketClosedCtrl.stream;
 
-  // ── Public Dispatchers for Local & Peer Real-time Events ──
+  // ── Public Dispatchers — local in-memory broadcast ────────────
 
   /// Pushes an order creation event to local streams.
-  /// [isFromPeer] indicates this arrived from another device on the network.
   void dispatchOrderCreated(OrderEvent event, {bool isFromPeer = false}) {
     _orderChangedCtrl.add(event);
     _orderCreatedCtrl.add(event);
@@ -275,178 +250,28 @@ class SocketService {
   bool _connected = false;
   bool get isConnected => _connected;
 
-  /// Opens the connection using the stored session. Safe to call more than
-  /// once; a second call while already connected is a no-op.
+  /// Activates the local event bus.
+  ///
+  /// In offline mode there is no remote Socket.IO server to connect to.
+  /// Calling this method marks the service as "connected" so that all
+  /// subscribed screens treat the local event bus as active.
   Future<void> connect() async {
-    if (_socket != null && _socket!.connected) return;
+    if (_connected) return;
+    _connected = true;
+    _connectionCtrl.add(true);
 
-    final token = await AuthService.instance.getToken();
-    if (token == null || token.isEmpty) return;
-
-    final terminal = TerminalService.instance.current;
-
-    // Disposing any half-open socket first — reconnect() on a stale instance
-    // leaves the old listeners attached and events arrive twice.
-    await disconnect();
-
-    final socket = io.io(
-      AppConstants.baseUrl,
-      io.OptionBuilder()
-          // Allow WebSocket with HTTP long-polling as a fallback.
-          // Polling is required when connecting through ngrok or any reverse
-          // proxy that strips or does not upgrade the Upgrade header — with
-          // only ['websocket'] the handshake fails silently and the client
-          // never reconnects.
-          .setTransports(['websocket', 'polling'])
-          .enableAutoConnect()
-          .enableReconnection()
-          .setReconnectionDelay(2000)
-          .setReconnectionDelayMax(10000)
-          // Skip the ngrok browser-warning page and the Cloudflare tunnel
-          // reminder that would otherwise intercept the initial HTTP request
-          // and return HTML instead of a Socket.IO handshake response.
-          .setExtraHeaders({
-            'ngrok-skip-browser-warning': 'true',
-            'bypass-tunnel-reminder': 'true',
-          })
-          .setAuth({
-            'token': token,
-            if (terminal != null)
-              'terminal': {
-                'id': terminal.id,
-                'name': terminal.terminalName,
-                'type': terminal.terminalType,
-              },
-          })
-          .build(),
-    );
-
-    socket.onConnect((_) {
-      _connected = true;
-      _connectionCtrl.add(true);
-      // Re-announce on every connect, not just the first. After a dropout the
-      // server has forgotten this socket, and the terminal it was acting as.
-      final current = TerminalService.instance.current;
-      if (current != null) {
-        socket.emit('terminal.register', {
-          'id': current.id,
-          'name': current.terminalName,
-          'type': current.terminalType,
-        });
-      }
-      // ignore: avoid_print
-      print('[SocketService] ✅ Connected to ${AppConstants.baseUrl}');
-    });
-
-    socket.onDisconnect((reason) {
-      _connected = false;
-      _connectionCtrl.add(false);
-      // ignore: avoid_print
-      print('[SocketService] 🔌 Disconnected — reason: $reason');
-    });
-
-    socket.onConnectError((err) {
-      _connected = false;
-      _connectionCtrl.add(false);
-      // ignore: avoid_print
-      print('[SocketService] ❌ Connect error: $err');
-    });
-
-    socket.on('order.created', (data) {
-      final event = _parseOrder(data);
-      if (event == null) return;
-
-      _orderChangedCtrl.add(event);
-
-      // An order this very terminal just placed comes back through the room
-      // broadcast too. Announcing it would tell the cashier about their own
-      // keystroke, so it stops here.
-      final mine = TerminalService.instance.current?.id;
-      if (mine != null && event.terminalId == mine) return;
-
-      _orderCreatedCtrl.add(event);
-    });
-
-    // Items added to a table's already-open order. The backend folds those into
-    // the existing row and emits `order.updated` instead of `order.created`, so
-    // a board that only listened for the latter never saw the second round.
-    socket.on('order.updated', (data) {
-      final event = _parseOrder(data);
-      if (event != null) _orderChangedCtrl.add(event);
-    });
-
-    // ── Kitchen-ticket events (additive — order events above untouched) ───
-    socket.on('kitchen_ticket_created', (data) {
-      final event = _parseTicket(data);
-      if (event != null) _ticketCreatedCtrl.add(event);
-    });
-
-    socket.on('kitchen_ticket_ready', (data) {
-      final event = _parseTicket(data);
-      if (event != null) _ticketReadyCtrl.add(event);
-    });
-
-    socket.on('kitchen_ticket_closed', (data) {
-      final event = _parseTicket(data);
-      if (event != null) _ticketClosedCtrl.add(event);
-    });
-
-    socket.on('table.updated', (data) {
-      if (data is Map) {
-        final payload = Map<String, dynamic>.from(data);
-        _tableUpdatedCtrl.add(payload);
-        // Forward directly into FloorPlanState so any terminal's table change
-        // is reflected on THIS device's Dine-In without a network call.
-        FloorPlanState.instance.handleLiveTableUpdate(payload);
-      }
-    });
-
-    socket.on('terminal.updated', (data) {
-      if (data is Map) {
-        _terminalUpdatedCtrl.add(Map<String, dynamic>.from(data));
-      }
-    });
-
-    _socket = socket;
-
-    // ── FloorPlanState subscriptions ──────────────────
-    // Subscribe AFTER _socket is set so dispose() during a quick teardown
-    // does not leave dangling subscriptions.
-    await _tableUpdateSub?.cancel();
+    // Subscribe orderChanged → FloorPlanState so Dine-In table statuses
+    // update instantly on every order event dispatched locally.
     await _orderChangedFloorSub?.cancel();
-
-    // order.created / order.updated → update table status on all terminals.
     _orderChangedFloorSub = _orderChangedCtrl.stream.listen((event) {
       FloorPlanState.instance.handleLiveOrderEvent(event);
     });
   }
 
-  /// Decodes a broadcast payload, or null when it is not the map we expect.
-  static OrderEvent? _parseOrder(dynamic data) {
-    if (data is! Map) return null;
-    return OrderEvent.fromJson(Map<String, dynamic>.from(data));
-  }
-
-  /// Decodes a kitchen-ticket broadcast payload.
-  static KitchenTicketEvent? _parseTicket(dynamic data) {
-    if (data is! Map) return null;
-    return KitchenTicketEvent.fromJson(Map<String, dynamic>.from(data));
-  }
-
+  /// Deactivates the local event bus.
   Future<void> disconnect() async {
-    // Cancel FloorPlanState subscriptions first — the stream controllers
-    // stay open because they outlive any one socket instance.
-    await _tableUpdateSub?.cancel();
     await _orderChangedFloorSub?.cancel();
-    _tableUpdateSub = null;
     _orderChangedFloorSub = null;
-
-    final socket = _socket;
-    if (socket == null) return;
-
-    socket.clearListeners();
-    socket.dispose();
-    _socket = null;
 
     if (_connected) {
       _connected = false;

@@ -2,7 +2,6 @@ import 'package:flutter/foundation.dart';
 import '../data/database_service.dart';
 import '../models/floor_table_model.dart';
 import '../state/floor_plan_state.dart';
-import 'sync/local_sync_server.dart';
 import 'sync/peer_mesh_sync_service.dart';
 
 class FloorTableService {

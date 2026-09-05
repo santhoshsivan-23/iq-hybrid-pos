@@ -4,39 +4,28 @@ import 'package:flutter/material.dart';
 class AppConstants {
   AppConstants._();
 
-  // ── API ──────────────────────────────────────────
-  // static const String baseUrl = 'http://localhost:5000';
-  static const String baseUrl = 'https://eleni-unjoyous-nonprovocatively.ngrok-free.dev';
+  // ── API (offline mode — baseUrl not used for data; kept for legacy stub) ──
+  /// Not used in offline mode. Retained so any remaining compile-time
+  /// references (e.g. product_lookup_service, table_qr_pdf_service) do not
+  /// break. No HTTP requests are made to this address at runtime.
+  static const String baseUrl = 'http://localhost:5000';
   static const String registerEndpoint = '/api/auth/register';
   static const String loginEndpoint = '/api/auth/login';
 
-  /// Files a license renewal request. Reached from the License Expired popup,
-  /// so it is authorised by the short-lived token that popup was handed rather
-  /// than by a session — an expired customer has no session to use.
+  /// Not used in offline mode.
   static const String renewLicenseEndpoint = '/api/auth/renew-license';
 
-  /// `$registrationEndpoint/<customerId>` — where a submitted registration has
-  /// got to, so the waiting screen can answer "am I approved yet?".
+  /// Not used in offline mode.
   static const String registrationEndpoint = '/api/auth/registration';
   static const String accountEndpoint = '/api/account';
   static const String changePasswordEndpoint = '/api/account/password';
 
-  /// Headers that must accompany every request to [baseUrl].
-  ///
-  /// While [baseUrl] points at an ngrok free-tier tunnel, ngrok answers
-  /// browser-originated requests with an HTML warning page (ERR_NGROK_6024)
-  /// instead of proxying them. That page carries no `Access-Control-Allow-Origin`
-  /// header, so the browser reports it as a CORS failure even though the
-  /// backend itself allows all origins. `ngrok-skip-browser-warning` (any
-  /// value) suppresses the interstitial.
-  static const Map<String, String> apiHeaders = {
-    'ngrok-skip-browser-warning': 'true',
-  };
+  /// Standard JSON content-type header (ngrok bypass headers removed).
+  static const Map<String, String> apiHeaders = {};
 
-  /// [apiHeaders] plus a JSON content type, for requests that send a body.
+  /// [apiHeaders] plus a JSON content type.
   static const Map<String, String> jsonHeaders = {
     'Content-Type': 'application/json',
-    'ngrok-skip-browser-warning': 'true',
   };
 
   static const String terminalsEndpoint = '/api/terminals';
@@ -117,39 +106,29 @@ class AppConstants {
     return int.tryParse(val.toString()) ?? defaultValue;
   }
 
-  /// Resolves an image path or URL into a reachable network URL using [baseUrl].
-  /// Handles server-relative paths (/uploads/xxx), bare paths (uploads/xxx), legacy
-  /// hosts (localhost/10.0.2.2/expired tunnels), and external URLs.
+  /// Resolves an image path into a displayable URI.
+  ///
+  /// In offline mode all images are saved locally by [UploadService] as absolute
+  /// file-system paths. This method returns them unchanged. Legacy `/uploads/` or
+  /// `uploads/` prefixed paths are kept as-is (they will not render, but they will
+  /// not crash). Absolute http/https URLs (e.g. external CDN images) are also
+  /// returned unchanged.
   static String? resolveImageUrl(String? url) {
     if (url == null) return null;
     final trimmed = url.trim();
     if (trimmed.isEmpty) return null;
 
-    final uploadsIdx = trimmed.indexOf('/uploads/');
-    if (uploadsIdx != -1) {
-      final uploadPath = trimmed.substring(uploadsIdx);
-      final cleanBase = baseUrl.endsWith('/')
-          ? baseUrl.substring(0, baseUrl.length - 1)
-          : baseUrl;
-      return '$cleanBase$uploadPath';
+    // Absolute local file path (saved by UploadService)
+    if (trimmed.startsWith('/') || trimmed.contains(':\\') || trimmed.contains(':/')) {
+      return trimmed;
     }
 
-    if (trimmed.startsWith('uploads/')) {
-      final cleanBase = baseUrl.endsWith('/')
-          ? baseUrl.substring(0, baseUrl.length - 1)
-          : baseUrl;
-      return '$cleanBase/$trimmed';
-    }
-
-    // External absolute URL (e.g. https://cdn.example.com/pic.jpg)
+    // Absolute HTTP/HTTPS URL (e.g. externally hosted image)
     if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
       return trimmed;
     }
 
-    final cleanBase = baseUrl.endsWith('/')
-        ? baseUrl.substring(0, baseUrl.length - 1)
-        : baseUrl;
-    final cleanPath = trimmed.startsWith('/') ? trimmed : '/$trimmed';
-    return '$cleanBase$cleanPath';
+    // Legacy /uploads/ or uploads/ relative paths — return as-is
+    return trimmed;
   }
 }

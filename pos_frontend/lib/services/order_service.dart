@@ -7,7 +7,6 @@ import '../data/database_service.dart';
 import '../state/floor_plan_state.dart';
 import '../utils/kitchen_delta.dart';
 import 'socket_service.dart';
-import 'sync/local_sync_server.dart';
 import 'sync/peer_mesh_sync_service.dart';
 import 'terminal_service.dart';
 

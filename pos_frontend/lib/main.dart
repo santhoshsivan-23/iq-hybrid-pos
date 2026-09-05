@@ -13,10 +13,6 @@ import 'services/auth_service.dart';
 import 'services/kitchen_auto_print.dart';
 import 'services/notification_center.dart';
 import 'services/receipt_auto_print.dart';
-import 'services/socket_service.dart';
-import 'services/sync/local_sync_server.dart';
-import 'services/sync/peer_mesh_sync_service.dart';
-import 'services/sync/udp_discovery_server.dart';
 import 'services/terminal_service.dart';
 import 'state/floor_plan_state.dart';
 import 'state/product_catalog.dart';
@@ -31,11 +27,6 @@ void main() async {
 
   // Initialize Local SQLite Database
   await DatabaseService.instance.init();
-
-  // Start Primary POS Local IP Sync Server, UDP Discovery Responder, and Peer Mesh Sync
-  await LocalSyncServer.instance.start(port: 8080);
-  await UdpDiscoveryServer.instance.start(wsPort: 8080);
-  await PeerMeshSyncService.instance.start();
 
   final isLoggedIn = await AuthService.instance.isLoggedIn();
   final terminal = await TerminalService.instance.loadStoredTerminal();

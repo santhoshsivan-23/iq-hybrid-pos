@@ -73,8 +73,7 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
 
     await TerminalService.instance.selectTerminal(terminal);
 
-    // Connect now rather than on the dashboard, so a Primary terminal is
-    // already in the business room before the first order can arrive.
+    // Activate local event bus so kitchen/ODS/dine-in screens respond instantly.
     await SocketService.instance.connect();
     KitchenAutoPrint.instance.start();
     // Companion service: silently prints customer receipts for Sub-terminal

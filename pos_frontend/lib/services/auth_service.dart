@@ -5,8 +5,6 @@ import '../constants/app_constants.dart';
 import '../data/database_service.dart';
 import '../models/user_model.dart';
 import 'firestore_license_service.dart';
-import 'sync/peer_mesh_sync_service.dart';
-import 'sync/peer_sync_service.dart';
 import 'terminal_service.dart';
 
 /// Service layer for local SQLite authentication and direct Firestore licensing.
@@ -85,12 +83,14 @@ class AuthService {
         final businessId = customerId.replaceAll(RegExp(r'[^0-9]'), '');
         final hashedPass = FirestoreLicenseService.instance.hashPassword(password);
 
-        // 3. Store registration locally in SQLite with status='Pending'
+        // 3. Store registration locally in SQLite with status='Active'.
+        //    In offline mode there is no admin approval step — accounts are
+        //    activated immediately in local SQLite.
         await db.rawInsert('''
           INSERT OR REPLACE INTO users 
             (id, business_id, company_name, customer_id, owner_name, username, email, phone, password, industry, role, status, expiration_date)
           VALUES 
-            (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Admin', 'Pending', NULL)
+            (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Admin', 'Active', '2099-12-31')
         ''', [
           businessId,
           companyName.trim(),
@@ -248,33 +248,8 @@ class AuthService {
         }
       }
 
-      // If credentials do not match local SQLite (e.g. new device or account on another till),
-      // probe peer devices on local Wi-Fi / LAN to find the account and replicate the SQLite database.
-      if (!localMatch) {
-        debugPrint('[AuthService] Account "$emailOrUsername" not found locally or password mismatch. Probing network peers...');
-        final syncRes = await PeerSyncService.instance.probeAndSyncFromNetwork(
-          emailOrUsername: emailOrUsername,
-          password: password,
-          onProgress: onProgress,
-        );
-
-        if (syncRes['success'] == true) {
-          debugPrint('[AuthService] ✅ Replicated SQLite database from peer ${syncRes['peer_ip']}. Authenticating local session...');
-          rows = await db.query(
-            'users',
-            where: 'LOWER(username) = ? OR LOWER(email) = ?',
-            whereArgs: [term, term],
-            limit: 1,
-          );
-          if (rows.isNotEmpty) {
-            final storedPass = rows.first['password'] as String;
-            if (storedPass == password || storedPass == hashedInput) {
-              localMatch = true;
-            }
-          }
-        }
-      }
-
+      // Offline mode: authentication is 100% local SQLite only.
+      // No network peer probing is performed.
       if (rows.isEmpty || !localMatch) {
         return {
           'success': false,
@@ -381,10 +356,7 @@ class AuthService {
         }
       }
 
-      // Trigger immediate peer mesh connection
-      unawaited(PeerMeshSyncService.instance.connectToPeers());
-
-      debugPrint('[AuthService] ✅ Fast offline login successful for user ${user.username}');
+      debugPrint('[AuthService] ✅ Offline login successful for user ${user.username}');
 
       return {
         'success': true,
