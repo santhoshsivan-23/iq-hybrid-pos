@@ -132,6 +132,104 @@ class FirestoreLicenseService {
     }
   }
 
+  /// Searches Cloud Firestore `pos_customers` for a matching user record by customerId, username, or email.
+  Future<Map<String, dynamic>?> searchCustomerInFirestore(String emailOrUsername) async {
+    final term = emailOrUsername.trim().toLowerCase();
+    if (term.isEmpty) return null;
+
+    try {
+      if (RegExp(r'^C\d+$', caseSensitive: false).hasMatch(term)) {
+        final directRecord = await getCustomerRecord(term.toUpperCase());
+        if (directRecord != null) return directRecord;
+      }
+
+      final url = '$_baseUrl/projects/$projectId/databases/$databaseId/documents:runQuery?key=$apiKey';
+
+      final queryPayload = {
+        'structuredQuery': {
+          'from': [{'collectionId': customersCollection}],
+          'where': {
+            'compositeFilter': {
+              'op': 'OR',
+              'filters': [
+                {
+                  'fieldFilter': {
+                    'field': {'fieldPath': 'username'},
+                    'op': 'EQUAL',
+                    'value': {'stringValue': term},
+                  }
+                },
+                {
+                  'fieldFilter': {
+                    'field': {'fieldPath': 'email'},
+                    'op': 'EQUAL',
+                    'value': {'stringValue': term},
+                  }
+                },
+                {
+                  'fieldFilter': {
+                    'field': {'fieldPath': 'customerId'},
+                    'op': 'EQUAL',
+                    'value': {'stringValue': term.toUpperCase()},
+                  }
+                },
+              ],
+            },
+          },
+          'limit': 1,
+        },
+      };
+
+      final res = await client.post(
+        Uri.parse(url),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(queryPayload),
+      ).timeout(const Duration(seconds: 12));
+
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List && decoded.isNotEmpty) {
+          for (final item in decoded) {
+            if (item is Map<String, dynamic>) {
+              final doc = item['document'] as Map<String, dynamic>?;
+              if (doc != null) {
+                final rec = _docToRecord(doc);
+                if (rec != null) return rec;
+              }
+            }
+          }
+        }
+      }
+
+      final listUrl = _documentsUrl();
+      final listRes = await client.get(Uri.parse(listUrl)).timeout(const Duration(seconds: 12));
+      if (listRes.statusCode == 200) {
+        final decoded = jsonDecode(listRes.body);
+        if (decoded is Map<String, dynamic>) {
+          final docs = decoded['documents'] as List<dynamic>? ?? [];
+          for (final d in docs) {
+            if (d is Map<String, dynamic>) {
+              final rec = _docToRecord(d);
+              if (rec != null) {
+                final u = (rec['username'] as String?)?.toLowerCase();
+                final e = (rec['email'] as String?)?.toLowerCase();
+                final c = (rec['customerId'] as String?)?.toLowerCase();
+                if (u == term || e == term || c == term) {
+                  return rec;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      return null;
+    } catch (e) {
+      debugPrint('[FirestoreLicenseService] searchCustomerInFirestore error: $e');
+      return null;
+    }
+  }
+
   /// Creates a new business registration document in Firestore `pos_customers`.
   Future<Map<String, dynamic>> createRegistration({
     required String companyName,

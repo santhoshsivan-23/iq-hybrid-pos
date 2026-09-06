@@ -217,153 +217,228 @@ class AuthService {
     }
   }
 
+  // ── Helper Authentication Methods ────────────────────────────
+
+  /// Checks if a user record exists in the local SQLite `users` table.
+  Future<Map<String, dynamic>?> checkLocalUser(String emailOrUsername) async {
+    try {
+      final db = DatabaseService.instance.db;
+      final term = emailOrUsername.trim().toLowerCase();
+      final rows = await db.query(
+        'users',
+        where: 'LOWER(username) = ? OR LOWER(email) = ? OR LOWER(customer_id) = ?',
+        whereArgs: [term, term, term],
+        limit: 1,
+      );
+      if (rows.isNotEmpty) {
+        return Map<String, dynamic>.from(rows.first);
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[AuthService] checkLocalUser error: $e');
+      return null;
+    }
+  }
+
+  /// Validates input password against stored plain text or hashed password in SQLite.
+  bool validateLocalPassword(Map<String, dynamic> userRow, String password) {
+    final storedPass = (userRow['password'] as String?) ?? '';
+    final hashedInput = FirestoreLicenseService.instance.hashPassword(password);
+    return storedPass == password || storedPass == hashedInput;
+  }
+
+  /// Evaluates local user expiration date against current DateTime.now().
+  Map<String, dynamic> checkExpiration(Map<String, dynamic> userRow) {
+    final expStr = userRow['expiration_date'] as String?;
+    if (expStr == null || expStr.isEmpty) {
+      return {'isExpired': false, 'expirationDate': null};
+    }
+    final expDate = DateTime.tryParse(expStr);
+    if (expDate == null) {
+      return {'isExpired': false, 'expirationDate': expStr};
+    }
+    final now = DateTime.now();
+    final isExpired = now.isAfter(expDate.add(const Duration(days: 1)));
+    return {
+      'isExpired': isExpired,
+      'expirationDate': expStr,
+    };
+  }
+
+  /// Synchronizes a Firestore customer record into local SQLite `users` table.
+  Future<Map<String, dynamic>> syncUserToSqlite(Map<String, dynamic> customer) async {
+    final db = DatabaseService.instance.db;
+    final customerId = (customer['customerId'] as String?) ?? (customer['id'] as String?) ?? 'C1001';
+    final businessId = customerId.replaceAll(RegExp(r'[^0-9]'), '');
+    final expDate = customer['expirationDate'] as String? ?? '2099-12-31';
+    final companyName = (customer['businessName'] as String?)?.trim().isNotEmpty == true
+        ? customer['businessName'].toString().trim()
+        : (customer['companyName'] as String?)?.trim().isNotEmpty == true
+            ? customer['companyName'].toString().trim()
+            : 'IQ Restaurant';
+
+    await db.rawInsert('''
+      INSERT OR REPLACE INTO users 
+        (id, business_id, company_name, customer_id, owner_name, username, email, phone, password, industry, role, status, expiration_date)
+      VALUES 
+        (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Admin', 'Active', ?)
+    ''', [
+      businessId,
+      companyName,
+      customerId,
+      customer['ownerName'] ?? 'Owner',
+      customer['username'] ?? 'admin',
+      customer['email'] ?? 'admin@iqpos.local',
+      customer['phone'] ?? '',
+      customer['passwordHash'] ?? customer['password'] ?? 'admin123',
+      customer['industry'] ?? 'Restaurant',
+      expDate,
+    ]);
+
+    await db.rawInsert(
+      'INSERT OR REPLACE INTO settings (setting_key, setting_value) VALUES (?, ?)',
+      ['company_name', companyName],
+    );
+    await db.rawInsert(
+      'INSERT OR REPLACE INTO settings (setting_key, setting_value) VALUES (?, ?)',
+      ['business_name', companyName],
+    );
+
+    await TerminalService.instance.ensurePrimaryTerminal(
+      companyName: companyName,
+      businessId: businessId,
+    );
+
+    final rows = await db.query('users', where: 'id = 1', limit: 1);
+    return Map<String, dynamic>.from(rows.first);
+  }
+
+  /// Updates only the `expiration_date` field in SQLite user record without touching any other data.
+  Future<void> updateUserExpirationInSqlite({
+    required String customerId,
+    required String newExpirationDate,
+  }) async {
+    final db = DatabaseService.instance.db;
+    await db.update(
+      'users',
+      {'expiration_date': newExpirationDate, 'updated_at': DateTime.now().toIso8601String()},
+      where: 'customer_id = ? OR id = 1',
+      whereArgs: [customerId],
+    );
+    debugPrint('[AuthService] ✅ Updated user expiration in SQLite to $newExpirationDate');
+  }
+
   // ── Login ─────────────────────────────────────────
-  /// Authenticates credentials against local SQLite `users` table.
-  /// If credentials are not found locally (e.g. on a new device), automatically
-  /// discovers network peers, verifies credentials, and synchronizes the SQLite database.
+
   Future<Map<String, dynamic>> login({
     required String emailOrUsername,
     required String password,
     void Function(String statusMessage)? onProgress,
   }) async {
     try {
-      final db = DatabaseService.instance.db;
-      final term = emailOrUsername.trim().toLowerCase();
-      final hashedInput = FirestoreLicenseService.instance.hashPassword(password);
-
       onProgress?.call('Checking local database...');
 
-      var rows = await db.query(
-        'users',
-        where: 'LOWER(username) = ? OR LOWER(email) = ?',
-        whereArgs: [term, term],
-        limit: 1,
-      );
+      // 1. Check local SQLite FIRST
+      final localUser = await checkLocalUser(emailOrUsername);
 
-      bool localMatch = false;
-      if (rows.isNotEmpty) {
-        final storedPass = rows.first['password'] as String;
-        if (storedPass == password || storedPass == hashedInput) {
-          localMatch = true;
+      if (localUser != null) {
+        // Local user exists in SQLite! Validate password locally.
+        if (!validateLocalPassword(localUser, password)) {
+          return {
+            'success': false,
+            'message': 'Invalid username or password.',
+          };
         }
+
+        // Check registration pending status
+        if (localUser['status'] == 'Pending') {
+          final customerId = (localUser['customer_id'] as String?) ?? 'C1001';
+          final statusRes = await registrationStatus(customerId);
+          if (statusRes['status'] != 'Accepted') {
+            return {
+              'success': false,
+              'code': 'REGISTRATION_PENDING',
+              'customer_id': customerId,
+              'message': 'Your registration is awaiting admin approval.',
+            };
+          }
+        }
+
+        // Check account inactive status
+        if (localUser['status'] == 'Inactive') {
+          return {
+            'success': false,
+            'message': 'Account is inactive. Please contact administrator.',
+          };
+        }
+
+        // Check local expiration date in SQLite (Zero network calls if valid)
+        final expInfo = checkExpiration(localUser);
+        if (expInfo['isExpired'] == true) {
+          final customerId = (localUser['customer_id'] as String?) ?? 'C1001';
+          final expStr = expInfo['expirationDate'] ?? 'expired date';
+
+          // Return LICENSE_EXPIRED without deleting any local SQLite data
+          return {
+            'success': false,
+            'code': 'LICENSE_EXPIRED',
+            'customer_id': customerId,
+            'expiration_date': expStr,
+            'renewal_token': customerId,
+            'can_renew': true,
+            'message': 'User login expired on $expStr. Please renew your account.',
+          };
+        }
+
+        // Valid local SQLite login -> Complete session (Zero network calls)
+        return await _createLocalSession(localUser);
       }
 
-      // Offline mode: authentication is 100% local SQLite only.
-      // No network peer probing is performed.
-      if (rows.isEmpty || !localMatch) {
+      // 2. User data does NOT exist in SQLite -> Check Firestore (First-Time Login)
+      onProgress?.call('Checking remote server...');
+
+      final remoteCustomer = await FirestoreLicenseService.instance.searchCustomerInFirestore(emailOrUsername);
+
+      if (remoteCustomer == null) {
+        // User not found in SQLite and not found in Firestore -> Registration required
+        return {
+          'success': false,
+          'code': 'REGISTRATION_REQUIRED',
+          'message': 'No user account found. Registration is required.',
+        };
+      }
+
+      // User found in Firestore! Validate password hash
+      final hashedInput = FirestoreLicenseService.instance.hashPassword(password);
+      final storedHash = remoteCustomer['passwordHash'] as String?;
+      if (storedHash != null && storedHash.isNotEmpty && storedHash != hashedInput && storedHash != password) {
         return {
           'success': false,
           'message': 'Invalid username or password.',
         };
       }
 
-      final userRow = rows.first;
+      // Save user & expiration into SQLite for future logins
+      final syncedUser = await syncUserToSqlite(remoteCustomer);
 
-      // Check if registration is still Pending
-      if (userRow['status'] == 'Pending') {
-        final customerId = (userRow['customer_id'] as String?) ?? 'C1001';
-        final statusRes = await registrationStatus(customerId);
-        if (statusRes['status'] != 'Accepted') {
-          return {
-            'success': false,
-            'code': 'REGISTRATION_PENDING',
-            'customer_id': customerId,
-            'message': 'Your registration is awaiting admin approval.',
-          };
-        }
-      }
-
-      // Check account inactive status
-      if (userRow['status'] == 'Inactive') {
+      // Check expiration of synced user
+      final expInfo = checkExpiration(syncedUser);
+      if (expInfo['isExpired'] == true) {
+        final customerId = (syncedUser['customer_id'] as String?) ?? 'C1001';
+        final expStr = expInfo['expirationDate'] ?? 'expired date';
         return {
           'success': false,
-          'message': 'Account is inactive. Please contact administrator.',
+          'code': 'LICENSE_EXPIRED',
+          'customer_id': customerId,
+          'expiration_date': expStr,
+          'renewal_token': customerId,
+          'can_renew': true,
+          'message': 'User login expired on $expStr. Please renew your account.',
         };
       }
 
-      // Check license expiration date locally in SQLite (Zero network calls if valid)
-      final expStr = userRow['expiration_date'] as String?;
-      if (expStr != null && expStr.isNotEmpty) {
-        final expDate = DateTime.tryParse(expStr);
-        final now = DateTime.now();
-
-        // Expired if current date is strictly after expiration date
-        if (expDate != null && now.isAfter(expDate.add(const Duration(days: 1)))) {
-          // Attempt renewal status check from Firestore ONLY when expired
-          final customerId = userRow['customer_id'] as String? ?? 'C1001';
-          final checkRes = await FirestoreLicenseService.instance.checkRegistrationStatus(customerId);
-          if (checkRes['success'] == true && checkRes['status'] == 'Accepted') {
-            final newExp = checkRes['expiration_date'] as String?;
-            if (newExp != null) {
-              final newExpDate = DateTime.tryParse(newExp);
-              if (newExpDate != null && newExpDate.isAfter(now)) {
-                await db.update('users', {'expiration_date': newExp}, where: 'id = ?', whereArgs: [userRow['id']]);
-                debugPrint('[AuthService] License renewed in SQLite till $newExp');
-              } else {
-                return {
-                  'success': false,
-                  'message': 'Your POS license expired on $expStr.',
-                  'code': 'LICENSE_EXPIRED',
-                  'customer_id': customerId,
-                  'renewal_token': customerId,
-                };
-              }
-            }
-          } else {
-            return {
-              'success': false,
-              'message': 'Your POS license expired on $expStr.',
-              'code': 'LICENSE_EXPIRED',
-              'customer_id': customerId,
-              'renewal_token': customerId,
-            };
-          }
-        }
-      }
-
-      // Build User Model for session
-      final userMap = {
-        'id': userRow['id'],
-        'business_id': userRow['business_id'] ?? '100',
-        'customer_id': userRow['customer_id'] ?? '',
-        'company_name': userRow['company_name'] ?? 'IQ Restaurant',
-        'owner_name': userRow['owner_name'] ?? '',
-        'username': userRow['username'],
-        'email': userRow['email'],
-        'phone': userRow['phone'] ?? '',
-        'industry': userRow['industry'] ?? '',
-        'role': userRow['role'] ?? 'Admin',
-        'status': userRow['status'] ?? 'Active',
-        'expiration_date': userRow['expiration_date'],
-      };
-
-      final user = UserModel.fromJson(userMap);
-      final sessionToken = 'offline_token_${userRow['id']}_${DateTime.now().millisecondsSinceEpoch}';
-
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(AppConstants.prefToken, sessionToken);
-      await prefs.setString(AppConstants.prefUser, user.toJsonString());
-
-      // Ensure Primary Terminal exists for user's company in SQLite
-      final compName = (userRow['company_name'] as String?)?.trim();
-      if (compName != null && compName.isNotEmpty) {
-        final primaryTerm = await TerminalService.instance.ensurePrimaryTerminal(
-          companyName: compName,
-          businessId: userRow['business_id']?.toString(),
-        );
-        if (TerminalService.instance.current == null) {
-          await TerminalService.instance.selectTerminal(primaryTerm);
-        }
-      }
-
-      debugPrint('[AuthService] ✅ Offline login successful for user ${user.username}');
-
-      return {
-        'success': true,
-        'message': 'Login successful.',
-        'token': sessionToken,
-        'user': userMap,
-      };
+      // Login success -> Future logins will hit SQLite step 1 (0 Firebase calls)
+      return await _createLocalSession(syncedUser);
     } catch (e) {
       debugPrint('[AuthService] Login error: $e');
       return {
@@ -371,6 +446,50 @@ class AuthService {
         'message': 'Login error: $e',
       };
     }
+  }
+
+  Future<Map<String, dynamic>> _createLocalSession(Map<String, dynamic> userRow) async {
+    final userMap = {
+      'id': userRow['id'],
+      'business_id': userRow['business_id'] ?? '100',
+      'customer_id': userRow['customer_id'] ?? '',
+      'company_name': userRow['company_name'] ?? 'IQ Restaurant',
+      'owner_name': userRow['owner_name'] ?? '',
+      'username': userRow['username'],
+      'email': userRow['email'],
+      'phone': userRow['phone'] ?? '',
+      'industry': userRow['industry'] ?? '',
+      'role': userRow['role'] ?? 'Admin',
+      'status': userRow['status'] ?? 'Active',
+      'expiration_date': userRow['expiration_date'],
+    };
+
+    final user = UserModel.fromJson(userMap);
+    final sessionToken = 'offline_token_${userRow['id']}_${DateTime.now().millisecondsSinceEpoch}';
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(AppConstants.prefToken, sessionToken);
+    await prefs.setString(AppConstants.prefUser, user.toJsonString());
+
+    final compName = (userRow['company_name'] as String?)?.trim();
+    if (compName != null && compName.isNotEmpty) {
+      final primaryTerm = await TerminalService.instance.ensurePrimaryTerminal(
+        companyName: compName,
+        businessId: userRow['business_id']?.toString(),
+      );
+      if (TerminalService.instance.current == null) {
+        await TerminalService.instance.selectTerminal(primaryTerm);
+      }
+    }
+
+    debugPrint('[AuthService] ✅ SQLite-first login successful for user ${user.username}');
+
+    return {
+      'success': true,
+      'message': 'Login successful.',
+      'token': sessionToken,
+      'user': userMap,
+    };
   }
 
   // ── Session helpers ───────────────────────────────
