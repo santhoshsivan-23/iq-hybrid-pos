@@ -313,24 +313,7 @@ class DatabaseService {
       )
     ''');
 
-    // 13. Kitchen Tickets table (KDS / ODS)
-    batch.execute('''
-      CREATE TABLE IF NOT EXISTS kitchen_tickets (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        order_id INTEGER NOT NULL,
-        order_number TEXT NOT NULL,
-        order_type TEXT NOT NULL DEFAULT 'QuickSale',
-        business_id TEXT NOT NULL DEFAULT '100',
-        table_id INTEGER,
-        table_name TEXT,
-        customer_name TEXT,
-        kitchen_ticket_status TEXT NOT NULL DEFAULT 'KitchenIn',
-        items TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-        FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
-      )
-    ''');
+
 
     // 14. Payment Methods table
     batch.execute('''
@@ -522,7 +505,6 @@ class DatabaseService {
     final orderItems = await database.query('order_items');
     final orderKitchenItems = await database.query('order_kitchen_items');
     final kitchenPrintBatches = await database.query('kitchen_print_batches');
-    final kitchenTickets = await database.query('kitchen_tickets');
     final paymentMethods = await database.query('payment_methods');
     final settings = await database.query('settings');
     final processedEvents = await database.query('processed_events');
@@ -547,7 +529,6 @@ class DatabaseService {
         'order_items': orderItems,
         'order_kitchen_items': orderKitchenItems,
         'kitchen_print_batches': kitchenPrintBatches,
-        'kitchen_tickets': kitchenTickets,
         'payment_methods': paymentMethods,
         'settings': settings,
         'processed_events': processedEvents,
@@ -567,7 +548,6 @@ class DatabaseService {
     await database.transaction((txn) async {
       if (clearExisting) {
         // Delete in foreign key reverse order to prevent constraint violations
-        await txn.delete('kitchen_tickets');
         await txn.delete('kitchen_print_batches');
         await txn.delete('order_kitchen_items');
         await txn.delete('order_items');
@@ -619,7 +599,6 @@ class DatabaseService {
       insertRows('order_items', data['order_items']);
       insertRows('order_kitchen_items', data['order_kitchen_items']);
       insertRows('kitchen_print_batches', data['kitchen_print_batches']);
-      insertRows('kitchen_tickets', data['kitchen_tickets']);
       insertRows('payment_methods', data['payment_methods']);
       insertRows('settings', data['settings']);
       insertRows('processed_events', data['processed_events']);
@@ -664,5 +643,56 @@ class DatabaseService {
   Future<int> insertProductRaw(Map<String, dynamic> row) async {
     return await db.insert('products', row, conflictAlgorithm: ConflictAlgorithm.ignore);
   }
+
+  /// Excluded domain tables for general database backup/export/import.
+  static const Set<String> excludedBackupTables = {
+    'users',
+    'products',
+    'product_modifiers',
+    'combo_items',
+    'sqlite_sequence',
+    'sqlite_master',
+    'sqlite_stat1',
+    'android_metadata',
+    'room_master_table',
+  };
+
+  /// Returns all eligible SQLite application table names excluding internal system
+  /// tables and User/Product tables.
+  Future<List<String>> getAllApplicationTableNames() async {
+    final rows = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%' ORDER BY name ASC",
+    );
+    final tables = <String>[];
+    for (final r in rows) {
+      final name = r['name'] as String?;
+      if (name != null && !excludedBackupTables.contains(name.toLowerCase())) {
+        tables.add(name);
+      }
+    }
+    return tables;
+  }
+
+  /// Checks whether a record with [keyColumn] = [value] exists in [tableName].
+  Future<bool> recordExistsInTable(String tableName, String keyColumn, dynamic value) async {
+    if (value == null) return false;
+    try {
+      final rows = await db.query(
+        tableName,
+        where: '$keyColumn = ?',
+        whereArgs: [value],
+        limit: 1,
+      );
+      return rows.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Inserts a raw row map into [tableName] preserving original values.
+  Future<int> insertRowRaw(String tableName, Map<String, dynamic> row) async {
+    return await db.insert(tableName, row, conflictAlgorithm: ConflictAlgorithm.ignore);
+  }
 }
+
 

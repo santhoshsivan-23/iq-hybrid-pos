@@ -147,21 +147,47 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
     }
   }
 
-  /// Navigation: Previous 7 days window
+  /// Navigation: Previous 7 days / period window
   void _prevWindow() {
-    if (_windowStartIndex > 0) {
+    if (_windowStartIndex >= 7) {
       setState(() {
-        _windowStartIndex = (_windowStartIndex - 7).clamp(0, _allDailyData.length - 1);
+        _windowStartIndex -= 7;
       });
+    } else {
+      final days = _endDate.difference(_startDate).inDays + 1;
+      final span = days > 0 ? days : 7;
+      setState(() {
+        _startDate = _startDate.subtract(Duration(days: span));
+        _endDate = _endDate.subtract(Duration(days: span));
+      });
+      _loadAnalytics();
     }
   }
 
-  /// Navigation: Next 7 days window
+  /// Navigation: Next 7 days / period window
   void _nextWindow() {
     if (_windowStartIndex + 7 < _allDailyData.length) {
       setState(() {
-        _windowStartIndex = (_windowStartIndex + 7).clamp(0, _allDailyData.length - 1);
+        _windowStartIndex += 7;
       });
+    } else {
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+      if (_endDate.isBefore(today)) {
+        final days = _endDate.difference(_startDate).inDays + 1;
+        final span = days > 0 ? days : 7;
+        var newEnd = _endDate.add(Duration(days: span));
+        var newStart = _startDate.add(Duration(days: span));
+        if (newEnd.isAfter(today)) {
+          newEnd = today;
+          newStart = today.subtract(Duration(days: span - 1));
+        }
+        setState(() {
+          _startDate = newStart;
+          _endDate = newEnd;
+        });
+        _loadAnalytics();
+      }
     }
   }
 
@@ -688,8 +714,10 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
     final revenueGrowth = (_stats?['revenue_growth'] as num?)?.toDouble() ?? 0.0;
 
     final visibleWindow = _getVisible7DayWindow();
-    final canPrev = _windowStartIndex > 0;
-    final canNext = _windowStartIndex + 7 < _allDailyData.length;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final canPrev = true;
+    final canNext = _windowStartIndex + 7 < _allDailyData.length || _endDate.isBefore(today);
 
     final windowEndIndex = (_windowStartIndex + 7).clamp(0, _allDailyData.length);
     final rangeWindowInfo = _allDailyData.isEmpty

@@ -1,71 +1,12 @@
 import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 
+import 'package:flutter_frontend/data/database_service.dart';
 import 'package:flutter_frontend/screens/kitchen_in_screen.dart';
-import 'package:flutter_frontend/services/order_service.dart';
-
-Map<String, dynamic> _dineInOrder({
-  required int id,
-  required String number,
-}) {
-  return {
-    'id': id,
-    'order_number': number,
-    'order_type': 'DineIn',
-    'order_status': 'KitchenIn',
-    'floor_name': 'First Floor',
-    'table_name': 'T-05',
-    'table_id': 12,
-    'grand_total': 450.0,
-    'created_at': DateTime.now().subtract(const Duration(minutes: 12)).toUtc().toIso8601String(),
-    'items': [
-      {
-        'product_id': 101,
-        'product_name': 'Special Pizza\n> Extra Cheese\n> Olives',
-        'quantity': 2,
-        'price': 150.0,
-      },
-      {
-        'product_id': 102,
-        'product_name': 'Iced Tea\n• Less Sugar',
-        'quantity': 3,
-        'price': 50.0,
-      },
-    ],
-  };
-}
-
-http.Response _json(Map<String, dynamic> body) => http.Response(
-      jsonEncode(body),
-      200,
-      headers: {'content-type': 'application/json; charset=utf-8'},
-    );
-
-http.Client _client() {
-  return MockClient((request) async {
-    final path = request.url.path;
-
-    if (path.startsWith('/api/orders') && request.method == 'GET') {
-      return _json({
-        'success': true,
-        'orders': [
-          _dineInOrder(id: 601, number: 'ORD-600001'),
-        ],
-      });
-    }
-
-    if (path.startsWith('/api/orders') && request.method == 'PUT') {
-      return http.Response('{"success":true,"message":"ok"}', 200);
-    }
-
-    return http.Response('{"success":false}', 404);
-  });
-}
 
 Future<void> _pump(WidgetTester tester) async {
   tester.view.devicePixelRatio = 1.0;
@@ -76,13 +17,111 @@ Future<void> _pump(WidgetTester tester) async {
   await tester.pumpWidget(
     const MaterialApp(home: Scaffold(body: KitchenInScreen())),
   );
-  await tester.pumpAndSettle();
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 100));
 }
 
 void main() {
-  setUp(() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  ffi.sqfliteFfiInit();
+
+  late ffi.Database db;
+
+  setUpAll(() async {
+    GoogleFonts.config.allowRuntimeFetching = false;
+    db = await ffi.databaseFactoryFfi.openDatabase(ffi.inMemoryDatabasePath);
+
+    final batch = db.batch();
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS orders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_number TEXT NOT NULL UNIQUE,
+        business_id TEXT NOT NULL DEFAULT '100',
+        order_type TEXT NOT NULL DEFAULT 'DineIn',
+        floor_id INTEGER,
+        floor_name TEXT,
+        table_id INTEGER,
+        table_name TEXT,
+        customer_name TEXT,
+        terminal_id INTEGER,
+        terminal_name TEXT,
+        terminal_type TEXT,
+        user_id INTEGER,
+        username TEXT,
+        subtotal REAL NOT NULL DEFAULT 0.0,
+        discount_type TEXT DEFAULT 'none',
+        discount_value REAL DEFAULT 0.0,
+        discount_amount REAL DEFAULT 0.0,
+        tax_percentage REAL DEFAULT 5.0,
+        tax_amount REAL DEFAULT 0.0,
+        grand_total REAL NOT NULL DEFAULT 0.0,
+        payment_status TEXT DEFAULT 'Unpaid',
+        payment_method TEXT NOT NULL DEFAULT 'Cash',
+        order_status TEXT NOT NULL DEFAULT 'KitchenIn',
+        kitchen_printed_at TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )
+    ''');
+
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS order_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_id INTEGER NOT NULL,
+        product_id INTEGER,
+        product_name TEXT NOT NULL,
+        quantity INTEGER NOT NULL DEFAULT 1,
+        price REAL NOT NULL,
+        total REAL NOT NULL,
+        FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+      )
+    ''');
+
+    await batch.commit(noResult: true);
+    DatabaseService.setMockDatabase(db);
+  });
+
+  tearDownAll(() async {
+    DatabaseService.setMockDatabase(null);
+    await db.close();
+  });
+
+  setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    OrderService.instance.client = _client();
+    await db.delete('order_items');
+    await db.delete('orders');
+
+    final now = DateTime.now().subtract(const Duration(minutes: 12)).toUtc().toIso8601String();
+    final orderId = await db.insert('orders', {
+      'id': 601,
+      'order_number': 'ORD-600001',
+      'order_type': 'DineIn',
+      'order_status': 'KitchenIn',
+      'floor_name': 'First Floor',
+      'table_name': 'T-05',
+      'table_id': 12,
+      'grand_total': 450.0,
+      'created_at': now,
+      'updated_at': now,
+    });
+
+    await db.insert('order_items', {
+      'order_id': orderId,
+      'product_id': 101,
+      'product_name': 'Special Pizza\n> Extra Cheese\n> Olives',
+      'quantity': 2,
+      'price': 150.0,
+      'total': 300.0,
+    });
+
+    await db.insert('order_items', {
+      'order_id': orderId,
+      'product_id': 102,
+      'product_name': 'Iced Tea\n• Less Sugar',
+      'quantity': 3,
+      'price': 50.0,
+      'total': 150.0,
+    });
   });
 
   group('Kitchen In Orders', () {
@@ -109,7 +148,7 @@ void main() {
 
       // Tap dropdown arrow to expand
       await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 200));
 
       // Items, modifiers and prices are now visible
       expect(find.text('Special Pizza'), findsOneWidget);
@@ -122,7 +161,7 @@ void main() {
 
       // Tap dropdown arrow again to collapse
       await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 200));
 
       // Items are hidden again
       expect(find.text('Special Pizza'), findsNothing);

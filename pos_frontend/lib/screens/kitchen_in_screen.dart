@@ -7,8 +7,6 @@ import '../services/floor_table_service.dart';
 import '../services/order_service.dart';
 import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
-import 'kitchen_mode_screen.dart';
-import 'ods_screen.dart';
 
 // ══════════════════════════════════════════════════════
 //  KITCHEN IN ORDERS SCREEN
@@ -277,56 +275,6 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              // ODS Mode button
-              ElevatedButton.icon(
-                onPressed: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => const OdsScreen(
-                        initialTab: OdsModeTab.dineIn,
-                      ),
-                    ),
-                  ).then((_) => _fetchKitchenOrders(showSpinner: false));
-                },
-                icon:  const Icon(Icons.display_settings_rounded, size: 18, color: Colors.white),
-                label: Text(
-                  'ODS Mode',
-                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF6366F1),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  shape:   RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  elevation: 0,
-                ),
-              ),
-              const SizedBox(width: 10),
-
-              // Kitchen Mode button
-              ElevatedButton.icon(
-                onPressed: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => const KitchenModeScreen(
-                        initialTab: KitchenModeTab.dineIn,
-                      ),
-                    ),
-                  ).then((_) => _fetchKitchenOrders(showSpinner: false));
-                },
-                icon:  const Icon(Icons.fullscreen_rounded, size: 18, color: Colors.white),
-                label: Text(
-                  'Kitchen Mode',
-                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppConstants.posGreen,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  shape:   RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  elevation: 0,
-                ),
-              ),
-              const SizedBox(width: 10),
-
               // Refresh button
               OutlinedButton.icon(
                 onPressed: _fetchKitchenOrders,

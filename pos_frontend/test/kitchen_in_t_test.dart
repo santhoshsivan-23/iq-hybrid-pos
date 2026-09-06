@@ -19,7 +19,7 @@ Future<void> _pump(WidgetTester tester) async {
     const MaterialApp(home: Scaffold(body: KitchenInTScreen())),
   );
   await tester.pump();
-  await tester.pump(const Duration(milliseconds: 200));
+  await tester.pump(const Duration(milliseconds: 100));
 }
 
 void main() {

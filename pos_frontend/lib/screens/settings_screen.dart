@@ -6,6 +6,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../data/database_service.dart';
 import '../models/floor_table_model.dart';
+import '../services/database_excel_service.dart';
 import '../services/floor_table_service.dart';
 import '../services/product_excel_service.dart';
 import '../services/settings_service.dart';
@@ -33,29 +34,16 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  // â”€â”€ Card 0: Sync Settings â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  bool _isSyncingSettings = false;
-  DateTime? _lastSyncedSettingsAt;
-  double? _syncedTax;
-  int? _syncedFloorCount;
-  _CardFeedback? _syncSettingsFeedback;
-
-  // â”€â”€ Card 1: Product, ODS & KDS grid layout â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Card 1: Product Grid Layout ─────────────────────────────
   bool _isLoadingGrid = true;
   bool _isSavingGrid = false;
   int _savedGridColumns = 4;
   int _draftGridColumns = 4;
   bool _savedShowProductImages = true;
   bool _draftShowProductImages = true;
-  int _savedOdsGridColumns = 4;
-  int _draftOdsGridColumns = 4;
-  int _savedKdsGridColumns = 1;
-  int _draftKdsGridColumns = 1;
-  String _savedKdsOrientation = 'Vertical';
-  String _draftKdsOrientation = 'Vertical';
   _CardFeedback? _gridFeedback;
 
-  // â”€â”€ Card 2: Floor & table management â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Card 2: Floor & Table Management ────────────────────────
   bool _isLoadingFloors = true;
   List<FloorModel> _floors = [];
   FloorModel? _selectedFloor;
@@ -63,43 +51,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
   List<TableModel> _tables = [];
   _CardFeedback? _floorFeedback;
 
-  // â”€â”€ Card 3: Tax percentage â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Card 3: Tax Percentage ──────────────────────────────────
   bool _isLoadingTax = true;
   bool _isSavingTax = false;
   double _savedTaxPercentage = 5.0;
   final TextEditingController _taxCtrl = TextEditingController();
   _CardFeedback? _taxFeedback;
 
-  // â”€â”€ Card 4: Smart Ordering & Customer Settings â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  bool _isLoadingSmartOrdering = true;
-  bool _isSavingSmartOrdering = false;
-  bool _savedRegisterWithPassword = false;
-  bool _draftRegisterWithPassword = false;
-  String _savedSmartOrderingUrl = 'http://localhost:5173';
-  final TextEditingController _smartOrderingUrlCtrl = TextEditingController();
-  _CardFeedback? _smartOrderingFeedback;
-
   int _productCount = 0;
   bool _isExportingProducts = false;
   bool _isImportingProducts = false;
   _CardFeedback? _productDataFeedback;
 
+  int _dbTableCount = 0;
+  bool _isExportingDb = false;
+  bool _isImportingDb = false;
+  _CardFeedback? _dbDataFeedback;
+
   @override
   void initState() {
     super.initState();
     // Independent fetches — a card never waits on another card's data.
-    _loadSyncSettingsStatus();
     _loadGridSettings();
     _loadProductCount();
+    _loadDbMetrics();
     _loadFloors();
     _loadTaxSettings();
-    _loadSmartOrderingSettings();
   }
 
   @override
   void dispose() {
     _taxCtrl.dispose();
-    _smartOrderingUrlCtrl.dispose();
     super.dispose();
   }
 
@@ -111,31 +93,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _isLoadingGrid = true);
     final cols = await SettingsService.instance.getProductGridColumns();
     final showImages = await SettingsService.instance.getShowProductImages();
-    final odsCols = await SettingsService.instance.getOdsCardGridColumns();
-    final kdsCols = await SettingsService.instance.getKdsCardGridColumns();
-    final kdsOri = await SettingsService.instance.getKdsOrientation();
     if (!mounted) return;
     setState(() {
       _savedGridColumns = cols;
       _draftGridColumns = cols;
       _savedShowProductImages = showImages;
       _draftShowProductImages = showImages;
-      _savedOdsGridColumns = odsCols;
-      _draftOdsGridColumns = odsCols;
-      _savedKdsGridColumns = kdsCols;
-      _draftKdsGridColumns = kdsCols;
-      _savedKdsOrientation = kdsOri;
-      _draftKdsOrientation = kdsOri;
       _isLoadingGrid = false;
     });
   }
 
   bool get _isGridDirty =>
       _draftGridColumns != _savedGridColumns ||
-      _draftShowProductImages != _savedShowProductImages ||
-      _draftOdsGridColumns != _savedOdsGridColumns ||
-      _draftKdsGridColumns != _savedKdsGridColumns ||
-      _draftKdsOrientation != _savedKdsOrientation;
+      _draftShowProductImages != _savedShowProductImages;
 
   Future<void> _saveGridSettings() async {
     setState(() {
@@ -145,21 +115,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     final okCols = await SettingsService.instance.setProductGridColumns(_draftGridColumns);
     final okImages = await SettingsService.instance.setShowProductImages(_draftShowProductImages);
-    final okOdsCols = await SettingsService.instance.setOdsCardGridColumns(_draftOdsGridColumns);
-    final okKdsCols = await SettingsService.instance.setKdsCardGridColumns(_draftKdsGridColumns);
-    final okKdsOri = await SettingsService.instance.setKdsOrientation(_draftKdsOrientation);
     if (!mounted) return;
 
     setState(() {
       _isSavingGrid = false;
-      if (okCols && okImages && okOdsCols && okKdsCols && okKdsOri) {
+      if (okCols && okImages) {
         _savedGridColumns = _draftGridColumns;
         _savedShowProductImages = _draftShowProductImages;
-        _savedOdsGridColumns = _draftOdsGridColumns;
-        _savedKdsGridColumns = _draftKdsGridColumns;
-        _savedKdsOrientation = _draftKdsOrientation;
         _gridFeedback = _CardFeedback(
-          'Grid settings saved â€” $_draftGridColumns products/row, images ${_draftShowProductImages ? "enabled" : "hidden"}, ODS $_draftOdsGridColumns/row, KDS $_draftKdsGridColumns/row ($_draftKdsOrientation) (saved to SQLite).',
+          'Grid settings saved — $_draftGridColumns products/row, images ${_draftShowProductImages ? "enabled" : "hidden"} (saved to SQLite).',
         );
       } else {
         _gridFeedback = const _CardFeedback(
@@ -839,60 +803,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   //  CARD 4 â€” SMART ORDERING & CUSTOMER SETTINGS
   // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
-  Future<void> _loadSmartOrderingSettings() async {
-    setState(() => _isLoadingSmartOrdering = true);
-    try {
-      // Single round-trip: both values come from the same /api/settings
-      // response. Calling them separately meant two sequential 10-second
-      // timeouts â€” up to 20 s of spinner before Card 4 would ever appear.
-      final result = await SettingsService.instance.getSmartOrderingSettings();
-      if (!mounted) return;
-      setState(() {
-        _savedRegisterWithPassword = result.registerWithPassword;
-        _draftRegisterWithPassword = result.registerWithPassword;
-        _savedSmartOrderingUrl = result.smartOrderingUrl;
-        _smartOrderingUrlCtrl.text = result.smartOrderingUrl;
-        _isLoadingSmartOrdering = false;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _isLoadingSmartOrdering = false;
-        _smartOrderingFeedback = const _CardFeedback(
-          'Could not load Smart Ordering settings.',
-          isError: true,
-        );
-      });
-    }
-  }
 
-
-  bool get _isSmartOrderingDirty {
-    return _draftRegisterWithPassword != _savedRegisterWithPassword ||
-        _smartOrderingUrlCtrl.text.trim() != _savedSmartOrderingUrl;
-  }
-
-  Future<void> _saveSmartOrderingSettings() async {
-    setState(() {
-      _isSavingSmartOrdering = true;
-      _smartOrderingFeedback = null;
-    });
-
-    final okPass = await SettingsService.instance.setRegisterWithPassword(_draftRegisterWithPassword);
-    final okUrl = await SettingsService.instance.setSmartOrderingBaseUrl(_smartOrderingUrlCtrl.text.trim());
-
-    if (!mounted) return;
-    setState(() {
-      _isSavingSmartOrdering = false;
-      if (okPass && okUrl) {
-        _savedRegisterWithPassword = _draftRegisterWithPassword;
-        _savedSmartOrderingUrl = _smartOrderingUrlCtrl.text.trim();
-        _smartOrderingFeedback = const _CardFeedback('Smart Ordering settings saved successfully.');
-      } else {
-        _smartOrderingFeedback = const _CardFeedback('Could not save Smart Ordering settings.', isError: true);
-      }
-    });
-  }
 
   // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
   //  BUILD
@@ -911,15 +822,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _buildSyncSettingsCard(),
-                  const SizedBox(height: 24),
                   _buildProductGridSettingsCard(),
                   const SizedBox(height: 24),
                   _buildProductDataManagementCard(),
                   const SizedBox(height: 24),
-                  _buildFloorAndTableManagementCard(),
+                  _buildDatabaseBackupCard(),
                   const SizedBox(height: 24),
-                  _buildSmartOrderingCard(),
+                  _buildFloorAndTableManagementCard(),
                   const SizedBox(height: 24),
                   _buildTaxSettingsCard(),
                 ],
@@ -931,7 +840,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  // â”€â”€ HEADER â”€â”€
+  // ── HEADER ──────────────────────────────────────────────────
   Widget _buildHeader() {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
@@ -955,7 +864,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Each section below saves on its own â€” changing one never touches the others.',
+                  'Each section below saves on its own — changing one never touches the others.',
                   style: GoogleFonts.inter(
                     fontSize: 14,
                     color: AppConstants.posTextMedium,
@@ -969,7 +878,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _loadGridSettings();
               _loadFloors();
               _loadTaxSettings();
-              _loadSmartOrderingSettings();
             },
             icon: const Icon(Icons.refresh_rounded, color: Color(0xFF6B7280)),
             tooltip: 'Reload all sections',
@@ -1124,247 +1032,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-  //  CARD 0 â€” SYNC SETTINGS & OFFLINE MODE
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-
-  /// Offline local storage status card â€” replaces network sync card.
-  Widget _buildSyncSettingsCard() {
-    return _configCard(
-      icon: Icons.storage_rounded,
-      title: 'Local Storage & Offline Mode',
-      subtitle: 'All POS data is stored locally in an SQLite database. No network sync is required.',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // â”€â”€ Status Strip â”€â”€
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            decoration: BoxDecoration(
-              color: AppConstants.posGreenLight,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppConstants.posGreenBorder),
-            ),
-            child: Row(
-              children: [
-                const Icon(Icons.check_circle_rounded, color: AppConstants.posGreenDark, size: 24),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Fully Offline Mode Active',
-                        style: GoogleFonts.inter(fontSize: 13.5, fontWeight: FontWeight.w700, color: AppConstants.posGreenDark),
-                      ),
-                      Text(
-                        'All data â€” products, orders, tables, settings â€” is stored in local SQLite.',
-                        style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posGreenDark),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          // â”€â”€ Status chips â”€â”€
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              _syncChip(
-                icon: Icons.storage_rounded,
-                label: 'SQLite Database',
-                value: 'Local Offline',
-                synced: true,
-              ),
-              _syncChip(
-                icon: Icons.receipt_long_rounded,
-                label: 'Tax',
-                value: _syncedTax != null
-                    ? '${_syncedTax!.toStringAsFixed(1)}%'
-                    : 'â€”',
-                synced: _syncedTax != null,
-              ),
-              _syncChip(
-                icon: Icons.domain_rounded,
-                label: 'Floors',
-                value: _syncedFloorCount != null
-                    ? '$_syncedFloorCount floor${_syncedFloorCount == 1 ? '' : 's'}'
-                    : 'â€”',
-                synced: _syncedFloorCount != null,
-              ),
-              _syncChip(
-                icon: Icons.table_bar_rounded,
-                label: 'Tables',
-                value: 'Live (real-time)',
-                synced: true,
-                liveData: true,
-              ),
-              _syncChip(
-                icon: Icons.wifi_off_rounded,
-                label: 'Network Sync',
-                value: 'Disabled',
-                synced: false,
-              ),
-            ],
-          ),
-        ],
-      ),
-      footer: Row(
-        children: [
-          Expanded(
-            child: _syncSettingsFeedback == null
-                ? Text(
-                    'All data is stored and processed entirely on this device. No network connection is required.',
-                    style: GoogleFonts.inter(
-                      fontSize: 12.5,
-                      color: AppConstants.posTextLight,
-                    ),
-                  )
-                : _feedbackMessage(_syncSettingsFeedback!),
-          ),
-          const SizedBox(width: 12),
-          OutlinedButton.icon(
-            onPressed: _isSyncingSettings ? null : _syncSettingsNow,
-            style: OutlinedButton.styleFrom(
-              side: const BorderSide(color: AppConstants.posGreen),
-              foregroundColor: AppConstants.posGreenDark,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-            ),
-            icon: _isSyncingSettings
-                ? const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: AppConstants.posGreen,
-                    ),
-                  )
-                : const Icon(Icons.refresh_rounded, size: 16, color: AppConstants.posGreen),
-            label: Text(
-              _isSyncingSettings ? 'Refreshing...' : 'Refresh Settings',
-              style: GoogleFonts.inter(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// No-op stub: peer network sync is disabled in offline mode.
-  void _openPeerSyncDialog() {}
-
-  Future<void> _loadSyncSettingsStatus() async {
-    if (!mounted) return;
-    setState(() {
-      _syncSettingsFeedback = const _CardFeedback(
-        'Offline Mode Active — SQLite local database enabled.',
-      );
-    });
-  }
-
-  Future<void> _syncSettingsNow() async {
-    setState(() => _isSyncingSettings = true);
-    await Future.delayed(const Duration(milliseconds: 300));
-    if (!mounted) return;
-    setState(() {
-      _isSyncingSettings = false;
-      _syncSettingsFeedback = const _CardFeedback(
-        'Settings refreshed from local SQLite database.',
-      );
-    });
-  }
-
-
-  /// A compact status chip showing one sync-managed setting.
-  Widget _syncChip({
-    required IconData icon,
-    required String label,
-    required String value,
-    required bool synced,
-    bool liveData = false,
-  }) {
-    final Color bg;
-    final Color fg;
-    final Color border;
-    if (liveData) {
-      bg = const Color(0xFFEFF6FF);
-      fg = const Color(0xFF1D4ED8);
-      border = const Color(0xFFBFDBFE);
-    } else if (synced) {
-      bg = AppConstants.posGreenLight;
-      fg = AppConstants.posGreenDark;
-      border = AppConstants.posGreen.withValues(alpha: 0.25);
-    } else {
-      bg = const Color(0xFFF3F4F6);
-      fg = AppConstants.posTextLight;
-      border = const Color(0xFFE5E7EB);
-    }
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: border),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 15, color: fg),
-          const SizedBox(width: 7),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                label,
-                style: GoogleFonts.inter(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w600,
-                  color: fg.withValues(alpha: 0.7),
-                  letterSpacing: 0.4,
-                ),
-              ),
-              Text(
-                value,
-                style: GoogleFonts.inter(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: fg,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-  //  CARD 1 â€” PRODUCT GRID LAYOUT
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-
   Widget _buildProductGridSettingsCard() {
     const columnOptions = [3, 4, 5, 6, 7];
 
     return _configCard(
       icon: Icons.grid_view_rounded,
-      title: 'Product, ODS & KDS Grid Layout Settings',
-      subtitle: 'Customize product card display, ODS density, and KDS card grid & orientation.',
+      title: 'Product Grid Layout Settings',
+      subtitle: 'Customize product card display and grid column density.',
       child: _isLoadingGrid
           ? _cardLoader()
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // â”€â”€ Toggle: Enable Product Images â”€â”€
+                // ── Toggle: Enable Product Images ──
                 Text(
                   'Product Images Visibility',
                   style: GoogleFonts.inter(
@@ -1472,7 +1152,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 22),
                 const Divider(color: Color(0xFFF3F4F6), height: 1),
                 const SizedBox(height: 18),
-                // â”€â”€ Products per Row (Columns) â”€â”€
+                // ── Products per Row (Columns) ──
                 Text(
                   'Products Per Row (Max Columns)',
                   style: GoogleFonts.inter(
@@ -1537,199 +1217,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     );
                   }).toList(),
                 ),
-                const SizedBox(height: 22),
-                const Divider(color: Color(0xFFF3F4F6), height: 1),
-                const SizedBox(height: 18),
-                // â”€â”€ ODS Card Grid (Columns: 4, 5, 6) â”€â”€
-                Text(
-                  'ODS Card Grid (Order Display System)',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posTextDark,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Configure how many ticket cards appear per row in ODS Mode (Preparing and Ready columns). Persisted in SQLite.',
-                  style: GoogleFonts.inter(
-                    fontSize: 12,
-                    color: AppConstants.posTextMedium,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [4, 5, 6].map((cols) {
-                    final isSelected = _draftOdsGridColumns == cols;
-                    return GestureDetector(
-                      onTap: () => setState(() {
-                        _draftOdsGridColumns = cols;
-                        _gridFeedback = null;
-                      }),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: isSelected ? const Color(0xFF6366F1) : const Color(0xFFF3F4F6),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: isSelected ? const Color(0xFF6366F1) : const Color(0xFFE5E7EB),
-                            width: 1.5,
-                          ),
-                          boxShadow: isSelected
-                              ? [
-                                  BoxShadow(
-                                    color: const Color(0xFF6366F1).withValues(alpha: 0.25),
-                                    blurRadius: 6,
-                                    offset: const Offset(0, 2),
-                                  )
-                                ]
-                              : [],
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.display_settings_rounded,
-                              size: 15,
-                              color: isSelected ? Colors.white : AppConstants.posTextMedium,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              '$cols per row',
-                              style: GoogleFonts.inter(
-                                fontSize: 13,
-                                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                                color: isSelected ? Colors.white : AppConstants.posTextDark,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 22),
-                const Divider(color: Color(0xFFF3F4F6), height: 1),
-                const SizedBox(height: 18),
-                // â”€â”€ KDS Card Grid (Columns: 1, 2, 3) â”€â”€
-                Text(
-                  'KDS Card Grid (Kitchen Display System)',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posTextDark,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Configure how many kitchen order cards appear per row in Kitchen Mode (KDS). Persisted in SQLite.',
-                  style: GoogleFonts.inter(
-                    fontSize: 12,
-                    color: AppConstants.posTextMedium,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [1, 2, 3].map((cols) {
-                    final isSelected = _draftKdsGridColumns == cols;
-                    return GestureDetector(
-                      onTap: () => setState(() {
-                        _draftKdsGridColumns = cols;
-                        _gridFeedback = null;
-                      }),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: isSelected ? const Color(0xFFF59E0B) : const Color(0xFFF3F4F6),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: isSelected ? const Color(0xFFF59E0B) : const Color(0xFFE5E7EB),
-                            width: 1.5,
-                          ),
-                          boxShadow: isSelected
-                              ? [
-                                  BoxShadow(
-                                    color: const Color(0xFFF59E0B).withValues(alpha: 0.25),
-                                    blurRadius: 6,
-                                    offset: const Offset(0, 2),
-                                  )
-                                ]
-                              : [],
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.kitchen_rounded,
-                              size: 15,
-                              color: isSelected ? Colors.white : AppConstants.posTextMedium,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              '$cols per row',
-                              style: GoogleFonts.inter(
-                                fontSize: 13,
-                                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                                color: isSelected ? Colors.white : AppConstants.posTextDark,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 22),
-                const Divider(color: Color(0xFFF3F4F6), height: 1),
-                const SizedBox(height: 18),
-                // â”€â”€ KDS Orientation (Vertical / Horizontal) â”€â”€
-                Text(
-                  'KDS Orientation',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posTextDark,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Select vertical scrolling or horizontal swiping layout for Kitchen Mode (KDS).',
-                  style: GoogleFonts.inter(
-                    fontSize: 12,
-                    color: AppConstants.posTextMedium,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [
-                    _buildKdsOrientationOption(
-                      label: 'Vertical',
-                      icon: Icons.view_agenda_rounded,
-                      isSelected: _draftKdsOrientation == 'Vertical',
-                      onTap: () => setState(() {
-                        _draftKdsOrientation = 'Vertical';
-                        _gridFeedback = null;
-                      }),
-                    ),
-                    _buildKdsOrientationOption(
-                      label: 'Horizontal',
-                      icon: Icons.view_column_rounded,
-                      isSelected: _draftKdsOrientation == 'Horizontal',
-                      onTap: () => setState(() {
-                        _draftKdsOrientation = 'Horizontal';
-                        _gridFeedback = null;
-                      }),
-                    ),
-                  ],
-                ),
               ],
             ),
       footer: _isLoadingGrid
@@ -1741,57 +1228,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               feedback: _gridFeedback,
               label: 'Save Grid Layout',
             ),
-    );
-  }
-
-  Widget _buildKdsOrientationOption({
-    required String label,
-    required IconData icon,
-    required bool isSelected,
-    required VoidCallback onTap,
-  }) {
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-        decoration: BoxDecoration(
-          color: isSelected ? const Color(0xFFF59E0B) : const Color(0xFFF3F4F6),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: isSelected ? const Color(0xFFF59E0B) : const Color(0xFFE5E7EB),
-            width: 1.5,
-          ),
-          boxShadow: isSelected
-              ? [
-                  BoxShadow(
-                    color: const Color(0xFFF59E0B).withValues(alpha: 0.25),
-                    blurRadius: 6,
-                    offset: const Offset(0, 2),
-                  )
-                ]
-              : [],
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 15,
-              color: isSelected ? Colors.white : AppConstants.posTextMedium,
-            ),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: GoogleFonts.inter(
-                fontSize: 13,
-                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                color: isSelected ? Colors.white : AppConstants.posTextDark,
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 
@@ -2073,6 +1509,306 @@ class _SettingsScreenState extends State<SettingsScreen> {
           style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w800, color: color),
         ),
       ],
+    );
+  }
+
+  // ══════════════════════════════════════════════════════
+  //  CARD 1C — COMPLETE SQLITE DATABASE BACKUP (EXCEL IMPORT / EXPORT)
+  // ══════════════════════════════════════════════════════
+
+  Future<void> _loadDbMetrics() async {
+    final tables = await DatabaseService.instance.getAllApplicationTableNames();
+    if (!mounted) return;
+    setState(() => _dbTableCount = tables.length);
+  }
+
+  Widget _buildDatabaseBackupCard() {
+    return _configCard(
+      icon: Icons.storage_rounded,
+      title: 'Complete SQLite Database Backup & Restore (Excel .xlsx)',
+      subtitle: 'Export or restore all non-product application data (Sales, Payments, Tables, Settings, etc.) in a single Excel worksheet.',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppConstants.posGreen.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(
+                    Icons.dataset_rounded,
+                    color: AppConstants.posGreenDark,
+                    size: 24,
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Eligible Application Tables in SQLite',
+                        style: GoogleFonts.inter(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: AppConstants.posTextLight,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '$_dbTableCount Tables Included',
+                        style: GoogleFonts.inter(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                ElevatedButton.icon(
+                  onPressed: _loadDbMetrics,
+                  style: ElevatedButton.styleFrom(
+                    elevation: 0,
+                    backgroundColor: Colors.white,
+                    foregroundColor: AppConstants.posTextDark,
+                    side: const BorderSide(color: Color(0xFFCBD5E1)),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  label: Text(
+                    'Refresh Info',
+                    style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
+
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _isExportingDb ? null : _exportDatabaseToExcel,
+                  style: OutlinedButton.styleFrom(
+                    side: const BorderSide(color: AppConstants.posGreen, width: 1.5),
+                    foregroundColor: AppConstants.posGreenDark,
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  icon: _isExportingDb
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: AppConstants.posGreen),
+                        )
+                      : const Icon(Icons.upload_file_rounded, size: 18),
+                  label: Text(
+                    _isExportingDb ? 'Exporting Database...' : 'Export Database (.xlsx)',
+                    style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: _isImportingDb ? null : _importDatabaseFromExcel,
+                  style: ElevatedButton.styleFrom(
+                    elevation: 0,
+                    backgroundColor: AppConstants.posGreen,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  icon: _isImportingDb
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Icon(Icons.download_for_offline_rounded, size: 18),
+                  label: Text(
+                    _isImportingDb ? 'Importing Database...' : 'Import Database (.xlsx)',
+                    style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          if (_dbDataFeedback != null) ...[
+            const SizedBox(height: 16),
+            _feedbackMessage(_dbDataFeedback!),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _exportDatabaseToExcel() async {
+    setState(() {
+      _isExportingDb = true;
+      _dbDataFeedback = null;
+    });
+
+    try {
+      final exportResult = await DatabaseExcelService.instance.exportDatabaseToExcel();
+      if (!mounted) return;
+      setState(() {
+        _isExportingDb = false;
+        _dbDataFeedback = _CardFeedback(
+          'Database backup exported successfully into "IQ POS/Database Backup/": ${exportResult.path}',
+        );
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isExportingDb = false;
+        _dbDataFeedback = _CardFeedback('Failed to export database backup: $e', isError: true);
+      });
+    }
+  }
+
+  Future<void> _importDatabaseFromExcel() async {
+    try {
+      final result = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['xlsx'],
+        withData: true,
+      );
+
+      if (result == null || result.files.isEmpty) return;
+
+      final file = result.files.first;
+      final bytes = file.bytes;
+
+      if (bytes == null || bytes.isEmpty) {
+        setState(() {
+          _dbDataFeedback = const _CardFeedback(
+            'Selected Excel file is empty or could not be read.',
+            isError: true,
+          );
+        });
+        return;
+      }
+
+      setState(() {
+        _isImportingDb = true;
+        _dbDataFeedback = null;
+      });
+
+      final summary = await DatabaseExcelService.instance.importDatabaseFromExcel(bytes);
+      await _loadDbMetrics();
+
+      if (!mounted) return;
+
+      setState(() {
+        _isImportingDb = false;
+        _dbDataFeedback = _CardFeedback(
+          'Database import finished: ${summary.totalAdded} added, ${summary.totalSkipped} skipped (existing IDs), ${summary.totalInvalid} invalid out of ${summary.totalRowsProcessed} total records across ${summary.tableResults.length} tables.',
+        );
+      });
+
+      _showDatabaseImportSummaryDialog(summary);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isImportingDb = false;
+        _dbDataFeedback = _CardFeedback('Failed to import database backup: $e', isError: true);
+      });
+    }
+  }
+
+  void _showDatabaseImportSummaryDialog(DatabaseImportSummary summary) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(Icons.analytics_rounded, color: AppConstants.posGreen),
+            const SizedBox(width: 10),
+            Text(
+              'Database Import Summary',
+              style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 18),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 480,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _summaryRow('Total Records Processed', '${summary.totalRowsProcessed}', Colors.black87),
+              const Divider(height: 16),
+              _summaryRow('Newly Added Records', '${summary.totalAdded}', AppConstants.posGreenDark),
+              const SizedBox(height: 6),
+              _summaryRow('Skipped (Existing IDs)', '${summary.totalSkipped}', Colors.orange.shade800),
+              const SizedBox(height: 6),
+              _summaryRow('Invalid Records', '${summary.totalInvalid}', Colors.red.shade700),
+              if (summary.tableResults.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Text(
+                  'Per-Table Breakdown:',
+                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                ),
+                const SizedBox(height: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 180),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: summary.tableResults.length,
+                    itemBuilder: (ctx, i) {
+                      final t = summary.tableResults[i];
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                t.tableName,
+                                style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            Text(
+                              '+${t.added} added · ${t.skipped} skipped',
+                              style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.posGreen,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -2366,104 +2102,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-  //  CARD 4 â€” SMART ORDERING & CUSTOMER SETTINGS
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
-  Widget _buildSmartOrderingCard() {
-    return _configCard(
-      icon: Icons.qr_code_scanner_rounded,
-      title: 'Smart Ordering & Customer Settings',
-      subtitle: 'Configure customer registration password requirements and Smart Ordering web URL.',
-      child: _isLoadingSmartOrdering
-          ? _cardLoader()
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF9FAFB),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFE5E7EB)),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Register with Password',
-                              style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              _draftRegisterWithPassword
-                                  ? 'Enabled: Customer registration requires Name, Phone Number, and Password. Login requires Phone & Password.'
-                                  : 'Disabled: Customer registration requires Name & Phone Number only. Login requires Phone Number.',
-                              style: GoogleFonts.inter(fontSize: 12.5, color: AppConstants.posTextMedium),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 16),
-                      Switch(
-                        value: _draftRegisterWithPassword,
-                        activeTrackColor: AppConstants.posGreen,
-                        onChanged: (val) => setState(() {
-                          _draftRegisterWithPassword = val;
-                          _smartOrderingFeedback = null;
-                        }),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Text(
-                  'Smart Ordering App Web Base URL',
-                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
-                ),
-                const SizedBox(height: 6),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 420),
-                  child: TextFormField(
-                    controller: _smartOrderingUrlCtrl,
-                    style: GoogleFonts.inter(fontSize: 13.5, color: AppConstants.posTextDark),
-                    onChanged: (_) => setState(() => _smartOrderingFeedback = null),
-                    decoration: InputDecoration(
-                      hintText: 'e.g. http://localhost:5173',
-                      filled: true,
-                      fillColor: const Color(0xFFF9FAFB),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: const BorderSide(color: AppConstants.posBorderMedium),
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: const BorderSide(color: AppConstants.posBorderMedium),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.5),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-      footer: _isLoadingSmartOrdering
-          ? null
-          : _cardFooter(
-              isDirty: _isSmartOrderingDirty,
-              isSaving: _isSavingSmartOrdering,
-              onSave: _saveSmartOrderingSettings,
-              feedback: _smartOrderingFeedback,
-              label: 'Save Smart Ordering Settings',
-            ),
-    );
-  }
 
   // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
   //  CARD 3 â€” TAX PERCENTAGE

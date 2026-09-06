@@ -188,12 +188,41 @@ class AnalyticsService {
       final totalUnits = rows.fold<int>(0, (sum, r) => sum + ((r['units_sold'] as num?)?.toInt() ?? 0));
       final totalRev = rows.fold<double>(0.0, (sum, r) => sum + ((r['revenue'] as num?)?.toDouble() ?? 0.0));
 
+      final discountRes = await db.rawQuery('''
+        SELECT COALESCE(SUM(discount_amount), 0) AS total_discounts
+        FROM orders o
+        WHERE $whereStr
+      ''', whereArgs);
+      final totalDiscounts = (discountRes.first['total_discounts'] as num?)?.toDouble() ?? 0.0;
+
+      final mostUnitsProduct = sortedByUnits.isNotEmpty ? sortedByUnits.first : null;
+      final leastUnitsProduct = sortedByUnits.isNotEmpty ? sortedByUnits.last : null;
+      final topSalesProduct = rows.isNotEmpty ? rows.first : null;
+
       return {
         'success': true,
         'summary': {
           'total_products_sold': totalUnits,
           'total_product_revenue': totalRev,
+          'total_discounts': totalDiscounts,
           'active_products_count': rows.length,
+          'most_units_sold': mostUnitsProduct != null ? {
+            'product_name': mostUnitsProduct['name'],
+            'total_units_sold': mostUnitsProduct['units_sold'],
+          } : null,
+          'attention_needed': leastUnitsProduct != null ? {
+            'product_name': leastUnitsProduct['name'],
+            'total_units_sold': leastUnitsProduct['units_sold'],
+          } : null,
+          'top_sales_value': topSalesProduct != null ? {
+            'product_name': topSalesProduct['name'],
+            'total_sales': topSalesProduct['revenue'],
+          } : null,
+          'best_performer': topSalesProduct != null ? {
+            'product_name': topSalesProduct['name'],
+            'total_units_sold': topSalesProduct['units_sold'],
+            'total_sales': topSalesProduct['revenue'],
+          } : null,
         },
         'top_5_high_value': top5HighValue,
         'top_5': top5HighValue,
@@ -255,12 +284,41 @@ class AnalyticsService {
 
       final totalCatRev = rows.fold<double>(0.0, (sum, r) => sum + ((r['revenue'] as num?)?.toDouble() ?? 0.0));
 
+      final discountRes = await db.rawQuery('''
+        SELECT COALESCE(SUM(discount_amount), 0) AS total_discounts
+        FROM orders o
+        WHERE $whereStr
+      ''', whereArgs);
+      final totalDiscounts = (discountRes.first['total_discounts'] as num?)?.toDouble() ?? 0.0;
+
+      final mostUnitsCategory = sortedByUnits.isNotEmpty ? sortedByUnits.first : null;
+      final leastUnitsCategory = sortedByUnits.isNotEmpty ? sortedByUnits.last : null;
+      final topSalesCategory = rows.isNotEmpty ? rows.first : null;
+
       return {
         'success': true,
         'summary': {
           'total_categories_count': rows.length,
           'total_category_revenue': totalCatRev,
+          'total_discounts': totalDiscounts,
           'top_category_name': rows.isNotEmpty ? rows.first['category_name'] : 'N/A',
+          'most_units_sold': mostUnitsCategory != null ? {
+            'category_name': mostUnitsCategory['category_name'],
+            'total_units_sold': mostUnitsCategory['total_units'],
+          } : null,
+          'attention_needed': leastUnitsCategory != null ? {
+            'category_name': leastUnitsCategory['category_name'],
+            'total_units_sold': leastUnitsCategory['total_units'],
+          } : null,
+          'top_sales_value': topSalesCategory != null ? {
+            'category_name': topSalesCategory['category_name'],
+            'total_sales': topSalesCategory['revenue'],
+          } : null,
+          'best_performer': topSalesCategory != null ? {
+            'category_name': topSalesCategory['category_name'],
+            'total_units_sold': topSalesCategory['total_units'],
+            'total_sales': topSalesCategory['revenue'],
+          } : null,
         },
         'top_5_high_value': top5HighValue,
         'top_5': top5HighValue,

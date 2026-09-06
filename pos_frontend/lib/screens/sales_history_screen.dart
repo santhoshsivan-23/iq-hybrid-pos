@@ -1019,6 +1019,62 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     );
   }
 
+  // ── DELETE SINGLE ORDER ────────────────────────────────────────
+
+  Future<void> _confirmDeleteSingleOrder(Map<String, dynamic> ord) async {
+    final orderId = AppConstants.parseInt(ord['id']);
+    final orderNum = ord['order_number'] as String? ?? 'ORD-0000';
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            Container(
+              width: 36, height: 36,
+              decoration: BoxDecoration(color: AppConstants.posRedLight, borderRadius: BorderRadius.circular(8)),
+              child: const Icon(Icons.delete_forever_rounded, color: AppConstants.posRed, size: 20),
+            ),
+            const SizedBox(width: 10),
+            Text('Delete Order #$orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16)),
+          ],
+        ),
+        content: Text(
+          'Are you sure you want to delete order #$orderNum from SQLite database? This action cannot be undone.',
+          style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.posRed,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            child: Text('Delete Record', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true && orderId > 0) {
+      final res = await OrderService.instance.deleteOrder(orderId);
+      if (!mounted) return;
+
+      if (res['success'] == true) {
+        _showSnackBar(res['message'] ?? 'Order deleted successfully.');
+        _fetchData();
+      } else {
+        _showSnackBar(res['message'] ?? 'Failed to delete order', isError: true);
+      }
+    }
+  }
+
   Widget _buildDataTable() {
     return Column(
       children: [
@@ -1037,6 +1093,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               _headerCell('TYPE', flex: 2),
               _headerCell('STATUS', flex: 3),
               _headerCell('TOTAL AMOUNT', flex: 2, alignRight: true),
+              _headerCell('ACTIONS', flex: 2, alignRight: true),
             ],
           ),
         ),
@@ -1155,6 +1212,19 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                 '₹${grandTotal.toStringAsFixed(2)}',
                 textAlign: TextAlign.right,
                 style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+              ),
+            ),
+
+            // Action Column (Delete Button)
+            Expanded(
+              flex: 2,
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: IconButton(
+                  icon: const Icon(Icons.delete_outline_rounded, color: AppConstants.posRed, size: 20),
+                  tooltip: 'Delete Order Record',
+                  onPressed: () => _confirmDeleteSingleOrder(ord),
+                ),
               ),
             ),
           ],

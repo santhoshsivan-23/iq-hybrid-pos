@@ -72,6 +72,12 @@ class ExportStorage {
   /// `IQ POS/Product Excel`, as path segments.
   static const List<String> productExcelPath = [appFolder, productExcelFolder];
 
+  /// The database backup excel sheets' folder inside it.
+  static const String databaseBackupFolder = 'Database Backup';
+
+  /// `IQ POS/Database Backup`, as path segments.
+  static const List<String> databaseBackupPath = [appFolder, databaseBackupFolder];
+
   static const MethodChannel _channel = MethodChannel('pos/file_export');
 
   /// Stands in for the platform's document root, for tests.
@@ -120,6 +126,20 @@ class ExportStorage {
       bytes: bytes,
       fileName: fileName,
       folders: productExcelPath,
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+  }
+
+  /// Writes [bytes] into `IQ POS/Database Backup`, creating the folder if it is not
+  /// already there.
+  Future<SavedExport> saveDatabaseExcel({
+    required Uint8List bytes,
+    required String fileName,
+  }) {
+    return save(
+      bytes: bytes,
+      fileName: fileName,
+      folders: databaseBackupPath,
       mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     );
   }

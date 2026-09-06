@@ -9,7 +9,6 @@ import '../services/auth_service.dart';
 import '../services/notification_center.dart';
 import '../services/session.dart';
 import '../services/terminal_service.dart';
-import 'sync_status_header.dart';
 
 // ══════════════════════════════════════════════════════
 //  FIXED APP HEADER
@@ -137,8 +136,6 @@ class _AppHeaderState extends State<AppHeader> {
             children: [
               _buildBranding(showWordmark: showLabels),
               const Spacer(),
-              const PrimarySyncStatusWidget(),
-              const SizedBox(width: 10),
               if (showClock) ...[
                 _buildClock(),
                 const SizedBox(width: 10),
