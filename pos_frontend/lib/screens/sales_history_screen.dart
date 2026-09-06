@@ -75,7 +75,10 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     if (_selectedStatusFilter == 'Canceled')  statusQuery = OrderService.statusCancelled;
 
     // Fetch stats + orders in parallel
-    final statsRes  = await OrderService.instance.getOrderStats();
+    final statsRes  = await OrderService.instance.getOrderStats(
+      startDate: startStr,
+      endDate:   endStr,
+    );
     final ordersRes = await OrderService.instance.getOrders(
       page:      pageToLoad,
       limit:     _pageSize,

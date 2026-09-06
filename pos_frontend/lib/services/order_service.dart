@@ -315,12 +315,12 @@ class OrderService {
         whereArgs.add(orderType);
       }
       if (startDate.isNotEmpty) {
-        whereClauses.add('created_at >= ?');
-        whereArgs.add('$startDate 00:00:00');
+        whereClauses.add('substr(created_at, 1, 10) >= ?');
+        whereArgs.add(startDate);
       }
       if (endDate.isNotEmpty) {
-        whereClauses.add('created_at <= ?');
-        whereArgs.add('$endDate 23:59:59');
+        whereClauses.add('substr(created_at, 1, 10) <= ?');
+        whereArgs.add(endDate);
       }
       if (terminalType.isNotEmpty) {
         whereClauses.add('terminal_type = ?');
@@ -390,13 +390,39 @@ class OrderService {
     }
   }
 
-  Future<Map<String, dynamic>> getOrderStats() async {
+  Future<Map<String, dynamic>> getOrderStats({
+    String startDate = '',
+    String endDate = '',
+  }) async {
     try {
       final db = DatabaseService.instance.db;
-      final all = (await db.rawQuery('SELECT COUNT(*) as cnt FROM orders')).first['cnt'] as int? ?? 0;
-      final completed = (await db.rawQuery("SELECT COUNT(*) as cnt FROM orders WHERE order_status = 'Completed'")).first['cnt'] as int? ?? 0;
-      final pending = (await db.rawQuery("SELECT COUNT(*) as cnt FROM orders WHERE order_status IN ('Pending', 'KitchenIn')")).first['cnt'] as int? ?? 0;
-      final cancelled = (await db.rawQuery("SELECT COUNT(*) as cnt FROM orders WHERE order_status = 'Cancelled'")).first['cnt'] as int? ?? 0;
+      final whereClauses = <String>[];
+      final whereArgs = <dynamic>[];
+
+      if (startDate.isNotEmpty) {
+        whereClauses.add('substr(created_at, 1, 10) >= ?');
+        whereArgs.add(startDate);
+      }
+      if (endDate.isNotEmpty) {
+        whereClauses.add('substr(created_at, 1, 10) <= ?');
+        whereArgs.add(endDate);
+      }
+
+      final whereStr = whereClauses.isNotEmpty ? 'WHERE ${whereClauses.join(' AND ')}' : '';
+
+      final all = (await db.rawQuery('SELECT COUNT(*) as cnt FROM orders $whereStr', whereArgs)).first['cnt'] as int? ?? 0;
+      final completed = (await db.rawQuery(
+        'SELECT COUNT(*) as cnt FROM orders ${whereClauses.isNotEmpty ? '$whereStr AND' : 'WHERE'} order_status = \'Completed\'',
+        whereArgs,
+      )).first['cnt'] as int? ?? 0;
+      final pending = (await db.rawQuery(
+        'SELECT COUNT(*) as cnt FROM orders ${whereClauses.isNotEmpty ? '$whereStr AND' : 'WHERE'} order_status IN (\'Pending\', \'KitchenIn\')',
+        whereArgs,
+      )).first['cnt'] as int? ?? 0;
+      final cancelled = (await db.rawQuery(
+        'SELECT COUNT(*) as cnt FROM orders ${whereClauses.isNotEmpty ? '$whereStr AND' : 'WHERE'} order_status = \'Cancelled\'',
+        whereArgs,
+      )).first['cnt'] as int? ?? 0;
 
       return {
         'success': true,

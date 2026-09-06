@@ -21,10 +21,10 @@ class AnalyticsService {
       final whereClauses = <String>[];
       final whereArgs = <dynamic>[];
 
-      whereClauses.add('created_at >= ?');
-      whereArgs.add('$start 00:00:00');
-      whereClauses.add('created_at <= ?');
-      whereArgs.add('$end 23:59:59');
+      whereClauses.add('substr(created_at, 1, 10) >= ?');
+      whereArgs.add(start);
+      whereClauses.add('substr(created_at, 1, 10) <= ?');
+      whereArgs.add(end);
 
       final whereStr = whereClauses.join(' AND ');
 
@@ -154,12 +154,12 @@ class AnalyticsService {
       final whereArgs = <dynamic>[];
 
       if (fromDate != null && fromDate.isNotEmpty) {
-        whereClauses.add('o.created_at >= ?');
-        whereArgs.add('$fromDate 00:00:00');
+        whereClauses.add('substr(o.created_at, 1, 10) >= ?');
+        whereArgs.add(fromDate);
       }
       if (toDate != null && toDate.isNotEmpty) {
-        whereClauses.add('o.created_at <= ?');
-        whereArgs.add('$toDate 23:59:59');
+        whereClauses.add('substr(o.created_at, 1, 10) <= ?');
+        whereArgs.add(toDate);
       }
 
       final whereStr = whereClauses.join(' AND ');
@@ -250,12 +250,12 @@ class AnalyticsService {
       final whereArgs = <dynamic>[];
 
       if (fromDate != null && fromDate.isNotEmpty) {
-        whereClauses.add('o.created_at >= ?');
-        whereArgs.add('$fromDate 00:00:00');
+        whereClauses.add('substr(o.created_at, 1, 10) >= ?');
+        whereArgs.add(fromDate);
       }
       if (toDate != null && toDate.isNotEmpty) {
-        whereClauses.add('o.created_at <= ?');
-        whereArgs.add('$toDate 23:59:59');
+        whereClauses.add('substr(o.created_at, 1, 10) <= ?');
+        whereArgs.add(toDate);
       }
 
       final whereStr = whereClauses.join(' AND ');
