@@ -13,6 +13,18 @@ import '../widgets/custom_on_screen_keyboard.dart';
 import '../widgets/image_upload_field.dart';
 import '../widgets/product_image.dart';
 
+class _FormFieldItem {
+  final TextEditingController controller;
+  final String label;
+  final bool isNumeric;
+
+  const _FormFieldItem({
+    required this.controller,
+    required this.label,
+    this.isNumeric = false,
+  });
+}
+
 class InventoryScreen extends StatefulWidget {
   const InventoryScreen({super.key});
 
@@ -148,6 +160,7 @@ class _InventoryScreenState extends State<InventoryScreen>
     required String label,
     bool isNumeric = false,
   }) {
+    if (MediaQuery.of(context).size.width < 600) return;
     setState(() {
       _activeInputCtrl = controller;
       _activeInputLabel = label;
@@ -303,6 +316,91 @@ class _InventoryScreenState extends State<InventoryScreen>
 
   // ── PRODUCT TYPE SELECTION MODAL ──
   void _showProductTypeSelectionDialog() {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
+    if (isMobile) {
+      showModalBottomSheet(
+        context: context,
+        backgroundColor: Colors.white,
+        isScrollControlled: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        builder: (ctx) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade300,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  'Select Product Type',
+                  style: GoogleFonts.inter(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Choose what type of product you would like to create:',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    color: AppConstants.posTextMedium,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                _productTypeOptionCard(
+                  title: 'Normal Product',
+                  description: 'Existing product flow for standard inventory items.',
+                  icon: Icons.inventory_2_outlined,
+                  color: AppConstants.posGreen,
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _openProductDrawer(productType: 'normal');
+                  },
+                ),
+                const SizedBox(height: 12),
+                _productTypeOptionCard(
+                  title: 'Product with Modifiers',
+                  description: 'Allows adding customizable options/modifiers with individual prices.',
+                  icon: Icons.tune_rounded,
+                  color: const Color(0xFF8B5CF6),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _openProductDrawer(productType: 'modifier');
+                  },
+                ),
+                const SizedBox(height: 12),
+                _productTypeOptionCard(
+                  title: 'Combo Product',
+                  description: 'Create a combo bundle by selecting Normal Products and Modifier Products.',
+                  icon: Icons.fastfood_rounded,
+                  color: const Color(0xFFF59E0B),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _openProductDrawer(productType: 'combo');
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -329,8 +427,9 @@ class _InventoryScreenState extends State<InventoryScreen>
             ),
           ],
         ),
-        content: SizedBox(
-          width: 440,
+        content: Container(
+          width: MediaQuery.of(context).size.width * 0.9,
+          constraints: const BoxConstraints(maxWidth: 440),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -866,6 +965,8 @@ class _InventoryScreenState extends State<InventoryScreen>
 
   @override
   Widget build(BuildContext context) {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
     return Scaffold(
       backgroundColor: AppConstants.posBackground,
       body: Stack(
@@ -882,7 +983,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                         ),
                       )
                     : SingleChildScrollView(
-                        padding: const EdgeInsets.all(24),
+                        padding: EdgeInsets.all(isMobile ? 14 : 24),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -975,8 +1076,13 @@ class _InventoryScreenState extends State<InventoryScreen>
 
   // ── HEADER ──
   Widget _buildHeader() {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
+      padding: EdgeInsets.symmetric(
+        horizontal: isMobile ? 14 : 28,
+        vertical: isMobile ? 14 : 20,
+      ),
       decoration: const BoxDecoration(
         color: Colors.white,
         border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
@@ -1211,6 +1317,7 @@ class _InventoryScreenState extends State<InventoryScreen>
 
   // ── INVENTORY TABLE CARD ──
   Widget _buildTableCard() {
+    final isMobile = MediaQuery.of(context).size.width < 600;
     final startItem = _products.isEmpty ? 0 : (_currentPage - 1) * _limit + 1;
     final endItem = (_currentPage * _limit) > _totalCount
         ? _totalCount
@@ -1377,7 +1484,15 @@ class _InventoryScreenState extends State<InventoryScreen>
                     ],
                   ),
                 )
-              : _horizontallyScrollable(
+              : isMobile
+                  ? ListView.separated(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      itemCount: _products.length,
+                      separatorBuilder: (_, _) => const Divider(height: 1, color: Color(0xFFF0F0F0)),
+                      itemBuilder: (_, i) => _buildMobileProductCard(_products[i]),
+                    )
+                  : _horizontallyScrollable(
                   Table(
                     columnWidths: const {
                       0: FlexColumnWidth(1.8), // Product Name
@@ -1735,6 +1850,111 @@ class _InventoryScreenState extends State<InventoryScreen>
                 );
               },
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMobileProductCard(ProductModel product) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: product.isCombo
+                        ? const Color(0xFFF59E0B)
+                        : product.isModifier
+                            ? const Color(0xFF8B5CF6)
+                            : const Color(0xFFE5E7EB),
+                  ),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: ProductImage(
+                    product: product,
+                    fit: BoxFit.cover,
+                    fallback: Container(
+                      color: product.isCombo
+                          ? const Color(0xFFFEF3C7)
+                          : product.isModifier
+                              ? const Color(0xFFF3E8FF)
+                              : const Color(0xFFF3F4F6),
+                      alignment: Alignment.center,
+                      child: const Icon(Icons.image_outlined, color: Color(0xFF9CA3AF), size: 20),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      product.name,
+                      style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    if (product.subtitle != null && product.subtitle!.isNotEmpty)
+                      Text(
+                        product.subtitle!,
+                        style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '₹${product.price.toStringAsFixed(2)}',
+                style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              _buildProductTypeBadge(product),
+              const SizedBox(width: 8),
+              if (product.categoryName != null && product.categoryName!.isNotEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    product.categoryName!,
+                    style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w600, color: AppConstants.posTextMedium),
+                  ),
+                ),
+              const Spacer(),
+              _buildStockToggle(product),
+              const SizedBox(width: 6),
+              _iconAction(
+                icon: Icons.edit_outlined,
+                color: const Color(0xFF6B7280),
+                tooltip: 'Edit Product',
+                onPressed: () => _openProductDrawer(product: product),
+              ),
+              _iconAction(
+                icon: Icons.delete_outline_rounded,
+                color: AppConstants.posRed,
+                tooltip: 'Delete Product',
+                onPressed: () => _confirmDeleteProduct(product),
+              ),
+            ],
           ),
         ],
       ),
@@ -2686,6 +2906,7 @@ class _InventoryScreenState extends State<InventoryScreen>
 
   // ── RIGHT SIDE SLIDE-OUT DRAWER PANEL ──
   Widget _buildRightSideDrawer([double? width]) {
+    final isMobile = MediaQuery.of(context).size.width < 600;
     final isEditing = _editingProduct != null;
 
     String typeTitle = 'Normal Product';
@@ -2797,7 +3018,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                     _drawerLabel('Product Name *'),
                     TextFormField(
                       controller: _nameCtrl,
-                      keyboardType: TextInputType.none,
+                      keyboardType: isMobile ? TextInputType.text : TextInputType.none,
                       showCursor: true,
                       onTap: () => _activateKeyboard(
                         controller: _nameCtrl,
@@ -2825,7 +3046,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                     _drawerLabel('Subtitle / Collection Name'),
                     TextFormField(
                       controller: _subtitleCtrl,
-                      keyboardType: TextInputType.none,
+                      keyboardType: isMobile ? TextInputType.text : TextInputType.none,
                       showCursor: true,
                       onTap: () => _activateKeyboard(
                         controller: _subtitleCtrl,
@@ -2876,7 +3097,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                     _drawerLabel('Base Price (₹) *'),
                     TextFormField(
                       controller: _priceCtrl,
-                      keyboardType: TextInputType.none,
+                      keyboardType: isMobile ? const TextInputType.numberWithOptions(decimal: true) : TextInputType.none,
                       showCursor: true,
                       onTap: () => _activateKeyboard(
                         controller: _priceCtrl,
@@ -2989,7 +3210,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                               flex: 5,
                               child: TextFormField(
                                 controller: _modNameCtrls[i],
-                                keyboardType: TextInputType.none,
+                                keyboardType: isMobile ? TextInputType.text : TextInputType.none,
                                 showCursor: true,
                                 onTap: () => _activateKeyboard(
                                   controller: _modNameCtrls[i],
@@ -3012,7 +3233,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                               flex: 3,
                               child: TextFormField(
                                 controller: _modPriceCtrls[i],
-                                keyboardType: TextInputType.none,
+                                keyboardType: isMobile ? const TextInputType.numberWithOptions(decimal: true) : TextInputType.none,
                                 showCursor: true,
                                 onTap: () => _activateKeyboard(
                                   controller: _modPriceCtrls[i],
@@ -3064,7 +3285,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                               _drawerLabel('SKU / Barcode (Optional)'),
                               TextFormField(
                                 controller: _skuCtrl,
-                                keyboardType: TextInputType.none,
+                                keyboardType: isMobile ? TextInputType.text : TextInputType.none,
                                 showCursor: true,
                                 onTap: () => _activateKeyboard(
                                   controller: _skuCtrl,
@@ -3091,7 +3312,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                               _drawerLabel('Brand (Optional)'),
                               TextFormField(
                                 controller: _brandCtrl,
-                                keyboardType: TextInputType.none,
+                                keyboardType: isMobile ? TextInputType.text : TextInputType.none,
                                 showCursor: true,
                                 onTap: () => _activateKeyboard(
                                   controller: _brandCtrl,
@@ -3211,6 +3432,7 @@ class _InventoryScreenState extends State<InventoryScreen>
   }
 
   Widget _buildComboProductSection() {
+    final isMobile = MediaQuery.of(context).size.width < 600;
     final query = _comboSearchCtrl.text.trim().toLowerCase();
     final matchingProds = query.isEmpty
         ? <ProductModel>[]
@@ -3273,7 +3495,7 @@ class _InventoryScreenState extends State<InventoryScreen>
           ),
           child: TextField(
             controller: _comboSearchCtrl,
-            keyboardType: TextInputType.none,
+            keyboardType: isMobile ? TextInputType.text : TextInputType.none,
             showCursor: true,
             onTap: () => _activateKeyboard(
               controller: _comboSearchCtrl,
@@ -3794,16 +4016,4 @@ class _InventoryScreenState extends State<InventoryScreen>
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
     );
   }
-}
-
-class _FormFieldItem {
-  final TextEditingController controller;
-  final String label;
-  final bool isNumeric;
-
-  const _FormFieldItem({
-    required this.controller,
-    required this.label,
-    this.isNumeric = false,
-  });
 }

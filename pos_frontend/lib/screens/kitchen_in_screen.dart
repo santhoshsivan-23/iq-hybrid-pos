@@ -212,84 +212,99 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
   // ── TOP BAR ──────────────────────────────────────────────────
 
   Widget _buildTopBar() {
-    return Container(
-      width: double.infinity,
-      height: 64,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      decoration: const BoxDecoration(
-        color:  Colors.white,
-        border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isMobile = constraints.maxWidth < 600;
+        final count = _orders.length;
+
+        return Container(
+          width: double.infinity,
+          padding: EdgeInsets.symmetric(
+            horizontal: isMobile ? 12 : 16,
+            vertical: isMobile ? 8 : 12,
+          ),
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
+          ),
+          child: Row(
             children: [
-              GestureDetector(
-                onTap: widget.onMenuToggle,
-                child: Container(
-                  width: 36, height: 36,
-                  decoration: BoxDecoration(color: const Color(0xFFF5F5F5), borderRadius: BorderRadius.circular(9)),
-                  child: const Icon(Icons.menu_rounded, size: 20, color: Color(0xFF6B7280)),
-                ),
-              ),
-              const SizedBox(width: 14),
-
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color:        const Color(0xFFFFF7ED),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: const Icon(Icons.kitchen_rounded, size: 20, color: Color(0xFFF59E0B)),
-              ),
-              const SizedBox(width: 10),
-
-              Text(
-                'Kitchen In Orders',
-                style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
-              ),
-              const SizedBox(width: 10),
-
-              // Live badge
-              if (!_isLoading)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color:        _orders.isEmpty ? AppConstants.posGreenLight : const Color(0xFFFFF7ED),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text(
-                    '${_orders.length} active',
-                    style: GoogleFonts.inter(
-                      fontSize:   12,
-                      fontWeight: FontWeight.w700,
-                      color:      _orders.isEmpty ? AppConstants.posGreen : const Color(0xFFF59E0B),
+              if (widget.onMenuToggle != null && !isMobile) ...[
+                GestureDetector(
+                  onTap: widget.onMenuToggle,
+                  child: Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF5F5F5),
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                    child: const Icon(
+                      Icons.menu_rounded,
+                      size: 20,
+                      color: Color(0xFF6B7280),
                     ),
                   ),
                 ),
-            ],
-          ),
-
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // Refresh button
-              OutlinedButton.icon(
-                onPressed: _fetchKitchenOrders,
-                icon:  const Icon(Icons.refresh_rounded, size: 18, color: AppConstants.posGreen),
-                label: Text('Refresh', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark)),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  shape:   RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  side:    const BorderSide(color: Color(0xFFE5E7EB)),
+                const SizedBox(width: 10),
+              ],
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF7ED),
+                  borderRadius: BorderRadius.circular(8),
                 ),
+                child: const Icon(
+                  Icons.kitchen_rounded,
+                  size: 20,
+                  color: Color(0xFFF59E0B),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        'Kitchen In Orders',
+                        style: GoogleFonts.inter(
+                          fontSize: isMobile ? 15 : 18,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posTextDark,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    if (!_isLoading)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: _orders.isEmpty ? AppConstants.posGreenLight : const Color(0xFFFFF7ED),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          '$count active',
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: _orders.isEmpty ? AppConstants.posGreen : const Color(0xFFF59E0B),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              IconButton(
+                onPressed: _fetchKitchenOrders,
+                icon: const Icon(Icons.refresh_rounded, color: AppConstants.posGreen),
+                tooltip: 'Refresh',
               ),
             ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -391,103 +406,195 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             decoration: const BoxDecoration(
-              color:        Color(0xFFFFF7ED),
+              color: Color(0xFFFFF7ED),
               borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
             ),
-            child: Row(
-              children: [
-                // Kitchen In status badge
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color:        const Color(0xFFF59E0B),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
+            child: LayoutBuilder(
+              builder: (context, headerConstraints) {
+                final isMobileHeader = headerConstraints.maxWidth < 480;
+
+                if (isMobileHeader) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(Icons.kitchen_rounded, size: 14, color: Colors.white),
-                      const SizedBox(width: 4),
-                      Text('Kitchen In', style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white)),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 10),
-
-                // Table name (prominent, for easy reading)
-                if (tableName != '—') ...[
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color:        AppConstants.posGreenLight,
-                      borderRadius: BorderRadius.circular(7),
-                    ),
-                    child: Text(
-                      tableName,
-                      style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: AppConstants.posGreen),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-
-                // Order number
-                Expanded(
-                  child: Text(
-                    orderNum,
-                    style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-
-                const Spacer(),
-
-                // Elapsed time
-                if (elapsed.isNotEmpty) ...[
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color:        const Color(0xFFFFE0A3),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(elapsed, style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w600, color: const Color(0xFF92400E))),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-
-                // Expand/collapse icon button
-                Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    onTap: () {
-                      setState(() {
-                        if (_expandedOrderIds.contains(orderId)) {
-                          _expandedOrderIds.remove(orderId);
-                        } else {
-                          _expandedOrderIds.add(orderId);
-                        }
-                      });
-                    },
-                    borderRadius: BorderRadius.circular(6),
-                    child: Container(
-                      padding: const EdgeInsets.all(4),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFFE0A3),
-                        borderRadius: BorderRadius.circular(6),
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF59E0B),
+                              borderRadius: BorderRadius.circular(7),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.kitchen_rounded, size: 13, color: Colors.white),
+                                const SizedBox(width: 4),
+                                Text('Kitchen In', style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.white)),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          if (tableName != '—') ...[
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: AppConstants.posGreenLight,
+                                borderRadius: BorderRadius.circular(7),
+                              ),
+                              child: Text(
+                                tableName,
+                                style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: AppConstants.posGreen),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                          const Spacer(),
+                          if (elapsed.isNotEmpty) ...[
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFFE0A3),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(elapsed, style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w600, color: const Color(0xFF92400E))),
+                            ),
+                          ],
+                        ],
                       ),
-                      child: AnimatedRotation(
-                        turns: isExpanded ? 0.5 : 0.0,
-                        duration: const Duration(milliseconds: 250),
-                        curve: Curves.easeInOut,
-                        child: const Icon(
-                          Icons.keyboard_arrow_down_rounded,
-                          size: 18,
-                          color: Color(0xFF92400E),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              orderNum,
+                              style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              onTap: () {
+                                setState(() {
+                                  if (_expandedOrderIds.contains(orderId)) {
+                                    _expandedOrderIds.remove(orderId);
+                                  } else {
+                                    _expandedOrderIds.add(orderId);
+                                  }
+                                });
+                              },
+                              borderRadius: BorderRadius.circular(6),
+                              child: Container(
+                                padding: const EdgeInsets.all(4),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFFE0A3),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: AnimatedRotation(
+                                  turns: isExpanded ? 0.5 : 0.0,
+                                  duration: const Duration(milliseconds: 250),
+                                  curve: Curves.easeInOut,
+                                  child: const Icon(
+                                    Icons.keyboard_arrow_down_rounded,
+                                    size: 18,
+                                    color: Color(0xFF92400E),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  );
+                }
+
+                return Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF59E0B),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.kitchen_rounded, size: 14, color: Colors.white),
+                          const SizedBox(width: 4),
+                          Text('Kitchen In', style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white)),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    if (tableName != '—') ...[
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: AppConstants.posGreenLight,
+                          borderRadius: BorderRadius.circular(7),
+                        ),
+                        child: Text(
+                          tableName,
+                          style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: AppConstants.posGreen),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Expanded(
+                      child: Text(
+                        orderNum,
+                        style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (elapsed.isNotEmpty) ...[
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFE0A3),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(elapsed, style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w600, color: const Color(0xFF92400E))),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        onTap: () {
+                          setState(() {
+                            if (_expandedOrderIds.contains(orderId)) {
+                              _expandedOrderIds.remove(orderId);
+                            } else {
+                              _expandedOrderIds.add(orderId);
+                            }
+                          });
+                        },
+                        borderRadius: BorderRadius.circular(6),
+                        child: Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFFE0A3),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: AnimatedRotation(
+                            turns: isExpanded ? 0.5 : 0.0,
+                            duration: const Duration(milliseconds: 250),
+                            curve: Curves.easeInOut,
+                            child: const Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: 18,
+                              color: Color(0xFF92400E),
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ),
-              ],
+                  ],
+                );
+              },
             ),
           ),
 

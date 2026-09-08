@@ -170,8 +170,15 @@ class _TerminalsScreenState extends State<TerminalsScreen> {
   }
 
   Widget _buildPageHeader() {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
     return Container(
-      padding: const EdgeInsets.fromLTRB(28, 24, 28, 20),
+      padding: EdgeInsets.fromLTRB(
+        isMobile ? 14 : 28,
+        isMobile ? 14 : 24,
+        isMobile ? 14 : 28,
+        isMobile ? 14 : 20,
+      ),
       decoration: const BoxDecoration(
         color: Colors.white,
         border: Border(bottom: BorderSide(color: AppConstants.posBorder)),
@@ -185,7 +192,7 @@ class _TerminalsScreenState extends State<TerminalsScreen> {
                 Text(
                   'Terminals',
                   style: GoogleFonts.inter(
-                    fontSize: 22,
+                    fontSize: isMobile ? 18 : 22,
                     fontWeight: FontWeight.w700,
                     color: AppConstants.posTextDark,
                   ),
@@ -196,7 +203,7 @@ class _TerminalsScreenState extends State<TerminalsScreen> {
                   'When enabled, this device will automatically print '
                   'a customer receipt whenever that terminal completes an order.',
                   style: GoogleFonts.inter(
-                    fontSize: 13,
+                    fontSize: isMobile ? 12 : 13,
                     color: AppConstants.posTextMedium,
                     height: 1.5,
                   ),
@@ -229,6 +236,8 @@ class _TerminalsScreenState extends State<TerminalsScreen> {
   }
 
   Widget _buildBody() {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -282,7 +291,7 @@ class _TerminalsScreenState extends State<TerminalsScreen> {
       });
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.all(isMobile ? 14 : 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -355,9 +364,13 @@ class _TerminalCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isPrimary = terminal.isPrimary;
+    final isMobile = MediaQuery.of(context).size.width < 600;
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+      padding: EdgeInsets.symmetric(
+        horizontal: isMobile ? 14 : 20,
+        vertical: 16,
+      ),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(14),
@@ -401,31 +414,29 @@ class _TerminalCard extends StatelessWidget {
                   : AppConstants.posTextMedium,
             ),
           ),
-          const SizedBox(width: 16),
+          const SizedBox(width: 12),
           // Name + type + status
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 6,
+                  runSpacing: 4,
                   children: [
-                    Flexible(
-                      child: Text(
-                        terminal.terminalName,
-                        style: GoogleFonts.inter(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                          color: AppConstants.posTextDark,
-                        ),
-                        overflow: TextOverflow.ellipsis,
+                    Text(
+                      terminal.terminalName,
+                      style: GoogleFonts.inter(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: AppConstants.posTextDark,
                       ),
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    const SizedBox(width: 8),
                     _TypeBadge(isPrimary: isPrimary),
-                    if (!terminal.isActive) ...[
-                      const SizedBox(width: 6),
+                    if (!terminal.isActive)
                       _StatusBadge(status: terminal.status),
-                    ],
                   ],
                 ),
                 const SizedBox(height: 4),
@@ -439,7 +450,7 @@ class _TerminalCard extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(width: 20),
+          const SizedBox(width: 12),
           // Print Receipt toggle
           _PrintReceiptToggle(
             value: terminal.printReceipt,

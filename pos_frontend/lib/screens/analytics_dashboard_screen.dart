@@ -224,6 +224,8 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
     switch (_currentView) {
       case AnalyticsView.productAnalysis:
         return ProductAnalysisScreen(
@@ -244,15 +246,15 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
           color: const Color(0xFFF8FAFC),
           child: SafeArea(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.all(28.0),
+              padding: EdgeInsets.all(isMobile ? 14.0 : 28.0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _buildTopHeader(),
+                  _buildTopHeader(isMobile),
                   const SizedBox(height: 20),
                   _buildTabBar(),
                   const SizedBox(height: 24),
-                  _buildSummaryCards(),
+                  _buildSummaryCards(isMobile),
                   const SizedBox(height: 28),
                   _buildOverviewLayout(),
                 ],
@@ -264,8 +266,120 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
   }
 
   // ── 1. Top Header ────────────────────────────────────────────────
-  Widget _buildTopHeader() {
+  Widget _buildTopHeader([bool isMobile = false]) {
     final rangeText = '${_formatDateForDisplay(_startDate)} - ${_formatDateForDisplay(_endDate)}';
+
+    if (isMobile) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Analytics Dashboard',
+            style: GoogleFonts.inter(
+              fontSize: 22,
+              fontWeight: FontWeight.w800,
+              color: const Color(0xFF0F172A),
+              letterSpacing: -0.5,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            "Monitor your restaurant's performance and growth metrics.",
+            style: GoogleFonts.inter(
+              fontSize: 13,
+              color: const Color(0xFF64748B),
+              fontWeight: FontWeight.w400,
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  onTap: _selectDateRange,
+                  borderRadius: BorderRadius.circular(10),
+                  child: Container(
+                    height: 46,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withOpacity(0.02),
+                          blurRadius: 6,
+                          offset: const Offset(0, 2),
+                        ),
+                      ],
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.calendar_today_outlined,
+                          size: 16,
+                          color: Color(0xFF64748B),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Text(
+                                'RANGE',
+                                style: GoogleFonts.inter(
+                                  fontSize: 8,
+                                  fontWeight: FontWeight.w700,
+                                  color: const Color(0xFF94A3B8),
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                              Text(
+                                rangeText,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.inter(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: const Color(0xFF1E293B),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              SizedBox(
+                height: 46,
+                child: ElevatedButton(
+                  onPressed: _loadAnalytics,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF10B981),
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  child: Text(
+                    'Apply Filter',
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+    }
 
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -391,36 +505,39 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
 
   // ── Tab Bar Selector ─────────────────────────────────────────────
   Widget _buildTabBar() {
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: const Color(0xFFEEF2F6),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _buildTabButton(
-            label: 'Overview',
-            icon: Icons.dashboard_outlined,
-            isSelected: _currentView == AnalyticsView.overview,
-            onTap: () => _navigateToView(AnalyticsView.overview),
-          ),
-          const SizedBox(width: 4),
-          _buildTabButton(
-            label: 'Product Analysis',
-            icon: Icons.inventory_2_outlined,
-            isSelected: _currentView == AnalyticsView.productAnalysis,
-            onTap: () => _navigateToView(AnalyticsView.productAnalysis),
-          ),
-          const SizedBox(width: 4),
-          _buildTabButton(
-            label: 'Category Analysis',
-            icon: Icons.grid_view_rounded,
-            isSelected: _currentView == AnalyticsView.categoryAnalysis,
-            onTap: () => _navigateToView(AnalyticsView.categoryAnalysis),
-          ),
-        ],
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Container(
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: const Color(0xFFEEF2F6),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _buildTabButton(
+              label: 'Overview',
+              icon: Icons.dashboard_outlined,
+              isSelected: _currentView == AnalyticsView.overview,
+              onTap: () => _navigateToView(AnalyticsView.overview),
+            ),
+            const SizedBox(width: 4),
+            _buildTabButton(
+              label: 'Product Analysis',
+              icon: Icons.inventory_2_outlined,
+              isSelected: _currentView == AnalyticsView.productAnalysis,
+              onTap: () => _navigateToView(AnalyticsView.productAnalysis),
+            ),
+            const SizedBox(width: 4),
+            _buildTabButton(
+              label: 'Category Analysis',
+              icon: Icons.grid_view_rounded,
+              isSelected: _currentView == AnalyticsView.categoryAnalysis,
+              onTap: () => _navigateToView(AnalyticsView.categoryAnalysis),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -474,7 +591,7 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
   }
 
   // ── Overview Summary Cards Row ───────────────────────────────────
-  Widget _buildSummaryCards() {
+  Widget _buildSummaryCards([bool isMobile = false]) {
     final totalOrders = _stats?['total_orders'] ?? 0;
     final completed = _stats?['completed_orders'] ?? 0;
     final pending = _stats?['pending_orders'] ?? 0;
@@ -484,63 +601,81 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
     final cancellationRate = _stats?['cancellation_rate'] ?? 0;
     final ordersGrowth = _stats?['orders_growth'] ?? 0.0;
 
+    final card1 = _buildSummaryCard(
+      title: 'TOTAL ORDERS',
+      value: _formatNumber(totalOrders),
+      badgeText: '${ordersGrowth >= 0 ? '+' : ''}${ordersGrowth.toStringAsFixed(1)}%',
+      badgeBg: const Color(0xFFD1FAE5),
+      badgeTextColor: const Color(0xFF059669),
+      icon: Icons.receipt_long_outlined,
+      iconBg: const Color(0xFFECFDF5),
+      iconColor: const Color(0xFF10B981),
+    );
+
+    final card2 = _buildSummaryCard(
+      title: 'COMPLETED',
+      value: _formatNumber(completed),
+      badgeText: '$completionRate% Rate',
+      badgeBg: const Color(0xFFDBEAFE),
+      badgeTextColor: const Color(0xFF2563EB),
+      icon: Icons.check_circle_outline,
+      iconBg: const Color(0xFFEFF6FF),
+      iconColor: const Color(0xFF3B82F6),
+    );
+
+    final card3 = _buildSummaryCard(
+      title: 'PENDING',
+      value: _formatNumber(pending),
+      badgeText: 'Avg 12m',
+      badgeBg: const Color(0xFFFEF3C7),
+      badgeTextColor: const Color(0xFFD97706),
+      icon: Icons.hourglass_empty_rounded,
+      iconBg: const Color(0xFFFFFBEB),
+      iconColor: const Color(0xFFF59E0B),
+    );
+
+    final card4 = _buildSummaryCard(
+      title: 'CANCELLED',
+      value: _formatNumber(cancelled),
+      badgeText: '$cancellationRate%',
+      badgeBg: const Color(0xFFFEE2E2),
+      badgeTextColor: const Color(0xFFDC2626),
+      icon: Icons.cancel_outlined,
+      iconBg: const Color(0xFFFEF2F2),
+      iconColor: const Color(0xFFEF4444),
+    );
+
+    if (isMobile) {
+      return Column(
+        children: [
+          Row(
+            children: [
+              Expanded(child: card1),
+              const SizedBox(width: 12),
+              Expanded(child: card2),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(child: card3),
+              const SizedBox(width: 12),
+              Expanded(child: card4),
+            ],
+          ),
+        ],
+      );
+    }
+
     return Row(
       children: [
-        // Card 1: TOTAL ORDERS
-        Expanded(
-          child: _buildSummaryCard(
-            title: 'TOTAL ORDERS',
-            value: _formatNumber(totalOrders),
-            badgeText: '${ordersGrowth >= 0 ? '+' : ''}${ordersGrowth.toStringAsFixed(1)}%',
-            badgeBg: const Color(0xFFD1FAE5),
-            badgeTextColor: const Color(0xFF059669),
-            icon: Icons.receipt_long_outlined,
-            iconBg: const Color(0xFFECFDF5),
-            iconColor: const Color(0xFF10B981),
-          ),
-        ),
+        Expanded(child: card1),
         const SizedBox(width: 16),
-        // Card 2: COMPLETED
-        Expanded(
-          child: _buildSummaryCard(
-            title: 'COMPLETED',
-            value: _formatNumber(completed),
-            badgeText: '$completionRate% Rate',
-            badgeBg: const Color(0xFFDBEAFE),
-            badgeTextColor: const Color(0xFF2563EB),
-            icon: Icons.check_circle_outline,
-            iconBg: const Color(0xFFEFF6FF),
-            iconColor: const Color(0xFF3B82F6),
-          ),
-        ),
+        Expanded(child: card2),
         const SizedBox(width: 16),
-        // Card 3: PENDING
-        Expanded(
-          child: _buildSummaryCard(
-            title: 'PENDING',
-            value: _formatNumber(pending),
-            badgeText: 'Avg 12m',
-            badgeBg: const Color(0xFFFEF3C7),
-            badgeTextColor: const Color(0xFFD97706),
-            icon: Icons.hourglass_empty_rounded,
-            iconBg: const Color(0xFFFFFBEB),
-            iconColor: const Color(0xFFF59E0B),
-          ),
-        ),
+        Expanded(child: card3),
         const SizedBox(width: 16),
-        // Card 4: CANCELLED
-        Expanded(
-          child: _buildSummaryCard(
-            title: 'CANCELLED',
-            value: _formatNumber(cancelled),
-            badgeText: '$cancellationRate%',
-            badgeBg: const Color(0xFFFEE2E2),
-            badgeTextColor: const Color(0xFFDC2626),
-            icon: Icons.cancel_outlined,
-            iconBg: const Color(0xFFFEF2F2),
-            iconColor: const Color(0xFFEF4444),
-          ),
-        ),
+        Expanded(child: card4),
       ],
     );
   }
@@ -556,7 +691,7 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
     required Color iconColor,
   }) {
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
@@ -576,46 +711,55 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Container(
-                width: 44,
-                height: 44,
+                width: 38,
+                height: 38,
                 decoration: BoxDecoration(
                   color: iconBg,
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                child: Icon(icon, color: iconColor, size: 22),
+                child: Icon(icon, color: iconColor, size: 20),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: badgeBg,
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (badgeText.contains('+'))
-                      const Padding(
-                        padding: EdgeInsets.only(right: 2),
-                        child: Icon(Icons.trending_up, size: 13, color: Color(0xFF059669)),
-                      ),
-                    Text(
-                      badgeText,
-                      style: GoogleFonts.inter(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: badgeTextColor,
-                      ),
+              const SizedBox(width: 4),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      borderRadius: BorderRadius.circular(20),
                     ),
-                  ],
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (badgeText.contains('+'))
+                          const Padding(
+                            padding: EdgeInsets.only(right: 2),
+                            child: Icon(Icons.trending_up, size: 12, color: Color(0xFF059669)),
+                          ),
+                        Text(
+                          badgeText,
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: badgeTextColor,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           Text(
             title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: GoogleFonts.inter(
-              fontSize: 11,
+              fontSize: 10,
               fontWeight: FontWeight.w700,
               color: const Color(0xFF94A3B8),
               letterSpacing: 0.5,
@@ -624,21 +768,25 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
           const SizedBox(height: 4),
           _isLoading
               ? Container(
-                  height: 32,
-                  width: 80,
+                  height: 28,
+                  width: 70,
                   margin: const EdgeInsets.only(top: 4),
                   decoration: BoxDecoration(
                     color: const Color(0xFFF1F5F9),
                     borderRadius: BorderRadius.circular(6),
                   ),
                 )
-              : Text(
-                  value,
-                  style: GoogleFonts.inter(
-                    fontSize: 28,
-                    fontWeight: FontWeight.w800,
-                    color: const Color(0xFF0F172A),
-                    letterSpacing: -0.5,
+              : FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    value,
+                    style: GoogleFonts.inter(
+                      fontSize: 24,
+                      fontWeight: FontWeight.w800,
+                      color: const Color(0xFF0F172A),
+                      letterSpacing: -0.5,
+                    ),
                   ),
                 ),
         ],
@@ -710,6 +858,7 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
 
   // ── Revenue Analysis Card (Chart) ─────────────────────────────────
   Widget _buildRevenueAnalysisCard() {
+    final isMobile = MediaQuery.of(context).size.width < 600;
     final totalRevenue = (_stats?['net_sales'] as num?)?.toDouble() ?? (_stats?['total_revenue'] as num?)?.toDouble() ?? 0.0;
     final revenueGrowth = (_stats?['revenue_growth'] as num?)?.toDouble() ?? 0.0;
 
@@ -724,8 +873,113 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
         ? ''
         : 'Day ${_windowStartIndex + 1} - $windowEndIndex of ${_allDailyData.length}';
 
+    final navButtons = Row(
+      children: [
+        if (_allDailyData.length > 7) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF1F5F9),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              rangeWindowInfo,
+              style: GoogleFonts.inter(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: const Color(0xFF64748B),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+        ],
+        IconButton(
+          onPressed: canPrev ? _prevWindow : null,
+          tooltip: 'Previous 7 days',
+          icon: Icon(
+            Icons.arrow_back_ios_rounded,
+            size: 16,
+            color: canPrev ? const Color(0xFF0F172A) : const Color(0xFFCBD5E1),
+          ),
+          style: IconButton.styleFrom(
+            backgroundColor: canPrev ? const Color(0xFFF1F5F9) : const Color(0xFFF8FAFC),
+            padding: const EdgeInsets.all(8),
+            minimumSize: const Size(36, 36),
+          ),
+        ),
+        const SizedBox(width: 4),
+        IconButton(
+          onPressed: canNext ? _nextWindow : null,
+          tooltip: 'Next 7 days',
+          icon: Icon(
+            Icons.arrow_forward_ios_rounded,
+            size: 16,
+            color: canNext ? const Color(0xFF0F172A) : const Color(0xFFCBD5E1),
+          ),
+          style: IconButton.styleFrom(
+            backgroundColor: canPrev ? const Color(0xFFF1F5F9) : const Color(0xFFF8FAFC),
+            padding: const EdgeInsets.all(8),
+            minimumSize: const Size(36, 36),
+          ),
+        ),
+      ],
+    );
+
+    final netSalesColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'NET SALES REVENUE',
+          style: GoogleFonts.inter(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: const Color(0xFF94A3B8),
+            letterSpacing: 0.5,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              _formatCurrency(totalRevenue),
+              style: GoogleFonts.inter(
+                fontSize: isMobile ? 24 : 32,
+                fontWeight: FontWeight.w800,
+                color: const Color(0xFF0F172A),
+                letterSpacing: -0.5,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: const Color(0xFFD1FAE5),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.trending_up, size: 14, color: Color(0xFF059669)),
+                  const SizedBox(width: 2),
+                  Text(
+                    '${revenueGrowth >= 0 ? '' : ''}${revenueGrowth.toStringAsFixed(1)}%',
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: const Color(0xFF059669),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+
     return Container(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.all(isMobile ? 16 : 24),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(20),
@@ -763,139 +1017,49 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                   Text(
                     'Revenue Analysis',
                     style: GoogleFonts.inter(
-                      fontSize: 20,
+                      fontSize: isMobile ? 17 : 20,
                       fontWeight: FontWeight.w700,
                       color: const Color(0xFF0F172A),
                     ),
                   ),
                 ],
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF1F5F9),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  'Weekly',
-                  style: GoogleFonts.inter(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: const Color(0xFF0F172A),
+              if (!isMobile)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    'Weekly',
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: const Color(0xFF0F172A),
+                    ),
                   ),
                 ),
-              ),
             ],
           ),
           const SizedBox(height: 20),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'NET SALES REVENUE',
-                    style: GoogleFonts.inter(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: const Color(0xFF94A3B8),
-                      letterSpacing: 0.5,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      Text(
-                        _formatCurrency(totalRevenue),
-                        style: GoogleFonts.inter(
-                          fontSize: 32,
-                          fontWeight: FontWeight.w800,
-                          color: const Color(0xFF0F172A),
-                          letterSpacing: -0.5,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFD1FAE5),
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.trending_up, size: 14, color: Color(0xFF059669)),
-                            const SizedBox(width: 2),
-                            Text(
-                              '${revenueGrowth >= 0 ? '' : ''}${revenueGrowth.toStringAsFixed(1)}%',
-                              style: GoogleFonts.inter(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: const Color(0xFF059669),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              Row(
-                children: [
-                  if (_allDailyData.length > 7) ...[
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF1F5F9),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        rangeWindowInfo,
-                        style: GoogleFonts.inter(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: const Color(0xFF64748B),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
+          isMobile
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    netSalesColumn,
+                    const SizedBox(height: 12),
+                    navButtons,
                   ],
-                  IconButton(
-                    onPressed: canPrev ? _prevWindow : null,
-                    tooltip: 'Previous 7 days',
-                    icon: Icon(
-                      Icons.arrow_back_ios_rounded,
-                      size: 16,
-                      color: canPrev ? const Color(0xFF0F172A) : const Color(0xFFCBD5E1),
-                    ),
-                    style: IconButton.styleFrom(
-                      backgroundColor: canPrev ? const Color(0xFFF1F5F9) : const Color(0xFFF8FAFC),
-                      padding: const EdgeInsets.all(8),
-                      minimumSize: const Size(36, 36),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  IconButton(
-                    onPressed: canNext ? _nextWindow : null,
-                    tooltip: 'Next 7 days',
-                    icon: Icon(
-                      Icons.arrow_forward_ios_rounded,
-                      size: 16,
-                      color: canNext ? const Color(0xFF0F172A) : const Color(0xFFCBD5E1),
-                    ),
-                    style: IconButton.styleFrom(
-                      backgroundColor: canPrev ? const Color(0xFFF1F5F9) : const Color(0xFFF8FAFC),
-                      padding: const EdgeInsets.all(8),
-                      minimumSize: const Size(36, 36),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
+                )
+              : Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    netSalesColumn,
+                    navButtons,
+                  ],
+                ),
           const SizedBox(height: 28),
           _build7DayBarChart(visibleWindow),
         ],

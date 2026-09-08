@@ -198,6 +198,8 @@ class _AccountScreenState extends State<AccountScreen> {
   }
 
   Widget _buildBody() {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
     if (_isLoading) {
       return const Center(
         child: CircularProgressIndicator(color: AppConstants.posGreen),
@@ -211,7 +213,12 @@ class _AccountScreenState extends State<AccountScreen> {
     // No max-width clamp: each card spans the full content area, and the
     // fields inside reflow on their own once a card gets wide or narrow.
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(28, 0, 28, 28),
+      padding: EdgeInsets.fromLTRB(
+        isMobile ? 14 : 28,
+        0,
+        isMobile ? 14 : 28,
+        isMobile ? 20 : 28,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -226,10 +233,17 @@ class _AccountScreenState extends State<AccountScreen> {
   }
 
   Widget _buildHeader() {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
     // Sits directly on the page background — no surface, no divider — so the
     // cards below are the only thing carrying elevation.
     return Padding(
-      padding: const EdgeInsets.fromLTRB(28, 24, 28, 20),
+      padding: EdgeInsets.fromLTRB(
+        isMobile ? 14 : 28,
+        isMobile ? 14 : 24,
+        isMobile ? 14 : 28,
+        isMobile ? 12 : 20,
+      ),
       child: Row(
         children: [
           Expanded(
@@ -239,7 +253,7 @@ class _AccountScreenState extends State<AccountScreen> {
                 Text(
                   'Account',
                   style: GoogleFonts.inter(
-                    fontSize: 22,
+                    fontSize: isMobile ? 18 : 22,
                     fontWeight: FontWeight.w800,
                     color: AppConstants.posTextDark,
                   ),
@@ -248,7 +262,7 @@ class _AccountScreenState extends State<AccountScreen> {
                 Text(
                   'View and update your account details. Locked fields are managed by the system.',
                   style: GoogleFonts.inter(
-                    fontSize: 14,
+                    fontSize: isMobile ? 12.5 : 14,
                     color: AppConstants.posTextMedium,
                   ),
                 ),
@@ -303,6 +317,8 @@ class _AccountScreenState extends State<AccountScreen> {
   // ── Card 1: editable details ──
 
   Widget _buildDetailsCard() {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
     return _card(
       icon: Icons.badge_rounded,
       title: 'Account Information',
@@ -356,53 +372,100 @@ class _AccountScreenState extends State<AccountScreen> {
           ],
         ),
       ),
-      footer: Row(
-        children: [
-          Expanded(
-            child: _feedback == null
-                ? Text(
-                    _isDirty
-                        ? 'You have unsaved changes.'
-                        : 'All changes saved.',
-                    style: GoogleFonts.inter(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w500,
-                      color: _isDirty
-                          ? AppConstants.posOrange
-                          : AppConstants.posTextLight,
-                    ),
-                  )
-                : AccountFeedback(
-                    message: _feedback!.message,
-                    isError: _feedback!.isError,
+      footer: isMobile
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _feedback == null
+                    ? Text(
+                        _isDirty
+                            ? 'You have unsaved changes.'
+                            : 'All changes saved.',
+                        style: GoogleFonts.inter(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: _isDirty
+                              ? AppConstants.posOrange
+                              : AppConstants.posTextLight,
+                        ),
+                      )
+                    : AccountFeedback(
+                        message: _feedback!.message,
+                        isError: _feedback!.isError,
+                      ),
+                const SizedBox(height: 12),
+                ElevatedButton(
+                  onPressed: (!_isDirty || _isSaving) ? null : _save,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppConstants.posGreen,
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: const Color(0xFFE5E7EB),
+                    disabledForegroundColor: AppConstants.posTextLight,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
                   ),
-          ),
-          const SizedBox(width: 16),
-          ElevatedButton(
-            onPressed: (!_isDirty || _isSaving) ? null : _save,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppConstants.posGreen,
-              foregroundColor: Colors.white,
-              disabledBackgroundColor: const Color(0xFFE5E7EB),
-              disabledForegroundColor: AppConstants.posTextLight,
-              elevation: 0,
-              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10)),
+                  child: _isSaving
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Colors.white),
+                        )
+                      : Text('Save Changes',
+                          style: GoogleFonts.inter(
+                              fontSize: 13.5, fontWeight: FontWeight.w700)),
+                ),
+              ],
+            )
+          : Row(
+              children: [
+                Expanded(
+                  child: _feedback == null
+                      ? Text(
+                          _isDirty
+                              ? 'You have unsaved changes.'
+                              : 'All changes saved.',
+                          style: GoogleFonts.inter(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: _isDirty
+                                ? AppConstants.posOrange
+                                : AppConstants.posTextLight,
+                          ),
+                        )
+                      : AccountFeedback(
+                          message: _feedback!.message,
+                          isError: _feedback!.isError,
+                        ),
+                ),
+                const SizedBox(width: 16),
+                ElevatedButton(
+                  onPressed: (!_isDirty || _isSaving) ? null : _save,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppConstants.posGreen,
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: const Color(0xFFE5E7EB),
+                    disabledForegroundColor: AppConstants.posTextLight,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                  ),
+                  child: _isSaving
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Colors.white),
+                        )
+                      : Text('Save Changes',
+                          style: GoogleFonts.inter(
+                              fontSize: 13.5, fontWeight: FontWeight.w700)),
+                ),
+              ],
             ),
-            child: _isSaving
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(
-                        strokeWidth: 2, color: Colors.white),
-                  )
-                : Text('Save Changes',
-                    style: GoogleFonts.inter(
-                        fontSize: 13.5, fontWeight: FontWeight.w700)),
-          ),
-        ],
-      ),
     );
   }
 
@@ -454,6 +517,8 @@ class _AccountScreenState extends State<AccountScreen> {
   // ── Card 3: password ──
 
   Widget _buildSecurityCard() {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
     return _card(
       icon: Icons.lock_outline_rounded,
       title: 'Password & Security',
@@ -465,62 +530,118 @@ class _AccountScreenState extends State<AccountScreen> {
           borderRadius: BorderRadius.circular(12),
           border: Border.all(color: AppConstants.posBorderMedium),
         ),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+        child: isMobile
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'Password',
-                        style: GoogleFonts.inter(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppConstants.posTextDark,
-                        ),
+                      Row(
+                        children: [
+                          Text(
+                            'Password',
+                            style: GoogleFonts.inter(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.posTextDark,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Text(
+                            '••••••••',
+                            style: GoogleFonts.inter(
+                              fontSize: 15,
+                              letterSpacing: 2,
+                              color: AppConstants.posTextLight,
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(height: 4),
                       Text(
-                        '••••••••',
+                        'Changing it requires your current password.',
                         style: GoogleFonts.inter(
-                          fontSize: 15,
-                          letterSpacing: 2,
-                          color: AppConstants.posTextLight,
+                          fontSize: 12.5,
+                          color: AppConstants.posTextMedium,
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Changing it requires your current password.',
-                    style: GoogleFonts.inter(
-                      fontSize: 12.5,
-                      color: AppConstants.posTextMedium,
+                  const SizedBox(height: 14),
+                  OutlinedButton.icon(
+                    onPressed: _openChangePassword,
+                    icon: const Icon(Icons.lock_reset_rounded, size: 18),
+                    label: Text('Change Password',
+                        style: GoogleFonts.inter(
+                            fontSize: 13.5, fontWeight: FontWeight.w700)),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppConstants.posGreen,
+                      side: const BorderSide(color: AppConstants.posGreen, width: 1.5),
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10)),
+                    ),
+                  ),
+                ],
+              )
+            : Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Text(
+                              'Password',
+                              style: GoogleFonts.inter(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppConstants.posTextDark,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Text(
+                              '••••••••',
+                              style: GoogleFonts.inter(
+                                fontSize: 15,
+                                letterSpacing: 2,
+                                color: AppConstants.posTextLight,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Changing it requires your current password.',
+                          style: GoogleFonts.inter(
+                            fontSize: 12.5,
+                            color: AppConstants.posTextMedium,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  OutlinedButton.icon(
+                    onPressed: _openChangePassword,
+                    icon: const Icon(Icons.lock_reset_rounded, size: 18),
+                    label: Text('Change Password',
+                        style: GoogleFonts.inter(
+                            fontSize: 13.5, fontWeight: FontWeight.w700)),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppConstants.posGreen,
+                      side: const BorderSide(color: AppConstants.posGreen, width: 1.5),
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10)),
                     ),
                   ),
                 ],
               ),
-            ),
-            const SizedBox(width: 16),
-            OutlinedButton.icon(
-              onPressed: _openChangePassword,
-              icon: const Icon(Icons.lock_reset_rounded, size: 18),
-              label: Text('Change Password',
-                  style: GoogleFonts.inter(
-                      fontSize: 13.5, fontWeight: FontWeight.w700)),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppConstants.posGreen,
-                side: const BorderSide(color: AppConstants.posGreen, width: 1.5),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10)),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }

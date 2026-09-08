@@ -249,13 +249,15 @@ class _CategoryCardsRowState extends State<CategoryCardsRow> {
 
   @override
   Widget build(BuildContext context) {
+    final isMobile = MediaQuery.of(context).size.width < 600;
     final options = categoryOptions(widget.categories);
 
-    // One white card holds the arrows and every option, so the section reads
-    // as a single surface rather than a row of loose tiles.
     return Container(
-      height: CategoryCardsRow.height,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      height: isMobile ? 54 : CategoryCardsRow.height,
+      padding: EdgeInsets.symmetric(
+        horizontal: isMobile ? 6 : 10,
+        vertical: isMobile ? 5 : 8,
+      ),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(14),
@@ -270,27 +272,31 @@ class _CategoryCardsRowState extends State<CategoryCardsRow> {
       ),
       child: Row(
         children: [
-          _arrow(
-            icon: Icons.chevron_left_rounded,
-            enabled: _canScrollBack,
-            onTap: () => _scrollBy(-_scrollStep),
-          ),
-          const SizedBox(width: 8),
+          if (!isMobile) ...[
+            _arrow(
+              icon: Icons.chevron_left_rounded,
+              enabled: _canScrollBack,
+              onTap: () => _scrollBy(-_scrollStep),
+            ),
+            const SizedBox(width: 8),
+          ],
           Expanded(
             child: ListView.separated(
               controller: _controller,
               scrollDirection: Axis.horizontal,
               itemCount: options.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 10),
-              itemBuilder: (_, i) => _categoryCard(options[i]),
+              separatorBuilder: (_, _) => SizedBox(width: isMobile ? 6 : 10),
+              itemBuilder: (_, i) => _categoryCard(options[i], isMobile: isMobile),
             ),
           ),
-          const SizedBox(width: 8),
-          _arrow(
-            icon: Icons.chevron_right_rounded,
-            enabled: _canScrollForward,
-            onTap: () => _scrollBy(_scrollStep),
-          ),
+          if (!isMobile) ...[
+            const SizedBox(width: 8),
+            _arrow(
+              icon: Icons.chevron_right_rounded,
+              enabled: _canScrollForward,
+              onTap: () => _scrollBy(_scrollStep),
+            ),
+          ],
         ],
       ),
     );
@@ -324,7 +330,7 @@ class _CategoryCardsRowState extends State<CategoryCardsRow> {
     );
   }
 
-  Widget _categoryCard(String name) {
+  Widget _categoryCard(String name, {bool isMobile = false}) {
     final isSelected = widget.selected == name;
     final count = widget.productCounts?[name];
     final isAll = name == kAllCategories;
@@ -333,13 +339,14 @@ class _CategoryCardsRowState extends State<CategoryCardsRow> {
       onTap: () => widget.onSelected(name),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
-        width: 148,
-        // Tight vertical padding: the options sit on the section card, so they
-        // are tinted rather than raised — no white tiles on a white surface.
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        width: isMobile ? 120 : 148,
+        padding: EdgeInsets.symmetric(
+          horizontal: isMobile ? 8 : 10,
+          vertical: isMobile ? 4 : 6,
+        ),
         decoration: BoxDecoration(
           color: isSelected ? AppConstants.posGreenLight : const Color(0xFFF8FAFC),
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(isMobile ? 10 : 12),
           border: Border.all(
             color: isSelected ? AppConstants.posGreen : AppConstants.posBorderMedium,
             width: isSelected ? 1.5 : 1.0,
@@ -357,22 +364,22 @@ class _CategoryCardsRowState extends State<CategoryCardsRow> {
         child: Row(
           children: [
             Container(
-              width: 34,
-              height: 34,
+              width: isMobile ? 28 : 34,
+              height: isMobile ? 28 : 34,
               decoration: BoxDecoration(
                 color: isSelected ? Colors.white : AppConstants.posGreenLight,
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(isMobile ? 8 : 10),
                 border: isSelected
                     ? Border.all(color: AppConstants.posGreenBorder, width: 1.0)
                     : null,
               ),
               child: Icon(
                 isAll ? Icons.apps_rounded : Icons.local_offer_rounded,
-                size: 18,
+                size: isMobile ? 15 : 18,
                 color: AppConstants.posGreenDark,
               ),
             ),
-            const SizedBox(width: 9),
+            SizedBox(width: isMobile ? 6 : 9),
             Expanded(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -384,21 +391,21 @@ class _CategoryCardsRowState extends State<CategoryCardsRow> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: GoogleFonts.inter(
-                      fontSize: 13,
-                      height: 1.25,
+                      fontSize: isMobile ? 12 : 13,
+                      height: 1.2,
                       fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
                       color: AppConstants.posTextDark,
                     ),
                   ),
                   if (count != null) ...[
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 1),
                     Text(
                       '$count ${count == 1 ? 'item' : 'items'}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: GoogleFonts.inter(
-                        fontSize: 11,
-                        height: 1.25,
+                        fontSize: isMobile ? 10 : 11,
+                        height: 1.2,
                         fontWeight: FontWeight.w500,
                         color: isSelected
                             ? AppConstants.posGreenDark

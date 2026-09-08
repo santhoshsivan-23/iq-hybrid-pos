@@ -88,12 +88,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
   // ── Data loading ──────────────────────────────────────────
 
   Future<void> _loadAll() async {
-    await Future.wait([
-      _loadSummary(),
-      _loadTrend(),
-      _loadTopProducts(),
-      _loadOrders(page: _ordersPage),
-    ]);
+    await _loadSummary();
+    await _loadTrend();
+    await _loadTopProducts();
+    await _loadOrders(page: _ordersPage);
   }
 
   Future<void> _loadSummary() async {
@@ -244,14 +242,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Expanded(flex: 7, child: _buildAnalyticsCard()),
+                            Expanded(flex: 7, child: _buildAnalyticsCard(contentWidth)),
                             const SizedBox(width: 20),
                             Expanded(flex: 3, child: _buildTopSellingCard()),
                           ],
                         ),
                       )
                     else ...[
-                      _buildAnalyticsCard(),
+                      _buildAnalyticsCard(contentWidth),
                       const SizedBox(height: 20),
                       _buildTopSellingCard(),
                     ],
@@ -344,6 +342,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Widget _buildSummaryCards(DashboardSummary s, double width) {
     final top = s.topProduct;
+    final isMobile = width < _bpMobile;
 
     final cards = <_SummaryCardData>[
       _SummaryCardData(
@@ -425,23 +424,21 @@ class _DashboardScreenState extends State<DashboardScreen> {
         iconBg: const Color(0xFFEFF6FF),
         iconColor: const Color(0xFF2563EB),
       ),
-    ].map((data) => _buildSummaryCard(data)).toList();
+    ].map((data) => _buildSummaryCard(data, isMobile: isMobile)).toList();
 
     // Cards keep a consistent size at every breakpoint by fixing the column
-    // count per width band and letting each tile take an equal share.
+    // count per width band. On mobile screens (<560px), cards always render in a 2-column grid.
     final columns = width >= 1500
         ? 5
         : width >= _bpDesktop
             ? 4
             : width >= _bpTablet
                 ? 3
-                : width >= _bpMobile
-                    ? 2
-                    : 1;
+                : 2; // Always 2 columns on mobile!
 
-    const gap = 16.0;
+    final gap = isMobile ? 10.0 : 16.0;
     final itemWidth = (width - (gap * (columns - 1))) / columns;
-    const double cardHeight = 142.0;
+    final double cardHeight = isMobile ? 128.0 : 142.0;
 
     return Wrap(
       spacing: gap,
@@ -456,15 +453,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  Widget _buildSummaryCard(_SummaryCardData data) {
+  Widget _buildSummaryCard(_SummaryCardData data, {bool isMobile = false}) {
     final highlighted = data.highlighted;
     final labelColor = highlighted ? AppConstants.posTextDark : AppConstants.posTextMedium;
     final valueColor = data.valueColor ?? AppConstants.posTextDark;
     final subtitleColor = data.subtitleColor ?? (highlighted ? const Color(0xFF047857) : AppConstants.posTextLight);
 
+    final padding = isMobile ? const EdgeInsets.all(11) : const EdgeInsets.all(16);
+    final iconBoxSize = isMobile ? 30.0 : 34.0;
+    final iconSize = isMobile ? 16.0 : 18.0;
+    final labelFontSize = isMobile ? 11.0 : 12.0;
+    final valueFontSize = isMobile ? (data.valueFontSize > 17 ? 15.0 : data.valueFontSize - 3) : data.valueFontSize;
+    final subtitleFontSize = isMobile ? 10.0 : 11.0;
+    final subtitleIconSize = isMobile ? 11.0 : 13.0;
+
     return Container(
       height: double.infinity,
-      padding: const EdgeInsets.all(16),
+      padding: padding,
       decoration: BoxDecoration(
         color: highlighted ? const Color(0xFFECFDF5) : Colors.white,
         borderRadius: BorderRadius.circular(14),
@@ -491,31 +496,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
             children: [
               Expanded(
                 child: Padding(
-                  padding: const EdgeInsets.only(top: 6),
+                  padding: EdgeInsets.only(top: isMobile ? 2 : 6),
                   child: Text(
                     data.label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: GoogleFonts.inter(
-                      fontSize: 12,
+                      fontSize: labelFontSize,
                       fontWeight: FontWeight.w600,
                       color: labelColor,
                     ),
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               // Light tint behind a darker icon of the same hue.
               Container(
-                width: 34,
-                height: 34,
+                width: iconBoxSize,
+                height: iconBoxSize,
                 decoration: BoxDecoration(
                   color: highlighted ? const Color(0xFFD1FAE5) : data.iconBg,
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(isMobile ? 8 : 10),
                 ),
                 child: Icon(
                   data.icon,
-                  size: 18,
+                  size: iconSize,
                   color: data.iconColor,
                 ),
               ),
@@ -526,7 +531,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: GoogleFonts.inter(
-              fontSize: data.valueFontSize,
+              fontSize: valueFontSize,
               fontWeight: FontWeight.w800,
               color: valueColor,
               letterSpacing: -0.5,
@@ -535,7 +540,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           Row(
             children: [
               if (data.subtitleIcon != null) ...[
-                Icon(data.subtitleIcon, size: 13, color: subtitleColor),
+                Icon(data.subtitleIcon, size: subtitleIconSize, color: subtitleColor),
                 const SizedBox(width: 3),
               ],
               Expanded(
@@ -544,7 +549,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: GoogleFonts.inter(
-                    fontSize: 11,
+                    fontSize: subtitleFontSize,
                     fontWeight: FontWeight.w500,
                     color: subtitleColor,
                   ),
@@ -559,13 +564,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   // ── 3. Revenue analytics ──────────────────────────────────
 
-  Widget _buildAnalyticsCard() {
+  Widget _buildAnalyticsCard(double width) {
+    final isMobile = width < _bpMobile;
+
     return _card(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
+            padding: EdgeInsets.fromLTRB(isMobile ? 14 : 20, 18, isMobile ? 14 : 20, 0),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -576,7 +583,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       Text(
                         'Revenue Analytics',
                         style: GoogleFonts.inter(
-                          fontSize: 16,
+                          fontSize: isMobile ? 15 : 16,
                           fontWeight: FontWeight.w800,
                           color: AppConstants.posTextDark,
                         ),
@@ -584,10 +591,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       const SizedBox(height: 2),
                       Text(
                         _chartMode == 'daily'
-                            ? 'Revenue over the last 7 days'
-                            : 'Revenue over the last 7 weeks',
+                            ? 'Revenue over last 7 days'
+                            : 'Revenue over last 7 weeks',
                         style: GoogleFonts.inter(
-                          fontSize: 12,
+                          fontSize: isMobile ? 11 : 12,
                           color: AppConstants.posTextMedium,
                         ),
                       ),

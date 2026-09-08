@@ -105,12 +105,39 @@ Future<double?> showPriceUpdateDialog(
   required int quantity,
   required double currentTotal,
 }) {
+  final isMobile = MediaQuery.of(context).size.width < 600;
+  if (isMobile) {
+    return showModalBottomSheet<double>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(ctx).viewInsets.bottom,
+        ),
+        child: Container(
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+          ),
+          padding: const EdgeInsets.all(20),
+          child: _PriceUpdateDialog(
+            productName: productName,
+            quantity: quantity,
+            currentTotal: currentTotal,
+            isMobile: true,
+          ),
+        ),
+      ),
+    );
+  }
   return showDialog<double>(
     context: context,
     builder: (ctx) => _PriceUpdateDialog(
       productName: productName,
       quantity: quantity,
       currentTotal: currentTotal,
+      isMobile: false,
     ),
   );
 }
@@ -119,11 +146,13 @@ class _PriceUpdateDialog extends StatefulWidget {
   final String productName;
   final int quantity;
   final double currentTotal;
+  final bool isMobile;
 
   const _PriceUpdateDialog({
     required this.productName,
     required this.quantity,
     required this.currentTotal,
+    this.isMobile = false,
   });
 
   @override
@@ -214,6 +243,177 @@ class _PriceUpdateDialogState extends State<_PriceUpdateDialog> {
         : null;
 
     final qty = widget.quantity;
+
+    if (widget.isMobile) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Center(
+            child: Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: Colors.grey.shade300,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFDCFCE7),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(
+                  Icons.sell_outlined,
+                  color: AppConstants.posGreen,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Update Price',
+                      style: GoogleFonts.inter(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: AppConstants.posTextDark,
+                      ),
+                    ),
+                    Text(
+                      widget.productName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        color: AppConstants.posTextMedium,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                onPressed: () => Navigator.of(context).pop(),
+                icon: const Icon(Icons.close_rounded, color: AppConstants.posTextLight, size: 20),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Text(
+            'Total for $qty ${qty == 1 ? 'item' : 'items'}',
+            style: GoogleFonts.inter(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: AppConstants.posTextMedium,
+            ),
+          ),
+          const SizedBox(height: 6),
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            showCursor: true,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            onChanged: (_) => setState(() => _error = null),
+            onSubmitted: (_) => _submit(),
+            style: GoogleFonts.inter(
+              fontSize: 20,
+              fontWeight: FontWeight.w800,
+              color: AppConstants.posTextDark,
+            ),
+            decoration: InputDecoration(
+              prefixText: '₹ ',
+              prefixStyle: GoogleFonts.inter(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                color: AppConstants.posTextMedium,
+              ),
+              errorText: _error,
+              filled: true,
+              fillColor: const Color(0xFFF9FAFB),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              suffixIcon: _controller.text.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.cancel_rounded, size: 18, color: AppConstants.posTextLight),
+                      onPressed: _onClear,
+                    )
+                  : null,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.6),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF9FAFB),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFF3F4F6)),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.info_outline_rounded,
+                  size: 16,
+                  color: AppConstants.posGreen,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    derivedUnit == null
+                        ? 'Enter the new total for this line.'
+                        : '${formatCurrency(derivedUnit)} each × $qty',
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: AppConstants.posTextDark,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          SizedBox(
+            width: double.infinity,
+            height: 46,
+            child: ElevatedButton(
+              onPressed: _submit,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppConstants.posGreen,
+                elevation: 0,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+              child: Text(
+                'Update Price',
+                style: GoogleFonts.inter(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
 
     return Dialog(
       backgroundColor: Colors.white,

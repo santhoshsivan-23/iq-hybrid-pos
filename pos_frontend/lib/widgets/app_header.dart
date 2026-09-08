@@ -127,6 +127,20 @@ class _AppHeaderState extends State<AppHeader> {
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
+          final isMobile = constraints.maxWidth < 600;
+
+          if (isMobile) {
+            return Row(
+              children: [
+                _buildBranding(showWordmark: false),
+                const Spacer(),
+                _buildLogoutButton(showLabel: false),
+                const SizedBox(width: 10),
+                _buildProfileMenu(),
+              ],
+            );
+          }
+
           // Below ~640px the clock and the button labels are dropped in turn,
           // so the cluster keeps working down to phone widths.
           final showClock = constraints.maxWidth >= 640;

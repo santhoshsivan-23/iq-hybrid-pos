@@ -141,6 +141,8 @@ class _CategoryScreenState extends State<CategoryScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
     return Container(
       color: AppConstants.posBackground,
       child: Column(
@@ -152,7 +154,7 @@ class _CategoryScreenState extends State<CategoryScreen> {
                     child: CircularProgressIndicator(color: AppConstants.posGreen),
                   )
                 : SingleChildScrollView(
-                    padding: const EdgeInsets.all(24),
+                    padding: EdgeInsets.all(isMobile ? 14 : 24),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -168,36 +170,45 @@ class _CategoryScreenState extends State<CategoryScreen> {
 
   // ── HEADER ──
   Widget _buildHeader() {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
+      padding: EdgeInsets.fromLTRB(
+        isMobile ? 14 : 28,
+        isMobile ? 14 : 20,
+        isMobile ? 14 : 28,
+        isMobile ? 14 : 20,
+      ),
       decoration: const BoxDecoration(
         color: Colors.white,
         border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
       ),
       child: Row(
         children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Category Management',
-                style: GoogleFonts.inter(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w800,
-                  color: AppConstants.posTextDark,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Category Management',
+                  style: GoogleFonts.inter(
+                    fontSize: isMobile ? 18 : 22,
+                    fontWeight: FontWeight.w800,
+                    color: AppConstants.posTextDark,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Organize menu categories and display statuses.',
-                style: GoogleFonts.inter(
-                  fontSize: 14,
-                  color: AppConstants.posTextMedium,
+                const SizedBox(height: 4),
+                Text(
+                  'Organize menu categories and display statuses.',
+                  style: GoogleFonts.inter(
+                    fontSize: isMobile ? 12 : 14,
+                    color: AppConstants.posTextMedium,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-          const Spacer(),
+          const SizedBox(width: 12),
           // Add Category Button (Triggers Popup Modal)
           ElevatedButton.icon(
             onPressed: () => _openCategoryDialog(),
@@ -207,12 +218,12 @@ class _CategoryScreenState extends State<CategoryScreen> {
               style: GoogleFonts.inter(
                 color: Colors.white,
                 fontWeight: FontWeight.w600,
-                fontSize: 14,
+                fontSize: isMobile ? 12.5 : 14,
               ),
             ),
             style: ElevatedButton.styleFrom(
               backgroundColor: AppConstants.posGreen,
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+              padding: EdgeInsets.symmetric(horizontal: isMobile ? 14 : 20, vertical: 14),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               elevation: 0,
             ),
@@ -224,6 +235,7 @@ class _CategoryScreenState extends State<CategoryScreen> {
 
   // ── TABLE CARD ──
   Widget _buildTableCard() {
+    final isMobile = MediaQuery.of(context).size.width < 600;
     final startItem = _totalCount == 0 ? 0 : ((_currentPage - 1) * _limit) + 1;
     final endItem = (_currentPage * _limit) > _totalCount ? _totalCount : (_currentPage * _limit);
 
@@ -247,54 +259,59 @@ class _CategoryScreenState extends State<CategoryScreen> {
             padding: const EdgeInsets.all(16),
             child: Row(
               children: [
-                SizedBox(
-                  width: 300,
-                  height: 42,
-                  child: TextField(
-                    controller: _searchCtrl,
-                    onChanged: (v) {
-                      _searchQuery = v;
-                      _loadCategoriesFromCatalog(page: 1);
-                    },
-                    style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
-                    decoration: InputDecoration(
-                      hintText: 'Search categories...',
-                      hintStyle: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextLight),
-                      prefixIcon: const Icon(Icons.search_rounded, size: 20, color: Color(0xFF9CA3AF)),
-                      filled: true,
-                      fillColor: const Color(0xFFF9FAFB),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                Expanded(
+                  child: SizedBox(
+                    height: 42,
+                    child: TextField(
+                      controller: _searchCtrl,
+                      onChanged: (v) {
+                        _searchQuery = v;
+                        _loadCategoriesFromCatalog(page: 1);
+                      },
+                      style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
+                      decoration: InputDecoration(
+                        hintText: 'Search categories...',
+                        hintStyle: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextLight),
+                        prefixIcon: const Icon(Icons.search_rounded, size: 20, color: Color(0xFF9CA3AF)),
+                        filled: true,
+                        fillColor: const Color(0xFFF9FAFB),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(vertical: 10),
                       ),
-                      contentPadding: const EdgeInsets.symmetric(vertical: 10),
                     ),
                   ),
                 ),
-                const Spacer(),
-                Text(
-                  'Showing 40 categories per page',
-                  style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
-                ),
+                if (!isMobile) ...[
+                  const SizedBox(width: 16),
+                  Text(
+                    'Showing 40 categories per page',
+                    style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
+                  ),
+                ],
               ],
             ),
           ),
           const Divider(height: 1, color: Color(0xFFF0F0F0)),
 
-          // Table Header
-          Container(
-            color: const Color(0xFFF9FAFB),
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-            child: Row(
-              children: [
-                Expanded(flex: 3, child: _tableHeader('CATEGORY NAME')),
-                Expanded(flex: 4, child: _tableHeader('DESCRIPTION')),
-                Expanded(flex: 2, child: _tableHeader('STATUS')),
-                Expanded(flex: 2, child: _tableHeader('ACTIONS', textAlign: TextAlign.right)),
-              ],
+          // Table Header (Desktop/Tablet only)
+          if (!isMobile) ...[
+            Container(
+              color: const Color(0xFFF9FAFB),
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+              child: Row(
+                children: [
+                  Expanded(flex: 3, child: _tableHeader('CATEGORY NAME')),
+                  Expanded(flex: 4, child: _tableHeader('DESCRIPTION')),
+                  Expanded(flex: 2, child: _tableHeader('STATUS')),
+                  Expanded(flex: 2, child: _tableHeader('ACTIONS', textAlign: TextAlign.right)),
+                ],
+              ),
             ),
-          ),
-          const Divider(height: 1, color: Color(0xFFF0F0F0)),
+            const Divider(height: 1, color: Color(0xFFF0F0F0)),
+          ],
 
           // Table Body
           _categories.isEmpty
@@ -320,6 +337,9 @@ class _CategoryScreenState extends State<CategoryScreen> {
                   separatorBuilder: (context, index) => const Divider(height: 1, color: Color(0xFFF3F4F6)),
                   itemBuilder: (_, i) {
                     final cat = _categories[i];
+                    if (isMobile) {
+                      return _buildMobileCategoryCard(cat);
+                    }
                     return Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
                       child: Row(
@@ -452,6 +472,89 @@ class _CategoryScreenState extends State<CategoryScreen> {
                 _buildPaginationControls(),
               ],
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMobileCategoryCard(CategoryModel cat) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: AppConstants.posGreenLight,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Center(
+                  child: Text(
+                    cat.name.isNotEmpty ? cat.name.substring(0, 1).toUpperCase() : 'C',
+                    style: GoogleFonts.inter(
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posGreen,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  cat.name,
+                  style: GoogleFonts.inter(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: cat.isActive ? AppConstants.posGreenLight : const Color(0xFFF3F4F6),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  cat.status,
+                  style: GoogleFonts.inter(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: cat.isActive ? AppConstants.posGreen : AppConstants.posTextMedium,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (cat.description != null && cat.description!.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              cat.description!,
+              style: GoogleFonts.inter(fontSize: 12.5, color: AppConstants.posTextMedium),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+          const SizedBox(height: 4),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              IconButton(
+                icon: const Icon(Icons.edit_outlined, size: 18, color: Color(0xFF6B7280)),
+                onPressed: () => _openCategoryDialog(category: cat),
+                tooltip: 'Edit Category',
+              ),
+              IconButton(
+                icon: const Icon(Icons.delete_outline_rounded, size: 18, color: AppConstants.posRed),
+                onPressed: () => _confirmDeleteCategory(cat),
+                tooltip: 'Delete Category',
+              ),
+            ],
           ),
         ],
       ),

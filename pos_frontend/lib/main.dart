@@ -13,6 +13,7 @@ import 'services/auth_service.dart';
 import 'services/kitchen_auto_print.dart';
 import 'services/notification_center.dart';
 import 'services/receipt_auto_print.dart';
+import 'services/settings_service.dart';
 import 'services/terminal_service.dart';
 import 'state/floor_plan_state.dart';
 import 'state/product_catalog.dart';
@@ -20,10 +21,9 @@ import 'state/product_catalog.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Enable immersive sticky full-screen mode when the app launches:
-  // Hides the Android status bar and navigation bar by default, while allowing
-  // them to temporarily appear via system edge-swipe gestures and auto-hide afterward.
-  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  // Apply Android system header & footer setting based on user SharedPreferences preference:
+  final hideHeaderFooter = await SettingsService.instance.getHideHeaderFooter();
+  await SettingsService.applyHeaderFooterSetting(hideHeaderFooter);
 
   // Initialize Local SQLite Database
   await DatabaseService.instance.init();

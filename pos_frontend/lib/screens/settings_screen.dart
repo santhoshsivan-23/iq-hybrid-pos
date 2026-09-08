@@ -68,11 +68,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _isImportingDb = false;
   _CardFeedback? _dbDataFeedback;
 
+  // ── Card 6: Android System Header & Footer ─────────────────
+  bool _isLoadingHeaderFooter = true;
+  bool _isSavingHeaderFooter = false;
+  bool _savedHideHeaderFooter = true;
+  bool _draftHideHeaderFooter = true;
+  _CardFeedback? _headerFooterFeedback;
+
   @override
   void initState() {
     super.initState();
     // Independent fetches — a card never waits on another card's data.
     _loadGridSettings();
+    _loadHeaderFooterSettings();
     _loadProductCount();
     _loadDbMetrics();
     _loadFloors();
@@ -128,6 +136,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
       } else {
         _gridFeedback = const _CardFeedback(
           'Could not save grid settings. Please try again.',
+          isError: true,
+        );
+      }
+    });
+  }
+
+  // ── ANDROID HEADER & FOOTER SETTINGS ───────────────────────
+
+  Future<void> _loadHeaderFooterSettings() async {
+    setState(() => _isLoadingHeaderFooter = true);
+    final hide = await SettingsService.instance.getHideHeaderFooter();
+    if (!mounted) return;
+    setState(() {
+      _savedHideHeaderFooter = hide;
+      _draftHideHeaderFooter = hide;
+      _isLoadingHeaderFooter = false;
+    });
+  }
+
+  bool get _isHeaderFooterDirty => _draftHideHeaderFooter != _savedHideHeaderFooter;
+
+  Future<void> _saveHeaderFooterSettings() async {
+    setState(() {
+      _isSavingHeaderFooter = true;
+      _headerFooterFeedback = null;
+    });
+
+    final ok = await SettingsService.instance.setHideHeaderFooter(_draftHideHeaderFooter);
+    if (!mounted) return;
+
+    setState(() {
+      _isSavingHeaderFooter = false;
+      if (ok) {
+        _savedHideHeaderFooter = _draftHideHeaderFooter;
+        _headerFooterFeedback = _CardFeedback(
+          'Header & Footer settings saved — System bars are ${_draftHideHeaderFooter ? "hidden (Immersive)" : "visible (Status & Nav bars)"}.',
+        );
+      } else {
+        _headerFooterFeedback = const _CardFeedback(
+          'Could not save Header & Footer settings. Please try again.',
           isError: true,
         );
       }
@@ -789,7 +837,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (res['success'] == true) {
         _savedTaxPercentage = draft;
         _taxCtrl.text = draft.toStringAsFixed(1);
-        _taxFeedback = _CardFeedback('Tax rate saved â€” ${draft.toStringAsFixed(1)}%.');
+        _taxFeedback = _CardFeedback('Tax rate saved — ${draft.toStringAsFixed(1)}%.');
       } else {
         _taxFeedback = _CardFeedback(
           res['message'] as String? ?? 'Failed to update tax rate.',
@@ -799,38 +847,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
   }
 
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-  //  CARD 4 â€” SMART ORDERING & CUSTOMER SETTINGS
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-
-
-
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-  //  BUILD
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-
   @override
   Widget build(BuildContext context) {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
     return Container(
       color: AppConstants.posBackground,
       child: Column(
         children: [
-          _buildHeader(),
+          _buildHeader(isMobile),
           Expanded(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.all(28),
+              padding: EdgeInsets.all(isMobile ? 12 : 28),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _buildProductGridSettingsCard(),
-                  const SizedBox(height: 24),
-                  _buildProductDataManagementCard(),
-                  const SizedBox(height: 24),
-                  _buildDatabaseBackupCard(),
-                  const SizedBox(height: 24),
-                  _buildFloorAndTableManagementCard(),
-                  const SizedBox(height: 24),
-                  _buildTaxSettingsCard(),
+                  _buildProductGridSettingsCard(isMobile),
+                  SizedBox(height: isMobile ? 16 : 24),
+                  _buildAndroidHeaderFooterCard(isMobile),
+                  SizedBox(height: isMobile ? 16 : 24),
+                  _buildProductDataManagementCard(isMobile),
+                  SizedBox(height: isMobile ? 16 : 24),
+                  _buildDatabaseBackupCard(isMobile),
+                  SizedBox(height: isMobile ? 16 : 24),
+                  _buildFloorAndTableManagementCard(isMobile),
+                  SizedBox(height: isMobile ? 16 : 24),
+                  _buildTaxSettingsCard(isMobile),
                 ],
               ),
             ),
@@ -841,9 +883,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   // ── HEADER ──────────────────────────────────────────────────
-  Widget _buildHeader() {
+  Widget _buildHeader(bool isMobile) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
+      padding: EdgeInsets.symmetric(
+        horizontal: isMobile ? 14 : 28,
+        vertical: isMobile ? 12 : 20,
+      ),
       decoration: const BoxDecoration(
         color: Colors.white,
         border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
@@ -857,7 +902,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Text(
                   'Settings & POS Configuration',
                   style: GoogleFonts.inter(
-                    fontSize: 22,
+                    fontSize: isMobile ? 18 : 22,
                     fontWeight: FontWeight.w800,
                     color: AppConstants.posTextDark,
                   ),
@@ -866,7 +911,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Text(
                   'Each section below saves on its own — changing one never touches the others.',
                   style: GoogleFonts.inter(
-                    fontSize: 14,
+                    fontSize: isMobile ? 12 : 14,
                     color: AppConstants.posTextMedium,
                   ),
                 ),
@@ -887,9 +932,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+  // ══════════════════════════════════════════════════════
   //  SHARED CARD CHROME
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+  // ══════════════════════════════════════════════════════
 
   Widget _configCard({
     required IconData icon,
@@ -898,9 +943,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     Widget? headerAction,
     required Widget child,
     Widget? footer,
+    bool isMobile = false,
   }) {
     return Container(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.all(isMobile ? 14 : 24),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
@@ -916,36 +962,73 @@ class _SettingsScreenState extends State<SettingsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: AppConstants.posGreenLight,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(icon, color: AppConstants.posGreen, size: 22),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+          if (isMobile)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   children: [
-                    Text(
-                      title,
-                      style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: AppConstants.posGreenLight,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(icon, color: AppConstants.posGreen, size: 18),
                     ),
-                    Text(
-                      subtitle,
-                      style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
+                          ),
+                          Text(
+                            subtitle,
+                            style: GoogleFonts.inter(fontSize: 11.5, color: AppConstants.posTextMedium),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
-              ),
-              if (headerAction != null) ...[const SizedBox(width: 12), headerAction],
-            ],
-          ),
+                if (headerAction != null) ...[const SizedBox(height: 12), headerAction],
+              ],
+            )
+          else
+            Row(
+              children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: AppConstants.posGreenLight,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(icon, color: AppConstants.posGreen, size: 22),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
+                      ),
+                      Text(
+                        subtitle,
+                        style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
+                      ),
+                    ],
+                  ),
+                ),
+                if (headerAction != null) ...[const SizedBox(width: 12), headerAction],
+              ],
+            ),
           const SizedBox(height: 20),
           child,
           if (footer != null) ...[
@@ -966,7 +1049,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
     required VoidCallback onSave,
     required _CardFeedback? feedback,
     String label = 'Save Changes',
+    bool isMobile = false,
   }) {
+    if (isMobile) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          feedback == null
+              ? Text(
+                  isDirty ? 'You have unsaved changes.' : 'All changes saved.',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: isDirty ? AppConstants.posOrange : AppConstants.posTextLight,
+                  ),
+                )
+              : _feedbackMessage(feedback),
+          const SizedBox(height: 12),
+          ElevatedButton(
+            onPressed: (!isDirty || isSaving) ? null : onSave,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.posGreen,
+              foregroundColor: Colors.white,
+              disabledBackgroundColor: const Color(0xFFE5E7EB),
+              disabledForegroundColor: AppConstants.posTextLight,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            child: isSaving
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  )
+                : Text(label, style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      );
+    }
+
     return Row(
       children: [
         Expanded(
@@ -1032,10 +1154,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _buildProductGridSettingsCard() {
+  Widget _buildProductGridSettingsCard(bool isMobile) {
     const columnOptions = [3, 4, 5, 6, 7];
 
     return _configCard(
+      isMobile: isMobile,
       icon: Icons.grid_view_rounded,
       title: 'Product Grid Layout Settings',
       subtitle: 'Customize product card display and grid column density.',
@@ -1062,7 +1185,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                Row(
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
                   children: [
                     // [ ON ] Show Product Images
                     GestureDetector(
@@ -1222,11 +1347,145 @@ class _SettingsScreenState extends State<SettingsScreen> {
       footer: _isLoadingGrid
           ? null
           : _cardFooter(
+              isMobile: isMobile,
               isDirty: _isGridDirty,
               isSaving: _isSavingGrid,
               onSave: _saveGridSettings,
               feedback: _gridFeedback,
               label: 'Save Grid Layout',
+            ),
+    );
+  }
+
+  // ── CARD: ANDROID SYSTEM HEADER & FOOTER ───────────────────
+  Widget _buildAndroidHeaderFooterCard(bool isMobile) {
+    return _configCard(
+      isMobile: isMobile,
+      icon: Icons.phonelink_setup_rounded,
+      title: 'Android System Header & Footer Settings',
+      subtitle: 'Control visibility of the Android system header (status bar) and footer (navigation bar).',
+      child: _isLoadingHeaderFooter
+          ? _cardLoader()
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Header & Footer Visibility',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'When toggle is ON (Hide), the top status bar and bottom navigation bar are hidden. When OFF (Show), system time, battery, network status, and navigation controls remain visible.',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    color: AppConstants.posTextMedium,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    // [ ON ] Hide System Header & Footer
+                    GestureDetector(
+                      onTap: () => setState(() {
+                        _draftHideHeaderFooter = true;
+                        _headerFooterFeedback = null;
+                      }),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                        decoration: BoxDecoration(
+                          color: _draftHideHeaderFooter ? AppConstants.posGreen : const Color(0xFFF3F4F6),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: _draftHideHeaderFooter ? AppConstants.posGreen : const Color(0xFFE5E7EB),
+                            width: 1.5,
+                          ),
+                          boxShadow: _draftHideHeaderFooter
+                              ? [BoxShadow(color: AppConstants.posGreen.withValues(alpha: 0.25), blurRadius: 6, offset: const Offset(0, 2))]
+                              : [],
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.fullscreen_rounded,
+                              size: 18,
+                              color: _draftHideHeaderFooter ? Colors.white : AppConstants.posTextMedium,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Hide Header & Footer (ON)',
+                              style: GoogleFonts.inter(
+                                fontSize: 13,
+                                fontWeight: _draftHideHeaderFooter ? FontWeight.w700 : FontWeight.w600,
+                                color: _draftHideHeaderFooter ? Colors.white : AppConstants.posTextDark,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+
+                    // [ OFF ] Show System Header & Footer
+                    GestureDetector(
+                      onTap: () => setState(() {
+                        _draftHideHeaderFooter = false;
+                        _headerFooterFeedback = null;
+                      }),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                        decoration: BoxDecoration(
+                          color: !_draftHideHeaderFooter ? const Color(0xFF374151) : const Color(0xFFF3F4F6),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: !_draftHideHeaderFooter ? const Color(0xFF374151) : const Color(0xFFE5E7EB),
+                            width: 1.5,
+                          ),
+                          boxShadow: !_draftHideHeaderFooter
+                              ? [BoxShadow(color: Colors.black.withValues(alpha: 0.2), blurRadius: 6, offset: const Offset(0, 2))]
+                              : [],
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.fullscreen_exit_rounded,
+                              size: 18,
+                              color: !_draftHideHeaderFooter ? Colors.white : AppConstants.posTextMedium,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Show Header & Footer (OFF)',
+                              style: GoogleFonts.inter(
+                                fontSize: 13,
+                                fontWeight: !_draftHideHeaderFooter ? FontWeight.w700 : FontWeight.w600,
+                                color: !_draftHideHeaderFooter ? Colors.white : AppConstants.posTextDark,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+      footer: _isLoadingHeaderFooter
+          ? null
+          : _cardFooter(
+              isMobile: isMobile,
+              isDirty: _isHeaderFooterDirty,
+              isSaving: _isSavingHeaderFooter,
+              feedback: _headerFooterFeedback,
+              onSave: _saveHeaderFooterSettings,
+              label: 'Save Header & Footer Setting',
             ),
     );
   }
@@ -1241,8 +1500,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   //  CARD 1B — PRODUCT DATA MANAGEMENT (EXCEL IMPORT / EXPORT)
   // ══════════════════════════════════════════════════════
 
-  Widget _buildProductDataManagementCard() {
+  Widget _buildProductDataManagementCard(bool isMobile) {
     return _configCard(
+      isMobile: isMobile,
       icon: Icons.table_chart_rounded,
       title: 'Product Data Management (Excel Import / Export)',
       subtitle: 'Export product catalog to Excel backup or batch import products from Excel spreadsheet.',
@@ -1251,125 +1511,244 @@ class _SettingsScreenState extends State<SettingsScreen> {
         children: [
           // Unique Product Count Card
           Container(
-            padding: const EdgeInsets.all(18),
+            padding: EdgeInsets.all(isMobile ? 14 : 18),
             decoration: BoxDecoration(
               color: const Color(0xFFF8FAFC),
               borderRadius: BorderRadius.circular(12),
               border: Border.all(color: const Color(0xFFE2E8F0)),
             ),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF2563EB).withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Icon(
-                    Icons.inventory_2_rounded,
-                    color: Color(0xFF1D4ED8),
-                    size: 24,
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+            child: isMobile
+                ? Column(
                     children: [
-                      Text(
-                        'Total Products in Local SQLite',
-                        style: GoogleFonts.inter(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: AppConstants.posTextLight,
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF2563EB).withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: const Icon(
+                              Icons.inventory_2_rounded,
+                              color: Color(0xFF1D4ED8),
+                              size: 20,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Total Products in Local SQLite',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppConstants.posTextLight,
+                                  ),
+                                ),
+                                Text(
+                                  '$_productCount Products',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppConstants.posTextDark,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          onPressed: _loadProductCount,
+                          style: ElevatedButton.styleFrom(
+                            elevation: 0,
+                            backgroundColor: Colors.white,
+                            foregroundColor: AppConstants.posTextDark,
+                            side: const BorderSide(color: Color(0xFFCBD5E1)),
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          label: Text(
+                            'Refresh Count',
+                            style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '$_productCount Products',
-                        style: GoogleFonts.inter(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                          color: AppConstants.posTextDark,
+                    ],
+                  )
+                : Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF2563EB).withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.inventory_2_rounded,
+                          color: Color(0xFF1D4ED8),
+                          size: 24,
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Total Products in Local SQLite',
+                              style: GoogleFonts.inter(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: AppConstants.posTextLight,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '$_productCount Products',
+                              style: GoogleFonts.inter(
+                                fontSize: 20,
+                                fontWeight: FontWeight.w800,
+                                color: AppConstants.posTextDark,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      ElevatedButton.icon(
+                        onPressed: _loadProductCount,
+                        style: ElevatedButton.styleFrom(
+                          elevation: 0,
+                          backgroundColor: Colors.white,
+                          foregroundColor: AppConstants.posTextDark,
+                          side: const BorderSide(color: Color(0xFFCBD5E1)),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        icon: const Icon(Icons.refresh_rounded, size: 16),
+                        label: Text(
+                          'Refresh Count',
+                          style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600),
                         ),
                       ),
                     ],
                   ),
-                ),
-                ElevatedButton.icon(
-                  onPressed: _loadProductCount,
-                  style: ElevatedButton.styleFrom(
-                    elevation: 0,
-                    backgroundColor: Colors.white,
-                    foregroundColor: AppConstants.posTextDark,
-                    side: const BorderSide(color: Color(0xFFCBD5E1)),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                  ),
-                  icon: const Icon(Icons.refresh_rounded, size: 16),
-                  label: Text(
-                    'Refresh Count',
-                    style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600),
-                  ),
-                ),
-              ],
-            ),
           ),
           const SizedBox(height: 20),
 
           // Action Buttons
-          Row(
-            children: [
-              // Export Products Button
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _isExportingProducts ? null : _exportProductsToExcel,
-                  style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: Color(0xFF2563EB), width: 1.5),
-                    foregroundColor: const Color(0xFF1D4ED8),
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                  icon: _isExportingProducts
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF2563EB)),
-                        )
-                      : const Icon(Icons.file_upload_outlined, size: 18),
-                  label: Text(
-                    _isExportingProducts ? 'Exporting Excel...' : 'Export Products (.xlsx)',
-                    style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 16),
-              // Import Products Button
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: _isImportingProducts ? null : _importProductsFromExcel,
-                  style: ElevatedButton.styleFrom(
-                    elevation: 0,
-                    backgroundColor: const Color(0xFF2563EB),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                  icon: _isImportingProducts
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                        )
-                      : const Icon(Icons.file_download_outlined, size: 18),
-                  label: Text(
-                    _isImportingProducts ? 'Importing Excel...' : 'Import Products (.xlsx)',
-                    style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700),
+          if (isMobile)
+            Column(
+              children: [
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: _isExportingProducts ? null : _exportProductsToExcel,
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: Color(0xFF2563EB), width: 1.5),
+                      foregroundColor: const Color(0xFF1D4ED8),
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: _isExportingProducts
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF2563EB)),
+                          )
+                        : const Icon(Icons.file_upload_outlined, size: 18),
+                    label: Text(
+                      _isExportingProducts ? 'Exporting Excel...' : 'Export Products (.xlsx)',
+                      style: GoogleFonts.inter(fontSize: 13.5, fontWeight: FontWeight.w700),
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: _isImportingProducts ? null : _importProductsFromExcel,
+                    style: ElevatedButton.styleFrom(
+                      elevation: 0,
+                      backgroundColor: const Color(0xFF2563EB),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: _isImportingProducts
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Icon(Icons.file_download_outlined, size: 18),
+                    label: Text(
+                      _isImportingProducts ? 'Importing Excel...' : 'Import Products (.xlsx)',
+                      style: GoogleFonts.inter(fontSize: 13.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+              ],
+            )
+          else
+            Row(
+              children: [
+                // Export Products Button
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _isExportingProducts ? null : _exportProductsToExcel,
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: Color(0xFF2563EB), width: 1.5),
+                      foregroundColor: const Color(0xFF1D4ED8),
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: _isExportingProducts
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF2563EB)),
+                          )
+                        : const Icon(Icons.file_upload_outlined, size: 18),
+                    label: Text(
+                      _isExportingProducts ? 'Exporting Excel...' : 'Export Products (.xlsx)',
+                      style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 16),
+                // Import Products Button
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: _isImportingProducts ? null : _importProductsFromExcel,
+                    style: ElevatedButton.styleFrom(
+                      elevation: 0,
+                      backgroundColor: const Color(0xFF2563EB),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: _isImportingProducts
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Icon(Icons.file_download_outlined, size: 18),
+                    label: Text(
+                      _isImportingProducts ? 'Importing Excel...' : 'Import Products (.xlsx)',
+                      style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+              ],
+            ),
 
           if (_productDataFeedback != null) ...[
             const SizedBox(height: 16),
@@ -1522,8 +1901,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _dbTableCount = tables.length);
   }
 
-  Widget _buildDatabaseBackupCard() {
+  Widget _buildDatabaseBackupCard(bool isMobile) {
     return _configCard(
+      isMobile: isMobile,
       icon: Icons.storage_rounded,
       title: 'Complete SQLite Database Backup & Restore (Excel .xlsx)',
       subtitle: 'Export or restore all non-product application data (Sales, Payments, Tables, Settings, etc.) in a single Excel worksheet.',
@@ -1531,122 +1911,241 @@ class _SettingsScreenState extends State<SettingsScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
-            padding: const EdgeInsets.all(18),
+            padding: EdgeInsets.all(isMobile ? 14 : 18),
             decoration: BoxDecoration(
               color: const Color(0xFFF8FAFC),
               borderRadius: BorderRadius.circular(12),
               border: Border.all(color: const Color(0xFFE2E8F0)),
             ),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppConstants.posGreen.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Icon(
-                    Icons.dataset_rounded,
-                    color: AppConstants.posGreenDark,
-                    size: 24,
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+            child: isMobile
+                ? Column(
                     children: [
-                      Text(
-                        'Eligible Application Tables in SQLite',
-                        style: GoogleFonts.inter(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: AppConstants.posTextLight,
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: AppConstants.posGreen.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: const Icon(
+                              Icons.dataset_rounded,
+                              color: AppConstants.posGreenDark,
+                              size: 20,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Eligible Application Tables in SQLite',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppConstants.posTextLight,
+                                  ),
+                                ),
+                                Text(
+                                  '$_dbTableCount Tables Included',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppConstants.posTextDark,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          onPressed: _loadDbMetrics,
+                          style: ElevatedButton.styleFrom(
+                            elevation: 0,
+                            backgroundColor: Colors.white,
+                            foregroundColor: AppConstants.posTextDark,
+                            side: const BorderSide(color: Color(0xFFCBD5E1)),
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          label: Text(
+                            'Refresh Info',
+                            style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '$_dbTableCount Tables Included',
-                        style: GoogleFonts.inter(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                          color: AppConstants.posTextDark,
+                    ],
+                  )
+                : Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: AppConstants.posGreen.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.dataset_rounded,
+                          color: AppConstants.posGreenDark,
+                          size: 24,
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Eligible Application Tables in SQLite',
+                              style: GoogleFonts.inter(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: AppConstants.posTextLight,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '$_dbTableCount Tables Included',
+                              style: GoogleFonts.inter(
+                                fontSize: 20,
+                                fontWeight: FontWeight.w800,
+                                color: AppConstants.posTextDark,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      ElevatedButton.icon(
+                        onPressed: _loadDbMetrics,
+                        style: ElevatedButton.styleFrom(
+                          elevation: 0,
+                          backgroundColor: Colors.white,
+                          foregroundColor: AppConstants.posTextDark,
+                          side: const BorderSide(color: Color(0xFFCBD5E1)),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        icon: const Icon(Icons.refresh_rounded, size: 16),
+                        label: Text(
+                          'Refresh Info',
+                          style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600),
                         ),
                       ),
                     ],
                   ),
-                ),
-                ElevatedButton.icon(
-                  onPressed: _loadDbMetrics,
-                  style: ElevatedButton.styleFrom(
-                    elevation: 0,
-                    backgroundColor: Colors.white,
-                    foregroundColor: AppConstants.posTextDark,
-                    side: const BorderSide(color: Color(0xFFCBD5E1)),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          ),
+          const SizedBox(height: 20),
+
+          if (isMobile)
+            Column(
+              children: [
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: _isExportingDb ? null : _exportDatabaseToExcel,
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: AppConstants.posGreen, width: 1.5),
+                      foregroundColor: AppConstants.posGreenDark,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: _isExportingDb
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: AppConstants.posGreen),
+                          )
+                        : const Icon(Icons.upload_file_rounded, size: 18),
+                    label: Text(
+                      _isExportingDb ? 'Exporting Database...' : 'Export Database (.xlsx)',
+                      style: GoogleFonts.inter(fontSize: 13.5, fontWeight: FontWeight.w700),
+                    ),
                   ),
-                  icon: const Icon(Icons.refresh_rounded, size: 16),
-                  label: Text(
-                    'Refresh Info',
-                    style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: _isImportingDb ? null : _importDatabaseFromExcel,
+                    style: ElevatedButton.styleFrom(
+                      elevation: 0,
+                      backgroundColor: AppConstants.posGreen,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: _isImportingDb
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Icon(Icons.download_for_offline_rounded, size: 18),
+                    label: Text(
+                      _isImportingDb ? 'Importing Database...' : 'Import Database (.xlsx)',
+                      style: GoogleFonts.inter(fontSize: 13.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+              ],
+            )
+          else
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _isExportingDb ? null : _exportDatabaseToExcel,
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: AppConstants.posGreen, width: 1.5),
+                      foregroundColor: AppConstants.posGreenDark,
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: _isExportingDb
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: AppConstants.posGreen),
+                          )
+                        : const Icon(Icons.upload_file_rounded, size: 18),
+                    label: Text(
+                      _isExportingDb ? 'Exporting Database...' : 'Export Database (.xlsx)',
+                      style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: _isImportingDb ? null : _importDatabaseFromExcel,
+                    style: ElevatedButton.styleFrom(
+                      elevation: 0,
+                      backgroundColor: AppConstants.posGreen,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: _isImportingDb
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Icon(Icons.download_for_offline_rounded, size: 18),
+                    label: Text(
+                      _isImportingDb ? 'Importing Database...' : 'Import Database (.xlsx)',
+                      style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700),
+                    ),
                   ),
                 ),
               ],
             ),
-          ),
-          const SizedBox(height: 20),
-
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _isExportingDb ? null : _exportDatabaseToExcel,
-                  style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: AppConstants.posGreen, width: 1.5),
-                    foregroundColor: AppConstants.posGreenDark,
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                  icon: _isExportingDb
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: AppConstants.posGreen),
-                        )
-                      : const Icon(Icons.upload_file_rounded, size: 18),
-                  label: Text(
-                    _isExportingDb ? 'Exporting Database...' : 'Export Database (.xlsx)',
-                    style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: _isImportingDb ? null : _importDatabaseFromExcel,
-                  style: ElevatedButton.styleFrom(
-                    elevation: 0,
-                    backgroundColor: AppConstants.posGreen,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                  icon: _isImportingDb
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                        )
-                      : const Icon(Icons.download_for_offline_rounded, size: 18),
-                  label: Text(
-                    _isImportingDb ? 'Importing Database...' : 'Import Database (.xlsx)',
-                    style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700),
-                  ),
-                ),
-              ),
-            ],
-          ),
 
           if (_dbDataFeedback != null) ...[
             const SizedBox(height: 16),
@@ -1732,6 +2231,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   void _showDatabaseImportSummaryDialog(DatabaseImportSummary summary) {
+    final isMobile = MediaQuery.of(context).size.width < 600;
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
@@ -1747,7 +2247,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ],
         ),
         content: SizedBox(
-          width: 480,
+          width: isMobile ? double.maxFinite : 480,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1816,40 +2316,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
   //  CARD 2 — FLOOR & TABLE MANAGEMENT
   // ──────────────────────────────────────────────────────────────────
 
-  Widget _buildFloorAndTableManagementCard() {
+  Widget _buildFloorAndTableManagementCard(bool isMobile) {
     return _configCard(
+      isMobile: isMobile,
       icon: Icons.table_restaurant_rounded,
       title: 'Floor & Table Management',
       subtitle: 'Configure dining floors and table layouts for your establishment.',
-      headerAction: Row(
-        mainAxisSize: MainAxisSize.min,
+      headerAction: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           IconButton(
             onPressed: _loadFloors,
             icon: const Icon(Icons.refresh_rounded, size: 20, color: Color(0xFF6B7280)),
             tooltip: 'Reload floors & tables',
           ),
-          const SizedBox(width: 4),
           ElevatedButton.icon(
             onPressed: _exportTablesQrPdf,
             icon: const Icon(Icons.picture_as_pdf_rounded, size: 16, color: Colors.white),
-            label: Text('Export Table', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13)),
+            label: Text('Export Table', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 12)),
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFF0F766E),
               elevation: 0,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              padding: EdgeInsets.symmetric(horizontal: isMobile ? 10 : 14, vertical: isMobile ? 10 : 12),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
             ),
           ),
-          const SizedBox(width: 8),
           ElevatedButton.icon(
             onPressed: _openAddFloorDialog,
             icon: const Icon(Icons.add_rounded, size: 18, color: Colors.white),
-            label: Text('Create Floor', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13)),
+            label: Text('Create Floor', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 12)),
             style: ElevatedButton.styleFrom(
               backgroundColor: AppConstants.posGreen,
               elevation: 0,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              padding: EdgeInsets.symmetric(horizontal: isMobile ? 12 : 16, vertical: isMobile ? 10 : 12),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
             ),
           ),
@@ -1986,17 +2487,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 )
                               : LayoutBuilder(
                                   builder: (context, constraints) {
-                                    final columns = constraints.maxWidth >= 900
-                                        ? 5
-                                        : constraints.maxWidth >= 640
-                                            ? 3
-                                            : 2;
+                                    final columns = isMobile
+                                        ? 1
+                                        : constraints.maxWidth >= 900
+                                            ? 5
+                                            : constraints.maxWidth >= 640
+                                                ? 3
+                                                : 2;
                                     return GridView.builder(
                                       shrinkWrap: true,
                                       physics: const NeverScrollableScrollPhysics(),
                                       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                                         crossAxisCount: columns,
-                                        childAspectRatio: 1.4,
+                                        childAspectRatio: isMobile ? 2.5 : 1.4,
                                         crossAxisSpacing: 14,
                                         mainAxisSpacing: 14,
                                       ),
@@ -2108,8 +2611,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   //  CARD 3 â€” TAX PERCENTAGE
   // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
-  Widget _buildTaxSettingsCard() {
+  Widget _buildTaxSettingsCard(bool isMobile) {
     return _configCard(
+      isMobile: isMobile,
       icon: Icons.percent_rounded,
       title: 'Tax Percentage Settings',
       subtitle: 'Set default tax percentage applied during checkout.',
@@ -2130,7 +2634,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 18),
                 SizedBox(
-                  width: 200,
+                  width: isMobile ? double.infinity : 200,
                   child: TextFormField(
                     controller: _taxCtrl,
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -2166,6 +2670,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       footer: _isLoadingTax
           ? null
           : _cardFooter(
+              isMobile: isMobile,
               isDirty: _isTaxDirty,
               isSaving: _isSavingTax,
               onSave: _saveTaxSettings,

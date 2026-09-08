@@ -269,6 +269,8 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
     return Container(
       color: AppConstants.posBackground,
       child: Column(
@@ -277,7 +279,12 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
           _buildHeader(),
           Expanded(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(28, 0, 28, 28),
+              padding: EdgeInsets.fromLTRB(
+                isMobile ? 14 : 28,
+                0,
+                isMobile ? 14 : 28,
+                isMobile ? 20 : 28,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -323,6 +330,84 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
   }
 
   Widget _buildHeader() {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
+    if (isMobile) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        color: AppConstants.posBackground,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  margin: const EdgeInsets.only(right: 10),
+                  decoration: BoxDecoration(
+                    color: AppConstants.posGreenLight,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(
+                    Icons.qr_code_scanner_rounded,
+                    size: 20,
+                    color: AppConstants.posGreen,
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Barcode Scanner',
+                        style: GoogleFonts.inter(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Pick and test your till scanner device.',
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          color: AppConstants.posTextMedium,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: _headerButton(
+                    label: 'Print Barcode',
+                    icon: Icons.print_rounded,
+                    busy: _printing,
+                    onPressed: _printing ? null : _openPrintPicker,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _headerButton(
+                    label: 'Export Barcode',
+                    icon: Icons.picture_as_pdf_rounded,
+                    busy: _exporting,
+                    filled: false,
+                    onPressed: _exporting ? null : _openExportPicker,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
       color: AppConstants.posBackground,
@@ -550,7 +635,10 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
                   ),
                 ),
                 const SizedBox(height: 3),
-                Row(
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 4,
                   children: [
                     _Chip(
                       label: device.connectionType.label,
@@ -558,7 +646,6 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
                           ? Icons.bluetooth_rounded
                           : Icons.usb_rounded,
                     ),
-                    const SizedBox(width: 8),
                     Text(
                       device.isConnected ? 'Connected' : 'Disconnected',
                       style: GoogleFonts.inter(
@@ -571,8 +658,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
                     ),
                     // Two identical guns on one counter share a friendly name;
                     // the vendor/product ids are what tell them apart.
-                    if (hardwareId != null) ...[
-                      const SizedBox(width: 8),
+                    if (hardwareId != null)
                       Text(
                         '• $hardwareId',
                         style: GoogleFonts.inter(
@@ -580,7 +666,6 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
                           color: AppConstants.posTextLight,
                         ),
                       ),
-                    ],
                   ],
                 ),
               ],

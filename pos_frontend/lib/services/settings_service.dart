@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../data/database_service.dart';
 import '../models/floor_table_model.dart';
@@ -13,9 +14,45 @@ class SettingsService {
   static const String prefOdsGridColumnsKey = 'configured_ods_card_grid_columns';
   static const String prefKdsGridColumnsKey = 'configured_kds_card_grid_columns';
   static const String prefKdsOrientationKey = 'configured_kds_orientation';
+  static const String prefHideHeaderFooterKey = 'configured_hide_header_footer';
   static const String prefSyncedTaxKey = 'synced_tax_percentage';
   static const String prefSyncedFloorsKey = 'synced_floors_json';
   static const String prefSyncedSettingsAt = 'synced_settings_at';
+
+  // ── ANDROID HEADER & FOOTER (SYSTEM BARS) ───────────────────
+
+  Future<bool> getHideHeaderFooter() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(prefHideHeaderFooterKey) ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<bool> setHideHeaderFooter(bool hide) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(prefHideHeaderFooterKey, hide);
+      await applyHeaderFooterSetting(hide);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> applyHeaderFooterSetting(bool hide) async {
+    try {
+      if (hide) {
+        await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      } else {
+        await SystemChrome.setEnabledSystemUIMode(
+          SystemUiMode.manual,
+          overlays: SystemUiOverlay.values,
+        );
+      }
+    } catch (_) {}
+  }
 
   // ── TAX SETTINGS ─────────────────────────────────────────────
 

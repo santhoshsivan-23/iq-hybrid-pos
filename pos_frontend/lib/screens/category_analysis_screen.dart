@@ -147,11 +147,13 @@ class _CategoryAnalysisScreenState extends State<CategoryAnalysisScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
     return Container(
       color: const Color(0xFFF8FAFC),
       child: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(28.0),
+          padding: EdgeInsets.all(isMobile ? 14.0 : 28.0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -173,7 +175,7 @@ class _CategoryAnalysisScreenState extends State<CategoryAnalysisScreen> {
                 onBack: widget.onBack,
               ),
               const SizedBox(height: 24),
-              _buildSummaryCards(),
+              _buildSummaryCards(isMobile),
               const SizedBox(height: 28),
               _buildTop5VisualSection(),
               const SizedBox(height: 28),
@@ -186,73 +188,91 @@ class _CategoryAnalysisScreenState extends State<CategoryAnalysisScreen> {
   }
 
   // ── 1. Top Summary Cards Row ──────────────────────────────────────
-  Widget _buildSummaryCards() {
+  Widget _buildSummaryCards([bool isMobile = false]) {
     final mostUnits = _summary?['most_units_sold'] as Map<String, dynamic>?;
     final attention = _summary?['attention_needed'] as Map<String, dynamic>?;
     final topSales  = _summary?['top_sales_value'] as Map<String, dynamic>?;
     final bestPerf  = _summary?['best_performer'] as Map<String, dynamic>?;
 
+    final card1 = _buildMetricCard(
+      title: 'MOST UNITS SOLD',
+      mainValue: mostUnits?['category_name']?.toString() ?? '—',
+      subValue: '${mostUnits?['total_units_sold'] ?? 0} Units Sold',
+      badgeText: 'Top Volume',
+      badgeBg: const Color(0xFFD1FAE5),
+      badgeTextColor: const Color(0xFF059669),
+      icon: Icons.grid_view_rounded,
+      iconBg: const Color(0xFFECFDF5),
+      iconColor: const Color(0xFF10B981),
+    );
+
+    final card2 = _buildMetricCard(
+      title: 'ATTENTION NEEDED',
+      mainValue: attention?['category_name']?.toString() ?? '—',
+      subValue: '${attention?['total_units_sold'] ?? 0} Units Sold',
+      badgeText: 'Low Share',
+      badgeBg: const Color(0xFFFEE2E2),
+      badgeTextColor: const Color(0xFFDC2626),
+      icon: Icons.warning_amber_rounded,
+      iconBg: const Color(0xFFFEF2F2),
+      iconColor: const Color(0xFFEF4444),
+    );
+
+    final card3 = _buildMetricCard(
+      title: 'TOP SALES VALUE',
+      mainValue: topSales?['category_name']?.toString() ?? '—',
+      subValue: _formatCurrency(AppConstants.parseDouble(topSales?['total_sales'])),
+      badgeText: 'Highest Value',
+      badgeBg: const Color(0xFFDBEAFE),
+      badgeTextColor: const Color(0xFF2563EB),
+      icon: Icons.account_balance_wallet_outlined,
+      iconBg: const Color(0xFFEFF6FF),
+      iconColor: const Color(0xFF3B82F6),
+    );
+
+    final card4 = _buildMetricCard(
+      title: 'BEST PERFORMER',
+      mainValue: bestPerf?['category_name']?.toString() ?? '—',
+      subValue: '${bestPerf?['total_units_sold'] ?? 0} Units • ${_formatCurrency(AppConstants.parseDouble(bestPerf?['total_sales']))}',
+      badgeText: 'Overall Best',
+      badgeBg: const Color(0xFFFEF3C7),
+      badgeTextColor: const Color(0xFFD97706),
+      icon: Icons.emoji_events_rounded,
+      iconBg: const Color(0xFFFFFBEB),
+      iconColor: const Color(0xFFF59E0B),
+    );
+
+    if (isMobile) {
+      return Column(
+        children: [
+          Row(
+            children: [
+              Expanded(child: card1),
+              const SizedBox(width: 12),
+              Expanded(child: card2),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(child: card3),
+              const SizedBox(width: 12),
+              Expanded(child: card4),
+            ],
+          ),
+        ],
+      );
+    }
+
     return Row(
       children: [
-        // Card 1: Most Units Sold
-        Expanded(
-          child: _buildMetricCard(
-            title: 'MOST UNITS SOLD',
-            mainValue: mostUnits?['category_name']?.toString() ?? '—',
-            subValue: '${mostUnits?['total_units_sold'] ?? 0} Units Sold',
-            badgeText: 'Top Volume',
-            badgeBg: const Color(0xFFD1FAE5),
-            badgeTextColor: const Color(0xFF059669),
-            icon: Icons.grid_view_rounded,
-            iconBg: const Color(0xFFECFDF5),
-            iconColor: const Color(0xFF10B981),
-          ),
-        ),
+        Expanded(child: card1),
         const SizedBox(width: 16),
-        // Card 2: Attention Needed
-        Expanded(
-          child: _buildMetricCard(
-            title: 'ATTENTION NEEDED',
-            mainValue: attention?['category_name']?.toString() ?? '—',
-            subValue: '${attention?['total_units_sold'] ?? 0} Units Sold',
-            badgeText: 'Low Share',
-            badgeBg: const Color(0xFFFEE2E2),
-            badgeTextColor: const Color(0xFFDC2626),
-            icon: Icons.warning_amber_rounded,
-            iconBg: const Color(0xFFFEF2F2),
-            iconColor: const Color(0xFFEF4444),
-          ),
-        ),
+        Expanded(child: card2),
         const SizedBox(width: 16),
-        // Card 3: Top Sales Value
-        Expanded(
-          child: _buildMetricCard(
-            title: 'TOP SALES VALUE',
-            mainValue: topSales?['category_name']?.toString() ?? '—',
-            subValue: _formatCurrency(AppConstants.parseDouble(topSales?['total_sales'])),
-            badgeText: 'Highest Value',
-            badgeBg: const Color(0xFFDBEAFE),
-            badgeTextColor: const Color(0xFF2563EB),
-            icon: Icons.account_balance_wallet_outlined,
-            iconBg: const Color(0xFFEFF6FF),
-            iconColor: const Color(0xFF3B82F6),
-          ),
-        ),
+        Expanded(child: card3),
         const SizedBox(width: 16),
-        // Card 4: Best Performing Category
-        Expanded(
-          child: _buildMetricCard(
-            title: 'BEST PERFORMER',
-            mainValue: bestPerf?['category_name']?.toString() ?? '—',
-            subValue: '${bestPerf?['total_units_sold'] ?? 0} Units • ${_formatCurrency(AppConstants.parseDouble(bestPerf?['total_sales']))}',
-            badgeText: 'Overall Best',
-            badgeBg: const Color(0xFFFEF3C7),
-            badgeTextColor: const Color(0xFFD97706),
-            icon: Icons.emoji_events_rounded,
-            iconBg: const Color(0xFFFFFBEB),
-            iconColor: const Color(0xFFF59E0B),
-          ),
-        ),
+        Expanded(child: card4),
       ],
     );
   }
@@ -269,7 +289,7 @@ class _CategoryAnalysisScreenState extends State<CategoryAnalysisScreen> {
     required Color iconColor,
   }) {
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
@@ -289,36 +309,45 @@ class _CategoryAnalysisScreenState extends State<CategoryAnalysisScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Container(
-                width: 44,
-                height: 44,
+                width: 38,
+                height: 38,
                 decoration: BoxDecoration(
                   color: iconBg,
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                child: Icon(icon, color: iconColor, size: 22),
+                child: Icon(icon, color: iconColor, size: 20),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: badgeBg,
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Text(
-                  badgeText,
-                  style: GoogleFonts.inter(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: badgeTextColor,
+              const SizedBox(width: 4),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      badgeText,
+                      style: GoogleFonts.inter(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: badgeTextColor,
+                      ),
+                    ),
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           Text(
             title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: GoogleFonts.inter(
-              fontSize: 11,
+              fontSize: 10,
               fontWeight: FontWeight.w700,
               color: const Color(0xFF94A3B8),
               letterSpacing: 0.5,
@@ -335,15 +364,17 @@ class _CategoryAnalysisScreenState extends State<CategoryAnalysisScreen> {
                     borderRadius: BorderRadius.circular(6),
                   ),
                 )
-              : Text(
-                  mainValue,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.inter(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    color: const Color(0xFF0F172A),
-                    letterSpacing: -0.3,
+              : FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    mainValue,
+                    style: GoogleFonts.inter(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      color: const Color(0xFF0F172A),
+                      letterSpacing: -0.3,
+                    ),
                   ),
                 ),
           const SizedBox(height: 4),
@@ -362,7 +393,7 @@ class _CategoryAnalysisScreenState extends State<CategoryAnalysisScreen> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: GoogleFonts.inter(
-                    fontSize: 13,
+                    fontSize: 12,
                     fontWeight: FontWeight.w600,
                     color: const Color(0xFF64748B),
                   ),
@@ -495,12 +526,16 @@ class _CategoryAnalysisScreenState extends State<CategoryAnalysisScreen> {
                   color: const Color(0xFF0F172A),
                 ),
               ),
-              Text(
-                'Timeline value progression',
-                style: GoogleFonts.inter(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w500,
-                  color: const Color(0xFF94A3B8),
+              Flexible(
+                child: Text(
+                  'Timeline value progression',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                    color: const Color(0xFF94A3B8),
+                  ),
                 ),
               ),
             ],
@@ -718,25 +753,27 @@ class _CategoryAnalysisScreenState extends State<CategoryAnalysisScreen> {
                 ),
               ),
               const SizedBox(width: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Low Sales Categories',
-                    style: GoogleFonts.inter(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
-                      color: const Color(0xFF0F172A),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Low Sales Categories',
+                      style: GoogleFonts.inter(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFF0F172A),
+                      ),
                     ),
-                  ),
-                  Text(
-                    'Lowest performing categories in selected period',
-                    style: GoogleFonts.inter(
-                      fontSize: 12,
-                      color: const Color(0xFF64748B),
+                    Text(
+                      'Lowest performing categories in selected period',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        color: const Color(0xFF64748B),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ],
           ),

@@ -10,6 +10,7 @@ import '../services/barcode_scanner_service.dart';
 import '../services/socket_service.dart';
 import '../services/sync/peer_mesh_sync_service.dart';
 import '../widgets/app_header.dart';
+import '../widgets/mobile_bottom_nav_bar.dart';
 import '../widgets/sidebar_widget.dart';
 import '../screens/barcode_scanner_screen.dart';
 import '../screens/quick_sale_screen.dart';
@@ -25,6 +26,7 @@ import '../screens/analytics_dashboard_screen.dart';
 import '../screens/dashboard_screen.dart';
 import '../screens/account_screen.dart';
 import '../screens/terminals_screen.dart';
+import '../screens/more_screen.dart';
 
 /// Root POS screen: a fixed header across the top, the sidebar on the left,
 /// and the active section's content filling the rest.
@@ -43,6 +45,9 @@ class _MainScreenState extends State<MainScreen> {
   /// True  → list view  (icon + label, 220 px wide)
   /// False → grid view  (icon only,    72 px wide)
   bool _isListView = true;
+
+  /// Controls whether the mobile "More" menu screen is currently active.
+  bool _showingMoreScreen = false;
 
   /// Bumped whenever a live order arrives. Order-list screens take it as their
   /// [Key], so Flutter rebuilds them from scratch and they refetch — that keeps
@@ -95,8 +100,14 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   void _selectSection(PosSection section) {
-    if (_selectedSection == section) return;
-    setState(() => _selectedSection = section);
+    setState(() {
+      _selectedSection = section;
+      _showingMoreScreen = false;
+    });
+  }
+
+  void _toggleMoreScreen() {
+    setState(() => _showingMoreScreen = true);
   }
 
   List<PosSection> get _bottomSections {
@@ -108,6 +119,13 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Widget _buildContent() {
+    if (_showingMoreScreen) {
+      return MoreScreen(
+        currentUser: _currentUser,
+        onSectionSelected: _selectSection,
+      );
+    }
+
     switch (_selectedSection) {
       case PosSection.dashboard:
         // "New Order" on the dashboard jumps straight to Quick Sale.
@@ -164,70 +182,84 @@ class _MainScreenState extends State<MainScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppConstants.posBackground,
-      body: Column(
-        children: [
-          // Fixed across every section — the body below is what swaps.
-          AppHeader(
-            activeSection: _selectedSection,
-            onSectionSelected: _selectSection,
-          ),
-          ListenableBuilder(
-            listenable: PeerMeshSyncService.instance,
-            builder: (context, _) {
-              if (!PeerMeshSyncService.instance.isCatchupSyncing) return const SizedBox.shrink();
-              return Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [Color(0xFF6366F1), Color(0xFF8B5CF6)],
-                  ),
-                ),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final isMobile = constraints.maxWidth < 600;
+
+          return Column(
+            children: [
+              // Fixed across every section — the body below is what swaps.
+              AppHeader(
+                activeSection: _selectedSection,
+                onSectionSelected: _selectSection,
+              ),
+              ListenableBuilder(
+                listenable: PeerMeshSyncService.instance,
+                builder: (context, _) {
+                  if (!PeerMeshSyncService.instance.isCatchupSyncing) return const SizedBox.shrink();
+                  return Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [Color(0xFF6366F1), Color(0xFF8B5CF6)],
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            PeerMeshSyncService.instance.catchupSyncStatus.isNotEmpty
+                                ? PeerMeshSyncService.instance.catchupSyncStatus
+                                : 'Syncing Data... Synchronizing missing orders and catalog updates.',
+                            style: GoogleFonts.inter(
+                              color: Colors.white,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+              Expanded(
                 child: Row(
                   children: [
-                    const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                    if (!isMobile)
+                      SidebarWidget(
+                        selectedSection: _selectedSection,
+                        isListView: _isListView,
+                        primarySections: kSidebarPrimarySections,
+                        bottomSections: _bottomSections,
+                        onSectionSelected: _selectSection,
+                        onToggleToList: () => setState(() => _isListView = true),
+                        onToggleToGrid: () => setState(() => _isListView = false),
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        PeerMeshSyncService.instance.catchupSyncStatus.isNotEmpty
-                            ? PeerMeshSyncService.instance.catchupSyncStatus
-                            : 'Syncing Data... Synchronizing missing orders and catalog updates.',
-                        style: GoogleFonts.inter(
-                          color: Colors.white,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
+                    Expanded(child: _buildContent()),
                   ],
                 ),
-              );
-            },
-          ),
-          Expanded(
-            child: Row(
-              children: [
-                SidebarWidget(
-                  selectedSection: _selectedSection,
-                  isListView: _isListView,
-                  primarySections: kSidebarPrimarySections,
-                  bottomSections: _bottomSections,
+              ),
+              if (isMobile)
+                MobileBottomNavBar(
+                  activeSection: _selectedSection,
+                  isMoreActive: _showingMoreScreen,
                   onSectionSelected: _selectSection,
-                  onToggleToList: () => setState(() => _isListView = true),
-                  onToggleToGrid: () => setState(() => _isListView = false),
+                  onMoreTap: _toggleMoreScreen,
                 ),
-                Expanded(child: _buildContent()),
-              ],
-            ),
-          ),
-        ],
+            ],
+          );
+        },
       ),
     );
   }

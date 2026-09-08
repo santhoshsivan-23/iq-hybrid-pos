@@ -90,6 +90,9 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   final List<_CartItem> _cart = [];
   final TextEditingController _searchCtrl = TextEditingController();
   String _searchQuery = '';
+  bool _mobileShowCart = false;
+
+  int get _cartItemCount => _cart.fold(0, (sum, item) => sum + item.quantity);
 
   List<CategoryModel> get _categories => _catalog.categories;
 
@@ -912,27 +915,195 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       );
     }
 
-    return Row(
-      children: [
-        // Menu section: 75% width.
-        Expanded(
-          flex: 60,
-          child: Container(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isMobile = constraints.maxWidth < 600;
+
+        if (isMobile) {
+          if (_mobileShowCart) {
+            return _buildMobileCartScreen();
+          }
+
+          return Container(
             color: AppConstants.posBackground,
-            child: Column(
+            child: Stack(
               children: [
-                _buildSearchBar(),
-                _buildCategorySection(),
-                Expanded(child: _buildProductGrid()),
+                Column(
+                  children: [
+                    _buildSearchBar(),
+                    _buildCategorySection(),
+                    Expanded(child: _buildProductGrid()),
+                  ],
+                ),
+                Positioned(
+                  right: 16,
+                  bottom: 16,
+                  child: _buildMobileFloatingCartButton(),
+                ),
               ],
             ),
+          );
+        }
+
+        return Row(
+          children: [
+            // Menu section: 60% width.
+            Expanded(
+              flex: 60,
+              child: Container(
+                color: AppConstants.posBackground,
+                child: Column(
+                  children: [
+                    _buildSearchBar(),
+                    _buildCategorySection(),
+                    Expanded(child: _buildProductGrid()),
+                  ],
+                ),
+              ),
+            ),
+            // Cart section: 40% width.
+            Expanded(
+              flex: 40,
+              child: _buildCartPanel(),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildMobileFloatingCartButton() {
+    final count = _cartItemCount;
+    final totalFormatted = formatCurrency(_grandTotal);
+
+    return Material(
+      elevation: 6,
+      shadowColor: Colors.black.withValues(alpha: 0.15),
+      borderRadius: BorderRadius.circular(30),
+      child: InkWell(
+        onTap: () => setState(() => _mobileShowCart = true),
+        borderRadius: BorderRadius.circular(30),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          decoration: BoxDecoration(
+            color: AppConstants.posGreenLight,
+            borderRadius: BorderRadius.circular(30),
+            border: Border.all(color: AppConstants.posGreenBorder, width: 1.5),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Badge(
+                isLabelVisible: count > 0,
+                label: Text(
+                  '$count',
+                  style: GoogleFonts.inter(
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                  ),
+                ),
+                backgroundColor: AppConstants.posRed,
+                child: Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: const BoxDecoration(
+                    color: AppConstants.posGreen,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.shopping_cart_rounded,
+                    color: Colors.white,
+                    size: 18,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    count == 0 ? 'Cart' : '$count ${count == 1 ? 'Item' : 'Items'}',
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: AppConstants.posGreenDark,
+                    ),
+                  ),
+                  Text(
+                    totalFormatted,
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      color: AppConstants.posTextDark,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(width: 8),
+              const Icon(
+                Icons.arrow_forward_ios_rounded,
+                color: AppConstants.posGreenDark,
+                size: 14,
+              ),
+            ],
           ),
         ),
-        // Cart section: 35% width.
-        Expanded(
-          flex: 40,
-          child: _buildCartPanel(),
+      ),
+    );
+  }
+
+  Widget _buildMobileCartScreen() {
+    return Column(
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            border: Border(bottom: BorderSide(color: AppConstants.posBorder)),
+          ),
+          child: Row(
+            children: [
+              TextButton.icon(
+                onPressed: () => setState(() => _mobileShowCart = false),
+                icon: const Icon(Icons.arrow_back_rounded, size: 20, color: Color(0xFF2563EB)),
+                label: Text(
+                  'Catalog',
+                  style: GoogleFonts.inter(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: const Color(0xFF2563EB),
+                  ),
+                ),
+              ),
+              const Spacer(),
+              Text(
+                'Cart (${_cartItemCount})',
+                style: GoogleFonts.inter(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: AppConstants.posTextDark,
+                ),
+              ),
+              const Spacer(),
+              if (_cart.isNotEmpty)
+                TextButton(
+                  onPressed: () => setState(() => _cart.clear()),
+                  child: Text(
+                    'Clear',
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: AppConstants.posRed,
+                    ),
+                  ),
+                )
+              else
+                const SizedBox(width: 48),
+            ],
+          ),
         ),
+        Expanded(child: _buildCartPanel()),
       ],
     );
   }

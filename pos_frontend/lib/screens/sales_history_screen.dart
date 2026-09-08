@@ -240,8 +240,9 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
             Text('Pending Order — #$orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16, color: Colors.black)),
           ],
         ),
-        content: SizedBox(
-          width: 450,
+        content: Container(
+          width: MediaQuery.of(context).size.width * 0.9,
+          constraints: const BoxConstraints(maxWidth: 450),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -451,8 +452,9 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
             Text('Order Details — #$orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16, color: Colors.black)),
           ],
         ),
-        content: SizedBox(
-          width: 450,
+        content: Container(
+          width: MediaQuery.of(context).size.width * 0.9,
+          constraints: const BoxConstraints(maxWidth: 450),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -644,6 +646,8 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
     return Column(
       children: [
         _buildTopBar(),
@@ -651,7 +655,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
           child: Container(
             color: AppConstants.posBackground,
             child: SingleChildScrollView(
-              padding: const EdgeInsets.all(20),
+              padding: EdgeInsets.all(isMobile ? 14 : 20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -721,6 +725,29 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     final completedCnt = AppConstants.parseInt(_stats['completed']);
     final pendingCnt   = AppConstants.parseInt(_stats['pending']);
     final cancelledCnt = AppConstants.parseInt(_stats['cancelled']);
+    final isMobile     = MediaQuery.of(context).size.width < 600;
+
+    if (isMobile) {
+      return Column(
+        children: [
+          Row(
+            children: [
+              Expanded(child: _summaryCard('All Orders', _formatNumber(allCnt), Icons.grid_view_rounded, const Color(0xFFEEF2FF), const Color(0xFF4F46E5), 'All')),
+              const SizedBox(width: 10),
+              Expanded(child: _summaryCard('Completed', _formatNumber(completedCnt), Icons.check_circle_rounded, const Color(0xFFECFDF5), const Color(0xFF10B981), 'Completed', countColor: const Color(0xFF10B981))),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(child: _summaryCard('Pending', _formatNumber(pendingCnt), Icons.pending_actions_rounded, const Color(0xFFEFF6FF), const Color(0xFF3B82F6), 'Pending')),
+              const SizedBox(width: 10),
+              Expanded(child: _summaryCard('Canceled', _formatNumber(cancelledCnt), Icons.cancel_rounded, const Color(0xFFFEF2F2), const Color(0xFFEF4444), 'Canceled')),
+            ],
+          ),
+        ],
+      );
+    }
 
     return Row(
       children: [
@@ -737,6 +764,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
 
   Widget _summaryCard(String title, String countStr, IconData icon, Color bg, Color iconColor, String statusKey, {Color? countColor}) {
     final isSelected = _selectedStatusFilter == statusKey;
+    final isMobile   = MediaQuery.of(context).size.width < 600;
 
     return GestureDetector(
       onTap: () {
@@ -745,7 +773,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
       },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.all(isMobile ? 12 : 16),
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(14),
@@ -764,29 +792,34 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
         child: Row(
           children: [
             Container(
-              width: 44, height: 44,
-              decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(12)),
-              child: Icon(icon, size: 22, color: iconColor),
+              width: isMobile ? 36 : 44,
+              height: isMobile ? 36 : 44,
+              decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(isMobile ? 10 : 12)),
+              child: Icon(icon, size: isMobile ? 18 : 22, color: iconColor),
             ),
-            const SizedBox(width: 14),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  title,
-                  style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: AppConstants.posTextMedium),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  countStr,
-                  style: GoogleFonts.inter(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w800,
-                    color: countColor ?? AppConstants.posTextDark,
+            SizedBox(width: isMobile ? 10 : 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(fontSize: isMobile ? 11.5 : 12, fontWeight: FontWeight.w600, color: AppConstants.posTextMedium),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 2),
+                  Text(
+                    countStr,
+                    style: GoogleFonts.inter(
+                      fontSize: isMobile ? 16 : 20,
+                      fontWeight: FontWeight.w800,
+                      color: countColor ?? AppConstants.posTextDark,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -800,9 +833,10 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
 
   Widget _buildFilterBox() {
     final showDeleteBtn = _selectedStatusFilter == 'Canceled';
+    final isMobile      = MediaQuery.of(context).size.width < 600;
 
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(isMobile ? 12 : 16),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(14),
@@ -827,72 +861,129 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
           ),
           const SizedBox(height: 14),
 
-          // Filters Row
-          Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            crossAxisAlignment: WrapCrossAlignment.end,
-            children: [
-              // 1. Status Filter Button Popup
-              _buildStatusFilterDropdown(),
-
-              // 2. Date Range Field
-              _buildDateRangeField(),
-
-              // 3. Apply Filter Button
-              SizedBox(
-                height: 46,
-                child: ElevatedButton(
-                  onPressed: _applyFilter,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppConstants.posGreen,
-                    padding: const EdgeInsets.symmetric(horizontal: 22),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    elevation: 0,
-                  ),
-                  child: Text('Apply Filter', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+          // Filters Layout
+          if (isMobile) ...[
+            // Mobile Layout: Clean vertical grid/column
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildStatusFilterDropdown(fullWidth: true),
+                const SizedBox(height: 10),
+                _buildDateRangeField(fullWidth: true),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: SizedBox(
+                        height: 44,
+                        child: ElevatedButton(
+                          onPressed: _applyFilter,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppConstants.posGreen,
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            elevation: 0,
+                          ),
+                          child: Text('Apply Filter', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: SizedBox(
+                        height: 44,
+                        child: OutlinedButton(
+                          onPressed: _clearFilter,
+                          style: OutlinedButton.styleFrom(
+                            backgroundColor: const Color(0xFFF3F4F6),
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            side: const BorderSide(color: Color(0xFFE5E7EB)),
+                          ),
+                          child: Text('Clear Filter', style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontWeight: FontWeight.w600, fontSize: 13)),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-
-              // 4. Clear Filter Button
-              SizedBox(
-                height: 46,
-                child: OutlinedButton(
-                  onPressed: _clearFilter,
-                  style: OutlinedButton.styleFrom(
-                    backgroundColor: const Color(0xFFF3F4F6),
-                    padding: const EdgeInsets.symmetric(horizontal: 18),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    side: const BorderSide(color: Color(0xFFE5E7EB)),
+                if (showDeleteBtn) ...[
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 44,
+                    child: ElevatedButton.icon(
+                      onPressed: _confirmDeleteCanceledOrders,
+                      icon: const Icon(Icons.delete_forever_rounded, size: 16, color: Colors.white),
+                      label: Text('Delete Canceled Orders', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppConstants.posRed,
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        elevation: 0,
+                      ),
+                    ),
                   ),
-                  child: Text('Clear Filter', style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontWeight: FontWeight.w600, fontSize: 13)),
-                ),
-              ),
-
-              // Delete Canceled Orders Button (ONLY visible when Canceled filter selected)
-              if (showDeleteBtn)
+                ],
+              ],
+            ),
+          ] else ...[
+            // Desktop Layout: Original Wrap layout
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              crossAxisAlignment: WrapCrossAlignment.end,
+              children: [
+                _buildStatusFilterDropdown(),
+                _buildDateRangeField(),
                 SizedBox(
                   height: 46,
-                  child: ElevatedButton.icon(
-                    onPressed: _confirmDeleteCanceledOrders,
-                    icon: const Icon(Icons.delete_forever_rounded, size: 16, color: Colors.white),
-                    label: Text('Delete Canceled Orders', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+                  child: ElevatedButton(
+                    onPressed: _applyFilter,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppConstants.posRed,
-                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      backgroundColor: AppConstants.posGreen,
+                      padding: const EdgeInsets.symmetric(horizontal: 22),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                       elevation: 0,
                     ),
+                    child: Text('Apply Filter', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
                   ),
                 ),
-            ],
-          ),
+                SizedBox(
+                  height: 46,
+                  child: OutlinedButton(
+                    onPressed: _clearFilter,
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: const Color(0xFFF3F4F6),
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      side: const BorderSide(color: Color(0xFFE5E7EB)),
+                    ),
+                    child: Text('Clear Filter', style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontWeight: FontWeight.w600, fontSize: 13)),
+                  ),
+                ),
+                if (showDeleteBtn)
+                  SizedBox(
+                    height: 46,
+                    child: ElevatedButton.icon(
+                      onPressed: _confirmDeleteCanceledOrders,
+                      icon: const Icon(Icons.delete_forever_rounded, size: 16, color: Colors.white),
+                      label: Text('Delete Canceled Orders', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppConstants.posRed,
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        elevation: 0,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
         ],
       ),
     );
   }
 
-  Widget _buildStatusFilterDropdown() {
+  Widget _buildStatusFilterDropdown({bool fullWidth = false}) {
     // Four fixed options, so no search box — the same control as everywhere
     // else, just without the filter field.
     return Column(
@@ -902,7 +993,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
         const SizedBox(height: 4),
         AppDropdown<String>(
           value: _selectedStatusFilter,
-          width: 190,
+          width: fullWidth ? double.infinity : 190,
           hint: 'All Orders',
           icon: Icons.tune_rounded,
           items: const [
@@ -920,7 +1011,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     );
   }
 
-  Widget _buildDateRangeField() {
+  Widget _buildDateRangeField({bool fullWidth = false}) {
     final hasRange = _startDate != null && _endDate != null;
     final label = hasRange
         ? '${_formatDateDMY(_startDate!)}  →  ${_formatDateDMY(_endDate!)}'
@@ -937,6 +1028,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
             onTap: _pickDateRange,
             child: Container(
               height: 46,
+              width: fullWidth ? double.infinity : null,
               padding: const EdgeInsets.symmetric(horizontal: 13),
               decoration: BoxDecoration(
                 // Matches AppDropdown's closed field, so the filter bar reads
@@ -1079,6 +1171,18 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   }
 
   Widget _buildDataTable() {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
+    if (isMobile) {
+      return ListView.separated(
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        itemCount: _orders.length,
+        separatorBuilder: (_, _) => const Divider(height: 1, color: Color(0xFFF8F8F8)),
+        itemBuilder: (_, i) => _buildMobileOrderCard(_orders[i] as Map<String, dynamic>),
+      );
+    }
+
     return Column(
       children: [
         // Table Header Row
@@ -1111,6 +1215,90 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
           itemBuilder: (_, i) => _buildOrderRow(_orders[i] as Map<String, dynamic>),
         ),
       ],
+    );
+  }
+
+  Widget _buildMobileOrderCard(Map<String, dynamic> ord) {
+    final orderNum   = ord['order_number'] as String? ?? 'ORD-0000';
+    final createdAt  = ord['created_at']   as String?;
+    final orderType  = ord['order_type']   as String? ?? 'QuickSale';
+    final tableName  = ord['table_name']   as String?;
+    final status     = ord['order_status'] as String? ?? 'Pending';
+    final grandTotal = AppConstants.parseDouble(ord['grand_total']);
+    final isPending  = (status == 'Pending');
+
+    String tableCustomerText = 'Takeaway';
+    if (orderType == 'DineIn') {
+      tableCustomerText = tableName != null && tableName.isNotEmpty ? tableName : 'Dine-In';
+    } else {
+      tableCustomerText = 'Quick Sale';
+    }
+
+    return InkWell(
+      onTap: () {
+        if (isPending) {
+          _showPendingOrderActionsModal(ord);
+        } else {
+          _showOrderDetailsModal(ord);
+        }
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Text(
+                  '#$orderNum',
+                  style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: const Color(0xFF14B8A6)),
+                ),
+                const SizedBox(width: 8),
+                _statusBadge(status),
+                const Spacer(),
+                IconButton(
+                  icon: const Icon(Icons.delete_outline_rounded, color: AppConstants.posRed, size: 19),
+                  tooltip: 'Delete Order Record',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(),
+                  onPressed: () => _confirmDeleteSingleOrder(ord),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    orderType == 'DineIn' ? 'DINE-IN' : 'TAKEAWAY',
+                    style: GoogleFonts.inter(fontSize: 9.5, fontWeight: FontWeight.w800, color: const Color(0xFF64748B)),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  tableCustomerText,
+                  style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+                ),
+                const Spacer(),
+                Text(
+                  '₹${grandTotal.toStringAsFixed(2)}',
+                  style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w800, color: AppConstants.posTextDark),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              _formatDateTime(createdAt),
+              style: GoogleFonts.inter(fontSize: 11.5, color: AppConstants.posTextMedium),
+            ),
+          ],
+        ),
+      ),
     );
   }
 

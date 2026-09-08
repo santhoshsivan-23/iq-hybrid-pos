@@ -31,12 +31,39 @@ Future<DiscountResult?> showDiscountDialog(
   required double currentValue,
   required double subtotal,
 }) {
+  final isMobile = MediaQuery.of(context).size.width < 600;
+  if (isMobile) {
+    return showModalBottomSheet<DiscountResult>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(ctx).viewInsets.bottom,
+        ),
+        child: Container(
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+          ),
+          padding: const EdgeInsets.all(20),
+          child: _DiscountDialog(
+            initialType: currentType == 'none' ? 'fixed' : currentType,
+            initialValue: currentValue,
+            subtotal: subtotal,
+            isMobile: true,
+          ),
+        ),
+      ),
+    );
+  }
   return showDialog<DiscountResult>(
     context: context,
     builder: (ctx) => _DiscountDialog(
       initialType: currentType == 'none' ? 'fixed' : currentType,
       initialValue: currentValue,
       subtotal: subtotal,
+      isMobile: false,
     ),
   );
 }
@@ -45,11 +72,13 @@ class _DiscountDialog extends StatefulWidget {
   final String initialType;
   final double initialValue;
   final double subtotal;
+  final bool isMobile;
 
   const _DiscountDialog({
     required this.initialType,
     required this.initialValue,
     required this.subtotal,
+    this.isMobile = false,
   });
 
   @override
@@ -168,6 +197,221 @@ class _DiscountDialogState extends State<_DiscountDialog> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.isMobile) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Center(
+            child: Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: Colors.grey.shade300,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: AppConstants.posGreenLight,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(
+                  Icons.local_offer_outlined,
+                  color: AppConstants.posGreen,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Apply Discount',
+                      style: GoogleFonts.inter(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: AppConstants.posTextDark,
+                      ),
+                    ),
+                    Text(
+                      'Current Subtotal: ${formatCurrency(widget.subtotal)}',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        color: AppConstants.posTextMedium,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                onPressed: () => Navigator.of(context).pop(),
+                icon: const Icon(Icons.close_rounded, color: AppConstants.posTextLight, size: 20),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          // Mode Selector
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF3F4F6),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _buildTypeTab(
+                    type: 'fixed',
+                    label: 'Fixed (₹)',
+                    icon: Icons.currency_rupee_rounded,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: _buildTypeTab(
+                    type: 'percentage',
+                    label: 'Percentage (%)',
+                    icon: Icons.percent_rounded,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            _type == 'fixed' ? 'Discount Amount' : 'Discount Percentage',
+            style: GoogleFonts.inter(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: AppConstants.posTextMedium,
+            ),
+          ),
+          const SizedBox(height: 6),
+          TextField(
+            controller: _ctrl,
+            autofocus: true,
+            showCursor: true,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            onChanged: (_) => setState(() => _error = null),
+            style: GoogleFonts.inter(
+              fontSize: 20,
+              fontWeight: FontWeight.w800,
+              color: AppConstants.posTextDark,
+            ),
+            decoration: InputDecoration(
+              prefixText: _type == 'fixed' ? '₹ ' : null,
+              suffixText: _type == 'percentage' ? ' %' : null,
+              hintText: '0.00',
+              errorText: _error,
+              filled: true,
+              fillColor: const Color(0xFFF9FAFB),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              suffixIcon: _ctrl.text.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.cancel_rounded, size: 18, color: AppConstants.posTextLight),
+                      onPressed: _onClear,
+                    )
+                  : null,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.6),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          // Preset Chips Row
+          SizedBox(
+            height: 36,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: _currentPresets.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (_, i) {
+                final preset = _currentPresets[i];
+                return ActionChip(
+                  label: Text(preset, style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: AppConstants.posGreenDark)),
+                  backgroundColor: AppConstants.posGreenLight,
+                  side: BorderSide.none,
+                  onPressed: () => _onPreset(preset),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 14),
+          // Live Summary
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF9FAFB),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFF3F4F6)),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('New Subtotal:', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark)),
+                Text(
+                  formatCurrency(_newSubtotal),
+                  style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w800, color: AppConstants.posGreen),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              if (widget.initialValue > 0)
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () {
+                      Navigator.of(context).pop(
+                        const DiscountResult(type: 'none', value: 0, remove: true),
+                      );
+                    },
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      side: const BorderSide(color: AppConstants.posRed),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    child: Text('Remove', style: GoogleFonts.inter(color: AppConstants.posRed, fontWeight: FontWeight.w700)),
+                  ),
+                ),
+              if (widget.initialValue > 0) const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: ElevatedButton(
+                  onPressed: _submit,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppConstants.posGreen,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    elevation: 0,
+                  ),
+                  child: Text('Apply Discount', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 14)),
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+    }
+
     return Dialog(
       backgroundColor: Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),

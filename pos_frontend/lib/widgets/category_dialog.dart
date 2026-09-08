@@ -21,16 +21,29 @@ Future<void> showCategoryDialog({
   required VoidCallback onCategorySaved,
   required Function(String message, {bool isError}) showSnackBar,
 }) async {
-  await showDialog(
-    context: context,
-    barrierDismissible: false,
-    barrierColor: Colors.black.withValues(alpha: 0.5),
-    builder: (ctx) => CategoryDialog(
-      category: category,
-      onCategorySaved: onCategorySaved,
-      showSnackBar: showSnackBar,
-    ),
-  );
+  final isMobile = MediaQuery.of(context).size.width < 600;
+  if (isMobile) {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (ctx) => MobileCategoryScreen(
+          category: category,
+          onCategorySaved: onCategorySaved,
+          showSnackBar: showSnackBar,
+        ),
+      ),
+    );
+  } else {
+    await showDialog(
+      context: context,
+      barrierDismissible: false,
+      barrierColor: Colors.black.withValues(alpha: 0.5),
+      builder: (ctx) => CategoryDialog(
+        category: category,
+        onCategorySaved: onCategorySaved,
+        showSnackBar: showSnackBar,
+      ),
+    );
+  }
 }
 
 class CategoryDialog extends StatefulWidget {
@@ -508,6 +521,255 @@ class _CategoryDialogState extends State<CategoryDialog> {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+// ══════════════════════════════════════════════════════
+//  MOBILE CATEGORY SCREEN (Native TextFields)
+// ══════════════════════════════════════════════════════
+
+class MobileCategoryScreen extends StatefulWidget {
+  final CategoryModel? category;
+  final VoidCallback onCategorySaved;
+  final Function(String message, {bool isError}) showSnackBar;
+
+  const MobileCategoryScreen({
+    super.key,
+    this.category,
+    required this.onCategorySaved,
+    required this.showSnackBar,
+  });
+
+  @override
+  State<MobileCategoryScreen> createState() => _MobileCategoryScreenState();
+}
+
+class _MobileCategoryScreenState extends State<MobileCategoryScreen> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _descCtrl;
+  late String _status;
+  final _formKey = GlobalKey<FormState>();
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.category?.name ?? '');
+    _descCtrl = TextEditingController(text: widget.category?.description ?? '');
+    _status = widget.category?.status ?? 'Active';
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _descCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleSave() async {
+    if (!_formKey.currentState!.validate()) return;
+    setState(() => _isSaving = true);
+
+    final isEditing = widget.category != null;
+    final res = isEditing
+        ? await CategoryService.instance.updateCategory(
+            id: widget.category!.id,
+            name: _nameCtrl.text.trim(),
+            description: _descCtrl.text.trim(),
+            status: _status,
+          )
+        : await CategoryService.instance.addCategory(
+            name: _nameCtrl.text.trim(),
+            description: _descCtrl.text.trim(),
+            status: _status,
+          );
+
+    if (!mounted) return;
+    Navigator.of(context).pop();
+
+    if (res['success'] == true) {
+      final saved = res['category'];
+      if (saved is Map) {
+        ProductCatalog.instance.saveCategory(
+          CategoryModel.fromJson(Map<String, dynamic>.from(saved)),
+        );
+      }
+      unawaited(ProductCatalog.instance.refresh());
+
+      widget.showSnackBar(
+        res['message'] ??
+            (isEditing ? 'Category updated!' : 'Category added successfully!'),
+      );
+      widget.onCategorySaved();
+    } else {
+      widget.showSnackBar(
+        res['message'] ?? 'Failed to save category',
+        isError: true,
+      );
+    }
+  }
+
+  InputDecoration _inputDeco(String hint) {
+    return InputDecoration(
+      hintText: hint,
+      hintStyle: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextLight),
+      filled: true,
+      fillColor: const Color(0xFFF9FAFB),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.8),
+      ),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isEditing = widget.category != null;
+
+    return Scaffold(
+      backgroundColor: Colors.white,
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_rounded, color: AppConstants.posTextDark),
+          onPressed: () => Navigator.pop(context),
+        ),
+        title: Text(
+          isEditing ? 'Edit Category' : 'Add New Category',
+          style: GoogleFonts.inter(
+            fontSize: 18,
+            fontWeight: FontWeight.w700,
+            color: AppConstants.posTextDark,
+          ),
+        ),
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: Form(
+                  key: _formKey,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Category Name *',
+                        style: GoogleFonts.inter(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                        controller: _nameCtrl,
+                        keyboardType: TextInputType.text,
+                        style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
+                        decoration: _inputDeco('e.g. Main Course, Beverages'),
+                        validator: (v) {
+                          if (v == null || v.trim().isEmpty) {
+                            return 'Category name is required';
+                          }
+                          return null;
+                        },
+                      ),
+                      const SizedBox(height: 18),
+                      Text(
+                        'Description (Optional)',
+                        style: GoogleFonts.inter(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                        controller: _descCtrl,
+                        maxLines: 3,
+                        keyboardType: TextInputType.text,
+                        style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
+                        decoration: _inputDeco('Brief description of category...'),
+                      ),
+                      const SizedBox(height: 18),
+                      Text(
+                        'Status',
+                        style: GoogleFonts.inter(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      AppDropdown<String>(
+                        value: _status,
+                        hint: 'Select status',
+                        icon: Icons.toggle_on_rounded,
+                        items: const [
+                          AppDropdownItem(value: 'Active', label: 'Active'),
+                          AppDropdownItem(value: 'Inactive', label: 'Inactive'),
+                        ],
+                        onChanged: (val) => setState(() => _status = val),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                border: Border(top: BorderSide(color: Color(0xFFF0F0F0))),
+              ),
+              child: SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: ElevatedButton(
+                  onPressed: _isSaving ? null : _handleSave,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppConstants.posGreen,
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: _isSaving
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            color: Colors.white,
+                            strokeWidth: 2,
+                          ),
+                        )
+                      : Text(
+                          isEditing ? 'Save Changes' : 'Add Category',
+                          style: GoogleFonts.inter(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

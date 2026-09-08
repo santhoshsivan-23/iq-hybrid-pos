@@ -193,22 +193,21 @@ class _PrintersScreenState extends State<PrintersScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
     return Container(
       color: AppConstants.posBackground,
       child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // ── LEFT: printer list ──
-            Expanded(child: _buildListColumn()),
-            const SizedBox(width: 24),
-
-            // ── RIGHT: add / edit form ──
-            SizedBox(
-              width: 420,
-              child: Column(
+        padding: EdgeInsets.symmetric(
+          horizontal: isMobile ? 14 : 24,
+          vertical: isMobile ? 14 : 24,
+        ),
+        child: isMobile
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  _buildListColumn(),
+                  const SizedBox(height: 20),
                   PrinterFormPanel(
                     key: ValueKey(_editingPrinter?.id ?? 'create'),
                     initialPrinter: _editingPrinter,
@@ -219,58 +218,131 @@ class _PrintersScreenState extends State<PrintersScreen> {
                   const SizedBox(height: 16),
                   _buildProTipCard(),
                 ],
+              )
+            : Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // ── LEFT: printer list ──
+                  Expanded(child: _buildListColumn()),
+                  const SizedBox(width: 24),
+
+                  // ── RIGHT: add / edit form ──
+                  SizedBox(
+                    width: 420,
+                    child: Column(
+                      children: [
+                        PrinterFormPanel(
+                          key: ValueKey(_editingPrinter?.id ?? 'create'),
+                          initialPrinter: _editingPrinter,
+                          businessNameDefault: _businessNameDefault,
+                          onCancel: () => setState(() => _editingPrinter = null),
+                          onSaved: _handleSaved,
+                        ),
+                        const SizedBox(height: 16),
+                        _buildProTipCard(),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-            ),
-          ],
-        ),
       ),
     );
   }
 
   Widget _buildListColumn() {
+    final isMobile = MediaQuery.of(context).size.width < 600;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            if (widget.onMenuToggle != null)
-              IconButton(
-                onPressed: widget.onMenuToggle,
-                icon: const Icon(Icons.menu_rounded,
-                    color: AppConstants.posTextDark),
-              ),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+        if (isMobile)
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
                 children: [
-                  Text('Printers',
-                      style: GoogleFonts.inter(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w700,
-                          color: AppConstants.posTextDark)),
-                  Text('Manage your active printing hardware.',
-                      style: GoogleFonts.inter(
-                          fontSize: 13, color: AppConstants.posTextMedium)),
+                  if (widget.onMenuToggle != null)
+                    IconButton(
+                      onPressed: widget.onMenuToggle,
+                      icon: const Icon(Icons.menu_rounded,
+                          color: AppConstants.posTextDark),
+                    ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Printers',
+                            style: GoogleFonts.inter(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w800,
+                                color: AppConstants.posTextDark)),
+                        Text('Manage active hardware.',
+                            style: GoogleFonts.inter(
+                                fontSize: 12, color: AppConstants.posTextMedium)),
+                      ],
+                    ),
+                  ),
                 ],
               ),
-            ),
-            ElevatedButton.icon(
-              onPressed: () => setState(() => _editingPrinter = null),
-              icon: const Icon(Icons.add_rounded, size: 18),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppConstants.posGreen,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10)),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              const SizedBox(height: 10),
+              ElevatedButton.icon(
+                onPressed: () => setState(() => _editingPrinter = null),
+                icon: const Icon(Icons.add_rounded, size: 18),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.posGreen,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                ),
+                label: Text('Add printer',
+                    style: GoogleFonts.inter(
+                        fontSize: 13, fontWeight: FontWeight.w700)),
               ),
-              label: Text('Add printer',
-                  style: GoogleFonts.inter(
-                      fontSize: 13, fontWeight: FontWeight.w700)),
-            ),
-          ],
-        ),
+            ],
+          )
+        else
+          Row(
+            children: [
+              if (widget.onMenuToggle != null)
+                IconButton(
+                  onPressed: widget.onMenuToggle,
+                  icon: const Icon(Icons.menu_rounded,
+                      color: AppConstants.posTextDark),
+                ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Printers',
+                        style: GoogleFonts.inter(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                            color: AppConstants.posTextDark)),
+                    Text('Manage your active printing hardware.',
+                        style: GoogleFonts.inter(
+                            fontSize: 13, color: AppConstants.posTextMedium)),
+                  ],
+                ),
+              ),
+              ElevatedButton.icon(
+                onPressed: () => setState(() => _editingPrinter = null),
+                icon: const Icon(Icons.add_rounded, size: 18),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.posGreen,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                ),
+                label: Text('Add printer',
+                    style: GoogleFonts.inter(
+                        fontSize: 13, fontWeight: FontWeight.w700)),
+              ),
+            ],
+          ),
         const SizedBox(height: 20),
 
         if (!_loading) ...[
@@ -505,6 +577,8 @@ class _PrintersScreenState extends State<PrintersScreen> {
   Widget _buildPrinterRow(PrinterSettings printer) {
     final status = _testStatus[printer.id];
     final isLan = printer.connectionType == 'lan';
+    final isMobile = MediaQuery.of(context).size.width < 600;
+    final leftIndent = isMobile ? 0.0 : 52.0;
 
     return Opacity(
       opacity: printer.isEnabled ? 1 : 0.65,
@@ -583,7 +657,7 @@ class _PrintersScreenState extends State<PrintersScreen> {
 
             if (status != null)
               Padding(
-                padding: const EdgeInsets.only(left: 52, top: 6),
+                padding: EdgeInsets.only(left: leftIndent, top: 6),
                 child: Text(
                   status == 'testing'
                       ? 'Sending test print…'
@@ -607,7 +681,7 @@ class _PrintersScreenState extends State<PrintersScreen> {
             // while it is. Folding them together is what made switching a
             // printer off for the night also silence the kitchen.
             Padding(
-              padding: const EdgeInsets.only(left: 52, top: 8),
+              padding: EdgeInsets.only(left: leftIndent, top: 8),
               child: Wrap(
                 crossAxisAlignment: WrapCrossAlignment.center,
                 spacing: 6,
@@ -645,13 +719,13 @@ class _PrintersScreenState extends State<PrintersScreen> {
 
             // ── LINE 3 — what this printer will actually produce ──
             Padding(
-              padding: const EdgeInsets.only(left: 52, top: 6),
+              padding: EdgeInsets.only(left: leftIndent, top: 6),
               child: _printerSummary(printer),
             ),
 
             // ── LINE 4 — actions ──
             Padding(
-              padding: const EdgeInsets.only(left: 52, top: 8),
+              padding: EdgeInsets.only(left: leftIndent, top: 8),
               child: Wrap(
                 crossAxisAlignment: WrapCrossAlignment.center,
                 spacing: 6,
