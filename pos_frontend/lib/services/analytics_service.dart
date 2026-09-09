@@ -6,6 +6,10 @@ class AnalyticsService {
   static final AnalyticsService instance = AnalyticsService._();
 
   static const List<String> _dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  static const List<String> _monthNames = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+  ];
 
   // ── Overview Analytics ──────────────────────────────────────
   Future<Map<String, dynamic>> getAnalytics({
@@ -67,13 +71,14 @@ class AnalyticsService {
         final cur = startDt.add(Duration(days: i));
         final dateStr = cur.toIso8601String().substring(0, 10);
         final dayAbbr = _dayNames[cur.weekday - 1];
+        final formattedDate = '${_monthNames[cur.month - 1]} ${cur.day}';
 
         final dayRes = await db.rawQuery('''
           SELECT COALESCE(SUM(grand_total), 0) AS revenue,
                  COUNT(*) AS count
           FROM orders
-          WHERE order_status != 'Cancelled' AND created_at LIKE '$dateStr%'
-        ''');
+          WHERE order_status != 'Cancelled' AND substr(created_at, 1, 10) = ?
+        ''', [dateStr]);
 
         final dayRev = (dayRes.first['revenue'] as num?)?.toDouble() ?? 0.0;
         final dayCnt = (dayRes.first['count'] as num?)?.toInt() ?? 0;
@@ -81,7 +86,9 @@ class AnalyticsService {
         dailyData.add({
           'date': dateStr,
           'day': dayAbbr,
+          'formatted_date': formattedDate,
           'revenue': dayRev,
+          'total_orders': dayCnt,
           'orders': dayCnt,
         });
       }
@@ -150,16 +157,24 @@ class AnalyticsService {
   }) async {
     try {
       final db = DatabaseService.instance.db;
+
+      final start = (fromDate != null && fromDate.isNotEmpty)
+          ? fromDate
+          : DateTime.now().subtract(const Duration(days: 6)).toIso8601String().substring(0, 10);
+      final end = (toDate != null && toDate.isNotEmpty)
+          ? toDate
+          : DateTime.now().toIso8601String().substring(0, 10);
+
       final whereClauses = <String>["o.order_status != 'Cancelled'"];
       final whereArgs = <dynamic>[];
 
-      if (fromDate != null && fromDate.isNotEmpty) {
+      if (start.isNotEmpty) {
         whereClauses.add('substr(o.created_at, 1, 10) >= ?');
-        whereArgs.add(fromDate);
+        whereArgs.add(start);
       }
-      if (toDate != null && toDate.isNotEmpty) {
+      if (end.isNotEmpty) {
         whereClauses.add('substr(o.created_at, 1, 10) <= ?');
-        whereArgs.add(toDate);
+        whereArgs.add(end);
       }
 
       final whereStr = whereClauses.join(' AND ');
@@ -167,26 +182,49 @@ class AnalyticsService {
       final rows = await db.rawQuery('''
         SELECT oi.product_id,
                oi.product_name AS name,
+               oi.product_name AS product_name,
+               COALESCE(c.name, 'General') AS category_name,
+               COALESCE(c.name, 'General') AS category,
+               p.image_url AS product_image,
+               p.image_url AS image_url,
                COALESCE(SUM(oi.quantity), 0) AS units_sold,
+               COALESCE(SUM(oi.quantity), 0) AS total_units_sold,
                COALESCE(SUM(oi.quantity), 0) AS total_quantity,
                COALESCE(SUM(oi.total), 0) AS revenue,
+               COALESCE(SUM(oi.total), 0) AS total_sales_value,
+               COALESCE(SUM(oi.total), 0) AS sales_amount,
                COALESCE(SUM(oi.total), 0) AS total_revenue,
-               AVG(oi.price) AS price
+               AVG(oi.price) AS price,
+               AVG(oi.price) AS selling_price
         FROM order_items oi
         JOIN orders o ON oi.order_id = o.id
+        LEFT JOIN products p ON oi.product_id = p.id
+        LEFT JOIN categories c ON p.category_id = c.id
         WHERE $whereStr
         GROUP BY oi.product_name
         ORDER BY revenue DESC
       ''', whereArgs);
 
-      final top5HighValue = rows.take(5).toList();
-      final sortedByUnits = List<Map<String, dynamic>>.from(rows)
+      final totalRev = rows.fold<double>(0.0, (sum, r) => sum + ((r['revenue'] as num?)?.toDouble() ?? 0.0));
+      final totalUnits = rows.fold<int>(0, (sum, r) => sum + ((r['units_sold'] as num?)?.toInt() ?? 0));
+
+      final processedRows = rows.map((r) {
+        final map = Map<String, dynamic>.from(r);
+        final rev = (map['revenue'] as num?)?.toDouble() ?? 0.0;
+        final pct = totalRev > 0 ? (rev / totalRev * 100) : 0.0;
+        map['percentage'] = double.parse(pct.toStringAsFixed(1));
+        map['percentage_contribution'] = map['percentage'];
+        return map;
+      }).toList();
+
+      final rawTop5HighValue = processedRows.take(5).toList();
+      final sortedByUnits = List<Map<String, dynamic>>.from(processedRows)
         ..sort((a, b) => ((b['units_sold'] as num?) ?? 0).compareTo((a['units_sold'] as num?) ?? 0));
-      final top5MostSold = sortedByUnits.take(5).toList();
+      final rawTop5MostSold = sortedByUnits.take(5).toList();
       final low5 = sortedByUnits.reversed.take(5).toList();
 
-      final totalUnits = rows.fold<int>(0, (sum, r) => sum + ((r['units_sold'] as num?)?.toInt() ?? 0));
-      final totalRev = rows.fold<double>(0.0, (sum, r) => sum + ((r['revenue'] as num?)?.toDouble() ?? 0.0));
+      final top5HighValue = _computeTop5Percentages(rawTop5HighValue, 'revenue');
+      final top5MostSold = _computeTop5Percentages(rawTop5MostSold, 'units_sold');
 
       final discountRes = await db.rawQuery('''
         SELECT COALESCE(SUM(discount_amount), 0) AS total_discounts
@@ -197,7 +235,34 @@ class AnalyticsService {
 
       final mostUnitsProduct = sortedByUnits.isNotEmpty ? sortedByUnits.first : null;
       final leastUnitsProduct = sortedByUnits.isNotEmpty ? sortedByUnits.last : null;
-      final topSalesProduct = rows.isNotEmpty ? rows.first : null;
+      final topSalesProduct = processedRows.isNotEmpty ? processedRows.first : null;
+
+      // Daily trend series for line chart
+      final startDt = DateTime.tryParse(start) ?? DateTime.now().subtract(const Duration(days: 6));
+      final endDt = DateTime.tryParse(end) ?? DateTime.now();
+      final daysCount = endDt.difference(startDt).inDays + 1;
+
+      final dailyTrend = <Map<String, dynamic>>[];
+      for (int i = 0; i < (daysCount > 0 ? daysCount : 7); i++) {
+        final cur = startDt.add(Duration(days: i));
+        final dateStr = cur.toIso8601String().substring(0, 10);
+        final formattedDate = '${_monthNames[cur.month - 1]} ${cur.day}';
+
+        final dayRes = await db.rawQuery('''
+          SELECT COALESCE(SUM(oi.total), 0) AS total_sales
+          FROM order_items oi
+          JOIN orders o ON oi.order_id = o.id
+          WHERE o.order_status != 'Cancelled' AND substr(o.created_at, 1, 10) = ?
+        ''', [dateStr]);
+
+        final daySales = (dayRes.first['total_sales'] as num?)?.toDouble() ?? 0.0;
+
+        dailyTrend.add({
+          'date': dateStr,
+          'formatted_date': formattedDate,
+          'total_sales': daySales,
+        });
+      }
 
       return {
         'success': true,
@@ -205,21 +270,21 @@ class AnalyticsService {
           'total_products_sold': totalUnits,
           'total_product_revenue': totalRev,
           'total_discounts': totalDiscounts,
-          'active_products_count': rows.length,
+          'active_products_count': processedRows.length,
           'most_units_sold': mostUnitsProduct != null ? {
-            'product_name': mostUnitsProduct['name'],
+            'product_name': mostUnitsProduct['product_name'],
             'total_units_sold': mostUnitsProduct['units_sold'],
           } : null,
           'attention_needed': leastUnitsProduct != null ? {
-            'product_name': leastUnitsProduct['name'],
+            'product_name': leastUnitsProduct['product_name'],
             'total_units_sold': leastUnitsProduct['units_sold'],
           } : null,
           'top_sales_value': topSalesProduct != null ? {
-            'product_name': topSalesProduct['name'],
+            'product_name': topSalesProduct['product_name'],
             'total_sales': topSalesProduct['revenue'],
           } : null,
           'best_performer': topSalesProduct != null ? {
-            'product_name': topSalesProduct['name'],
+            'product_name': topSalesProduct['product_name'],
             'total_units_sold': topSalesProduct['units_sold'],
             'total_sales': topSalesProduct['revenue'],
           } : null,
@@ -229,8 +294,8 @@ class AnalyticsService {
         'top_5_most_sold': top5MostSold,
         'top_5_by_units': top5MostSold,
         'low_5': low5,
-        'daily_trend': <Map<String, dynamic>>[],
-        'products': rows,
+        'daily_trend': dailyTrend,
+        'products': processedRows,
       };
     } catch (e) {
       debugPrint('[AnalyticsService] getProductAnalysis error: $e');
@@ -246,16 +311,24 @@ class AnalyticsService {
   }) async {
     try {
       final db = DatabaseService.instance.db;
+
+      final start = (fromDate != null && fromDate.isNotEmpty)
+          ? fromDate
+          : DateTime.now().subtract(const Duration(days: 6)).toIso8601String().substring(0, 10);
+      final end = (toDate != null && toDate.isNotEmpty)
+          ? toDate
+          : DateTime.now().toIso8601String().substring(0, 10);
+
       final whereClauses = <String>["o.order_status != 'Cancelled'"];
       final whereArgs = <dynamic>[];
 
-      if (fromDate != null && fromDate.isNotEmpty) {
+      if (start.isNotEmpty) {
         whereClauses.add('substr(o.created_at, 1, 10) >= ?');
-        whereArgs.add(fromDate);
+        whereArgs.add(start);
       }
-      if (toDate != null && toDate.isNotEmpty) {
+      if (end.isNotEmpty) {
         whereClauses.add('substr(o.created_at, 1, 10) <= ?');
-        whereArgs.add(toDate);
+        whereArgs.add(end);
       }
 
       final whereStr = whereClauses.join(' AND ');
@@ -263,26 +336,44 @@ class AnalyticsService {
       final rows = await db.rawQuery('''
         SELECT COALESCE(c.name, 'Uncategorized') AS category_name,
                COALESCE(c.name, 'Uncategorized') AS name,
+               COUNT(DISTINCT oi.product_name) AS product_count,
+               COALESCE(SUM(oi.quantity), 0) AS units_sold,
+               COALESCE(SUM(oi.quantity), 0) AS total_units_sold,
                COALESCE(SUM(oi.quantity), 0) AS total_units,
                COALESCE(SUM(oi.quantity), 0) AS total_quantity,
                COALESCE(SUM(oi.total), 0) AS revenue,
-               COALESCE(SUM(oi.total), 0) AS total_revenue
+               COALESCE(SUM(oi.total), 0) AS total_sales_value,
+               COALESCE(SUM(oi.total), 0) AS sales_amount,
+               COALESCE(SUM(oi.total), 0) AS total_revenue,
+               AVG(oi.price) AS avg_selling_value
         FROM order_items oi
         JOIN orders o ON oi.order_id = o.id
         LEFT JOIN products p ON oi.product_id = p.id
         LEFT JOIN categories c ON p.category_id = c.id
         WHERE $whereStr
-        GROUP BY c.name
+        GROUP BY COALESCE(c.name, 'Uncategorized')
         ORDER BY revenue DESC
       ''', whereArgs);
 
-      final top5HighValue = rows.take(5).toList();
-      final sortedByUnits = List<Map<String, dynamic>>.from(rows)
+      final totalCatRev = rows.fold<double>(0.0, (sum, r) => sum + ((r['revenue'] as num?)?.toDouble() ?? 0.0));
+
+      final processedRows = rows.map((r) {
+        final map = Map<String, dynamic>.from(r);
+        final rev = (map['revenue'] as num?)?.toDouble() ?? 0.0;
+        final pct = totalCatRev > 0 ? (rev / totalCatRev * 100) : 0.0;
+        map['percentage'] = double.parse(pct.toStringAsFixed(1));
+        map['percentage_contribution'] = map['percentage'];
+        return map;
+      }).toList();
+
+      final rawTop5HighValue = processedRows.take(5).toList();
+      final sortedByUnits = List<Map<String, dynamic>>.from(processedRows)
         ..sort((a, b) => ((b['total_units'] as num?) ?? 0).compareTo((a['total_units'] as num?) ?? 0));
-      final top5MostSold = sortedByUnits.take(5).toList();
+      final rawTop5MostSold = sortedByUnits.take(5).toList();
       final low5 = sortedByUnits.reversed.take(5).toList();
 
-      final totalCatRev = rows.fold<double>(0.0, (sum, r) => sum + ((r['revenue'] as num?)?.toDouble() ?? 0.0));
+      final top5HighValue = _computeTop5Percentages(rawTop5HighValue, 'revenue');
+      final top5MostSold = _computeTop5Percentages(rawTop5MostSold, 'total_units');
 
       final discountRes = await db.rawQuery('''
         SELECT COALESCE(SUM(discount_amount), 0) AS total_discounts
@@ -293,15 +384,42 @@ class AnalyticsService {
 
       final mostUnitsCategory = sortedByUnits.isNotEmpty ? sortedByUnits.first : null;
       final leastUnitsCategory = sortedByUnits.isNotEmpty ? sortedByUnits.last : null;
-      final topSalesCategory = rows.isNotEmpty ? rows.first : null;
+      final topSalesCategory = processedRows.isNotEmpty ? processedRows.first : null;
+
+      // Daily trend series for line chart
+      final startDt = DateTime.tryParse(start) ?? DateTime.now().subtract(const Duration(days: 6));
+      final endDt = DateTime.tryParse(end) ?? DateTime.now();
+      final daysCount = endDt.difference(startDt).inDays + 1;
+
+      final dailyTrend = <Map<String, dynamic>>[];
+      for (int i = 0; i < (daysCount > 0 ? daysCount : 7); i++) {
+        final cur = startDt.add(Duration(days: i));
+        final dateStr = cur.toIso8601String().substring(0, 10);
+        final formattedDate = '${_monthNames[cur.month - 1]} ${cur.day}';
+
+        final dayRes = await db.rawQuery('''
+          SELECT COALESCE(SUM(oi.total), 0) AS total_sales
+          FROM order_items oi
+          JOIN orders o ON oi.order_id = o.id
+          WHERE o.order_status != 'Cancelled' AND substr(o.created_at, 1, 10) = ?
+        ''', [dateStr]);
+
+        final daySales = (dayRes.first['total_sales'] as num?)?.toDouble() ?? 0.0;
+
+        dailyTrend.add({
+          'date': dateStr,
+          'formatted_date': formattedDate,
+          'total_sales': daySales,
+        });
+      }
 
       return {
         'success': true,
         'summary': {
-          'total_categories_count': rows.length,
+          'total_categories_count': processedRows.length,
           'total_category_revenue': totalCatRev,
           'total_discounts': totalDiscounts,
-          'top_category_name': rows.isNotEmpty ? rows.first['category_name'] : 'N/A',
+          'top_category_name': processedRows.isNotEmpty ? processedRows.first['category_name'] : 'N/A',
           'most_units_sold': mostUnitsCategory != null ? {
             'category_name': mostUnitsCategory['category_name'],
             'total_units_sold': mostUnitsCategory['total_units'],
@@ -325,8 +443,8 @@ class AnalyticsService {
         'top_5_most_sold': top5MostSold,
         'top_5_by_units': top5MostSold,
         'low_5': low5,
-        'daily_trend': <Map<String, dynamic>>[],
-        'categories': rows,
+        'daily_trend': dailyTrend,
+        'categories': processedRows,
       };
     } catch (e) {
       debugPrint('[AnalyticsService] getCategoryAnalysis error: $e');
@@ -389,4 +507,59 @@ class AnalyticsService {
       return false;
     }
   }
+
+  /// Calculates rounded percentages for Top 5 items relative to their combined sum,
+  /// using Largest Remainder Method (Hamilton method) to ensure the total sum equals EXACTLY 100%.
+  List<Map<String, dynamic>> _computeTop5Percentages(
+    List<Map<String, dynamic>> rawTop5,
+    String valueKey,
+  ) {
+    if (rawTop5.isEmpty) return [];
+
+    final items = rawTop5.map((item) => Map<String, dynamic>.from(item)).toList();
+    final totalVal = items.fold<double>(
+      0.0,
+      (sum, item) => sum + ((item[valueKey] as num?)?.toDouble() ?? 0.0),
+    );
+
+    if (totalVal <= 0) {
+      for (final item in items) {
+        item['percentage'] = 0.0;
+        item['percentage_contribution'] = 0.0;
+      }
+      return items;
+    }
+
+    final rawPcts = <double>[];
+    final floorPcts = <int>[];
+    final remainders = <double>[];
+
+    for (int i = 0; i < items.length; i++) {
+      final val = (items[i][valueKey] as num?)?.toDouble() ?? 0.0;
+      final rawPct = (val / totalVal) * 100.0;
+      final floorPct = rawPct.floor();
+      rawPcts.add(rawPct);
+      floorPcts.add(floorPct);
+      remainders.add(rawPct - floorPct);
+    }
+
+    int currentSum = floorPcts.fold<int>(0, (sum, p) => sum + p);
+    int shortfall = 100 - currentSum;
+
+    final indices = List<int>.generate(items.length, (i) => i);
+    indices.sort((a, b) => remainders[b].compareTo(remainders[a]));
+
+    for (int i = 0; i < shortfall && i < indices.length; i++) {
+      floorPcts[indices[i]] += 1;
+    }
+
+    for (int i = 0; i < items.length; i++) {
+      final finalPct = floorPcts[i].toDouble();
+      items[i]['percentage'] = finalPct;
+      items[i]['percentage_contribution'] = finalPct;
+    }
+
+    return items;
+  }
 }
+

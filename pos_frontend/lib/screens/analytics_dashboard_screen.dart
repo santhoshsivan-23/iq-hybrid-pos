@@ -1147,7 +1147,7 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                   children: List.generate(7, (i) {
                     final dayObj = windowData[i];
                     final rev = (dayObj['revenue'] as num?)?.toDouble() ?? 0.0;
-                    final totalOrders = dayObj['total_orders'] ?? 0;
+                    final totalOrders = dayObj['total_orders'] ?? dayObj['orders'] ?? 0;
                     final dayAbbr = dayObj['day'] ?? '';
                     final dateLabel = dayObj['formatted_date'] ?? '';
 

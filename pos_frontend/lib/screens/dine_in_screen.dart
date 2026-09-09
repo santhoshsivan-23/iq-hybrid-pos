@@ -1295,8 +1295,8 @@ class _DineInScreenState extends State<DineInScreen>
 
   void _decrementLine(_DineInCartItem item) {
     if (_cartTable == null) return;
+    final state = _stateFor(_cartTable!.id);
     setState(() {
-      final state = _stateFor(_cartTable!.id);
       state.hasLocalEdits = true;
       if (item.quantity > 1) {
         item.quantity--;
@@ -1308,8 +1308,8 @@ class _DineInScreenState extends State<DineInScreen>
 
   void _removeLine(_DineInCartItem item) {
     if (_cartTable == null) return;
+    final state = _stateFor(_cartTable!.id);
     setState(() {
-      final state = _stateFor(_cartTable!.id);
       state.hasLocalEdits = true;
       state.items.remove(item);
     });

@@ -53,8 +53,7 @@ class OrderService {
   }
 
   String _itemKeyFor(int? productId, String name, double price) {
-    final raw = '${productId ?? 0}|$name|${price.toStringAsFixed(2)}';
-    return sha1.convert(utf8.encode(raw)).toString();
+    return kitchenItemKey(productId, name, price);
   }
 
   // ── Place / Update Order ─────────────────────────────────────
@@ -91,6 +90,7 @@ class OrderService {
         final existing = await db.query(
           'orders',
           where: "table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn')",
+          whereArgs: [tableId],
           orderBy: 'id DESC',
           limit: 1,
         );
@@ -519,6 +519,7 @@ class OrderService {
       final rows = await db.query(
         'orders',
         where: "table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn')",
+        whereArgs: [tableId],
         orderBy: 'id DESC',
         limit: 1,
       );
@@ -657,15 +658,17 @@ class OrderService {
       final db = DatabaseService.instance.db;
 
       final currentItems = await db.query('order_items', where: 'order_id = ?', whereArgs: [orderId]);
-      if (currentItems.isEmpty) return null;
-
       final sentRows = await db.query('order_kitchen_items', where: 'order_id = ?', whereArgs: [orderId]);
+
       final sentMap = <String, int>{};
       for (final s in sentRows) {
         sentMap[s['item_key'] as String] = (s['sent_quantity'] as int?) ?? 0;
       }
 
-      final toPrintLines = <KitchenLine>[];
+      final newLines = <KitchenLine>[];
+      final voidLines = <KitchenLine>[];
+      final currentKeySet = <String>{};
+
       for (final it in currentItems) {
         final prodId = it['product_id'] as int?;
         final prodName = it['product_name'] as String;
@@ -673,34 +676,83 @@ class OrderService {
         final price = (it['price'] as num).toDouble();
 
         final key = _itemKeyFor(prodId, prodName, price);
+        currentKeySet.add(key);
+
         final sentQty = sentMap[key] ?? 0;
         final deltaQty = qty - sentQty;
 
         if (deltaQty > 0) {
-          toPrintLines.add(KitchenLine(
+          newLines.add(KitchenLine(
             itemKey: key,
             productId: prodId,
             productName: prodName,
             price: price,
             quantity: deltaQty,
           ));
+        } else if (deltaQty < 0) {
+          voidLines.add(KitchenLine(
+            itemKey: key,
+            productId: prodId,
+            productName: prodName,
+            price: price,
+            quantity: -deltaQty,
+          ));
         }
       }
 
-      if (toPrintLines.isEmpty) return null; // No new items to cook
+      // Check items that were previously sent to kitchen but now deleted from order
+      for (final s in sentRows) {
+        final key = s['item_key'] as String;
+        final sentQty = (s['sent_quantity'] as int?) ?? 0;
+        if (sentQty > 0 && !currentKeySet.contains(key)) {
+          final prodId = s['product_id'] as int?;
+          final prodName = s['product_name'] as String? ?? 'Product';
+          final price = (s['price'] as num?)?.toDouble() ?? 0.0;
+          voidLines.add(KitchenLine(
+            itemKey: key,
+            productId: prodId,
+            productName: prodName,
+            price: price,
+            quantity: sentQty,
+          ));
+        }
+      }
 
-      final delta = KitchenDelta(newItems: toPrintLines);
+      if (newLines.isEmpty && voidLines.isEmpty) return null; // No changes to tell kitchen
 
-      final batchId = await db.insert('kitchen_print_batches', {
-        'order_id': orderId,
-        'status': 'Claimed',
-        'payload': jsonEncode(toPrintLines.map((l) => {
+      final isFirstSend = sentRows.isEmpty;
+      final delta = KitchenDelta(
+        newItems: newLines,
+        voidItems: voidLines,
+        isFirstSend: isFirstSend,
+      );
+
+      final payloadList = <Map<String, dynamic>>[];
+      for (final l in newLines) {
+        payloadList.add({
           'item_key': l.itemKey,
           'product_id': l.productId,
           'product_name': l.productName,
           'price': l.price,
           'quantity': l.quantity,
-        }).toList()),
+          'is_void': false,
+        });
+      }
+      for (final l in voidLines) {
+        payloadList.add({
+          'item_key': l.itemKey,
+          'product_id': l.productId,
+          'product_name': l.productName,
+          'price': l.price,
+          'quantity': l.quantity,
+          'is_void': true,
+        });
+      }
+
+      final batchId = await db.insert('kitchen_print_batches', {
+        'order_id': orderId,
+        'status': 'Claimed',
+        'payload': jsonEncode(payloadList),
         'created_at': DateTime.now().toIso8601String(),
       });
 
@@ -737,6 +789,7 @@ class OrderService {
         final prodName = line['product_name'] as String;
         final price = (line['price'] as num?)?.toDouble() ?? 0.0;
         final qty = line['quantity'] as int;
+        final isVoid = line['is_void'] == true;
 
         final key = _itemKeyFor(prodId, prodName, price);
 
@@ -748,13 +801,14 @@ class OrderService {
 
         if (existing.isNotEmpty) {
           final currentSent = (existing.first['sent_quantity'] as int?) ?? 0;
+          final updatedSent = isVoid ? (currentSent - qty).clamp(0, 999999) : (currentSent + qty);
           await db.update(
             'order_kitchen_items',
-            {'sent_quantity': currentSent + qty, 'updated_at': DateTime.now().toIso8601String()},
+            {'sent_quantity': updatedSent, 'updated_at': DateTime.now().toIso8601String()},
             where: 'order_id = ? AND item_key = ?',
             whereArgs: [orderId, key],
           );
-        } else {
+        } else if (!isVoid) {
           await db.insert('order_kitchen_items', {
             'order_id': orderId,
             'item_key': key,
@@ -794,7 +848,10 @@ class OrderService {
         sentMap[s['item_key'] as String] = (s['sent_quantity'] as int?) ?? 0;
       }
 
-      final deltaLines = <KitchenLine>[];
+      final newLines = <KitchenLine>[];
+      final voidLines = <KitchenLine>[];
+      final currentKeySet = <String>{};
+
       for (final it in currentItems) {
         final prodId = it['product_id'] as int?;
         final prodName = it['product_name'] as String;
@@ -802,20 +859,51 @@ class OrderService {
         final price = (it['price'] as num).toDouble();
 
         final key = _itemKeyFor(prodId, prodName, price);
+        currentKeySet.add(key);
+
         final sentQty = sentMap[key] ?? 0;
         final diff = qty - sentQty;
         if (diff > 0) {
-          deltaLines.add(KitchenLine(
+          newLines.add(KitchenLine(
             itemKey: key,
             productId: prodId,
             productName: prodName,
             price: price,
             quantity: diff,
           ));
+        } else if (diff < 0) {
+          voidLines.add(KitchenLine(
+            itemKey: key,
+            productId: prodId,
+            productName: prodName,
+            price: price,
+            quantity: -diff,
+          ));
         }
       }
 
-      return KitchenDelta(newItems: deltaLines);
+      for (final s in sentRows) {
+        final key = s['item_key'] as String;
+        final sentQty = (s['sent_quantity'] as int?) ?? 0;
+        if (sentQty > 0 && !currentKeySet.contains(key)) {
+          final prodId = s['product_id'] as int?;
+          final prodName = s['product_name'] as String? ?? 'Product';
+          final price = (s['price'] as num?)?.toDouble() ?? 0.0;
+          voidLines.add(KitchenLine(
+            itemKey: key,
+            productId: prodId,
+            productName: prodName,
+            price: price,
+            quantity: sentQty,
+          ));
+        }
+      }
+
+      return KitchenDelta(
+        newItems: newLines,
+        voidItems: voidLines,
+        isFirstSend: sentRows.isEmpty,
+      );
     } catch (_) {
       return KitchenDelta.empty;
     }

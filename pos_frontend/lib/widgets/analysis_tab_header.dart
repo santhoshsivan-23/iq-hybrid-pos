@@ -207,7 +207,7 @@ class AnalysisTabHeader extends StatelessWidget {
               ),
             ),
             child: Text(
-              'Apply',
+              'Apply Filter',
               style: GoogleFonts.inter(
                 fontSize: 13.5,
                 fontWeight: FontWeight.w700,
