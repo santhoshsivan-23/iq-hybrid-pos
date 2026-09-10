@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../data/database_service.dart';
@@ -19,12 +20,14 @@ class SettingsService {
   static const String prefSyncedFloorsKey = 'synced_floors_json';
   static const String prefSyncedSettingsAt = 'synced_settings_at';
 
-  // ── ANDROID HEADER & FOOTER (SYSTEM BARS) ───────────────────
+  static final ValueNotifier<bool> hideHeaderFooterNotifier = ValueNotifier<bool>(true);
 
   Future<bool> getHideHeaderFooter() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      return prefs.getBool(prefHideHeaderFooterKey) ?? true;
+      final hide = prefs.getBool(prefHideHeaderFooterKey) ?? true;
+      hideHeaderFooterNotifier.value = hide;
+      return hide;
     } catch (_) {
       return true;
     }
@@ -43,6 +46,7 @@ class SettingsService {
 
   static Future<void> applyHeaderFooterSetting(bool hide) async {
     try {
+      hideHeaderFooterNotifier.value = hide;
       if (hide) {
         await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
       } else {
@@ -50,6 +54,12 @@ class SettingsService {
           SystemUiMode.manual,
           overlays: SystemUiOverlay.values,
         );
+        SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
+          statusBarColor: Colors.black,
+          statusBarIconBrightness: Brightness.light,
+          systemNavigationBarColor: Colors.black,
+          systemNavigationBarIconBrightness: Brightness.light,
+        ));
       }
     } catch (_) {}
   }

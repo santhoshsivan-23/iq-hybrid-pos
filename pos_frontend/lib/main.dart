@@ -59,6 +59,25 @@ class POSApp extends StatelessWidget {
       title: 'IQ Pos',
       debugShowCheckedModeBanner: false,
       theme: _buildTheme(),
+      builder: (context, child) {
+        return ValueListenableBuilder<bool>(
+          valueListenable: SettingsService.hideHeaderFooterNotifier,
+          builder: (context, hide, _) {
+            final appChild = child ?? const SizedBox.shrink();
+            if (hide) {
+              return appChild;
+            }
+            return Container(
+              color: Colors.black,
+              child: SafeArea(
+                top: true,
+                bottom: true,
+                child: appChild,
+              ),
+            );
+          },
+        );
+      },
       initialRoute: initialRoute,
       routes: {
         '/login': (_) => const LoginScreen(),
