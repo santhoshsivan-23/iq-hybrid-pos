@@ -31,6 +31,7 @@ const {
   ensureFloorTableSchema,
   ensureAnalyticsIndexes,
   ensureReportJobsSchema,
+  ensureSuperAdminSchema,
 } = require('./config/ensureSchema');
 
 const app = express();
@@ -62,11 +63,32 @@ app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 // server-side rendering or session state here, only static assets.
 app.use('/portal', express.static(path.join(__dirname, 'public', 'portal')));
 
+// Super Admin Portal static assets & HTML views
+app.use('/superadmin', express.static(path.join(__dirname, 'public', 'superadmin')));
+
+app.get('/superadmin', (req, res) => {
+  res.redirect('/superadmin/login');
+});
+
+app.get('/superadmin/login', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'superadmin', 'login.html'));
+});
+
+app.get('/superadmin/register', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'superadmin', 'register.html'));
+});
+
+app.get('/superadmin/dashboard', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'superadmin', 'dashboard.html'));
+});
+
 // ── Routes ───────────────────────────────────────────
 const smartOrderRoutes            = require('./routes/smartOrderRoutes');
 const categoryProductFilterRoutes = require('./routes/categoryProductFilterRoutes');
+const superAdminRoutes            = require('./routes/superAdminRoutes');
 
 app.use('/api/auth', authRoutes);
+app.use('/api/superadmin', superAdminRoutes);
 app.use('/api/categories', categoryRoutes);
 app.use('/api/products', productRoutes);
 app.use('/api/category-products', categoryProductFilterRoutes);
@@ -111,6 +133,7 @@ socket.init(server);
 server.listen(PORT, async () => {
   console.log(`✅ Server running on http://localhost:${PORT}`);
   console.log(`🖥️  Terminal portal on http://localhost:${PORT}/portal`);
+  console.log(`🛡️  Super Admin portal on http://localhost:${PORT}/superadmin/login`);
   await ensureDashboardSchema();
   await ensureTerminalPortalSchema();
   await ensureLicenseSchema();
@@ -128,5 +151,8 @@ server.listen(PORT, async () => {
   await ensureAnalyticsIndexes();
   // Background report job queue
   await ensureReportJobsSchema();
+  // Super Admin account schema
+  await ensureSuperAdminSchema();
 });
+
 

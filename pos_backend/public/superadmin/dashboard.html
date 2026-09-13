@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Super Admin Dashboard — IQ POS</title>
+  <link rel="stylesheet" href="/superadmin/css/style.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+</head>
+<body class="dashboard-page">
+  <!-- Navbar -->
+  <header class="navbar">
+    <div class="brand-section">
+      <div class="brand-icon">
+        <i class="fa-solid fa-shield-halved"></i>
+      </div>
+      <span class="brand-title">IQ POS</span>
+      <span class="brand-badge">Super Admin</span>
+    </div>
+
+    <div class="user-nav">
+      <button id="businessSettingsBtn" class="btn-business-settings" title="Business Settings">
+        <i class="fa-solid fa-sliders"></i>
+        <span>Business Settings</span>
+      </button>
+
+      <div class="user-tag">
+        <div class="user-avatar" id="userAvatar">SA</div>
+        <span id="usernameDisplay">Super Admin</span>
+      </div>
+      <button id="logoutBtn" class="btn-logout" title="Sign out from Super Admin portal">
+        <i class="fa-solid fa-arrow-right-from-bracket"></i>
+        <span>Logout</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Body Content -->
+  <main class="main-content">
+    <div class="page-title-row">
+      <h1 class="page-title">Platform Business Directory</h1>
+      <p class="page-subtitle">Real-time management and live telemetry for all onboarded restaurant and retail businesses</p>
+    </div>
+
+    <!-- Live Metric Cards -->
+    <div class="metrics-grid">
+      <div class="metric-card">
+        <div class="metric-icon-box icon-emerald">
+          <i class="fa-solid fa-store"></i>
+        </div>
+        <div class="metric-info">
+          <span class="metric-label">Total Businesses</span>
+          <span class="metric-value" id="metricTotal">--</span>
+        </div>
+      </div>
+
+      <div class="metric-card">
+        <div class="metric-icon-box icon-blue">
+          <i class="fa-solid fa-circle-check"></i>
+        </div>
+        <div class="metric-info">
+          <span class="metric-label">Active Businesses</span>
+          <span class="metric-value" id="metricActive" style="color: #34d399;">--</span>
+        </div>
+      </div>
+
+      <div class="metric-card">
+        <div class="metric-icon-box icon-amber">
+          <i class="fa-solid fa-circle-pause"></i>
+        </div>
+        <div class="metric-info">
+          <span class="metric-label">Inactive Businesses</span>
+          <span class="metric-value" id="metricInactive" style="color: #f87171;">--</span>
+        </div>
+      </div>
+
+      <div class="metric-card">
+        <div class="metric-icon-box icon-purple">
+          <i class="fa-solid fa-calendar-plus"></i>
+        </div>
+        <div class="metric-info">
+          <span class="metric-label">New (Last 30 Days)</span>
+          <span class="metric-value" id="metricRecent" style="color: #a78bfa;">--</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Businesses Data Table Card -->
+    <div class="table-card">
+      <div class="table-toolbar">
+        <div class="table-heading">
+          <span>Registered Businesses</span>
+          <span id="businessCountBadge" class="stat-pill" style="margin-left: 8px;">Loading...</span>
+        </div>
+        <div class="table-actions">
+          <div class="search-input-box">
+            <span class="input-icon" style="left: 10px; font-size: 13px;"><i class="fa-solid fa-magnifying-glass"></i></span>
+            <input
+              type="text"
+              id="searchInput"
+              class="search-input"
+              placeholder="Search by business, ID, email..."
+            >
+          </div>
+
+          <select id="statusFilter" class="filter-select">
+            <option value="all">All Statuses</option>
+            <option value="Active">Active Only</option>
+            <option value="Inactive">Inactive Only</option>
+          </select>
+
+          <button id="refreshBtn" class="btn-logout" style="color: #10b981; border-color: rgba(16, 185, 129, 0.3); background: rgba(16, 185, 129, 0.1);">
+            <i class="fa-solid fa-arrows-rotate" id="refreshIcon"></i>
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="table-responsive">
+        <table id="businessesTable">
+          <thead>
+            <tr>
+              <th>Business ID</th>
+              <th>Company / Business Name</th>
+              <th>Industry / Type</th>
+              <th>Owner &amp; Contact</th>
+              <th style="text-align: center;">Terminals</th>
+              <th style="text-align: center;">Orders</th>
+              <th>Status</th>
+              <th>Registered Date</th>
+              <th style="text-align: center;">Action</th>
+            </tr>
+          </thead>
+          <tbody id="businessesTableBody">
+            <tr>
+              <td colspan="9" class="empty-state">
+                <span class="spinner"></span>
+                <p style="margin-top: 12px;">Loading live business directory...</p>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+
+  <script src="/superadmin/js/auth.js"></script>
+  <script src="/superadmin/js/dashboard.js"></script>
+</body>
+</html>

@@ -630,6 +630,28 @@ async function ensureReportJobsSchema() {
   }
 }
 
+async function ensureSuperAdminSchema() {
+  try {
+    if (!(await tableExists('admins'))) {
+      await db.query(`
+        CREATE TABLE admins (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          username VARCHAR(100) NOT NULL UNIQUE,
+          password_hash VARCHAR(255) NOT NULL,
+          role VARCHAR(50) NOT NULL DEFAULT 'superadmin',
+          status ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          INDEX idx_admins_username (username)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      console.log('🛠️  Created table admins for Super Admin');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureSuperAdminSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -643,7 +665,9 @@ module.exports = {
   ensureFloorTableSchema,
   ensureAnalyticsIndexes,
   ensureReportJobsSchema,
+  ensureSuperAdminSchema,
 };
+
 
 
 
