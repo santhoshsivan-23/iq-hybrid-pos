@@ -556,6 +556,80 @@ async function ensureFloorTableSchema() {
   }
 }
 
+/**
+ * Composite indexes the Analytics Dashboard relies on for fast date-range
+ * aggregations.
+ *
+ * Verified with EXPLAIN: adding (order_status, created_at) turns the full-table
+ * scan on `orders` into a range scan that reads only the index
+ * (type: range, Extra: Using where; Using index).
+ *
+ * Each ensureIndex call is a no-op when the index already exists, so this is
+ * safe to run on every startup.
+ */
+async function ensureAnalyticsIndexes() {
+  try {
+    // Core composite: most analytics queries filter by status + date range
+    await ensureIndex('orders', 'idx_orders_status_created', 'order_status, created_at');
+
+    // Business-scoped date filtering
+    await ensureIndex('orders', 'idx_orders_business_created', 'business_id, created_at');
+
+    // Payment method breakdown
+    await ensureIndex('orders', 'idx_orders_payment_created', 'payment_method, created_at');
+
+    // Order type breakdown (DineIn / QuickSale)
+    await ensureIndex('orders', 'idx_orders_type_created', 'order_type, created_at');
+
+    // Faster product join aggregations in order_items
+    await ensureIndex('order_items', 'idx_order_items_product', 'product_id');
+  } catch (error) {
+    console.error('⚠️  ensureAnalyticsIndexes failed:', error.message);
+  }
+}
+
+/**
+ * Background report job table.
+ *
+ * When a report takes more than a few seconds to generate (large date ranges,
+ * PDF rendering), the API creates a row here and returns the job_id
+ * immediately. A background worker picks it up, runs the aggregation queries,
+ * renders the PDF into IQPOS/Reports, and marks the row COMPLETED.
+ *
+ * The client can close and reopen — on launch it checks the latest job and
+ * shows the result if it is ready.
+ */
+async function ensureReportJobsSchema() {
+  try {
+    if (!(await tableExists('report_jobs'))) {
+      await db.query(`
+        CREATE TABLE report_jobs (
+          id            INT AUTO_INCREMENT PRIMARY KEY,
+          job_id        VARCHAR(64)  NOT NULL UNIQUE,
+          business_id   CHAR(3)      NULL,
+          start_date    DATE         NOT NULL,
+          end_date      DATE         NOT NULL,
+          status        ENUM('PENDING','PROCESSING','COMPLETED','FAILED')
+                                     NOT NULL DEFAULT 'PENDING',
+          progress      TINYINT      NOT NULL DEFAULT 0,
+          file_name     VARCHAR(255) NULL,
+          file_path     TEXT         NULL,
+          summary_data  LONGTEXT     NULL,
+          error_message TEXT         NULL,
+          created_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          completed_at  TIMESTAMP    NULL,
+          KEY idx_report_jobs_job_id  (job_id),
+          KEY idx_report_jobs_status  (status),
+          KEY idx_report_jobs_created (created_at)
+        )
+      `);
+      console.log('🛠️  Created table report_jobs');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureReportJobsSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -567,6 +641,8 @@ module.exports = {
   ensureCustomerSchema,
   ensurePaymentMethodsSchema,
   ensureFloorTableSchema,
+  ensureAnalyticsIndexes,
+  ensureReportJobsSchema,
 };
 
 

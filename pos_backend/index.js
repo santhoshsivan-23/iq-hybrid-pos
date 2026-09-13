@@ -29,6 +29,8 @@ const {
   ensureCustomerSchema,
   ensurePaymentMethodsSchema,
   ensureFloorTableSchema,
+  ensureAnalyticsIndexes,
+  ensureReportJobsSchema,
 } = require('./config/ensureSchema');
 
 const app = express();
@@ -122,5 +124,9 @@ server.listen(PORT, async () => {
   await ensureCustomerSchema();
   // Payment methods management and defaults
   await ensurePaymentMethodsSchema();
+  // Composite indexes for analytics date-range aggregations
+  await ensureAnalyticsIndexes();
+  // Background report job queue
+  await ensureReportJobsSchema();
 });
 

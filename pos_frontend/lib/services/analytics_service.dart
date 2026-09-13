@@ -138,5 +138,93 @@ class AnalyticsService {
       };
     }
   }
-}
 
+  // ── Report Job Methods ──────────────────────────────────────────
+
+  /// Create a background report job. Returns immediately with a job_id.
+  Future<Map<String, dynamic>> createReportJob({
+    required String startDate,
+    required String endDate,
+  }) async {
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics/report-jobs');
+      final response = await http.post(
+        uri,
+        headers: {
+          ...AppConstants.apiHeaders,
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({
+          'start_date': startDate,
+          'end_date': endDate,
+        }),
+      ).timeout(const Duration(seconds: 10));
+
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Failed to create report job: $e',
+      };
+    }
+  }
+
+  /// Poll the status of a specific report job.
+  Future<Map<String, dynamic>> getReportJobStatus(String jobId) async {
+    try {
+      final uri = Uri.parse(
+        '${AppConstants.baseUrl}/api/analytics/report-jobs/$jobId',
+      );
+      final response = await http.get(uri, headers: AppConstants.apiHeaders)
+          .timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body) as Map<String, dynamic>;
+      }
+      return {'success': false, 'message': 'Status ${response.statusCode}'};
+    } catch (e) {
+      return {'success': false, 'message': 'Network error: $e'};
+    }
+  }
+
+  /// Get the most recent report job (for app reopen state restoration).
+  Future<Map<String, dynamic>> getLatestReportJob() async {
+    try {
+      final uri = Uri.parse(
+        '${AppConstants.baseUrl}/api/analytics/report-jobs/latest',
+      );
+      final response = await http.get(uri, headers: AppConstants.apiHeaders)
+          .timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body) as Map<String, dynamic>;
+      }
+      return {'success': false, 'message': 'Status ${response.statusCode}'};
+    } catch (e) {
+      return {'success': false, 'message': 'Network error: $e'};
+    }
+  }
+
+  /// Download the report PDF as raw bytes.
+  Future<List<int>?> downloadReportPdfBytes(String jobId) async {
+    try {
+      final uri = Uri.parse(
+        '${AppConstants.baseUrl}/api/analytics/report-jobs/$jobId/download',
+      );
+      final response = await http.get(uri, headers: AppConstants.apiHeaders)
+          .timeout(const Duration(seconds: 60));
+
+      if (response.statusCode == 200) {
+        return response.bodyBytes;
+      }
+      return null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /// The full download URL for a report job's PDF.
+  String getReportPdfDownloadUrl(String jobId) {
+    return '${AppConstants.baseUrl}/api/analytics/report-jobs/$jobId/download';
+  }
+}

@@ -202,39 +202,105 @@ async function getAnalyticsData(req, res) {
       currentIterDate.setDate(currentIterDate.getDate() + 1);
     }
 
-    // 4. Fetch Product Analysis (Top products in date range)
-    const [topProducts] = await db.execute(
-      `SELECT
-        oi.product_name,
-        SUM(oi.quantity) as total_quantity,
-        COALESCE(SUM(oi.total), 0) as total_sales
-      FROM order_items oi
-      JOIN orders o ON o.id = oi.order_id
-      WHERE o.created_at >= ? AND o.created_at <= ?
-        AND o.order_status = 'Completed'
-      GROUP BY oi.product_name
-      ORDER BY total_sales DESC
-      LIMIT 5`,
-      [startDateTime, endDateTime]
-    );
+    // 4–7. Parallel aggregation queries — no individual records loaded
+    const [
+      [topProducts],
+      [topCategories],
+      [paymentRows],
+      [orderTypeRows],
+      [unitsResult],
+    ] = await Promise.all([
+      // 4. Top 5 Products (already optimised: GROUP BY + LIMIT)
+      db.execute(
+        `SELECT
+          oi.product_name,
+          SUM(oi.quantity) as total_quantity,
+          COALESCE(SUM(oi.total), 0) as total_sales
+        FROM order_items oi
+        JOIN orders o ON o.id = oi.order_id
+        WHERE o.created_at >= ? AND o.created_at <= ?
+          AND o.order_status = 'Completed'
+        GROUP BY oi.product_name
+        ORDER BY total_sales DESC
+        LIMIT 5`,
+        [startDateTime, endDateTime]
+      ),
+      // 5. Top 5 Categories
+      db.execute(
+        `SELECT
+          COALESCE(c.name, 'General') as category_name,
+          COUNT(DISTINCT o.id) as order_count,
+          COALESCE(SUM(oi.total), 0) as total_sales
+        FROM orders o
+        JOIN order_items oi ON o.id = oi.order_id
+        LEFT JOIN products p ON oi.product_id = p.id
+        LEFT JOIN categories c ON p.category_id = c.id
+        WHERE o.created_at >= ? AND o.created_at <= ?
+          AND o.order_status = 'Completed'
+        GROUP BY COALESCE(c.name, 'General')
+        ORDER BY total_sales DESC
+        LIMIT 5`,
+        [startDateTime, endDateTime]
+      ),
+      // 6. Payment Method Breakdown — uses idx_orders_payment_created
+      db.execute(
+        `SELECT
+          COALESCE(payment_method, 'Cash') as payment_method,
+          COUNT(*) as transaction_count,
+          COALESCE(SUM(grand_total), 0) as total_amount
+        FROM orders
+        WHERE created_at >= ? AND created_at <= ?
+          AND order_status = 'Completed'
+        GROUP BY COALESCE(payment_method, 'Cash')
+        ORDER BY total_amount DESC`,
+        [startDateTime, endDateTime]
+      ),
+      // 7. Order Type Breakdown — uses idx_orders_type_created
+      db.execute(
+        `SELECT
+          COALESCE(order_type, 'QuickSale') as order_type,
+          COUNT(*) as order_count,
+          COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN grand_total ELSE 0 END), 0) as revenue
+        FROM orders
+        WHERE created_at >= ? AND created_at <= ?
+        GROUP BY COALESCE(order_type, 'QuickSale')`,
+        [startDateTime, endDateTime]
+      ),
+      // 8. Total Units Sold
+      db.execute(
+        `SELECT COALESCE(SUM(oi.quantity), 0) as total_units_sold
+        FROM order_items oi
+        JOIN orders o ON o.id = oi.order_id
+        WHERE o.created_at >= ? AND o.created_at <= ?
+          AND o.order_status = 'Completed'`,
+        [startDateTime, endDateTime]
+      ),
+    ]);
 
-    // 5. Fetch Category Breakdown (Sales by category)
-    const [topCategories] = await db.execute(
-      `SELECT
-        COALESCE(c.name, 'General') as category_name,
-        COUNT(DISTINCT o.id) as order_count,
-        COALESCE(SUM(oi.total), 0) as total_sales
-      FROM orders o
-      JOIN order_items oi ON o.id = oi.order_id
-      LEFT JOIN products p ON oi.product_id = p.id
-      LEFT JOIN categories c ON p.category_id = c.id
-      WHERE o.created_at >= ? AND o.created_at <= ?
-        AND o.order_status = 'Completed'
-      GROUP BY COALESCE(c.name, 'General')
-      ORDER BY total_sales DESC
-      LIMIT 5`,
-      [startDateTime, endDateTime]
-    );
+    const totalUnitsSold = parseInt(unitsResult[0]?.total_units_sold, 10) || 0;
+    const averageOrderValue = completedOrders > 0
+      ? parseFloat((totalRevenue / completedOrders).toFixed(2))
+      : 0;
+
+    // Build payment method breakdown map
+    const paymentBreakdown = {};
+    for (const row of paymentRows) {
+      const method = (row.payment_method || 'Cash').trim();
+      paymentBreakdown[method] = {
+        total_amount: parseFloat(row.total_amount) || 0,
+        transaction_count: parseInt(row.transaction_count, 10) || 0,
+      };
+    }
+
+    // Build order type breakdown map
+    const orderTypeBreakdown = {};
+    for (const row of orderTypeRows) {
+      const type = (row.order_type || 'QuickSale').trim();
+      orderTypeBreakdown[type] = {
+        order_count: parseInt(row.order_count, 10) || 0,
+        revenue: parseFloat(row.revenue) || 0,
+      };
+    }
 
     return res.status(200).json({
       success: true,
@@ -257,6 +323,8 @@ async function getAnalyticsData(req, res) {
         total_discount: totalDiscount,
         total_tax: totalTax,
         net_sales: netSales,
+        average_order_value: averageOrderValue,
+        total_units_sold: totalUnitsSold,
       },
       daily_data: dailyData,
       product_analysis: topProducts.map((p) => ({
@@ -269,6 +337,8 @@ async function getAnalyticsData(req, res) {
         order_count: parseInt(c.order_count, 10) || 0,
         total_sales: parseFloat(c.total_sales) || 0,
       })),
+      payment_breakdown: paymentBreakdown,
+      order_type_breakdown: orderTypeBreakdown,
     });
   } catch (error) {
     console.error('getAnalyticsData error:', error);
@@ -934,10 +1004,194 @@ async function getCategoryAnalysis(req, res) {
   }
 }
 
+// ── BACKGROUND REPORT JOB ENDPOINTS ────────────────────────────────
+
+const crypto = require('crypto');
+const path = require('path');
+
+/**
+ * POST /api/analytics/report-jobs
+ * Creates a background report job and returns the job ID immediately.
+ */
+async function createReportJob(req, res) {
+  try {
+    let { start_date, end_date } = req.body;
+    if (!start_date || !end_date) {
+      return res.status(400).json({
+        success: false,
+        message: 'start_date and end_date are required.',
+      });
+    }
+
+    const jobId = `RPT-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+
+    await db.execute(
+      `INSERT INTO report_jobs (job_id, start_date, end_date, status, progress)
+       VALUES (?, ?, ?, 'PENDING', 0)`,
+      [jobId, start_date, end_date]
+    );
+
+    // Fire and forget — the worker runs in the background
+    try {
+      delete require.cache[require.resolve('../services/reportWorker')];
+    } catch (_) {}
+    const { processReportJob } = require('../services/reportWorker');
+    processReportJob(jobId, start_date, end_date).catch((err) => {
+      console.error(`Report job ${jobId} failed:`, err.message);
+    });
+
+    return res.status(201).json({
+      success: true,
+      job_id: jobId,
+      message: 'Report job created. Poll for status.',
+    });
+  } catch (error) {
+    console.error('createReportJob error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to create report job.',
+    });
+  }
+}
+
+/**
+ * GET /api/analytics/report-jobs/latest
+ * Returns the most recent report job so the app can resume on reopen.
+ */
+async function getLatestReportJob(req, res) {
+  try {
+    const [rows] = await db.execute(
+      `SELECT job_id, start_date, end_date, status, progress,
+              file_name, file_path, summary_data, error_message,
+              created_at, completed_at
+       FROM report_jobs
+       ORDER BY created_at DESC
+       LIMIT 1`
+    );
+
+    if (rows.length === 0) {
+      return res.status(200).json({ success: true, job: null });
+    }
+
+    const job = rows[0];
+    return res.status(200).json({
+      success: true,
+      job: {
+        job_id: job.job_id,
+        start_date: job.start_date,
+        end_date: job.end_date,
+        status: job.status,
+        progress: job.progress,
+        file_name: job.file_name,
+        summary_data: job.summary_data ? JSON.parse(job.summary_data) : null,
+        error_message: job.error_message,
+        created_at: job.created_at,
+        completed_at: job.completed_at,
+      },
+    });
+  } catch (error) {
+    console.error('getLatestReportJob error:', error);
+    return res.status(500).json({ success: false, message: 'Internal error.' });
+  }
+}
+
+/**
+ * GET /api/analytics/report-jobs/:id
+ * Returns the status and details of a specific report job.
+ */
+async function getReportJobStatus(req, res) {
+  try {
+    const { id } = req.params;
+    const [rows] = await db.execute(
+      `SELECT job_id, start_date, end_date, status, progress,
+              file_name, file_path, summary_data, error_message,
+              created_at, completed_at
+       FROM report_jobs
+       WHERE job_id = ?`,
+      [id]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Job not found.' });
+    }
+
+    const job = rows[0];
+    return res.status(200).json({
+      success: true,
+      job: {
+        job_id: job.job_id,
+        start_date: job.start_date,
+        end_date: job.end_date,
+        status: job.status,
+        progress: job.progress,
+        file_name: job.file_name,
+        summary_data: job.summary_data ? JSON.parse(job.summary_data) : null,
+        error_message: job.error_message,
+        created_at: job.created_at,
+        completed_at: job.completed_at,
+      },
+    });
+  } catch (error) {
+    console.error('getReportJobStatus error:', error);
+    return res.status(500).json({ success: false, message: 'Internal error.' });
+  }
+}
+
+/**
+ * GET /api/analytics/report-jobs/:id/download
+ * Streams the generated PDF file to the client.
+ */
+async function downloadReportPdf(req, res) {
+  try {
+    const { id } = req.params;
+    const [rows] = await db.execute(
+      `SELECT file_name, file_path, status
+       FROM report_jobs
+       WHERE job_id = ?`,
+      [id]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Job not found.' });
+    }
+
+    const job = rows[0];
+    if (job.status !== 'COMPLETED' || !job.file_path) {
+      return res.status(400).json({
+        success: false,
+        message: `Report is not ready. Status: ${job.status}`,
+      });
+    }
+
+    const fs = require('fs');
+    if (!fs.existsSync(job.file_path)) {
+      return res.status(404).json({
+        success: false,
+        message: 'Report file not found on disk.',
+      });
+    }
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${job.file_name || 'report.pdf'}"`
+    );
+    const stream = fs.createReadStream(job.file_path);
+    stream.pipe(res);
+  } catch (error) {
+    console.error('downloadReportPdf error:', error);
+    return res.status(500).json({ success: false, message: 'Internal error.' });
+  }
+}
+
 module.exports = {
   getAnalyticsData,
   seedSampleData,
   getProductAnalysis,
   getCategoryAnalysis,
+  createReportJob,
+  getLatestReportJob,
+  getReportJobStatus,
+  downloadReportPdf,
 };
 

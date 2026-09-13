@@ -5,6 +5,10 @@ const {
   seedSampleData,
   getProductAnalysis,
   getCategoryAnalysis,
+  createReportJob,
+  getLatestReportJob,
+  getReportJobStatus,
+  downloadReportPdf,
 } = require('../controllers/analyticsController');
 
 router.get('/', getAnalyticsData);
@@ -12,5 +16,10 @@ router.get('/product-analysis', getProductAnalysis);
 router.get('/category-analysis', getCategoryAnalysis);
 router.post('/seed', seedSampleData);
 
-module.exports = router;
+// Background report jobs
+router.post('/report-jobs', createReportJob);
+router.get('/report-jobs/latest', getLatestReportJob);
+router.get('/report-jobs/:id', getReportJobStatus);
+router.get('/report-jobs/:id/download', downloadReportPdf);
 
+module.exports = router;

@@ -1,10 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/analytics_service.dart';
+import '../services/report_generation_service.dart';
+import '../services/report_print_service.dart';
 import '../widgets/date_range_picker_popup.dart';
 import 'category_analysis_screen.dart';
 import 'product_analysis_screen.dart';
+import 'reports_folder_screen.dart';
 
 enum AnalyticsView {
   overview,
@@ -35,6 +40,13 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
   // Raw API response data
   Map<String, dynamic>? _stats;
   List<Map<String, dynamic>> _allDailyData = [];
+  Map<String, dynamic> _paymentBreakdown = {};
+  Map<String, dynamic> _orderTypeBreakdown = {};
+  List<dynamic> _productAnalysis = [];
+  List<dynamic> _categoryAnalysis = [];
+
+  // Printing state
+  bool _isPrinting = false;
 
   // Chart windowing state (7-day window)
   int _windowStartIndex = 0;
@@ -53,6 +65,18 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
     _startDate = _endDate.subtract(const Duration(days: 6));
 
     _loadAnalytics();
+    ReportGenerationService.instance.addListener(_onReportServiceChange);
+    ReportGenerationService.instance.checkAndResumeActiveJob();
+  }
+
+  @override
+  void dispose() {
+    ReportGenerationService.instance.removeListener(_onReportServiceChange);
+    super.dispose();
+  }
+
+  void _onReportServiceChange() {
+    if (mounted) setState(() {});
   }
 
   String _formatDateForApi(DateTime dt) {
@@ -118,6 +142,12 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
             _allDailyData = (reFetch['daily_data'] as List<dynamic>? ?? [])
                 .map((item) => Map<String, dynamic>.from(item as Map))
                 .toList();
+            _paymentBreakdown = Map<String, dynamic>.from(
+                reFetch['payment_breakdown'] as Map? ?? {});
+            _orderTypeBreakdown = Map<String, dynamic>.from(
+                reFetch['order_type_breakdown'] as Map? ?? {});
+            _productAnalysis = reFetch['product_analysis'] as List<dynamic>? ?? [];
+            _categoryAnalysis = reFetch['category_analysis'] as List<dynamic>? ?? [];
             _initWindowIndex();
             _isLoading = false;
           });
@@ -128,6 +158,12 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
       setState(() {
         _stats = stats;
         _allDailyData = rawDaily;
+        _paymentBreakdown = Map<String, dynamic>.from(
+            res['payment_breakdown'] as Map? ?? {});
+        _orderTypeBreakdown = Map<String, dynamic>.from(
+            res['order_type_breakdown'] as Map? ?? {});
+        _productAnalysis = res['product_analysis'] as List<dynamic>? ?? [];
+        _categoryAnalysis = res['category_analysis'] as List<dynamic>? ?? [];
         _initWindowIndex();
         _isLoading = false;
       });
@@ -196,6 +232,78 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
     });
   }
 
+  // ── Report Generation & Download ───────────────────────────────
+
+  // ── Report Generation ───────────────────────────────────────────
+
+  Future<void> _generateReport() async {
+    final ok = await ReportGenerationService.instance.startReportGeneration(
+      startDate: _startDate,
+      endDate: _endDate,
+    );
+    if (!ok && mounted && ReportGenerationService.instance.errorMessage != null) {
+      _showSnack(ReportGenerationService.instance.errorMessage!);
+    }
+  }
+
+
+  void _openReportsFolder() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (ctx) => const ReportsFolderScreen(),
+      ),
+    );
+  }
+
+
+  // ── Thermal Print ────────────────────────────────────────────────
+
+  Future<void> _printReport() async {
+    if (_stats == null) {
+      _showSnack('No data to print. Please load analytics first.');
+      return;
+    }
+
+    setState(() => _isPrinting = true);
+
+    try {
+      final result = await ReportPrintService.printReport(
+        stats: _stats!,
+        paymentBreakdown: _paymentBreakdown,
+        orderTypeBreakdown: _orderTypeBreakdown,
+        productAnalysis: _productAnalysis,
+        categoryAnalysis: _categoryAnalysis,
+        startDate: _formatDateForApi(_startDate),
+        endDate: _formatDateForApi(_endDate),
+      );
+
+      if (!mounted) return;
+
+      if (result.success) {
+        _showSnack('✅ Report printed to ${result.printerName ?? 'printer'}', isSuccess: true);
+      } else {
+        _showSnack('Print failed: ${result.error ?? 'Unknown error'}');
+      }
+    } catch (e) {
+      if (mounted) _showSnack('Print error: $e');
+    } finally {
+      if (mounted) setState(() => _isPrinting = false);
+    }
+  }
+
+  void _showSnack(String msg, {bool isSuccess = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: isSuccess ? const Color(0xFF10B981) : const Color(0xFFEF4444),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        margin: const EdgeInsets.all(16),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     switch (_currentView) {
@@ -229,6 +337,8 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                   _buildSummaryCards(),
                   const SizedBox(height: 28),
                   _buildOverviewLayout(),
+                  const SizedBox(height: 28),
+                  _buildBreakdownRow(),
                 ],
               ),
             ),
@@ -358,6 +468,107 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
               ),
             ),
           ],
+        ),
+        const SizedBox(width: 8),
+        // ── Reports Folder Button (Always Available) ──
+        SizedBox(
+          height: 46,
+          child: OutlinedButton.icon(
+            onPressed: _openReportsFolder,
+            icon: const Icon(Icons.folder_open_rounded, size: 18, color: Color(0xFF059669)),
+            label: Text(
+              'Reports Folder',
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: const Color(0xFF0F172A),
+              ),
+            ),
+            style: OutlinedButton.styleFrom(
+              side: const BorderSide(color: Color(0xFFCBD5E1)),
+              backgroundColor: Colors.white,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        // ── Generate Report Button (always visible) ──
+        SizedBox(
+          height: 46,
+          child: ElevatedButton.icon(
+            onPressed: ReportGenerationService.instance.isBusy
+                ? null
+                : _generateReport,
+            icon: ReportGenerationService.instance.isBusy
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(
+                    Icons.picture_as_pdf_outlined,
+                    size: 18,
+                  ),
+            label: Text(
+              ReportGenerationService.instance.displayProgressText,
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF6366F1),
+              foregroundColor: Colors.white,
+              disabledBackgroundColor: const Color(0xFF6366F1).withValues(alpha: 0.7),
+              disabledForegroundColor: Colors.white,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        // ── Print Report Button ──
+        SizedBox(
+          height: 46,
+          child: ElevatedButton.icon(
+            onPressed: (_isPrinting || _isLoading) ? null : _printReport,
+            icon: _isPrinting
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(Icons.print_outlined, size: 18),
+            label: Text(
+              _isPrinting ? 'Printing...' : 'Print Report',
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF0EA5E9),
+              foregroundColor: Colors.white,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
         ),
       ],
     );
@@ -956,7 +1167,6 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                     final dayObj = windowData[i];
                     final rev = (dayObj['revenue'] as num?)?.toDouble() ?? 0.0;
                     final totalOrders = dayObj['total_orders'] ?? 0;
-                    final dayAbbr = dayObj['day'] ?? '';
                     final dateLabel = dayObj['formatted_date'] ?? '';
 
                     final heightFactor = (rev / maxRevenue).clamp(0.05, 1.0);
@@ -1458,6 +1668,314 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                 ),
               ),
       ],
+    );
+  }
+  // ── Breakdown Row: Payment Method + Order Type ────────────────────
+  Widget _buildBreakdownRow() {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 700) {
+          return IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: _buildPaymentBreakdownCard()),
+                const SizedBox(width: 20),
+                Expanded(child: _buildOrderTypeBreakdownCard()),
+              ],
+            ),
+          );
+        }
+        return Column(
+          children: [
+            _buildPaymentBreakdownCard(),
+            const SizedBox(height: 20),
+            _buildOrderTypeBreakdownCard(),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildPaymentBreakdownCard() {
+    return Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFF1F5F9)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.02),
+            blurRadius: 8,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF0FDF4),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.payment_outlined,
+                    color: Color(0xFF10B981), size: 20),
+              ),
+              const SizedBox(width: 12),
+              Text(
+                'Payment Method Breakdown',
+                style: GoogleFonts.inter(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: const Color(0xFF0F172A),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          if (_isLoading)
+            ..._buildShimmerRows(3)
+          else if (_paymentBreakdown.isEmpty)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Text(
+                  'No payment data for selected range',
+                  style: GoogleFonts.inter(
+                      fontSize: 13, color: const Color(0xFF94A3B8)),
+                ),
+              ),
+            )
+          else
+            ..._paymentBreakdown.entries.map((entry) {
+              final data = entry.value is Map
+                  ? entry.value as Map<String, dynamic>
+                  : <String, dynamic>{};
+              final amount =
+                  (data['total_amount'] as num?)?.toDouble() ?? 0.0;
+              final count =
+                  (data['transaction_count'] as num?)?.toInt() ?? 0;
+
+              // Color map for common payment methods
+              final colorMap = {
+                'Cash': const Color(0xFF10B981),
+                'Card': const Color(0xFF3B82F6),
+                'UPI': const Color(0xFF8B5CF6),
+              };
+              final color =
+                  colorMap[entry.key] ?? const Color(0xFF64748B);
+
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: color,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        entry.key,
+                        style: GoogleFonts.inter(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF334155),
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: color.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        '$count txns',
+                        style: GoogleFonts.inter(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: color,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      _formatCurrency(amount),
+                      style: GoogleFonts.inter(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFF0F172A),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOrderTypeBreakdownCard() {
+    return Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFF1F5F9)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.02),
+            blurRadius: 8,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEFF6FF),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.restaurant_menu_outlined,
+                    color: Color(0xFF3B82F6), size: 20),
+              ),
+              const SizedBox(width: 12),
+              Text(
+                'Order Type Breakdown',
+                style: GoogleFonts.inter(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: const Color(0xFF0F172A),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          if (_isLoading)
+            ..._buildShimmerRows(2)
+          else if (_orderTypeBreakdown.isEmpty)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Text(
+                  'No order type data for selected range',
+                  style: GoogleFonts.inter(
+                      fontSize: 13, color: const Color(0xFF94A3B8)),
+                ),
+              ),
+            )
+          else
+            ..._orderTypeBreakdown.entries.map((entry) {
+              final data = entry.value is Map
+                  ? entry.value as Map<String, dynamic>
+                  : <String, dynamic>{};
+              final revenue =
+                  (data['revenue'] as num?)?.toDouble() ?? 0.0;
+              final count =
+                  (data['order_count'] as num?)?.toInt() ?? 0;
+
+              final label = entry.key == 'DineIn'
+                  ? 'Dine-In'
+                  : entry.key == 'QuickSale'
+                      ? 'Quick Sale'
+                      : entry.key;
+
+              final colorMap = {
+                'DineIn': const Color(0xFF6366F1),
+                'QuickSale': const Color(0xFFF59E0B),
+              };
+              final color =
+                  colorMap[entry.key] ?? const Color(0xFF64748B);
+
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: color,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        label,
+                        style: GoogleFonts.inter(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF334155),
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: color.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        '$count orders',
+                        style: GoogleFonts.inter(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: color,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      _formatCurrency(revenue),
+                      style: GoogleFonts.inter(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFF0F172A),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _buildShimmerRows(int count) {
+    return List.generate(
+      count,
+      (i) => Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: Container(
+          height: 20,
+          decoration: BoxDecoration(
+            color: const Color(0xFFF1F5F9),
+            borderRadius: BorderRadius.circular(6),
+          ),
+        ),
+      ),
     );
   }
 }

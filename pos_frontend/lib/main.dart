@@ -68,12 +68,15 @@ void main() async {
 }
 
 class POSApp extends StatelessWidget {
+  static final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
+
   final String initialRoute;
   const POSApp({super.key, required this.initialRoute});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: navigatorKey,
       title: 'IQ Pos',
       debugShowCheckedModeBanner: false,
       theme: _buildTheme(),

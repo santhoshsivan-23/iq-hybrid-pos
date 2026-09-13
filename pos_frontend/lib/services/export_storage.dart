@@ -66,6 +66,12 @@ class ExportStorage {
   /// `IQ POS/Table QR Codes`, as path segments.
   static const List<String> tableQrPdfPath = [appFolder, tableQrPdfFolder];
 
+  /// The analytics report PDF folder inside it.
+  static const String reportsFolder = 'Reports';
+
+  /// `IQ POS/Reports`, as path segments.
+  static const List<String> reportsPath = [appFolder, reportsFolder];
+
   static const MethodChannel _channel = MethodChannel('pos/file_export');
 
   /// Stands in for the platform's document root, for tests.
@@ -102,6 +108,61 @@ class ExportStorage {
       folders: tableQrPdfPath,
       mimeType: 'application/pdf',
     );
+  }
+
+  /// Writes [bytes] into `IQ POS/Reports`, creating the folder if it is not
+  /// already there.
+  Future<SavedExport> saveReportPdf({
+    required Uint8List bytes,
+    required String fileName,
+  }) {
+    return save(
+      bytes: bytes,
+      fileName: fileName,
+      folders: reportsPath,
+      mimeType: 'application/pdf',
+    );
+  }
+
+  /// Open a file with the default system application (e.g. PDF viewer).
+  static Future<bool> openFile(String filePath) async {
+    if (kIsWeb) return false;
+    try {
+      if (Platform.isWindows) {
+        await Process.run('cmd', ['/c', 'start', '', filePath]);
+        return true;
+      } else if (Platform.isMacOS) {
+        await Process.run('open', [filePath]);
+        return true;
+      } else if (Platform.isLinux) {
+        await Process.run('xdg-open', [filePath]);
+        return true;
+      }
+    } catch (e) {
+      debugPrint('ExportStorage: Failed to open file: $e');
+    }
+    return false;
+  }
+
+  /// Reveal or open a folder in the native file manager (e.g. Windows Explorer).
+  static Future<bool> openFolder(String filePath) async {
+    if (kIsWeb) return false;
+    try {
+      if (Platform.isWindows) {
+        await Process.run('explorer.exe', ['/select,', filePath]);
+        return true;
+      } else if (Platform.isMacOS) {
+        await Process.run('open', ['-R', filePath]);
+        return true;
+      } else if (Platform.isLinux) {
+        final dir = File(filePath).existsSync() ? File(filePath).parent.path : filePath;
+        await Process.run('xdg-open', [dir]);
+        return true;
+      }
+    } catch (e) {
+      debugPrint('ExportStorage: Failed to open folder: $e');
+    }
+    return false;
   }
 
   /// Writes [bytes] into [folders] under the device's document root.
