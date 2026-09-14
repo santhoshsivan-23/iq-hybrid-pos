@@ -2379,30 +2379,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           const SizedBox(height: 8),
-          Container(
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: const Color(0xFFE5E7EB)),
-            ),
-            child: TextField(
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: TextFormField(
               controller: _reportEmailCtrl,
               keyboardType: TextInputType.emailAddress,
-              onChanged: (_) => setState(() {}),
-              style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
-              decoration: const InputDecoration(
-                hintText: 'customer@example.com',
-                hintStyle: TextStyle(color: Color(0xFF9CA3AF), fontSize: 14),
-                prefixIcon: Icon(Icons.email_outlined, color: Color(0xFF6B7280), size: 20),
-                border: InputBorder.none,
-                contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              cursorColor: AppConstants.posGreen,
+              onChanged: (_) => setState(() {
+                _emailFeedback = null;
+              }),
+              style: GoogleFonts.inter(
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+                color: AppConstants.posTextDark,
+              ),
+              decoration: InputDecoration(
+                filled: true,
+                fillColor: Colors.white,
+                hintText: 'e.g. manager@restaurant.com',
+                hintStyle: GoogleFonts.inter(fontSize: 14, color: const Color(0xFF9CA3AF)),
+                prefixIcon: const Icon(Icons.email_outlined, color: Color(0xFF6B7280), size: 20),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.5),
+                ),
               ),
             ),
           ),
           const SizedBox(height: 8),
           Text(
             'This email address is the destination for the reports generated and sent from the POS.',
-            style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+            style: GoogleFonts.inter(fontSize: 12.5, color: AppConstants.posTextMedium),
           ),
         ],
       ),

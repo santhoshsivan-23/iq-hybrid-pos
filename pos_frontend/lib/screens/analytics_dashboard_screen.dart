@@ -368,17 +368,17 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                   letterSpacing: -0.5,
                 ),
               ),
-              const SizedBox(height: 4),
-              Text(
-                "Monitor your restaurant's performance and growth metrics.",
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.inter(
-                  fontSize: 14,
-                  color: const Color(0xFF64748B),
-                  fontWeight: FontWeight.w400,
-                ),
-              ),
+              // const SizedBox(height: 4),
+              // Text(
+              //   "Monitor your restaurant's performance and growth metrics.",
+              //   maxLines: 1,
+              //   overflow: TextOverflow.ellipsis,
+              //   style: GoogleFonts.inter(
+              //     fontSize: 14,
+              //     color: const Color(0xFF64748B),
+              //     fontWeight: FontWeight.w400,
+              //   ),
+              // ),
             ],
           ),
         ),
