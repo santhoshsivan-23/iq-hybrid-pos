@@ -521,7 +521,7 @@ async function ensureFloorTableSchema() {
         await db.execute("INSERT INTO floors (name) VALUES ('Ground Floor'), ('First Floor'), ('VIP Area')");
         console.log('🛠️  Seeded default floors');
       }
-    } catch (_) {}
+    } catch (_) { }
 
     if (!(await tableExists('tables'))) {
       await db.query(`
@@ -652,6 +652,32 @@ async function ensureSuperAdminSchema() {
   }
 }
 
+async function ensureEmailSendersSchema() {
+  try {
+    if (!(await tableExists('email_senders'))) {
+      await db.query(`
+        CREATE TABLE email_senders (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          business_id VARCHAR(50) NOT NULL UNIQUE,
+          sender_email VARCHAR(255) NOT NULL,
+          client_id VARCHAR(500) NOT NULL,
+          client_secret_encrypted TEXT NOT NULL,
+          refresh_token_encrypted TEXT NULL,
+          is_connected TINYINT(1) NOT NULL DEFAULT 0,
+          status ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+          last_tested_at TIMESTAMP NULL,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          INDEX idx_email_senders_biz (business_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      console.log('🛠️  Created table email_senders for Gmail OAuth');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureEmailSendersSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -666,7 +692,9 @@ module.exports = {
   ensureAnalyticsIndexes,
   ensureReportJobsSchema,
   ensureSuperAdminSchema,
+  ensureEmailSendersSchema,
 };
+
 
 
 

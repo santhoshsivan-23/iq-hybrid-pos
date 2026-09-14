@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import '../models/report_file_item.dart';
 import '../services/report_storage_service.dart';
+import '../services/report_email_service.dart';
 import 'pdf_viewer_screen.dart';
 
 /// Reports Folder Screen for IQPOS.
@@ -103,6 +104,172 @@ class _ReportsFolderScreenState extends State<ReportsFolderScreen>
       // Non-PDF file types (xlsx, csv, etc.) handled safely
       _showToast('Viewing .${item.extension} inside IQPOS is coming soon.');
     }
+  }
+
+  Future<void> _handleSendReport(ReportFileItem item) async {
+    final configuredEmail = await ReportEmailService.instance.getRecipientEmail();
+    final emailCtrl = TextEditingController(text: configuredEmail ?? '');
+    final formKey = GlobalKey<FormState>();
+
+    if (!mounted) return;
+
+    final shouldSend = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        titlePadding: const EdgeInsets.fromLTRB(24, 24, 24, 12),
+        contentPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+        actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFD1FAE5),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.mark_email_read_rounded, color: Color(0xFF10B981), size: 22),
+            ),
+            const SizedBox(width: 12),
+            const Text(
+              'Send Report via Email',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
+            ),
+          ],
+        ),
+        content: Form(
+          key: formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.picture_as_pdf_rounded, color: Color(0xFFEF4444), size: 22),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.name,
+                            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Color(0xFF1E293B)),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          Text(
+                            item.formattedSize,
+                            style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'Recipient Email',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Color(0xFF334155)),
+              ),
+              const SizedBox(height: 6),
+              TextFormField(
+                controller: emailCtrl,
+                keyboardType: TextInputType.emailAddress,
+                style: const TextStyle(fontSize: 14, color: Color(0xFF0F172A)),
+                decoration: InputDecoration(
+                  hintText: 'e.g. manager@restaurant.com',
+                  hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+                  prefixIcon: const Icon(Icons.email_outlined, color: Color(0xFF64748B), size: 20),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: Color(0xFFCBD5E1))),
+                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: Color(0xFF10B981), width: 1.5)),
+                ),
+                validator: (val) {
+                  final text = val?.trim() ?? '';
+                  if (text.isEmpty) return 'Recipient email is required.';
+                  final regex = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
+                  if (!regex.hasMatch(text)) return 'Please enter a valid email format.';
+                  return null;
+                },
+              ),
+              if (configuredEmail == null || configuredEmail.isEmpty) ...[
+                const SizedBox(height: 8),
+                const Text(
+                  '💡 Tip: Set this permanently in Settings & POS Configuration.',
+                  style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('Cancel', style: TextStyle(color: Color(0xFF64748B), fontWeight: FontWeight.w600)),
+          ),
+          ElevatedButton.icon(
+            onPressed: () {
+              if (formKey.currentState?.validate() == true) {
+                Navigator.of(dialogCtx).pop(true);
+              }
+            },
+            icon: const Icon(Icons.send_rounded, size: 16, color: Colors.white),
+            label: const Text('Send Report', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF10B981),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (shouldSend != true) return;
+
+    final targetEmail = emailCtrl.text.trim();
+
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (loadingCtx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        content: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 16),
+          child: Row(
+            children: [
+              const CircularProgressIndicator(color: Color(0xFF10B981)),
+              const SizedBox(width: 20),
+              Expanded(
+                child: Text(
+                  'Sending PDF report to $targetEmail...',
+                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Color(0xFF1E293B)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    final result = await ReportEmailService.instance.sendReportPdf(
+      pdfFile: File(item.path),
+      recipientEmail: targetEmail,
+    );
+
+    if (!mounted) return;
+    Navigator.of(context, rootNavigator: true).pop(); // Dismiss loading
+
+    _showToast(result.message);
   }
 
   void _showToast(String message) {
@@ -441,28 +608,65 @@ class _ReportsFolderScreenState extends State<ReportsFolderScreen>
                 ),
               ),
 
-              // Action Badge / Chevron
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF1F5F9),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      item.isPdf ? 'View PDF' : 'Open',
-                      style: const TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF475569),
+              // Action Buttons
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (item.isPdf) ...[
+                    InkWell(
+                      onTap: () => _handleSendReport(item),
+                      borderRadius: BorderRadius.circular(6),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFECFDF5),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: const Color(0xFFA7F3D0)),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.send_rounded, size: 12, color: Color(0xFF059669)),
+                            SizedBox(width: 5),
+                            Text(
+                              'Send Report',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF059669),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 4),
-                    const Icon(Icons.chevron_right_rounded, size: 14, color: Color(0xFF475569)),
+                    const SizedBox(width: 8),
                   ],
-                ),
+
+                  // Action Badge / Chevron
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          item.isPdf ? 'View PDF' : 'Open',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF475569),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        const Icon(Icons.chevron_right_rounded, size: 14, color: Color(0xFF475569)),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ],
           ),

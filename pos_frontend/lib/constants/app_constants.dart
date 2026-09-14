@@ -40,14 +40,19 @@ class AppConstants {
   };
 
   static const String terminalsEndpoint = '/api/terminals';
+  static const String sendReportEmailEndpoint = '/api/reports/send-email';
 
   // ── SharedPreferences Keys ───────────────────────
   static const String prefToken = 'auth_token';
   static const String prefUser = 'auth_user';
 
+  /// The destination recipient email address configured in POS Settings.
+  static const String prefReportRecipientEmail = 'report_recipient_email';
+
   /// The terminal this device is acting as. Stored per device, not per user:
   /// the same login on the counter till and on a tablet is two terminals.
   static const String prefTerminal = 'selected_terminal';
+
 
   // ── Color Palette ────────────────────────────────
   static const Color backgroundDark = Color(0xFF0D1B2A);

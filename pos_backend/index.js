@@ -1,4 +1,12 @@
 require('dotenv').config();
+
+process.on('uncaughtException', (err) => {
+  console.error('⚠️ Uncaught Exception:', err);
+});
+process.on('unhandledRejection', (reason, promise) => {
+  console.error('⚠️ Unhandled Rejection at:', promise, 'reason:', reason);
+});
+
 const express = require('express');
 const http = require('http');
 const cors = require('cors');
@@ -32,7 +40,16 @@ const {
   ensureAnalyticsIndexes,
   ensureReportJobsSchema,
   ensureSuperAdminSchema,
+  ensureEmailSendersSchema,
 } = require('./config/ensureSchema');
+const cryptoUtil = require('./utils/cryptoUtil');
+const { requireAuth } = require('./middleware/requireAuth');
+const { attachUser } = require('./middleware/attachUser');
+const { sendReportEmail } = require('./controllers/emailSenderController');
+const multer = require('multer');
+
+// Validate encryption secret on startup — fail fast if missing
+cryptoUtil.validateEncryptionSecret();
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -83,9 +100,9 @@ app.get('/superadmin/dashboard', (req, res) => {
 });
 
 // ── Routes ───────────────────────────────────────────
-const smartOrderRoutes            = require('./routes/smartOrderRoutes');
+const smartOrderRoutes = require('./routes/smartOrderRoutes');
 const categoryProductFilterRoutes = require('./routes/categoryProductFilterRoutes');
-const superAdminRoutes            = require('./routes/superAdminRoutes');
+const superAdminRoutes = require('./routes/superAdminRoutes');
 
 app.use('/api/auth', authRoutes);
 app.use('/api/superadmin', superAdminRoutes);
@@ -107,6 +124,13 @@ app.use('/api/kitchen-tickets', kitchenTicketRoutes);
 app.use('/api/customer', customerRoutes);
 app.use('/api/customers', customerRoutes);
 app.use('/api/payment-methods', paymentMethodRoutes);
+
+// ── Report Email Sending (Protected & Multi-part upload) ──────
+const reportUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024 }, // 15MB
+});
+app.post('/api/reports/send-email', attachUser, reportUpload.single('file'), sendReportEmail);
 
 // ── Health check ─────────────────────────────────────
 app.get('/', (req, res) => {
@@ -153,6 +177,8 @@ server.listen(PORT, async () => {
   await ensureReportJobsSchema();
   // Super Admin account schema
   await ensureSuperAdminSchema();
+  // Email senders Gmail OAuth schema
+  await ensureEmailSendersSchema();
 });
 
 

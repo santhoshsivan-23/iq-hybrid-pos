@@ -7,6 +7,7 @@ import '../models/floor_table_model.dart';
 import '../services/floor_table_service.dart';
 import '../services/settings_service.dart';
 import '../services/table_qr_pdf_service.dart';
+import '../services/report_email_service.dart';
 
 // ══════════════════════════════════════════════════════
 //  SETTINGS & POS CONFIGURATION
@@ -76,6 +77,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _smartOrderingUrlCtrl = TextEditingController();
   _CardFeedback? _smartOrderingFeedback;
 
+  // ── Card 5: Email Settings (Report Recipient Email) ──────
+  bool _isSavingEmailSettings = false;
+  String _savedReportRecipientEmail = '';
+  final TextEditingController _reportEmailCtrl = TextEditingController();
+  _CardFeedback? _emailFeedback;
+
   @override
   void initState() {
     super.initState();
@@ -86,12 +93,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadFloors();
     _loadTaxSettings();
     _loadSmartOrderingSettings();
+    _loadEmailSettings();
   }
 
   @override
   void dispose() {
     _taxCtrl.dispose();
     _smartOrderingUrlCtrl.dispose();
+    _reportEmailCtrl.dispose();
     super.dispose();
   }
 
@@ -960,6 +969,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _buildSmartOrderingCard(),
                   const SizedBox(height: 24),
                   _buildTaxSettingsCard(),
+                  const SizedBox(height: 24),
+                  _buildEmailSettingsCard(),
                 ],
               ),
             ),
@@ -1008,6 +1019,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _loadFloors();
               _loadTaxSettings();
               _loadSmartOrderingSettings();
+              _loadEmailSettings();
             },
             icon: const Icon(Icons.refresh_rounded, color: Color(0xFF6B7280)),
             tooltip: 'Reload all sections',
@@ -2296,5 +2308,106 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
   }
+
+  // ══════════════════════════════════════════════════
+  //  CARD 5 — EMAIL SETTINGS (REPORT RECIPIENT)
+  // ══════════════════════════════════════════════════
+
+  Future<void> _loadEmailSettings() async {
+    final email = await ReportEmailService.instance.getRecipientEmail() ?? '';
+    if (!mounted) return;
+    setState(() {
+      _savedReportRecipientEmail = email;
+      _reportEmailCtrl.text = email;
+    });
+  }
+
+  Future<void> _saveEmailSettings() async {
+    final input = _reportEmailCtrl.text.trim();
+    if (input.isNotEmpty) {
+      final emailRegex = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
+      if (!emailRegex.hasMatch(input)) {
+        setState(() {
+          _emailFeedback = const _CardFeedback('Please enter a valid email address.', isError: true);
+        });
+        return;
+      }
+    }
+
+    setState(() {
+      _isSavingEmailSettings = true;
+      _emailFeedback = null;
+    });
+
+    final ok = await ReportEmailService.instance.saveRecipientEmail(input);
+
+    if (!mounted) return;
+    setState(() {
+      _isSavingEmailSettings = false;
+      if (ok) {
+        _savedReportRecipientEmail = input;
+        _emailFeedback = const _CardFeedback('Report recipient email saved successfully.');
+      } else {
+        _emailFeedback = const _CardFeedback('Could not save recipient email.', isError: true);
+      }
+    });
+  }
+
+  Widget _buildEmailSettingsCard() {
+    final isDirty = _reportEmailCtrl.text.trim() != _savedReportRecipientEmail;
+
+    return _configCard(
+      icon: Icons.mark_email_read_outlined,
+      title: 'Email Settings',
+      subtitle: 'Configure destination recipient email for sending PDF analytics reports.',
+      footer: _cardFooter(
+        isDirty: isDirty,
+        isSaving: _isSavingEmailSettings,
+        onSave: _saveEmailSettings,
+        feedback: _emailFeedback,
+        label: 'Save',
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Report Email',
+            style: GoogleFonts.inter(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: AppConstants.posTextDark,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Container(
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFE5E7EB)),
+            ),
+            child: TextField(
+              controller: _reportEmailCtrl,
+              keyboardType: TextInputType.emailAddress,
+              onChanged: (_) => setState(() {}),
+              style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
+              decoration: const InputDecoration(
+                hintText: 'customer@example.com',
+                hintStyle: TextStyle(color: Color(0xFF9CA3AF), fontSize: 14),
+                prefixIcon: Icon(Icons.email_outlined, color: Color(0xFF6B7280), size: 20),
+                border: InputBorder.none,
+                contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'This email address is the destination for the reports generated and sent from the POS.',
+            style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+          ),
+        ],
+      ),
+    );
+  }
 }
+
 

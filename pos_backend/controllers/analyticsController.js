@@ -27,12 +27,12 @@ async function getAnalyticsData(req, res) {
     let { start_date, end_date } = req.query;
 
     const today = new Date();
-    
+
     // Default to last 7 days if no dates provided
     if (!end_date) {
       end_date = formatDate(today);
     }
-    
+
     if (!start_date) {
       const startDateObj = new Date(end_date + 'T00:00:00');
       startDateObj.setDate(startDateObj.getDate() - 6);
@@ -40,7 +40,7 @@ async function getAnalyticsData(req, res) {
     }
 
     const startDateTime = `${start_date} 00:00:00`;
-    const endDateTime   = `${end_date} 23:59:59`;
+    const endDateTime = `${end_date} 23:59:59`;
 
     // 1. Fetch Summary Statistics for current date range
     const [statsResult] = await db.execute(
@@ -374,10 +374,10 @@ async function seedSampleData(req, res) {
 
       // Create random number of orders for this day (10 to 30)
       const numOrders = Math.floor(Math.random() * 15) + 10;
-      
+
       for (let j = 0; j < numOrders; j++) {
         const orderNum = 'ORD-SEED-' + Math.floor(100000 + Math.random() * 900000);
-        
+
         // Status distribution: 80% Completed, 12% Pending, 8% Cancelled
         const rand = Math.random();
         let status = 'Completed';
@@ -386,7 +386,7 @@ async function seedSampleData(req, res) {
 
         const randHour = Math.floor(Math.random() * 12) + 10; // 10:00 to 22:00
         const randMin = Math.floor(Math.random() * 60);
-        const createdAt = `${dateStr} ${String(randHour).padStart(2,'0')}:${String(randMin).padStart(2,'0')}:00`;
+        const createdAt = `${dateStr} ${String(randHour).padStart(2, '0')}:${String(randMin).padStart(2, '0')}:00`;
 
         // Pick 1 to 4 items
         const itemCount = Math.floor(Math.random() * 3) + 1;
@@ -1034,7 +1034,7 @@ async function createReportJob(req, res) {
     // Fire and forget — the worker runs in the background
     try {
       delete require.cache[require.resolve('../services/reportWorker')];
-    } catch (_) {}
+    } catch (_) { }
     const { processReportJob } = require('../services/reportWorker');
     processReportJob(jobId, start_date, end_date).catch((err) => {
       console.error(`Report job ${jobId} failed:`, err.message);
