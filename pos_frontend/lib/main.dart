@@ -12,6 +12,7 @@ import 'services/auth_service.dart';
 import 'services/kitchen_auto_print.dart';
 import 'services/notification_center.dart';
 import 'services/receipt_auto_print.dart';
+import 'services/image_sync_service.dart';
 import 'services/socket_service.dart';
 import 'services/terminal_service.dart';
 import 'state/floor_plan_state.dart';
@@ -19,6 +20,9 @@ import 'state/product_catalog.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Initialize image storage directory in the background early for fast offline image access
+  unawaited(ImageSyncService.instance.initialize());
 
   // Enable immersive sticky full-screen mode when the app launches:
   // Hides the Android status bar and navigation bar by default, while allowing

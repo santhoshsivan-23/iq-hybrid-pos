@@ -7,6 +7,7 @@ import '../data/product_repository.dart';
 import '../models/category_model.dart';
 import '../models/product_model.dart';
 import '../services/auth_service.dart';
+import '../services/image_sync_service.dart';
 import '../services/product_lookup_service.dart';
 
 // ══════════════════════════════════════════════════════

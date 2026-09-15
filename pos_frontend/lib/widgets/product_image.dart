@@ -40,26 +40,41 @@ class ProductImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     String? localPath = product.localImagePath;
-    if (localPath == null || localPath.isEmpty) {
-      localPath = ImageSyncService.getCachedLocalPath(
-        product.id,
-        product.resolvedImageUrl,
-      );
-    }
-    final remoteUrl = product.resolvedImageUrl;
+    File? localFile;
 
-    // ── Tier 1: local file ──────────────────────────────────
     if (localPath != null && localPath.isNotEmpty) {
       final file = File(localPath);
       if (file.existsSync()) {
-        return _clip(
-          Image.file(
-            file,
-            fit: fit,
-            errorBuilder: (_, _, _) => _networkOrFallback(remoteUrl),
-          ),
-        );
+        localFile = file;
       }
+    }
+
+    // If localPath was absent or points to a non-existent file (e.g. path changed,
+    // drive letter shifted, or database restored), check the active local cache directory.
+    if (localFile == null) {
+      final cachedPath = ImageSyncService.getCachedLocalPath(
+        product.id,
+        product.resolvedImageUrl,
+      );
+      if (cachedPath != null && cachedPath.isNotEmpty) {
+        final file = File(cachedPath);
+        if (file.existsSync()) {
+          localFile = file;
+        }
+      }
+    }
+
+    final remoteUrl = product.resolvedImageUrl;
+
+    // ── Tier 1: local file ──────────────────────────────────
+    if (localFile != null) {
+      return _clip(
+        Image.file(
+          localFile,
+          fit: fit,
+          errorBuilder: (_, _, _) => _networkOrFallback(remoteUrl),
+        ),
+      );
     }
 
     // ── Tier 2 + 3: network then fallback ───────────────────

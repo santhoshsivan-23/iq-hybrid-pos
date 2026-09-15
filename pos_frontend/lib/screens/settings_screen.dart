@@ -1,10 +1,13 @@
 import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/floor_table_model.dart';
 import '../services/floor_table_service.dart';
+import '../services/image_sync_service.dart';
 import '../services/settings_service.dart';
 import '../services/table_qr_pdf_service.dart';
 import '../services/report_email_service.dart';
@@ -1491,6 +1494,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ],
                 ),
+                if (!kIsWeb && Platform.isWindows) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF9FAFB),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFE5E7EB)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.folder_outlined, size: 18, color: AppConstants.posTextMedium),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Local images are cached in AppData for offline operation.',
+                            style: GoogleFonts.inter(
+                              fontSize: 12,
+                              color: AppConstants.posTextMedium,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            final opened = await ImageSyncService.instance.openImagesFolder();
+                            if (!opened && mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Could not open folder in Explorer')),
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.open_in_new_rounded, size: 14),
+                          label: Text('Open Folder in Explorer', style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600)),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppConstants.posTextDark,
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            side: const BorderSide(color: Color(0xFFD1D5DB)),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 22),
                 const Divider(color: Color(0xFFF3F4F6), height: 1),
                 const SizedBox(height: 18),
