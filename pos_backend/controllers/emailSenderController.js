@@ -730,10 +730,10 @@ async function sendReportEmail(req, res) {
     const refreshToken = cryptoUtil.decrypt(config.refresh_token_encrypted);
 
     // 6. Send Email with PDF attachment via official Gmail REST API
-    const subject = req.body.subject || `IQ POS Analytics Report — ${safeFilename}`;
-    const mailText =
+    const subject = req.body.subject || `IQ POS Document — ${safeFilename}`;
+    const mailText = req.body.message || req.body.text ||
       `Hello,\n\n` +
-      `Please find attached the IQ POS Analytics Report (${safeFilename}).\n\n` +
+      `Please find attached your IQ POS document (${safeFilename}).\n\n` +
       `Business ID: ${requestedBusinessId}\n` +
       `Delivery Date: ${new Date().toLocaleString()}\n\n` +
       `Best regards,\nIQ POS System`;
@@ -742,7 +742,7 @@ async function sendReportEmail(req, res) {
       clientId: config.client_id,
       clientSecret,
       refreshToken,
-      from: `"IQ POS Reports" <${config.sender_email}>`,
+      from: `"IQ POS" <${config.sender_email}>`,
       to: recipientEmail,
       subject,
       text: mailText,

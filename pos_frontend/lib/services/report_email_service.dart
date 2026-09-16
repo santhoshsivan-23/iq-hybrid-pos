@@ -38,11 +38,13 @@ class ReportEmailService {
     return prefs.setString(AppConstants.prefReportRecipientEmail, email.trim());
   }
 
-  /// Send a generated PDF report to the configured recipient email via the backend.
+  /// Send a generated PDF report or order receipt to the configured recipient email via the backend.
   Future<ReportEmailResult> sendReportPdf({
     required File pdfFile,
     String? recipientEmail,
     String? businessId,
+    String? subject,
+    String? message,
     http.Client? httpClient,
   }) async {
     if (!pdfFile.existsSync()) {
@@ -96,6 +98,12 @@ class ReportEmailService {
       // Fields
       request.fields['business_id'] = resolvedBizId;
       request.fields['recipient_email'] = resolvedEmail;
+      if (subject != null && subject.trim().isNotEmpty) {
+        request.fields['subject'] = subject.trim();
+      }
+      if (message != null && message.trim().isNotEmpty) {
+        request.fields['message'] = message.trim();
+      }
 
       // File
       final bytes = await pdfFile.readAsBytes();

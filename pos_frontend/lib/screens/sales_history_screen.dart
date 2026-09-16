@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
+import '../services/order_pdf_service.dart';
 import '../services/order_service.dart';
 import '../services/receipt_service.dart';
+import '../services/report_email_service.dart';
 import '../widgets/app_dropdown.dart';
 import '../widgets/date_range_picker_popup.dart';
 
@@ -401,6 +403,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   /// same receipt layout as the JavaScript implementation.
   Future<void> _printReceiptFor(Map<String, dynamic> order) async {
     await ReceiptService.printKitchenTicket(order: order);
+    if (!mounted) return;
     await ReceiptService.printOrderReceipt(context: context, order: order);
   }
 
@@ -536,22 +539,360 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
             ],
           ),
         ),
+        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text('Close', style: GoogleFonts.inter(color: Colors.black87, fontWeight: FontWeight.w600)),
-          ),
-          ElevatedButton.icon(
-            onPressed: () {
-              Navigator.pop(ctx);
-              _printReceiptFor(order);
-            },
-            icon: const Icon(Icons.print_rounded, size: 18, color: Colors.white),
-            style: ElevatedButton.styleFrom(backgroundColor: AppConstants.posGreen),
-            label: Text('Print Receipt', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
+          SizedBox(
+            width: double.infinity,
+            child: Row(
+              children: [
+                ElevatedButton.icon(
+                  onPressed: () {
+                    _showSendOrderPdfDialog(order);
+                  },
+                  icon: const Icon(Icons.send_rounded, size: 16, color: Colors.white),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppConstants.posGreen,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  label: Text(
+                    'Send PDF',
+                    style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13),
+                  ),
+                ),
+                const Spacer(),
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: Text('Close', style: GoogleFonts.inter(color: Colors.black87, fontWeight: FontWeight.w600)),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton.icon(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _printReceiptFor(order);
+                  },
+                  icon: const Icon(Icons.print_rounded, size: 18, color: Colors.white),
+                  style: ElevatedButton.styleFrom(backgroundColor: AppConstants.posGreen),
+                  label: Text('Print Receipt', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
+                ),
+              ],
+            ),
           ),
         ],
       ),
+    );
+  }
+
+  // ── SEND ORDER PDF POPUP ──────────────────────────────────────
+
+  /// Opens the Send Order PDF dialog allowing the user to enter a recipient
+  /// email, quickly append @gmail.com, and dispatch the generated PDF.
+  Future<void> _showSendOrderPdfDialog(Map<String, dynamic> order) async {
+    final orderNum = order['order_number'] as String? ?? 'ORD-0000';
+    final grandTotal = AppConstants.parseDouble(order['grand_total']);
+    final emailCtrl = TextEditingController();
+    String? errorMessage;
+    bool isSending = false;
+
+    // Prefill with stored recipient email if available
+    try {
+      final savedEmail = await ReportEmailService.instance.getRecipientEmail();
+      if (savedEmail != null && savedEmail.isNotEmpty) {
+        emailCtrl.text = savedEmail;
+      }
+    } catch (_) {}
+
+    if (!mounted) return;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: !isSending,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            void appendGmail() {
+              final current = emailCtrl.text.trim();
+              String updated;
+              if (current.isEmpty) {
+                updated = '@gmail.com';
+              } else if (current.endsWith('@gmail.com')) {
+                return;
+              } else if (current.contains('@')) {
+                final atIndex = current.indexOf('@');
+                final prefix = current.substring(0, atIndex);
+                updated = '$prefix@gmail.com';
+              } else {
+                updated = '$current@gmail.com';
+              }
+              emailCtrl.text = updated;
+              emailCtrl.selection = TextSelection.fromPosition(TextPosition(offset: updated.length));
+              setDialogState(() {
+                errorMessage = null;
+              });
+            }
+
+            Future<void> handleSend() async {
+              final email = emailCtrl.text.trim();
+              final emailRegex = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
+
+              if (email.isEmpty) {
+                setDialogState(() {
+                  errorMessage = 'Please enter an email address.';
+                });
+                return;
+              }
+
+              if (!emailRegex.hasMatch(email)) {
+                setDialogState(() {
+                  errorMessage = 'Please enter a valid email address.';
+                });
+                return;
+              }
+
+              setDialogState(() {
+                isSending = true;
+                errorMessage = null;
+              });
+
+              try {
+                // 1. Generate Order PDF with IQ POS styling
+                final pdfFile = await OrderPdfService.instance.generateOrderPdf(order);
+
+                // 2. Dispatch via ReportEmailService
+                final result = await ReportEmailService.instance.sendReportPdf(
+                  pdfFile: pdfFile,
+                  recipientEmail: email,
+                  subject: 'IQ POS Order Receipt — #$orderNum',
+                  message: 'Hello,\n\nPlease find attached the order receipt PDF for Order #$orderNum.\n\nThank you for choosing IQ POS!',
+                );
+
+                if (!ctx.mounted) return;
+
+                if (result.success) {
+                  Navigator.pop(dialogCtx);
+                  _showSnackBar('Order PDF successfully sent to $email!');
+                } else {
+                  setDialogState(() {
+                    isSending = false;
+                    errorMessage = result.message;
+                  });
+                }
+              } catch (e) {
+                if (!ctx.mounted) return;
+                setDialogState(() {
+                  isSending = false;
+                  errorMessage = 'Failed to generate or send PDF: $e';
+                });
+              }
+            }
+
+            return AlertDialog(
+              backgroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: const BorderSide(color: Color(0xFF10B981), width: 1.8),
+              ),
+              titlePadding: const EdgeInsets.fromLTRB(22, 20, 22, 12),
+              contentPadding: const EdgeInsets.fromLTRB(22, 0, 22, 12),
+              actionsPadding: const EdgeInsets.fromLTRB(22, 0, 22, 18),
+              title: Row(
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFECFDF5),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFF10B981), width: 1),
+                    ),
+                    child: const Icon(Icons.mark_email_read_rounded, color: Color(0xFF10B981), size: 20),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Send Order PDF',
+                          style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16, color: Colors.black),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Order #$orderNum • ₹${grandTotal.toStringAsFixed(2)}',
+                          style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w500, color: const Color(0xFF4B5563)),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              content: SizedBox(
+                width: 420,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Divider(height: 16, color: Color(0xFFE5E7EB)),
+                    Text(
+                      'Email Address',
+                      style: GoogleFonts.inter(fontWeight: FontWeight.w600, fontSize: 13, color: Colors.black),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: emailCtrl,
+                      enabled: !isSending,
+                      keyboardType: TextInputType.emailAddress,
+                      style: GoogleFonts.inter(color: Colors.black, fontSize: 13.5, fontWeight: FontWeight.w500),
+                      decoration: InputDecoration(
+                        hintText: 'Enter customer email address',
+                        hintStyle: GoogleFonts.inter(color: const Color(0xFF9CA3AF), fontSize: 13),
+                        prefixIcon: const Icon(Icons.alternate_email_rounded, color: Color(0xFF10B981), size: 18),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        filled: true,
+                        fillColor: const Color(0xFFF9FAFB),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: const BorderSide(color: Color(0xFFD1D5DB)),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: const BorderSide(color: Color(0xFF10B981), width: 1.5),
+                        ),
+                      ),
+                      onChanged: (_) {
+                        if (errorMessage != null) {
+                          setDialogState(() => errorMessage = null);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 8),
+
+                    // Floating / Inline @gmail.com shortcut button
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: InkWell(
+                        onTap: isSending ? null : appendGmail,
+                        borderRadius: BorderRadius.circular(20),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFECFDF5),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(color: const Color(0xFF10B981), width: 1),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.add_rounded, size: 14, color: Color(0xFF10B981)),
+                              const SizedBox(width: 4),
+                              Text(
+                                '@gmail.com',
+                                style: GoogleFonts.inter(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: const Color(0xFF047857),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+
+                    if (errorMessage != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF2F2),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFFF87171), width: 1),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.error_outline_rounded, color: Color(0xFFEF4444), size: 16),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                errorMessage!,
+                                style: GoogleFonts.inter(color: const Color(0xFFB91C1C), fontSize: 12, fontWeight: FontWeight.w500),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                // Red color Close Text button
+                TextButton(
+                  onPressed: isSending ? null : () => Navigator.pop(dialogCtx),
+                  child: Text(
+                    'Close',
+                    style: GoogleFonts.inter(
+                      color: const Color(0xFFEF4444),
+                      fontWeight: FontWeight.w700,
+                      fontSize: 14,
+                    ),
+                  ),
+                ),
+                // Send button: green text, light green bg, and green border
+                OutlinedButton(
+                  onPressed: isSending ? null : handleSend,
+                  style: OutlinedButton.styleFrom(
+                    backgroundColor: const Color(0xFFECFDF5),
+                    foregroundColor: const Color(0xFF059669),
+                    side: const BorderSide(color: Color(0xFF10B981), width: 1.3),
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  child: isSending
+                      ? Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Color(0xFF059669),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Sending...',
+                              style: GoogleFonts.inter(
+                                color: const Color(0xFF059669),
+                                fontWeight: FontWeight.w700,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        )
+                      : Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.send_rounded, size: 15, color: Color(0xFF059669)),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Send',
+                              style: GoogleFonts.inter(
+                                color: const Color(0xFF059669),
+                                fontWeight: FontWeight.w700,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                ),
+              ],
+            );
+          },
+        );
+      },
     );
   }
 
