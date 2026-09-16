@@ -115,6 +115,82 @@ function getCallbackUrl(req) {
 }
 
 /**
+ * GET /api/superadmin/email-settings
+ * Returns list of all registered businesses along with their email sender configuration.
+ * Safely masks client secret and tokens (never exposed).
+ */
+async function getAllEmailConfigs(req, res) {
+  try {
+    const query = `
+      SELECT
+        u.business_id,
+        COALESCE(NULLIF(u.company_name, ''), u.username) AS business_name,
+        COALESCE(NULLIF(u.industry, ''), 'Hospitality') AS business_type,
+        COALESCE(NULLIF(u.owner_name, ''), u.username) AS owner_name,
+        u.email AS business_contact_email,
+        COALESCE(u.status, 'Active') AS business_status,
+        e.id AS email_sender_id,
+        e.sender_email,
+        e.client_id,
+        CASE WHEN e.client_secret_encrypted IS NOT NULL AND TRIM(e.client_secret_encrypted) != '' THEN 1 ELSE 0 END AS client_secret_configured,
+        CASE WHEN e.refresh_token_encrypted IS NOT NULL AND TRIM(e.refresh_token_encrypted) != '' THEN 1 ELSE 0 END AS refresh_token_configured,
+        COALESCE(e.is_connected, 0) AS is_connected,
+        COALESCE(e.status, 'Inactive') AS sender_status,
+        e.last_tested_at,
+        e.updated_at
+      FROM users u
+      LEFT JOIN email_senders e ON e.business_id = u.business_id COLLATE utf8mb4_unicode_ci
+      WHERE u.role = 'Admin' OR u.company_name IS NOT NULL
+      GROUP BY u.business_id
+      ORDER BY u.created_at DESC
+    `;
+
+    const [rows] = await db.query(query);
+
+    const settings = rows.map((row) => {
+      const isConfigured = Boolean(row.sender_email && row.client_id);
+      const isConnected = Boolean(row.is_connected && row.refresh_token_configured);
+
+      let status = 'Unconfigured';
+      if (isConnected) {
+        status = 'Connected';
+      } else if (isConfigured) {
+        status = 'Pending OAuth';
+      }
+
+      return {
+        business_id: row.business_id,
+        business_name: row.business_name,
+        business_type: row.business_type,
+        owner_name: row.owner_name,
+        business_contact_email: row.business_contact_email,
+        business_status: row.business_status,
+        sender_email: row.sender_email || '',
+        client_id: row.client_id || '',
+        client_id_configured: Boolean(row.client_id),
+        client_secret_configured: Boolean(row.client_secret_configured),
+        is_connected: isConnected,
+        status: status,
+        last_tested_at: row.last_tested_at,
+        updated_at: row.updated_at,
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      count: settings.length,
+      settings,
+    });
+  } catch (error) {
+    console.error('getAllEmailConfigs error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to retrieve business email configurations.',
+    });
+  }
+}
+
+/**
  * GET /api/superadmin/email-settings/:business_id
  * Returns sanitized configuration status for a business.
  * NEVER returns the client secret or refresh token.
@@ -466,7 +542,11 @@ async function handleOAuthCallback(req, res) {
             }
           } catch (_) {}
           setTimeout(() => {
-            window.close();
+            if (window.opener && !window.opener.closed) {
+              window.close();
+            } else {
+              window.location.href = '/superadmin/email-settings#edit?id=${businessId}&connected=1';
+            }
           }, 1800);
         </script>
       </body>
@@ -689,6 +769,7 @@ async function sendReportEmail(req, res) {
 }
 
 module.exports = {
+  getAllEmailConfigs,
   getEmailConfig,
   saveEmailConfig,
   initiateOAuth,

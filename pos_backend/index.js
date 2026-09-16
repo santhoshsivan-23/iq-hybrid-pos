@@ -99,6 +99,14 @@ app.get('/superadmin/dashboard', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'superadmin', 'dashboard.html'));
 });
 
+app.get('/superadmin/email-settings', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'superadmin', 'email-settings.html'));
+});
+
+app.get('/superadmin/business-settings', (req, res) => {
+  res.redirect('/superadmin/email-settings');
+});
+
 // ── Routes ───────────────────────────────────────────
 const smartOrderRoutes = require('./routes/smartOrderRoutes');
 const categoryProductFilterRoutes = require('./routes/categoryProductFilterRoutes');
