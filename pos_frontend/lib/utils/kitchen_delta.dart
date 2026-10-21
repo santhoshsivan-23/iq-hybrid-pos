@@ -115,7 +115,7 @@ class KitchenDelta {
   /// Reads the delta out of a `/kitchen-batch` or `/kitchen-pending` response.
   factory KitchenDelta.fromResponse(Map<String, dynamic> body) {
     return KitchenDelta(
-      newItems: _linesFrom(body['new_items']),
+      newItems: _linesFrom(body['new_items'] ?? body['items']),
       voidItems: _linesFrom(body['void_items']),
       isFirstSend: body['first_send'] == true,
     );

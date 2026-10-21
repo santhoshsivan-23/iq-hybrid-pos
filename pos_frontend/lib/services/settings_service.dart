@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
@@ -9,10 +10,30 @@ import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 import '../constants/app_constants.dart';
 import '../models/floor_table_model.dart';
+import 'auth_service.dart';
+import 'firebase_service.dart';
+import 'floor_table_service.dart';
 
 class SettingsService {
   SettingsService._();
   static final SettingsService instance = SettingsService._();
+
+  Future<String> _resolveBusinessId() async {
+    try {
+      final user = await AuthService.instance.getStoredUser();
+      final id = user?.businessId.trim();
+      if (id != null && id.isNotEmpty) return id;
+    } catch (_) {}
+    return '100';
+  }
+
+  DocumentReference<Map<String, dynamic>> _settingsDoc(String businessId) {
+    return PosFirebaseService.instance.firestore
+        .collection('businesses')
+        .doc(businessId)
+        .collection('settings')
+        .doc('app_settings');
+  }
 
   /// Overridable for tests; defaults to a plain client.
   @visibleForTesting
@@ -230,7 +251,27 @@ class SettingsService {
       await prefs.setDouble(prefSyncedTaxKey, taxPct);
     } catch (_) {}
 
-    // 3. Sync with backend API
+    // 3. Sync with backend API or Firebase
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      try {
+        final businessId = await _resolveBusinessId();
+        await _settingsDoc(businessId).set({
+          'tax_percentage': taxPct.toString(),
+          'updated_at': DateTime.now().toIso8601String(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+        return {
+          'success': true,
+          'message': 'Tax percentage updated successfully.',
+        };
+      } catch (e) {
+        return {
+          'success': false,
+          'message': 'Saved locally in SQLite, but failed to sync with Firestore: $e',
+        };
+      }
+    }
+
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
       final response = await client
@@ -275,6 +316,16 @@ class SettingsService {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt(prefGridColumnsKey, columns);
+
+      if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+        final businessId = await _resolveBusinessId();
+        await _settingsDoc(businessId).set({
+          'product_grid_columns': columns.toString(),
+          'updated_at': DateTime.now().toIso8601String(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+        return true;
+      }
 
       // Optionally sync to backend setting key
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
@@ -593,6 +644,38 @@ class SettingsService {
 
   /// Get list of payment methods
   Future<List<Map<String, dynamic>>> getPaymentMethods({bool enabledOnly = false}) async {
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      try {
+        final businessId = await _resolveBusinessId();
+        final ref = PosFirebaseService.instance.firestore
+            .collection('businesses')
+            .doc(businessId)
+            .collection('payment_methods');
+
+        QuerySnapshot<Map<String, dynamic>> snap;
+        if (enabledOnly) {
+          snap = await ref.where('is_enabled', isEqualTo: true).get();
+        } else {
+          snap = await ref.get();
+        }
+
+        if (snap.docs.isNotEmpty) {
+          return snap.docs.map((d) {
+            final data = d.data();
+            final isEnabled = data['is_enabled'] == true || data['is_enabled'] == 1;
+            return {
+              'id': data['id'] ?? (int.tryParse(d.id) ?? d.id.hashCode.abs() % 1000000),
+              'name': data['name'] ?? '',
+              'code': data['code'] ?? d.id,
+              'is_enabled': isEnabled ? 1 : 0,
+            };
+          }).toList();
+        }
+      } catch (e) {
+        debugPrint('Firestore payment methods error: $e');
+      }
+    }
+
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/payment-methods${enabledOnly ? "?enabled_only=true" : ""}');
       final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
@@ -608,6 +691,26 @@ class SettingsService {
 
   /// Toggle payment method enable/disable
   Future<bool> togglePaymentMethod(int id, bool isEnabled) async {
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      try {
+        final businessId = await _resolveBusinessId();
+        await PosFirebaseService.instance.firestore
+            .collection('businesses')
+            .doc(businessId)
+            .collection('payment_methods')
+            .doc(id.toString())
+            .set({
+              'is_enabled': isEnabled,
+              'updated_at': DateTime.now().toIso8601String(),
+              'updatedAt': FieldValue.serverTimestamp(),
+            }, SetOptions(merge: true));
+        return true;
+      } catch (e) {
+        debugPrint('Firestore toggle payment method error: $e');
+        return false;
+      }
+    }
+
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/payment-methods/$id/toggle');
       final response = await client.put(
@@ -639,53 +742,78 @@ class SettingsService {
     List<FloorModel>? floors;
     final errors = <String>[];
 
-    // ── Tax ──────────────────────────────────────────────────────
-    try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
-          .timeout(const Duration(seconds: 10));
-
-      if (response.statusCode == 200) {
-        final body = jsonDecode(response.body) as Map<String, dynamic>;
-        if (body['success'] == true) {
-          final settings = body['settings'] as Map<String, dynamic>? ?? {};
-          final taxStr = settings['tax_percentage']?.toString() ?? '5.0';
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      try {
+        final businessId = await _resolveBusinessId();
+        final doc = await _settingsDoc(businessId).get();
+        if (doc.exists) {
+          final data = doc.data() ?? {};
+          final taxStr = data['tax_percentage']?.toString() ?? '5.0';
           tax = double.tryParse(taxStr) ?? 5.0;
         } else {
-          errors.add('Settings: ${body['message'] ?? 'unknown error'}');
+          tax = 5.0;
         }
-      } else {
-        errors.add('Settings: HTTP ${response.statusCode}');
+      } catch (e) {
+        errors.add('Firestore settings: $e');
       }
-    } catch (e) {
-      errors.add('Settings: $e');
-      debugPrint('SyncSettings: tax fetch failed: $e');
-    }
 
-    // ── Floors ───────────────────────────────────────────────────
-    try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors');
-      final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
-          .timeout(const Duration(seconds: 10));
+      try {
+        final floorsRes = await FloorTableService.instance.getFloors();
+        if (floorsRes['success'] == true) {
+          floors = (floorsRes['floors'] as List<FloorModel>?) ?? [];
+        }
+      } catch (e) {
+        errors.add('Firestore floors: $e');
+      }
+    } else {
+      // ── Tax ──────────────────────────────────────────────────────
+      try {
+        final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+        final response = await client
+            .get(uri, headers: AppConstants.apiHeaders)
+            .timeout(const Duration(seconds: 10));
 
-      if (response.statusCode == 200) {
-        final body = jsonDecode(response.body) as Map<String, dynamic>;
-        if (body['success'] == true) {
-          final rawList = body['floors'] as List<dynamic>? ?? [];
-          floors = rawList
-              .map((item) => FloorModel.fromJson(item as Map<String, dynamic>))
-              .toList();
+        if (response.statusCode == 200) {
+          final body = jsonDecode(response.body) as Map<String, dynamic>;
+          if (body['success'] == true) {
+            final settings = body['settings'] as Map<String, dynamic>? ?? {};
+            final taxStr = settings['tax_percentage']?.toString() ?? '5.0';
+            tax = double.tryParse(taxStr) ?? 5.0;
+          } else {
+            errors.add('Settings: ${body['message'] ?? 'unknown error'}');
+          }
         } else {
-          errors.add('Floors: ${body['message'] ?? 'unknown error'}');
+          errors.add('Settings: HTTP ${response.statusCode}');
         }
-      } else {
-        errors.add('Floors: HTTP ${response.statusCode}');
+      } catch (e) {
+        errors.add('Settings: $e');
+        debugPrint('SyncSettings: tax fetch failed: $e');
       }
-    } catch (e) {
-      errors.add('Floors: $e');
-      debugPrint('SyncSettings: floors fetch failed: $e');
+
+      // ── Floors ───────────────────────────────────────────────────
+      try {
+        final uri = Uri.parse('${AppConstants.baseUrl}/api/floors');
+        final response = await client
+            .get(uri, headers: AppConstants.apiHeaders)
+            .timeout(const Duration(seconds: 10));
+
+        if (response.statusCode == 200) {
+          final body = jsonDecode(response.body) as Map<String, dynamic>;
+          if (body['success'] == true) {
+            final rawList = body['floors'] as List<dynamic>? ?? [];
+            floors = rawList
+                .map((item) => FloorModel.fromJson(item as Map<String, dynamic>))
+                .toList();
+          } else {
+            errors.add('Floors: ${body['message'] ?? 'unknown error'}');
+          }
+        } else {
+          errors.add('Floors: HTTP ${response.statusCode}');
+        }
+      } catch (e) {
+        errors.add('Floors: $e');
+        debugPrint('SyncSettings: floors fetch failed: $e');
+      }
     }
 
     // ── Persist to SQLite & SharedPreferences ────────────────────

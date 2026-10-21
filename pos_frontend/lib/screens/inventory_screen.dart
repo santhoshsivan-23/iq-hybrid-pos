@@ -5,7 +5,6 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/category_model.dart';
 import '../models/product_model.dart';
-import '../services/category_service.dart';
 import '../services/product_lookup_service.dart';
 import '../services/product_service.dart';
 import '../state/product_catalog.dart';
@@ -220,6 +219,19 @@ class _InventoryScreenState extends State<InventoryScreen>
     _loadDataFromCatalog();
   }
 
+  String _resolveProductCategoryName(ProductModel product) {
+    if (product.categoryName != null && product.categoryName!.trim().isNotEmpty) {
+      return product.categoryName!;
+    }
+    if (product.categoryId != null) {
+      final match = _allCategories.where((c) => c.id == product.categoryId).firstOrNull;
+      if (match != null && match.name.trim().isNotEmpty) {
+        return match.name;
+      }
+    }
+    return 'Uncategorized';
+  }
+
   void _loadDataFromCatalog({int? page}) {
     if (page != null) _currentPage = page;
     final allProds = ProductCatalog.instance.products;
@@ -242,7 +254,8 @@ class _InventoryScreenState extends State<InventoryScreen>
     final filtered = allProds.where((p) {
       // Category filter
       if (catFilter.isNotEmpty && catFilter != 'all') {
-        final matchesCatName = p.categoryName != null && p.categoryName!.toLowerCase() == catFilter;
+        final resolvedCatName = _resolveProductCategoryName(p).toLowerCase();
+        final matchesCatName = resolvedCatName == catFilter;
         final matchesCatId = matchedCatId != null && p.categoryId == matchedCatId;
         if (!matchesCatName && !matchesCatId) {
           return false;
@@ -460,7 +473,13 @@ class _InventoryScreenState extends State<InventoryScreen>
       _brandCtrl.text = product?.brand ?? '';
       _priceCtrl.text = product != null ? product.price.toString() : '';
       _productImageUrl = product?.imageUrl;
-      _selectedCategoryId = product?.categoryId;
+      _selectedCategoryId = product?.categoryId ??
+          (product?.categoryName != null
+              ? _allCategories
+                  .where((c) => c.name.toLowerCase() == product!.categoryName!.toLowerCase())
+                  .firstOrNull
+                  ?.id
+              : null);
       _productStatus = product?.status ?? 'Active';
 
       // Populate Modifiers if Editing or creating a Modifier Product
@@ -553,6 +572,11 @@ class _InventoryScreenState extends State<InventoryScreen>
         ? _productImageUrl
         : null;
 
+    final String? selectedCategoryName = _allCategories
+        .where((c) => c.id == _selectedCategoryId)
+        .map((c) => c.name)
+        .firstOrNull;
+
     final Map<String, dynamic> res;
     if (_editingProduct != null) {
       res = await ProductService.instance.updateProduct(
@@ -560,6 +584,7 @@ class _InventoryScreenState extends State<InventoryScreen>
         name: _nameCtrl.text.trim(),
         subtitle: _subtitleCtrl.text.trim(),
         categoryId: _selectedCategoryId,
+        categoryName: selectedCategoryName,
         sku: _skuCtrl.text.trim(),
         brand: _brandCtrl.text.trim(),
         price: price,
@@ -576,6 +601,7 @@ class _InventoryScreenState extends State<InventoryScreen>
         name: _nameCtrl.text.trim(),
         subtitle: _subtitleCtrl.text.trim(),
         categoryId: _selectedCategoryId,
+        categoryName: selectedCategoryName,
         sku: _skuCtrl.text.trim(),
         brand: _brandCtrl.text.trim(),
         price: price,
@@ -603,8 +629,15 @@ class _InventoryScreenState extends State<InventoryScreen>
       // between them.
       final saved = res['product'];
       if (saved is Map) {
+        final productMap = Map<String, dynamic>.from(saved);
+        if (selectedCategoryName != null &&
+            (productMap['category_name'] == null ||
+             productMap['category_name'].toString().isEmpty)) {
+          productMap['category_name'] = selectedCategoryName;
+          productMap['categoryName'] = selectedCategoryName;
+        }
         ProductCatalog.instance.saveProduct(
-          ProductModel.fromJson(Map<String, dynamic>.from(saved)),
+          ProductModel.fromJson(productMap),
         );
       }
       // Automatically trigger Header Refresh to fetch complete latest data,
@@ -1604,7 +1637,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                                 vertical: 18,
                               ),
                               child: Text(
-                                product.categoryName ?? 'Uncategorized',
+                                _resolveProductCategoryName(product),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: GoogleFonts.inter(
@@ -2119,7 +2152,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            product.categoryName ?? 'General',
+                            _resolveProductCategoryName(product),
                             style: GoogleFonts.inter(
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
@@ -2214,7 +2247,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                             vertical: 8,
                           ),
                           itemCount: product.modifiers.length,
-                          separatorBuilder: (_, __) => const Divider(
+                          separatorBuilder: (_, _) => const Divider(
                             height: 1,
                             color: Color(0xFFF0F0F0),
                           ),
@@ -2411,7 +2444,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            product.categoryName ?? 'General',
+                            _resolveProductCategoryName(product),
                             style: GoogleFonts.inter(
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
@@ -2506,7 +2539,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                             vertical: 8,
                           ),
                           itemCount: product.comboItems.length,
-                          separatorBuilder: (_, __) => const Divider(
+                          separatorBuilder: (_, _) => const Divider(
                             height: 1,
                             color: Color(0xFFF0F0F0),
                           ),
@@ -3383,7 +3416,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                 shrinkWrap: true,
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 itemCount: matchingProds.length,
-                separatorBuilder: (_, __) =>
+                separatorBuilder: (_, _) =>
                     const Divider(height: 1, color: Color(0xFFF0F0F0)),
                 itemBuilder: (context, idx) {
                   final prod = matchingProds[idx];
@@ -3450,7 +3483,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                       ],
                     ),
                     subtitle: Text(
-                      '₹${prod.price.toStringAsFixed(2)} • ${prod.categoryName ?? "General"}',
+                      '₹${prod.price.toStringAsFixed(2)} • ${_resolveProductCategoryName(prod)}',
                       style: GoogleFonts.inter(
                         fontSize: 11,
                         color: AppConstants.posTextMedium,
@@ -3684,7 +3717,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              '₹${prod.price.toStringAsFixed(2)} • ${prod.categoryName ?? "General"}',
+                              '₹${prod.price.toStringAsFixed(2)} • ${_resolveProductCategoryName(prod)}',
                               style: GoogleFonts.inter(
                                 fontSize: 11,
                                 color: AppConstants.posTextMedium,

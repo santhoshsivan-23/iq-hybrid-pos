@@ -7,6 +7,7 @@ import '../constants/app_constants.dart';
 import '../data/product_repository.dart';
 import '../models/product_model.dart';
 import 'auth_service.dart';
+import 'firebase_service.dart';
 
 // ══════════════════════════════════════════════════════
 //  PRODUCT LOOKUP SERVICE
@@ -132,6 +133,10 @@ class ProductLookupService {
       return BarcodeLookupResult.found(local);
     }
 
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      return _findByBarcodeFirebase(code);
+    }
+
     try {
       final uri = Uri.parse(
         '${AppConstants.baseUrl}/api/products/barcode/${Uri.encodeComponent(code)}',
@@ -182,6 +187,49 @@ class ProductLookupService {
     } catch (error) {
       debugPrint('Local barcode lookup unavailable: $error');
       return null;
+    }
+  }
+
+  Future<BarcodeLookupResult> _findByBarcodeFirebase(String code) async {
+    try {
+      final businessId = await resolveBusinessId();
+      final effectiveBusinessId = businessId.isEmpty ? '100' : businessId;
+      final ref = PosFirebaseService.instance.firestore
+          .collection('businesses')
+          .doc(effectiveBusinessId)
+          .collection('products');
+
+      // Query by SKU first
+      var querySnapshot = await ref
+          .where('sku', isEqualTo: code)
+          .limit(1)
+          .get()
+          .timeout(_timeout);
+
+      // Fallback query by barcode
+      if (querySnapshot.docs.isEmpty) {
+        querySnapshot = await ref
+            .where('barcode', isEqualTo: code)
+            .limit(1)
+            .get()
+            .timeout(_timeout);
+      }
+
+      if (querySnapshot.docs.isEmpty) {
+        return const BarcodeLookupResult.notFound();
+      }
+
+      final doc = querySnapshot.docs.first;
+      final raw = doc.data();
+      final product = ProductModel.fromJson({
+        ...raw,
+        'id': raw['id'] ?? (int.tryParse(doc.id) ?? doc.id.hashCode.abs() % 1000000),
+      });
+
+      _cache[code] = product;
+      return BarcodeLookupResult.found(product);
+    } catch (e) {
+      return BarcodeLookupResult.failed('Firestore barcode lookup error: $e');
     }
   }
 

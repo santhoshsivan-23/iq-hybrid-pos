@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
@@ -6,6 +7,7 @@ import '../data/floor_table_repository.dart';
 import '../models/floor_table_model.dart';
 import '../state/floor_plan_state.dart';
 import 'auth_service.dart';
+import 'firebase_service.dart';
 import 'settings_service.dart';
 
 class FloorTableService {
@@ -27,14 +29,25 @@ class FloorTableService {
     }
   }
 
+  CollectionReference<Map<String, dynamic>> _floorsRef(String businessId) {
+    final bid = businessId.isEmpty ? '100' : businessId;
+    return PosFirebaseService.instance.firestore
+        .collection('businesses')
+        .doc(bid)
+        .collection('floors');
+  }
+
+  CollectionReference<Map<String, dynamic>> _tablesRef(String businessId) {
+    final bid = businessId.isEmpty ? '100' : businessId;
+    return PosFirebaseService.instance.firestore
+        .collection('businesses')
+        .doc(bid)
+        .collection('tables');
+  }
+
   // ── FLOOR APIs ────────────────────────────────────
 
   /// Get list of floors.
-  ///
-  /// When [forceApi] is false (the default), the in-memory FloorPlanState
-  /// is checked first, then SQLite, and the API is only reached if both are
-  /// empty. The Repository / FloorPlanState layer handles all of that; this
-  /// method is the raw network path used by the repository itself.
   Future<Map<String, dynamic>> getFloors({bool forceApi = false}) async {
     if (!forceApi) {
       // 1. Check in-memory state first (free).
@@ -49,6 +62,61 @@ class FloorTableService {
       }
     }
 
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      return _getFloorsFirebase();
+    }
+    return _getFloorsHttp();
+  }
+
+  Future<Map<String, dynamic>> _getFloorsFirebase() async {
+    try {
+      final businessId = await _resolveBusinessId();
+      final floorsSnap = await _floorsRef(businessId).get();
+      final tablesSnap = await _tablesRef(businessId).get();
+
+      // Count tables per floor
+      final Map<int, int> tableCounts = {};
+      for (final doc in tablesSnap.docs) {
+        final data = doc.data();
+        final rawFloorId = data['floor_id'] ?? data['floorId'];
+        final fId = rawFloorId is int ? rawFloorId : (int.tryParse(rawFloorId?.toString() ?? '') ?? 0);
+        tableCounts[fId] = (tableCounts[fId] ?? 0) + 1;
+      }
+
+      final floors = floorsSnap.docs.map((doc) {
+        final data = doc.data();
+        final id = data['id'] is int ? (data['id'] as int) : (int.tryParse(doc.id) ?? doc.id.hashCode.abs() % 1000000);
+        final count = tableCounts[id] ?? (data['table_count'] ?? data['tableCount'] ?? 0);
+        return FloorModel.fromJson({
+          ...data,
+          'id': id,
+          'table_count': count,
+        });
+      }).toList();
+
+      floors.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+
+      // Keep SQLite caches in sync
+      await SettingsService.instance.saveFloorsToSqlite(floors);
+      if (businessId.isNotEmpty) {
+        await FloorTableRepository.instance.upsertFloorsLocally(businessId, floors);
+      }
+
+      return {'success': true, 'floors': floors};
+    } catch (e) {
+      final fallbackFloors = await SettingsService.instance.getFloorsFromSqlite();
+      if (fallbackFloors.isNotEmpty) {
+        return {'success': true, 'floors': fallbackFloors};
+      }
+      return {
+        'success': false,
+        'message': 'Error loading floors from Firestore: $e',
+        'floors': <FloorModel>[],
+      };
+    }
+  }
+
+  Future<Map<String, dynamic>> _getFloorsHttp() async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/floors');
       final response = await client
@@ -62,8 +130,7 @@ class FloorTableService {
             .map((item) => FloorModel.fromJson(item as Map<String, dynamic>))
             .toList();
 
-        // Keep the legacy settings-service SQLite cache in sync as well,
-        // so the existing floor_tax_sqlite_sync_test continues to pass.
+        // Keep the legacy settings-service SQLite cache in sync as well
         await SettingsService.instance.saveFloorsToSqlite(floors);
 
         return {'success': true, 'floors': floors};
@@ -89,10 +156,50 @@ class FloorTableService {
   }
 
   /// Add new floor.
-  ///
-  /// On success, writes through to the new FloorTableRepository cache and
-  /// notifies FloorPlanState so the Dine-In screen updates instantly.
   Future<Map<String, dynamic>> addFloor(String name) async {
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      return _addFloorFirebase(name);
+    }
+    return _addFloorHttp(name);
+  }
+
+  Future<Map<String, dynamic>> _addFloorFirebase(String name) async {
+    try {
+      final businessId = await _resolveBusinessId();
+      final now = DateTime.now();
+      final id = now.millisecondsSinceEpoch % 1000000;
+
+      final newFloor = FloorModel(
+        id: id,
+        name: name,
+        tableCount: 0,
+        createdAt: now.toIso8601String(),
+      );
+
+      await _floorsRef(businessId).doc(id.toString()).set({
+        ...newFloor.toJson(),
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      // Update SQLite and local repository
+      await SettingsService.instance.insertFloorInSqlite(newFloor);
+      if (businessId.isNotEmpty) {
+        await FloorTableRepository.instance.upsertFloorsLocally(businessId, [newFloor]);
+        await FloorPlanState.instance.refresh();
+      }
+
+      return {
+        'success': true,
+        'message': 'Floor added successfully.',
+        'floor': newFloor.toJson(),
+      };
+    } catch (e) {
+      return {'success': false, 'message': 'Error adding floor to Firestore: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> _addFloorHttp(String name) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/floors');
       final response = await client
@@ -107,14 +214,11 @@ class FloorTableService {
       if (body['success'] == true && body['floor'] != null) {
         final newFloor =
             FloorModel.fromJson(body['floor'] as Map<String, dynamic>);
-        // Legacy SQLite (settings service).
         await SettingsService.instance.insertFloorInSqlite(newFloor);
-        // New FloorTableCache.
         final businessId = await _resolveBusinessId();
         if (businessId.isNotEmpty) {
           await FloorTableRepository.instance
               .upsertFloorsLocally(businessId, [newFloor]);
-          // Mark state stale so next Dine-In open re-reads.
           await FloorPlanState.instance.refresh();
         }
       }
@@ -126,6 +230,38 @@ class FloorTableService {
 
   /// Update floor name.
   Future<Map<String, dynamic>> updateFloor(int id, String name) async {
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      return _updateFloorFirebase(id, name);
+    }
+    return _updateFloorHttp(id, name);
+  }
+
+  Future<Map<String, dynamic>> _updateFloorFirebase(int id, String name) async {
+    try {
+      final businessId = await _resolveBusinessId();
+      await _floorsRef(businessId).doc(id.toString()).set({
+        'name': name,
+        'updated_at': DateTime.now().toIso8601String(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      await SettingsService.instance.updateFloorInSqlite(id, name);
+      if (businessId.isNotEmpty) {
+        await FloorTableRepository.instance
+            .upsertFloorsLocally(businessId, [FloorModel(id: id, name: name)]);
+        await FloorPlanState.instance.refresh();
+      }
+
+      return {
+        'success': true,
+        'message': 'Floor updated successfully.',
+      };
+    } catch (e) {
+      return {'success': false, 'message': 'Error updating floor in Firestore: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> _updateFloorHttp(int id, String name) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/$id');
       final response = await client
@@ -139,8 +275,6 @@ class FloorTableService {
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       if (body['success'] == true) {
         await SettingsService.instance.updateFloorInSqlite(id, name);
-        // Refresh cache — cheapest correct approach since we don't have the
-        // full updated floor object returned here.
         final businessId = await _resolveBusinessId();
         if (businessId.isNotEmpty) {
           await FloorTableRepository.instance
@@ -157,6 +291,39 @@ class FloorTableService {
 
   /// Delete floor.
   Future<Map<String, dynamic>> deleteFloor(int id) async {
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      return _deleteFloorFirebase(id);
+    }
+    return _deleteFloorHttp(id);
+  }
+
+  Future<Map<String, dynamic>> _deleteFloorFirebase(int id) async {
+    try {
+      final businessId = await _resolveBusinessId();
+      await _floorsRef(businessId).doc(id.toString()).delete();
+
+      // Also clean up any tables for this floor
+      final tablesSnap = await _tablesRef(businessId).where('floor_id', isEqualTo: id).get();
+      for (final doc in tablesSnap.docs) {
+        await doc.reference.delete();
+      }
+
+      await SettingsService.instance.deleteFloorFromSqlite(id);
+      if (businessId.isNotEmpty) {
+        await FloorTableRepository.instance.removeFloorLocally(businessId, id);
+        await FloorPlanState.instance.refresh();
+      }
+
+      return {
+        'success': true,
+        'message': 'Floor deleted successfully.',
+      };
+    } catch (e) {
+      return {'success': false, 'message': 'Error deleting floor from Firestore: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> _deleteFloorHttp(int id) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/$id');
       final response = await client
@@ -181,10 +348,43 @@ class FloorTableService {
   // ── TABLE APIs ────────────────────────────────────
 
   /// Get list of tables (filter by floorId optional).
-  ///
-  /// This is the raw network path. Screens should read from FloorPlanState
-  /// rather than calling this directly, so navigation is free.
   Future<Map<String, dynamic>> getTables({int? floorId}) async {
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      return _getTablesFirebase(floorId: floorId);
+    }
+    return _getTablesHttp(floorId: floorId);
+  }
+
+  Future<Map<String, dynamic>> _getTablesFirebase({int? floorId}) async {
+    try {
+      final businessId = await _resolveBusinessId();
+      Query<Map<String, dynamic>> query = _tablesRef(businessId);
+      if (floorId != null) {
+        query = query.where('floor_id', isEqualTo: floorId);
+      }
+
+      final querySnapshot = await query.get();
+      final tables = querySnapshot.docs.map((doc) {
+        final data = doc.data();
+        return TableModel.fromJson({
+          ...data,
+          'id': data['id'] ?? (int.tryParse(doc.id) ?? doc.id.hashCode.abs() % 1000000),
+        });
+      }).toList();
+
+      tables.sort((a, b) => a.tableName.toLowerCase().compareTo(b.tableName.toLowerCase()));
+
+      return {'success': true, 'tables': tables};
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error loading tables from Firestore: $e',
+        'tables': <TableModel>[],
+      };
+    }
+  }
+
+  Future<Map<String, dynamic>> _getTablesHttp({int? floorId}) async {
     try {
       final q = floorId != null ? '?floor_id=$floorId' : '';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/tables$q');
@@ -217,6 +417,75 @@ class FloorTableService {
 
   /// Add new table under floor.
   Future<Map<String, dynamic>> addTable({
+    required int floorId,
+    required String tableName,
+    String status = 'Available',
+  }) async {
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      return _addTableFirebase(
+        floorId: floorId,
+        tableName: tableName,
+        status: status,
+      );
+    }
+    return _addTableHttp(
+      floorId: floorId,
+      tableName: tableName,
+      status: status,
+    );
+  }
+
+  Future<Map<String, dynamic>> _addTableFirebase({
+    required int floorId,
+    required String tableName,
+    String status = 'Available',
+  }) async {
+    try {
+      final businessId = await _resolveBusinessId();
+      final now = DateTime.now();
+      final id = now.millisecondsSinceEpoch % 1000000;
+
+      // Look up floor name
+      String? floorName;
+      try {
+        final fDoc = await _floorsRef(businessId).doc(floorId.toString()).get();
+        if (fDoc.exists) {
+          floorName = fDoc.data()?['name']?.toString();
+        }
+      } catch (_) {}
+
+      final newTable = TableModel(
+        id: id,
+        floorId: floorId,
+        floorName: floorName,
+        tableName: tableName,
+        status: status,
+        hasActiveOrder: false,
+        createdAt: now.toIso8601String(),
+      );
+
+      await _tablesRef(businessId).doc(id.toString()).set({
+        ...newTable.toJson(),
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      if (businessId.isNotEmpty) {
+        await FloorTableRepository.instance.upsertTablesLocally(businessId, [newTable]);
+        await FloorPlanState.instance.refresh();
+      }
+
+      return {
+        'success': true,
+        'message': 'Table added successfully.',
+        'table': newTable.toJson(),
+      };
+    } catch (e) {
+      return {'success': false, 'message': 'Error adding table to Firestore: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> _addTableHttp({
     required int floorId,
     required String tableName,
     String status = 'Available',
@@ -258,6 +527,71 @@ class FloorTableService {
     int? floorId,
     required String tableName,
   }) async {
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      return _updateTableFirebase(
+        id: id,
+        floorId: floorId,
+        tableName: tableName,
+      );
+    }
+    return _updateTableHttp(
+      id: id,
+      floorId: floorId,
+      tableName: tableName,
+    );
+  }
+
+  Future<Map<String, dynamic>> _updateTableFirebase({
+    required int id,
+    int? floorId,
+    required String tableName,
+  }) async {
+    try {
+      final businessId = await _resolveBusinessId();
+      final Map<String, dynamic> updateData = {
+        'id': id,
+        'table_name': tableName,
+        'tableName': tableName,
+        'updated_at': DateTime.now().toIso8601String(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+      if (floorId != null) {
+        updateData['floor_id'] = floorId;
+        updateData['floorId'] = floorId;
+      }
+
+      await _tablesRef(businessId).doc(id.toString()).set(
+        updateData,
+        SetOptions(merge: true),
+      );
+
+      final doc = await _tablesRef(businessId).doc(id.toString()).get();
+      final updated = TableModel.fromJson({
+        ...doc.data() ?? {},
+        'id': id,
+        'table_name': tableName,
+      });
+
+      if (businessId.isNotEmpty) {
+        await FloorTableRepository.instance.upsertTablesLocally(businessId, [updated]);
+        await FloorPlanState.instance.refresh();
+      }
+
+      return {
+        'success': true,
+        'message': 'Table updated successfully.',
+        'table': updated.toJson(),
+      };
+    } catch (e) {
+      return {'success': false, 'message': 'Error updating table in Firestore: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> _updateTableHttp({
+    required int id,
+    int? floorId,
+    required String tableName,
+  }) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$id');
       final response = await client
@@ -289,10 +623,37 @@ class FloorTableService {
   }
 
   /// Update table status ('Available' | 'Reserved').
-  ///
-  /// After the API confirms the change, updates FloorPlanState immediately
-  /// so the Dine-In grid repaints without a table refetch.
-  Future<Map<String, dynamic>> updateTableStatus(
+  Future<Map<String, dynamic>> updateTableStatus(int id, String status) async {
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      return _updateTableStatusFirebase(id, status);
+    }
+    return _updateTableStatusHttp(id, status);
+  }
+
+  Future<Map<String, dynamic>> _updateTableStatusFirebase(int id, String status) async {
+    try {
+      final businessId = await _resolveBusinessId();
+      await _tablesRef(businessId).doc(id.toString()).set({
+        'status': status,
+        'updated_at': DateTime.now().toIso8601String(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      await FloorPlanState.instance.onTableStatusChanged(
+        tableId: id,
+        status: status,
+      );
+
+      return {
+        'success': true,
+        'message': 'Table status updated successfully.',
+      };
+    } catch (e) {
+      return {'success': false, 'message': 'Error updating table status: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> _updateTableStatusHttp(
       int id, String status) async {
     try {
       final uri =
@@ -321,6 +682,32 @@ class FloorTableService {
 
   /// Delete table.
   Future<Map<String, dynamic>> deleteTable(int id) async {
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      return _deleteTableFirebase(id);
+    }
+    return _deleteTableHttp(id);
+  }
+
+  Future<Map<String, dynamic>> _deleteTableFirebase(int id) async {
+    try {
+      final businessId = await _resolveBusinessId();
+      await _tablesRef(businessId).doc(id.toString()).delete();
+
+      if (businessId.isNotEmpty) {
+        await FloorTableRepository.instance.removeTableLocally(businessId, id);
+        await FloorPlanState.instance.refresh();
+      }
+
+      return {
+        'success': true,
+        'message': 'Table deleted successfully.',
+      };
+    } catch (e) {
+      return {'success': false, 'message': 'Error deleting table from Firestore: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> _deleteTableHttp(int id) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$id');
       final response = await client
@@ -340,4 +727,44 @@ class FloorTableService {
       return {'success': false, 'message': 'Error connecting to server: $e'};
     }
   }
+
+  // ── Real-Time Streams ──
+  Stream<List<FloorModel>> streamFloors() async* {
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      final businessId = await _resolveBusinessId();
+      yield* _floorsRef(businessId).snapshots().map((snapshot) {
+        final list = snapshot.docs.map((doc) {
+          final data = doc.data();
+          return FloorModel.fromJson({
+            ...data,
+            'id': data['id'] ?? (int.tryParse(doc.id) ?? doc.id.hashCode.abs() % 1000000),
+          });
+        }).toList();
+        list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+        return list;
+      });
+    }
+  }
+
+  Stream<List<TableModel>> streamTables({int? floorId}) async* {
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      final businessId = await _resolveBusinessId();
+      Query<Map<String, dynamic>> q = _tablesRef(businessId);
+      if (floorId != null) {
+        q = q.where('floor_id', isEqualTo: floorId);
+      }
+      yield* q.snapshots().map((snapshot) {
+        final list = snapshot.docs.map((doc) {
+          final data = doc.data();
+          return TableModel.fromJson({
+            ...data,
+            'id': data['id'] ?? (int.tryParse(doc.id) ?? doc.id.hashCode.abs() % 1000000),
+          });
+        }).toList();
+        list.sort((a, b) => a.tableName.toLowerCase().compareTo(b.tableName.toLowerCase()));
+        return list;
+      });
+    }
+  }
 }
+

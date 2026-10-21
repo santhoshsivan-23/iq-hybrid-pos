@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_frontend/services/order_pdf_service.dart';
 import 'package:flutter_frontend/services/report_email_service.dart';
+import 'package:flutter_frontend/services/report_storage_service.dart';
 
 class TestMockHttpClient extends http.BaseClient {
   http.BaseRequest? capturedRequest;
@@ -132,6 +133,85 @@ void main() {
 
       final magicHeader = String.fromCharCodes(bytes.sublist(0, 5));
       expect(magicHeader, equals('%PDF-'));
+    });
+
+    test('generateAnalyticsReportPdf creates valid standardized executive report with KPIs and tables', () async {
+      final sampleStats = <String, dynamic>{
+        'total_sales': 12500.0,
+        'net_sales': 11800.0,
+        'total_revenue': 12500.0,
+        'total_orders': 45,
+        'completed_orders': 42,
+        'cancelled_orders': 3,
+        'total_discount': 250.0,
+        'total_tax': 450.0,
+        'avg_order_value': 277.78,
+      };
+
+      final paymentBreakdown = [
+        {'payment_method': 'Cash', 'order_count': 25, 'total_amount': 7000.0, 'percentage': 56.0},
+        {'payment_method': 'UPI / Card', 'order_count': 20, 'total_amount': 5500.0, 'percentage': 44.0},
+      ];
+
+      final orderTypeBreakdown = [
+        {'order_type': 'QuickSale', 'order_count': 30, 'total_amount': 8000.0, 'percentage': 64.0},
+        {'order_type': 'DineIn', 'order_count': 15, 'total_amount': 4500.0, 'percentage': 36.0},
+      ];
+
+      final productAnalysis = [
+        {'product_name': 'Chicken Biryani', 'category_name': 'Main Course', 'quantity_sold': 28, 'total_revenue': 4200.0},
+        {'product_name': 'Paneer Tikka', 'category_name': 'Starters', 'quantity_sold': 18, 'total_revenue': 2700.0},
+      ];
+
+      final categoryAnalysis = [
+        {'category_name': 'Main Course', 'items_sold': 45, 'total_revenue': 7500.0, 'percentage': 60.0},
+        {'category_name': 'Starters', 'items_sold': 30, 'total_revenue': 5000.0, 'percentage': 40.0},
+      ];
+
+      final pdfFile = await OrderPdfService.instance.generateAnalyticsReportPdf(
+        stats: sampleStats,
+        paymentBreakdown: paymentBreakdown,
+        orderTypeBreakdown: orderTypeBreakdown,
+        productAnalysis: productAnalysis,
+        categoryAnalysis: categoryAnalysis,
+        startDate: '2026-10-01',
+        endDate: '2026-10-07',
+        businessName: 'Royal Spice Kitchen',
+        businessId: 'BIZ-101',
+        saveToReportsFolder: false,
+      );
+
+      expect(pdfFile.existsSync(), isTrue);
+      expect(pdfFile.path, contains('IQ_POS_Analytics_2026-10-01_to_2026-10-07.pdf'));
+
+      final bytes = await pdfFile.readAsBytes();
+      expect(bytes.length, greaterThan(2000));
+
+      final magicHeader = String.fromCharCodes(bytes.sublist(0, 5));
+      expect(magicHeader, equals('%PDF-'));
+    });
+
+    test('generateAnalyticsReportPdf with saveToReportsFolder: true saves to Downloads/IQPOS/Reports directory', () async {
+      ReportStorageService.rootOverride = tempDir.path;
+
+      try {
+        final pdfFile = await OrderPdfService.instance.generateAnalyticsReportPdf(
+          stats: {'total_sales': 5000.0, 'net_sales': 5000.0, 'total_orders': 10},
+          startDate: '2026-10-10',
+          endDate: '2026-10-10',
+          saveToReportsFolder: true,
+        );
+
+        expect(pdfFile.existsSync(), isTrue);
+        expect(pdfFile.path, contains('IQPOS'));
+        expect(pdfFile.path, contains('Reports'));
+        expect(pdfFile.path, contains('Analytics Report'));
+
+        final bytes = await pdfFile.readAsBytes();
+        expect(bytes.length, greaterThan(1000));
+      } finally {
+        ReportStorageService.rootOverride = null;
+      }
     });
   });
 

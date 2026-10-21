@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 import '../constants/app_constants.dart';
 import '../state/floor_plan_state.dart';
 import 'auth_service.dart';
+import 'firebase_service.dart';
 import 'terminal_service.dart';
 
 /// A live order pushed from the backend when another terminal rings one up.
@@ -88,25 +91,29 @@ class OrderEvent {
       return v != 0;
     }
 
+    final idVal = json['order_id'] ?? json['orderId'] ?? json['id'];
+    final tIdVal = json['terminal_id'] ?? json['terminalId'];
+    final tblIdVal = json['table_id'] ?? json['tableId'];
+
     return OrderEvent(
-      orderId: AppConstants.parseInt(json['order_id']),
-      orderNumber: json['order_number']?.toString() ?? '',
-      terminalId: json['terminal_id'] == null
+      orderId: AppConstants.parseInt(idVal),
+      orderNumber: (json['order_number'] ?? json['orderNumber'])?.toString() ?? '',
+      terminalId: tIdVal == null
           ? null
-          : AppConstants.parseInt(json['terminal_id']),
-      terminalName: json['terminal_name']?.toString() ?? 'Unknown terminal',
-      terminalType: json['terminal_type']?.toString(),
-      orderType: json['order_type']?.toString() ?? 'QuickSale',
-      orderStatus: json['order_status']?.toString() ?? '',
-      printReceipt: parsePR(json['print_receipt']),
-      tableId: json['table_id'] == null
+          : AppConstants.parseInt(tIdVal),
+      terminalName: (json['terminal_name'] ?? json['terminalName'])?.toString() ?? 'Unknown terminal',
+      terminalType: (json['terminal_type'] ?? json['terminalType'])?.toString(),
+      orderType: (json['order_type'] ?? json['orderType'])?.toString() ?? 'QuickSale',
+      orderStatus: (json['order_status'] ?? json['orderStatus'])?.toString() ?? '',
+      printReceipt: parsePR(json['print_receipt'] ?? json['printReceipt']),
+      tableId: tblIdVal == null
           ? null
-          : AppConstants.parseInt(json['table_id']),
-      tableName: json['table_name']?.toString(),
-      customerName: json['customer_name']?.toString(),
+          : AppConstants.parseInt(tblIdVal),
+      tableName: (json['table_name'] ?? json['tableName'])?.toString(),
+      customerName: (json['customer_name'] ?? json['customerName'])?.toString(),
       username: json['username']?.toString(),
-      itemCount: AppConstants.parseInt(json['item_count']),
-      grandTotal: AppConstants.parseDouble(json['grand_total']),
+      itemCount: AppConstants.parseInt(json['item_count'] ?? json['itemCount']),
+      grandTotal: AppConstants.parseDouble(json['grand_total'] ?? json['grandTotal']),
       receivedAt: DateTime.now(),
     );
   }
@@ -146,17 +153,21 @@ class KitchenTicketEvent {
   bool get isDineIn => orderType == 'DineIn';
 
   factory KitchenTicketEvent.fromJson(Map<String, dynamic> json) {
+    final tktId = json['ticket_id'] ?? json['ticketId'] ?? json['id'];
+    final ordId = json['order_id'] ?? json['orderId'];
+    final tblId = json['table_id'] ?? json['tableId'];
+
     return KitchenTicketEvent(
-      ticketId:             AppConstants.parseInt(json['ticket_id']),
-      orderId:              AppConstants.parseInt(json['order_id']),
-      orderNumber:          json['order_number']?.toString() ?? '',
-      orderType:            json['order_type']?.toString() ?? 'QuickSale',
-      tableId:              json['table_id'] == null
+      ticketId:             AppConstants.parseInt(tktId),
+      orderId:              AppConstants.parseInt(ordId),
+      orderNumber:          (json['order_number'] ?? json['orderNumber'])?.toString() ?? '',
+      orderType:            (json['order_type'] ?? json['orderType'])?.toString() ?? 'QuickSale',
+      tableId:              tblId == null
                               ? null
-                              : AppConstants.parseInt(json['table_id']),
-      tableName:            json['table_name']?.toString(),
-      customerName:         json['customer_name']?.toString(),
-      kitchenTicketStatus:  json['kitchen_ticket_status']?.toString() ?? 'KitchenIn',
+                              : AppConstants.parseInt(tblId),
+      tableName:            (json['table_name'] ?? json['tableName'])?.toString(),
+      customerName:         (json['customer_name'] ?? json['customerName'])?.toString(),
+      kitchenTicketStatus:  (json['kitchen_ticket_status'] ?? json['kitchenTicketStatus'])?.toString() ?? 'KitchenIn',
       receivedAt:           DateTime.now(),
     );
   }
@@ -180,6 +191,13 @@ class SocketService {
   // Stored here so they can be cancelled if the socket is rebuilt.
   StreamSubscription<Map<String, dynamic>>? _tableUpdateSub;
   StreamSubscription<OrderEvent>? _orderChangedFloorSub;
+  // ─────────────────────────────────────────────────────
+
+  // ── Firebase real-time stream subscriptions ──────────
+  StreamSubscription? _fbOrdersSub;
+  StreamSubscription? _fbTicketsSub;
+  StreamSubscription? _fbTablesSub;
+  StreamSubscription? _fbTerminalsSub;
   // ─────────────────────────────────────────────────────
 
   final _orderCreatedCtrl = StreamController<OrderEvent>.broadcast();
@@ -238,6 +256,11 @@ class SocketService {
   /// Opens the connection using the stored session. Safe to call more than
   /// once; a second call while already connected is a no-op.
   Future<void> connect() async {
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      await _connectFirebase();
+      return;
+    }
+
     if (_socket != null && _socket!.connected) return;
 
     final token = await AuthService.instance.getToken();
@@ -407,16 +430,143 @@ class SocketService {
     _tableUpdateSub = null;
     _orderChangedFloorSub = null;
 
-    final socket = _socket;
-    if (socket == null) return;
+    // Cancel Firebase snapshot listeners
+    await _fbOrdersSub?.cancel();
+    _fbOrdersSub = null;
+    await _fbTicketsSub?.cancel();
+    _fbTicketsSub = null;
+    await _fbTablesSub?.cancel();
+    _fbTablesSub = null;
+    await _fbTerminalsSub?.cancel();
+    _fbTerminalsSub = null;
 
-    socket.clearListeners();
-    socket.dispose();
-    _socket = null;
+    final socket = _socket;
+    if (socket != null) {
+      socket.clearListeners();
+      socket.dispose();
+      _socket = null;
+    }
 
     if (_connected) {
       _connected = false;
       _connectionCtrl.add(false);
     }
+  }
+
+  /// Connects directly to Cloud Firestore real-time snapshot streams
+  /// when Firebase backend is enabled.
+  Future<void> _connectFirebase() async {
+    await disconnect();
+
+    final user = await AuthService.instance.getStoredUser();
+    final businessId = user?.businessId.trim() ?? '';
+    final effectiveBusinessId = businessId.isEmpty ? '100' : businessId;
+    final firestore = PosFirebaseService.instance.firestore;
+
+    // 1. Orders collection real-time stream
+    _fbOrdersSub = firestore
+        .collection('businesses')
+        .doc(effectiveBusinessId)
+        .collection('orders')
+        .snapshots()
+        .listen((snapshot) {
+      for (final change in snapshot.docChanges) {
+        final data = change.doc.data();
+        if (data == null) continue;
+        final event = OrderEvent.fromJson({
+          ...data,
+          'order_id': data['id'] ?? (int.tryParse(change.doc.id) ?? change.doc.id.hashCode.abs() % 1000000),
+        });
+
+        _orderChangedCtrl.add(event);
+
+        if (change.type == DocumentChangeType.added || change.type == DocumentChangeType.modified) {
+          final mine = TerminalService.instance.current?.id;
+          if (mine != null && event.terminalId == mine) continue;
+          _orderCreatedCtrl.add(event);
+        }
+      }
+    }, onError: (err) {
+      debugPrint('[SocketService-Firebase] orders snapshot error: $err');
+    });
+
+    // 2. Kitchen tickets real-time stream
+    _fbTicketsSub = firestore
+        .collection('businesses')
+        .doc(effectiveBusinessId)
+        .collection('kitchen_tickets')
+        .snapshots()
+        .listen((snapshot) {
+      for (final change in snapshot.docChanges) {
+        final data = change.doc.data();
+        if (data == null) continue;
+        final event = KitchenTicketEvent.fromJson({
+          ...data,
+          'ticket_id': data['ticket_id'] ?? (int.tryParse(change.doc.id) ?? change.doc.id.hashCode.abs() % 1000000),
+        });
+
+        if (change.type == DocumentChangeType.added) {
+          _ticketCreatedCtrl.add(event);
+        } else if (change.type == DocumentChangeType.modified) {
+          if (event.kitchenTicketStatus == 'Ready') {
+            _ticketReadyCtrl.add(event);
+          } else if (event.kitchenTicketStatus == 'Closed') {
+            _ticketClosedCtrl.add(event);
+          }
+        }
+      }
+    }, onError: (err) {
+      debugPrint('[SocketService-Firebase] tickets snapshot error: $err');
+    });
+
+    // 3. Tables real-time stream
+    _fbTablesSub = firestore
+        .collection('businesses')
+        .doc(effectiveBusinessId)
+        .collection('tables')
+        .snapshots()
+        .listen((snapshot) {
+      for (final change in snapshot.docChanges) {
+        final data = change.doc.data();
+        if (data == null) continue;
+        final payload = {
+          ...data,
+          'id': data['id'] ?? (int.tryParse(change.doc.id) ?? change.doc.id.hashCode.abs() % 1000000),
+        };
+        _tableUpdatedCtrl.add(payload);
+        FloorPlanState.instance.handleLiveTableUpdate(payload);
+      }
+    }, onError: (err) {
+      debugPrint('[SocketService-Firebase] tables snapshot error: $err');
+    });
+
+    // 4. Terminals real-time stream
+    _fbTerminalsSub = firestore
+        .collection('businesses')
+        .doc(effectiveBusinessId)
+        .collection('terminals')
+        .snapshots()
+        .listen((snapshot) {
+      for (final change in snapshot.docChanges) {
+        final data = change.doc.data();
+        if (data == null) continue;
+        final payload = {
+          ...data,
+          'id': data['id'] ?? (int.tryParse(change.doc.id) ?? change.doc.id.hashCode.abs() % 1000000),
+        };
+        _terminalUpdatedCtrl.add(payload);
+      }
+    }, onError: (err) {
+      debugPrint('[SocketService-Firebase] terminals snapshot error: $err');
+    });
+
+    _connected = true;
+    _connectionCtrl.add(true);
+
+    // FloorPlanState subscription for live order events
+    await _orderChangedFloorSub?.cancel();
+    _orderChangedFloorSub = _orderChangedCtrl.stream.listen((event) {
+      FloorPlanState.instance.handleLiveOrderEvent(event);
+    });
   }
 }

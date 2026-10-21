@@ -12,13 +12,16 @@ class FloorModel {
   });
 
   factory FloorModel.fromJson(Map<String, dynamic> json) {
+    final rawId = json['id'];
+    final parsedId = rawId is int ? rawId : (int.tryParse(rawId?.toString() ?? '') ?? 0);
+    final rawCount = json['table_count'] ?? json['tableCount'];
     return FloorModel(
-      id: json['id'] is int ? json['id'] : int.parse(json['id'].toString()),
+      id: parsedId,
       name: json['name'] as String? ?? '',
-      tableCount: json['table_count'] is int
-          ? json['table_count']
-          : int.tryParse(json['table_count']?.toString() ?? '0') ?? 0,
-      createdAt: json['created_at'] as String?,
+      tableCount: rawCount is int
+          ? rawCount
+          : int.tryParse(rawCount?.toString() ?? '0') ?? 0,
+      createdAt: (json['created_at'] ?? json['createdAt'])?.toString(),
     );
   }
 
@@ -60,28 +63,34 @@ class TableModel {
   });
 
   factory TableModel.fromJson(Map<String, dynamic> json) {
-    final rawHasActive = json['has_active_order'];
+    final rawId = json['id'];
+    final parsedId = rawId is int ? rawId : (int.tryParse(rawId?.toString() ?? '') ?? 0);
+    final rawFloorId = json['floor_id'] ?? json['floorId'];
+    final parsedFloorId = rawFloorId is int ? rawFloorId : (int.tryParse(rawFloorId?.toString() ?? '') ?? 0);
+
+    final rawHasActive = json['has_active_order'] ?? json['hasActiveOrder'];
     final bool hasActive = rawHasActive == true ||
         rawHasActive == 1 ||
         rawHasActive == '1' ||
         rawHasActive == 'true';
 
+    final rawActiveOrderId = json['active_order_id'] ?? json['activeOrderId'];
+    final parsedActiveOrderId = rawActiveOrderId is int
+        ? rawActiveOrderId
+        : int.tryParse(rawActiveOrderId?.toString() ?? '');
+
     return TableModel(
-      id: json['id'] is int ? json['id'] : int.parse(json['id'].toString()),
-      floorId: json['floor_id'] is int
-          ? json['floor_id']
-          : int.parse(json['floor_id'].toString()),
-      floorName: json['floor_name'] as String?,
-      tableName: json['table_name'] as String? ?? '',
+      id: parsedId,
+      floorId: parsedFloorId,
+      floorName: (json['floor_name'] ?? json['floorName']) as String?,
+      tableName: (json['table_name'] ?? json['tableName']) as String? ?? '',
       status: json['status'] as String? ?? 'Available',
       hasActiveOrder: hasActive,
-      activeOrderId: json['active_order_id'] is int
-          ? json['active_order_id']
-          : int.tryParse(json['active_order_id']?.toString() ?? ''),
-      activeOrderNumber: json['active_order_number'] as String?,
-      qrUrl: json['qr_url'] as String?,
-      qrDataUrl: json['qr_data_url'] as String?,
-      createdAt: json['created_at'] as String?,
+      activeOrderId: parsedActiveOrderId,
+      activeOrderNumber: (json['active_order_number'] ?? json['activeOrderNumber']) as String?,
+      qrUrl: (json['qr_url'] ?? json['qrUrl']) as String?,
+      qrDataUrl: (json['qr_data_url'] ?? json['qrDataUrl']) as String?,
+      createdAt: (json['created_at'] ?? json['createdAt'])?.toString(),
     );
   }
 

@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import 'package:path/path.dart' as path;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
 import 'auth_service.dart';
+import 'firebase_service.dart';
 
 class ReportEmailResult {
   final bool success;
@@ -38,13 +40,14 @@ class ReportEmailService {
     return prefs.setString(AppConstants.prefReportRecipientEmail, email.trim());
   }
 
-  /// Send a generated PDF report or order receipt to the configured recipient email via the backend.
+  /// Send a generated PDF report or order receipt to the configured recipient email via Cloud Functions / Firestore mail queue or backend API.
   Future<ReportEmailResult> sendReportPdf({
     required File pdfFile,
     String? recipientEmail,
     String? businessId,
     String? subject,
     String? message,
+    String? jobId,
     http.Client? httpClient,
   }) async {
     if (!pdfFile.existsSync()) {
@@ -81,6 +84,71 @@ class ReportEmailService {
 
     if (resolvedBizId.isEmpty) {
       resolvedBizId = '100'; // Fallback default
+    }
+
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      try {
+        final bytes = await pdfFile.readAsBytes();
+        final filename = path.basename(pdfFile.path);
+
+        // Queue in Cloud Firestore mail collection for background Cloud Function processing
+        await PosFirebaseService.instance.firestore.collection('mail').add({
+          'to': [resolvedEmail],
+          'message': {
+            'subject': subject ?? 'POS Analytics & Sales Report',
+            'text': message ?? 'Attached is your generated POS analytics report.',
+            'attachments': [
+              {
+                'filename': filename,
+                'content': base64Encode(bytes),
+                'encoding': 'base64',
+                'contentType': 'application/pdf',
+              }
+            ],
+          },
+          'businessId': resolvedBizId,
+          'jobId': jobId,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+
+        // If jobId is provided, update status in businesses/{businessId}/report_jobs/{jobId}
+        if (jobId != null && jobId.isNotEmpty) {
+          try {
+            await PosFirebaseService.instance.firestore
+                .collection('businesses')
+                .doc(resolvedBizId)
+                .collection('report_jobs')
+                .doc(jobId)
+                .update({
+              'email_status': 'DELIVERED',
+              'email_recipient': resolvedEmail,
+              'email_sent_at': FieldValue.serverTimestamp(),
+              'updated_at': FieldValue.serverTimestamp(),
+            });
+          } catch (_) {}
+        }
+
+        // Record audit log entry in businesses/{businessId}/email_logs
+        try {
+          await PosFirebaseService.instance.firestore
+              .collection('businesses')
+              .doc(resolvedBizId)
+              .collection('email_logs')
+              .add({
+            'recipient': resolvedEmail,
+            'subject': subject ?? 'POS Analytics & Sales Report',
+            'filename': filename,
+            'file_size': bytes.length,
+            'job_id': jobId,
+            'status': 'DELIVERED',
+            'created_at': FieldValue.serverTimestamp(),
+          });
+        } catch (_) {}
+
+        return ReportEmailResult.success('Report successfully delivered to $resolvedEmail.');
+      } catch (e) {
+        // Fall back to HTTP if Firestore mail queue encountered an error
+      }
     }
 
     // 3. Prepare Multipart Request

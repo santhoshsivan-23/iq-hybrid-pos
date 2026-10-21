@@ -68,43 +68,48 @@ class ProductModel {
   });
 
   factory ProductModel.fromJson(Map<String, dynamic> json) {
+    final rawId = json['id'];
+    final parsedId = rawId is int ? rawId : (int.tryParse(rawId?.toString() ?? '') ?? 0);
+    final rawCatId = json['category_id'] ?? json['categoryId'];
+    final parsedCatId = rawCatId != null
+        ? (rawCatId is int ? rawCatId : int.tryParse(rawCatId.toString()))
+        : null;
+
+    final rawPrice = json['price'];
+    final parsedPrice = rawPrice != null
+        ? (rawPrice is num ? rawPrice.toDouble() : (double.tryParse(rawPrice.toString()) ?? 0.0))
+        : 0.0;
+
+    final rawModifiers = json['modifiers'];
+    final rawComboItems = json['combo_items'] ?? json['comboItems'];
+
     return ProductModel(
-      id: json['id'] is int ? json['id'] : int.parse(json['id'].toString()),
+      id: parsedId,
       name: json['name'] as String? ?? '',
       subtitle: json['subtitle'] as String?,
-      categoryId: json['category_id'] != null
-          ? (json['category_id'] is int
-              ? json['category_id']
-              : int.tryParse(json['category_id'].toString()))
-          : null,
-      categoryName: json['category_name'] as String?,
+      categoryId: parsedCatId,
+      categoryName: (json['category_name'] ?? json['categoryName']) as String?,
       sku: json['sku'] as String?,
       barcode: json['barcode']?.toString(),
       brand: json['brand'] as String?,
-      price: json['price'] != null
-          ? (json['price'] is num
-              ? (json['price'] as num).toDouble()
-              : double.tryParse(json['price'].toString()) ?? 0.0)
-          : 0.0,
+      price: parsedPrice,
       status: json['status'] as String? ?? 'Active',
-      // Products created before availability existed come back null, and the
-      // safe reading of "unknown" is sellable — not hidden from the menu.
-      stockStatus: json['stock_status'] as String? ?? 'InStock',
-      imageUrl: json['image_url'] as String?,
-      localImagePath: json['local_image_path'] as String?,
-      productType: json['product_type'] as String? ?? 'normal',
-      modifiers: json['modifiers'] != null && json['modifiers'] is List
-          ? (json['modifiers'] as List)
+      stockStatus: (json['stock_status'] ?? json['stockStatus']) as String? ?? 'InStock',
+      imageUrl: (json['image_url'] ?? json['imageUrl']) as String?,
+      localImagePath: (json['local_image_path'] ?? json['localImagePath']) as String?,
+      productType: (json['product_type'] ?? json['productType']) as String? ?? 'normal',
+      modifiers: rawModifiers is List
+          ? rawModifiers
               .map((m) => ProductModifierModel.fromJson(m as Map<String, dynamic>))
               .toList()
           : [],
-      comboItems: json['combo_items'] != null && json['combo_items'] is List
-          ? (json['combo_items'] as List)
+      comboItems: rawComboItems is List
+          ? rawComboItems
               .map((c) => ProductModel.fromJson(c as Map<String, dynamic>))
               .toList()
           : [],
-      createdAt: json['created_at'] as String?,
-      updatedAt: json['updated_at'] as String?,
+      createdAt: (json['created_at'] ?? json['createdAt'])?.toString(),
+      updatedAt: (json['updated_at'] ?? json['updatedAt'])?.toString(),
     );
   }
 

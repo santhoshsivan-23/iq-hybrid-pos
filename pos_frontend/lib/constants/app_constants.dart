@@ -4,7 +4,10 @@ import 'package:flutter/material.dart';
 class AppConstants {
   AppConstants._();
 
-  // ── API ──────────────────────────────────────────
+  // ── Firebase & API Backend ───────────────────────
+  static const bool useFirebaseBackend = true;
+  static const String firebaseProjectId = 'iq-restaurant-pos';
+
   // static const String baseUrl = 'http://localhost:5000';
   static const String baseUrl = 'https://couch-durably-mankind.ngrok-free.dev';
   static const String registerEndpoint = '/api/auth/register';

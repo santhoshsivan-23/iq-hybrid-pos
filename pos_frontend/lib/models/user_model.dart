@@ -57,23 +57,59 @@ class UserModel {
   bool get isAdmin => role == 'Admin';
 
   factory UserModel.fromJson(Map<String, dynamic> json) {
+    final rawId = json['id'];
+    final parsedId = rawId is int ? rawId : (int.tryParse(rawId?.toString() ?? '') ?? 0);
+    final rawRemaining = json['license_days_remaining'] ?? json['licenseDaysRemaining'];
+
     return UserModel(
-      id: json['id'] as int,
-      businessId: json['business_id']?.toString() ?? '',
-      customerId: json['customer_id']?.toString() ?? '',
-      companyName: json['company_name']?.toString() ?? '',
-      ownerName: json['owner_name']?.toString() ?? '',
+      id: parsedId,
+      businessId: json['business_id']?.toString() ?? json['businessId']?.toString() ?? '',
+      customerId: json['customer_id']?.toString() ?? json['customerId']?.toString() ?? '',
+      companyName: json['company_name']?.toString() ?? json['companyName']?.toString() ?? '',
+      ownerName: json['owner_name']?.toString() ?? json['ownerName']?.toString() ?? '',
       username: json['username']?.toString() ?? '',
       email: json['email']?.toString() ?? '',
       phone: json['phone']?.toString() ?? '',
       industry: json['industry']?.toString() ?? '',
       role: json['role']?.toString() ?? 'Staff',
       status: json['status']?.toString() ?? 'Active',
-      createdAt: json['created_at']?.toString(),
-      expirationDate: json['expiration_date']?.toString(),
-      licenseDaysRemaining: json['license_days_remaining'] is num
-          ? (json['license_days_remaining'] as num).toInt()
-          : null,
+      createdAt: json['created_at']?.toString() ?? json['createdAt']?.toString(),
+      expirationDate: json['expiration_date']?.toString() ?? json['expirationDate']?.toString(),
+      licenseDaysRemaining: rawRemaining is num ? rawRemaining.toInt() : null,
+    );
+  }
+
+  UserModel copyWith({
+    int? id,
+    String? businessId,
+    String? customerId,
+    String? companyName,
+    String? ownerName,
+    String? username,
+    String? email,
+    String? phone,
+    String? industry,
+    String? role,
+    String? status,
+    String? createdAt,
+    String? expirationDate,
+    int? licenseDaysRemaining,
+  }) {
+    return UserModel(
+      id: id ?? this.id,
+      businessId: businessId ?? this.businessId,
+      customerId: customerId ?? this.customerId,
+      companyName: companyName ?? this.companyName,
+      ownerName: ownerName ?? this.ownerName,
+      username: username ?? this.username,
+      email: email ?? this.email,
+      phone: phone ?? this.phone,
+      industry: industry ?? this.industry,
+      role: role ?? this.role,
+      status: status ?? this.status,
+      createdAt: createdAt ?? this.createdAt,
+      expirationDate: expirationDate ?? this.expirationDate,
+      licenseDaysRemaining: licenseDaysRemaining ?? this.licenseDaysRemaining,
     );
   }
 

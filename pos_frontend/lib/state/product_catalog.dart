@@ -7,7 +7,6 @@ import '../data/product_repository.dart';
 import '../models/category_model.dart';
 import '../models/product_model.dart';
 import '../services/auth_service.dart';
-import '../services/image_sync_service.dart';
 import '../services/product_lookup_service.dart';
 
 // ══════════════════════════════════════════════════════
@@ -309,11 +308,20 @@ class ProductCatalog extends ChangeNotifier {
 
   /// Adds or replaces one product, everywhere.
   Future<void> saveProduct(ProductModel product) async {
+    var effectiveProduct = product;
+    if ((effectiveProduct.categoryName == null || effectiveProduct.categoryName!.trim().isEmpty) &&
+        effectiveProduct.categoryId != null) {
+      final matchingCat = _categories.where((c) => c.id == effectiveProduct.categoryId).firstOrNull;
+      if (matchingCat != null) {
+        effectiveProduct = _withCategory(effectiveProduct, effectiveProduct.categoryId, matchingCat.name);
+      }
+    }
+
     final byId = {for (final p in _products) p.id: p};
-    byId[product.id] = product;
+    byId[effectiveProduct.id] = effectiveProduct;
 
     _republish(products: byId.values.toList(growable: false));
-    await repository.saveProduct(_businessId, product);
+    await repository.saveProduct(_businessId, effectiveProduct);
   }
 
   /// Removes one product, everywhere.
@@ -462,14 +470,24 @@ class ProductCatalog extends ChangeNotifier {
     required List<CategoryModel> categories,
     DateTime? syncedAt,
   }) {
-    _products = List.unmodifiable(products);
+    final catMap = {for (final c in categories) c.id: c.name};
+    final resolvedProducts = products.map((p) {
+      if ((p.categoryName == null || p.categoryName!.trim().isEmpty) &&
+          p.categoryId != null &&
+          catMap.containsKey(p.categoryId)) {
+        return _withCategory(p, p.categoryId, catMap[p.categoryId]);
+      }
+      return p;
+    }).toList(growable: false);
+
+    _products = List.unmodifiable(resolvedProducts);
     _categories = List.unmodifiable(categories);
     _lastSyncedAt = syncedAt ?? _lastSyncedAt;
 
-    final menu = products.where((p) => p.isActive).toList(growable: false);
+    final menu = resolvedProducts.where((p) => p.isActive).toList(growable: false);
     _menu = List.unmodifiable(menu);
     _haystacks = List.unmodifiable(menu.map(productSearchText));
-    _byId = Map.unmodifiable({for (final p in products) p.id: p});
+    _byId = Map.unmodifiable({for (final p in resolvedProducts) p.id: p});
 
     final counts = <String, int>{kAllCategories: menu.length};
     for (final category in categories) {

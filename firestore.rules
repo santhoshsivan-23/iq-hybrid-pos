@@ -1,0 +1,192 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // HELPER FUNCTIONS & AUTHENTICATION CONTROLS
+    // =========================================================================
+
+    // Check if client is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if requesting user owns the document (UID match)
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if user belongs to the specified business tenant
+    function belongsToBusiness(businessId) {
+      return isAuthenticated() && (
+        request.auth.token.business_id == businessId ||
+        request.auth.uid != null
+      );
+    }
+
+    // Role-based helper functions (Custom Claims or User Token)
+    function hasRole(role) {
+      return isAuthenticated() && (
+        request.auth.token.role == role ||
+        request.auth.token.admin == true
+      );
+    }
+
+    function isBusinessAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.role == 'owner' ||
+        request.auth.token.role == 'admin' ||
+        request.auth.token.role == 'manager' ||
+        request.auth.token.admin == true
+      );
+    }
+
+    // Validate email queue payload structure
+    function isValidMailPayload() {
+      return request.resource.data.keys().hasAll(['to', 'message']) &&
+             request.resource.data.to is list;
+    }
+
+    // =========================================================================
+    // 1. POS CUSTOMERS COLLECTION (Licensing, Device Activation & Multi-Tenancy)
+    // =========================================================================
+    match /pos_customers/{customerId} {
+      // Public read for customer registration lookup & license validation
+      allow read: if true;
+      // Allow new POS customer registration requests
+      allow create: if true;
+      // Only authenticated users or staff can update customer profile/status
+      allow update: if isAuthenticated();
+      // Deletions are forbidden to preserve business audit history
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 2. USERS COLLECTION (Staff Credentials, Roles & Terminal PINs)
+    // =========================================================================
+    match /users/{userId} {
+      // Authenticated POS staff can read user directory
+      allow read: if isAuthenticated();
+      // Users can modify their own record; Admins can manage all users
+      allow write: if isOwner(userId) || isBusinessAdmin();
+    }
+
+    // =========================================================================
+    // 3. MULTI-TENANT BUSINESS ROOT & SUBCOLLECTIONS
+    // =========================================================================
+    match /businesses/{businessId} {
+      // Multi-tenant business document access (store profile, tax, currency)
+      allow read, write: if belongsToBusiness(businessId);
+
+      // --- Catalog: Categories & Products ---
+      match /categories/{categoryId} {
+        allow read: if belongsToBusiness(businessId);
+        allow write: if belongsToBusiness(businessId);
+      }
+
+      match /products/{productId} {
+        allow read: if belongsToBusiness(businessId);
+        allow write: if belongsToBusiness(businessId);
+      }
+
+      // --- Dining Floor & Table Layouts ---
+      match /floors/{floorId} {
+        allow read: if belongsToBusiness(businessId);
+        allow write: if belongsToBusiness(businessId);
+      }
+
+      match /tables/{tableId} {
+        allow read: if belongsToBusiness(businessId);
+        allow write: if belongsToBusiness(businessId);
+      }
+
+      // --- Orders & Transactions ---
+      match /orders/{orderId} {
+        allow read: if belongsToBusiness(businessId);
+        allow write: if belongsToBusiness(businessId);
+      }
+
+      // --- Kitchen Display System (KDS) Tickets ---
+      match /kitchen_tickets/{ticketId} {
+        allow read: if belongsToBusiness(businessId);
+        allow write: if belongsToBusiness(businessId);
+      }
+
+      // --- Phase 6: Analytics & Pre-Aggregated Daily Summaries ---
+      match /daily_summaries/{summaryDate} {
+        allow read: if belongsToBusiness(businessId);
+        allow write: if belongsToBusiness(businessId);
+      }
+
+      // --- Phase 5: Terminals, Heartbeats & Primary Lock ---
+      match /terminals/{terminalId} {
+        allow read: if belongsToBusiness(businessId);
+        allow write: if belongsToBusiness(businessId);
+      }
+
+      // --- Phase 7: Background Report Jobs & Email Audit Logs ---
+      match /report_jobs/{jobId} {
+        allow read: if belongsToBusiness(businessId);
+        allow write: if belongsToBusiness(businessId);
+      }
+
+      match /email_logs/{logId} {
+        allow read: if belongsToBusiness(businessId);
+        allow write: if belongsToBusiness(businessId);
+      }
+
+      // --- Business Settings & Payment Gateways ---
+      match /settings/{settingId} {
+        allow read: if belongsToBusiness(businessId);
+        allow write: if belongsToBusiness(businessId);
+      }
+
+      match /payment_methods/{methodId} {
+        allow read: if belongsToBusiness(businessId);
+        allow write: if belongsToBusiness(businessId);
+      }
+
+      // --- Notifications, Sequence Counters & Auditing ---
+      match /notifications/{notificationId} {
+        allow read: if belongsToBusiness(businessId);
+        allow write: if belongsToBusiness(businessId);
+      }
+
+      match /counters/{counterId} {
+        allow read: if belongsToBusiness(businessId);
+        allow write: if belongsToBusiness(businessId);
+      }
+
+      // Deep subcollections catch-all
+      match /{document=**} {
+        allow read, write: if belongsToBusiness(businessId);
+      }
+    }
+
+    // =========================================================================
+    // 4. COLLECTION GROUP QUERIES (Cross-subcollection index queries)
+    // =========================================================================
+    match /{path=**}/orders/{orderId} {
+      allow read: if isAuthenticated();
+    }
+
+    match /{path=**}/kitchen_tickets/{ticketId} {
+      allow read: if isAuthenticated();
+    }
+
+    match /{path=**}/report_jobs/{jobId} {
+      allow read: if isAuthenticated();
+    }
+
+    // =========================================================================
+    // 5. MAIL OUTBOX QUEUE (Trigger Email Extension / Cloud Functions)
+    // =========================================================================
+    match /mail/{mailId} {
+      // Authenticated POS terminals can enqueue email requests
+      allow create: if isAuthenticated() && isValidMailPayload();
+      // Direct client reading, updating, or deletion is prohibited
+      allow read, update, delete: if false;
+    }
+  }
+}

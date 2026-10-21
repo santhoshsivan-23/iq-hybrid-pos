@@ -1,5 +1,4 @@
 import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -9,10 +8,11 @@ import 'screens/register_screen.dart';
 import 'screens/main_screen.dart';
 import 'screens/terminal_selection_screen.dart';
 import 'services/auth_service.dart';
+import 'services/firebase_service.dart';
+import 'services/image_sync_service.dart';
 import 'services/kitchen_auto_print.dart';
 import 'services/notification_center.dart';
 import 'services/receipt_auto_print.dart';
-import 'services/image_sync_service.dart';
 import 'services/socket_service.dart';
 import 'services/terminal_service.dart';
 import 'state/floor_plan_state.dart';
@@ -20,6 +20,9 @@ import 'state/product_catalog.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Initialize Firebase with platform-specific options (Windows, Android, Web)
+  await PosFirebaseService.instance.initialize();
 
   // Initialize image storage directory in the background early for fast offline image access
   unawaited(ImageSyncService.instance.initialize());

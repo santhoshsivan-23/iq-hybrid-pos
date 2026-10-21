@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "643343184677",
+    "project_id": "iq-restaurant-pos",
+    "storage_bucket": "iq-restaurant-pos.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:643343184677:android:77c1c0af4030ed511520cc",
+        "android_client_info": {
+          "package_name": "com.example.flutter_frontend"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC9zHr7kfdkZj0FE5RltLH058pGTOLIxlg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

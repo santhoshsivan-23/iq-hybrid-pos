@@ -231,14 +231,28 @@ class ProductRepository {
 
     final syncedAt = DateTime.now();
 
+    final categoryMap = {for (final c in categories) c.id: c.name};
+    final normalizedProducts = download.products.map((p) {
+      if ((p.categoryName == null || p.categoryName!.trim().isEmpty) &&
+          p.categoryId != null &&
+          categoryMap.containsKey(p.categoryId)) {
+        return ProductModel.fromJson({
+          ...p.toJson(),
+          'category_name': categoryMap[p.categoryId],
+          'categoryName': categoryMap[p.categoryId],
+        });
+      }
+      return p;
+    }).toList();
+
     // Download product images and store them locally. The enriched list has
     // localImagePath filled for every product whose image was successfully
     // fetched. This runs after every sync — new images are downloaded, changed
     // ones replace the old file, removed ones delete the local copy.
     final enriched = await _guard(
-      () => ImageSyncService.instance.syncImages(download.products),
+      () => ImageSyncService.instance.syncImages(normalizedProducts),
       'image sync',
-    ) ?? download.products;
+    ) ?? normalizedProducts;
 
     if (useDelta) {
       // Only the rows the server reported as changed are written; everything

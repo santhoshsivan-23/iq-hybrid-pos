@@ -68,6 +68,10 @@ void main() {
     // Verify Back to POS button is present
     expect(find.text('Back to POS'), findsOneWidget);
 
+    // Verify Email to Owner button is present in AppBar
+    expect(find.text('Email to Owner'), findsOneWidget);
+    expect(find.byIcon(Icons.mark_email_read_rounded), findsOneWidget);
+
     // Tap Back to POS button
     await tester.tap(find.text('Back to POS'));
     await tester.pump();

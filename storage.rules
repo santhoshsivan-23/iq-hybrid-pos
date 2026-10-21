@@ -1,0 +1,21 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Businesses storage: products images, logos, receipts
+    match /businesses/{businessId}/{allPaths=**} {
+      // Anyone can read product images/assets so POS, customer display & menus can render them
+      allow read: if true;
+
+      // Writes require authentication, max 10MB file size, and image MIME type
+      allow write: if isAuthenticated()
+                   && request.resource.size < 10 * 1024 * 1024
+                   && request.resource.contentType.matches('image/.*');
+    }
+  }
+}

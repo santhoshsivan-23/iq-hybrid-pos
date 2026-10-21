@@ -1,9 +1,11 @@
 import 'dart:convert';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
 import '../models/terminal_model.dart';
 import 'auth_service.dart';
+import 'firebase_service.dart';
 
 /// Fetches the business's terminals and remembers which one this device is.
 ///
@@ -31,6 +33,25 @@ class TerminalService {
   /// In-memory cache of locally saved print-receipt toggle states per terminal ID.
   Map<int, bool>? _localPrintReceiptMap;
 
+  Future<String> _resolveBusinessId() async {
+    final user = await AuthService.instance.getStoredUser();
+    if (user != null && user.businessId.isNotEmpty) {
+      return user.businessId.trim();
+    }
+    final prefs = await SharedPreferences.getInstance();
+    final userRaw = prefs.getString(AppConstants.prefUser);
+    if (userRaw != null) {
+      try {
+        final decoded = jsonDecode(userRaw) as Map<String, dynamic>;
+        final bId = decoded['business_id'] ?? decoded['businessId'];
+        if (bId != null && bId.toString().isNotEmpty) {
+          return bId.toString().trim();
+        }
+      } catch (_) {}
+    }
+    return '100';
+  }
+
   /// Loads all active terminals for the signed-in user's business.
   ///
   /// [subOnly] restricts the result to Sub terminals, which is what the Mobile
@@ -42,6 +63,10 @@ class TerminalService {
     bool subOnly = false,
     bool includeInactive = false,
   }) async {
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      return _fetchTerminalsFirebase(subOnly: subOnly, includeInactive: includeInactive);
+    }
+
     try {
       final token = await AuthService.instance.getToken();
       if (token == null || token.isEmpty) {
@@ -101,6 +126,84 @@ class TerminalService {
       return {
         'success': false,
         'message': 'Unable to reach the server. Check your connection.',
+        'terminals': localTerminals,
+      };
+    }
+  }
+
+  Future<Map<String, dynamic>> _fetchTerminalsFirebase({
+    bool subOnly = false,
+    bool includeInactive = false,
+  }) async {
+    try {
+      final businessId = await _resolveBusinessId();
+      final firestore = PosFirebaseService.instance.firestore;
+      final terminalsRef = firestore
+          .collection('businesses')
+          .doc(businessId)
+          .collection('terminals');
+
+      final snapshot = await terminalsRef.get();
+      List<TerminalModel> terminals = [];
+
+      if (snapshot.docs.isEmpty) {
+        final defaultPrimaryData = {
+          'id': 1,
+          'business_id': businessId,
+          'terminal_name': 'Main Terminal',
+          'terminal_code': 'TERM-01',
+          'terminal_type': 'Primary',
+          'status': 'Active',
+          'print_receipt': true,
+          'created_at': DateTime.now().toIso8601String(),
+        };
+        await terminalsRef.doc('1').set(defaultPrimaryData);
+        terminals.add(TerminalModel.fromJson(defaultPrimaryData));
+      } else {
+        terminals = snapshot.docs.map((doc) {
+          final data = doc.data();
+          final idVal = data['id'] ?? (int.tryParse(doc.id) ?? 1);
+          return TerminalModel.fromJson({
+            ...data,
+            'id': idVal,
+            'business_id': data['business_id'] ?? businessId,
+          });
+        }).toList();
+      }
+
+      if (subOnly) {
+        terminals = terminals.where((t) => t.isSub).toList();
+      }
+      if (!includeInactive) {
+        terminals = terminals.where((t) => t.isActive).toList();
+      }
+
+      terminals.sort((a, b) {
+        if (a.isPrimary && !b.isPrimary) return -1;
+        if (!a.isPrimary && b.isPrimary) return 1;
+        return a.id.compareTo(b.id);
+      });
+
+      final localMap = await getLocalPrintReceiptMap();
+      final resultTerminals = terminals.map((t) {
+        if (localMap.containsKey(t.id)) {
+          return t.copyWith(printReceipt: localMap[t.id]);
+        }
+        return t;
+      }).toList();
+
+      return {
+        'success': true,
+        'terminals': resultTerminals,
+      };
+    } catch (e) {
+      final localTerminals = <TerminalModel>[];
+      if (_current != null) {
+        localTerminals.add(_current!);
+      }
+      return {
+        'success': false,
+        'message': 'Failed to load terminals from Firebase: $e',
         'terminals': localTerminals,
       };
     }
@@ -224,6 +327,32 @@ class TerminalService {
   }) async {
     // 1. Save locally in SharedPreferences immediately
     await setLocalTerminalPrintReceipt(terminalId, printReceipt);
+
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      try {
+        final businessId = await _resolveBusinessId();
+        await PosFirebaseService.instance.firestore
+            .collection('businesses')
+            .doc(businessId)
+            .collection('terminals')
+            .doc(terminalId.toString())
+            .set({
+          'print_receipt': printReceipt,
+          'updated_at': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+
+        return {
+          'success': true,
+          'message': 'Receipt printing ${printReceipt ? 'enabled' : 'disabled'}.',
+        };
+      } catch (_) {
+        // Non-fatal: Local save succeeded
+        return {
+          'success': true,
+          'message': 'Receipt printing ${printReceipt ? 'enabled' : 'disabled'}.',
+        };
+      }
+    }
 
     // 2. Best-effort async update to backend
     try {

@@ -16,13 +16,33 @@ class CategoryModel {
   });
 
   factory CategoryModel.fromJson(Map<String, dynamic> json) {
+    final rawId = json['id'];
+    final parsedId = rawId is int ? rawId : (int.tryParse(rawId?.toString() ?? '') ?? 0);
     return CategoryModel(
-      id: json['id'] is int ? json['id'] : int.parse(json['id'].toString()),
+      id: parsedId,
       name: json['name'] as String? ?? '',
       description: json['description'] as String?,
       status: json['status'] as String? ?? 'Active',
-      createdAt: json['created_at'] as String?,
-      updatedAt: json['updated_at'] as String?,
+      createdAt: (json['created_at'] ?? json['createdAt'])?.toString(),
+      updatedAt: (json['updated_at'] ?? json['updatedAt'])?.toString(),
+    );
+  }
+
+  CategoryModel copyWith({
+    int? id,
+    String? name,
+    String? description,
+    String? status,
+    String? createdAt,
+    String? updatedAt,
+  }) {
+    return CategoryModel(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      description: description ?? this.description,
+      status: status ?? this.status,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
     );
   }
 
