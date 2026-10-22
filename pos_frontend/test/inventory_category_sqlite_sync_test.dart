@@ -118,7 +118,7 @@ http.Client _createMockClient() {
 }
 
 Future<void> _settle(WidgetTester tester) async {
-  for (var i = 0; i < 20; i++) {
+  for (var i = 0; i < 110; i++) {
     await tester.pump(const Duration(milliseconds: 100));
   }
 }

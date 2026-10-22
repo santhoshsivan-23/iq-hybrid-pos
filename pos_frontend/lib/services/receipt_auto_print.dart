@@ -3,18 +3,23 @@ import 'dart:async';
 import '../models/receipt_model.dart';
 import '../models/receipt_routing_model.dart';
 import '../printing/esc_pos.dart';
+import '../services/dine_in_kitchen_auto_print.dart';
 import '../services/order_service.dart';
 import '../services/print_gate.dart';
 import '../services/printer_service.dart';
+import '../services/quick_sale_kitchen_auto_print.dart';
 import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
 
-/// Listens on [SocketService.onOrderChanged] for orders whose originating
-/// terminal has `print_receipt` enabled, then silently prints the customer
-/// receipt on this Primary device's receipt printer.
+/// Listens on [SocketService.onOrderChanged] for orders arriving from other
+/// stations (such as Subterminals or Smart Ordering).
 ///
-/// Only the **Primary Terminal** auto-prints customer receipts for external orders;
+/// When an order is completed, automatically prints:
+/// 1. Kitchen Receipt (if kitchen printer exists and not already printed)
+/// 2. Customer Order Receipt (if order receipt is enabled and terminal permits)
+///
+/// Only the **Primary Terminal** auto-prints receipts for external orders;
 /// Sub-terminals stay silent.
 class ReceiptAutoPrint {
   ReceiptAutoPrint._();
@@ -34,15 +39,6 @@ class ReceiptAutoPrint {
   /// Orders this device has already put a customer receipt on paper for —
   /// either through this listener or through a local checkout screen that
   /// printed the receipt itself before saving the status change.
-  ///
-  /// This is the guard that actually matters for cross-terminal duplicates:
-  /// `event.terminalId` on an `order.updated` broadcast reflects the order's
-  /// *originating* terminal (set once, at creation), not whoever just
-  /// changed its status. A table that was Kitchen In'd from a Sub Terminal
-  /// and then completed on this Primary POS still carries the Sub's
-  /// terminal id, so the `terminalId == here` check below cannot catch it —
-  /// without this cache the local checkout print and this listener's print
-  /// both fire for the same order.
   final Set<int> _printedOrderIds = {};
 
   /// Call right before (or immediately after) a local screen prints an
@@ -69,7 +65,7 @@ class ReceiptAutoPrint {
     stop(); // cancel any lingering subscription from a previous session
     _running = true;
 
-    // Listen on the unified order feed (which receives both order.created and order.updated).
+    // Listen on the unified order feed (which receives order.created, order.updated, order.completed).
     _sub = SocketService.instance.onOrderChanged.listen(_handleEvent);
   }
 
@@ -87,7 +83,7 @@ class ReceiptAutoPrint {
   // ── Core logic ────────────────────────────────────────────────────────────
 
   Future<void> _handleEvent(OrderEvent event) async {
-    // Only the Primary terminal auto-prints customer receipts for external orders;
+    // Only the Primary terminal auto-prints receipts for external orders;
     // Sub-terminals stay silent.
     final currentTerminal = TerminalService.instance.current;
     if (currentTerminal == null || !currentTerminal.isPrimary) return;
@@ -99,30 +95,32 @@ class ReceiptAutoPrint {
     final orderId = event.orderId;
     if (orderId <= 0) return;
 
+    // Do not auto-print orders placed locally on this very device
+    if (skipOwnTerminal && event.terminalId != null && event.terminalId == currentTerminal.id) {
+      return;
+    }
+
     // If local checkout UI on Primary POS already printed this order's receipt, skip.
     if (isAlreadyPrinted(orderId)) return;
 
-    // Check that the Order Receipt role is active and a printer is available locally.
+    // Check if either Kitchen or Order Receipt printing is possible
+    final hasKitchenPrinter = await PrinterService.instance.hasKitchenPrinter();
     final roleActive =
         await PrinterService.instance.isRoleActive(ReceiptRole.orderReceipt);
-    if (!roleActive) return;
+    if (!hasKitchenPrinter && !roleActive) return;
 
     if (!_inFlight.add(orderId)) return;
 
     try {
-      await _printReceiptForOrder(orderId);
+      await _processCompletedOrder(event);
     } finally {
       _inFlight.remove(orderId);
     }
   }
 
-  Future<void> _printReceiptForOrder(int orderId) async {
+  Future<void> _processCompletedOrder(OrderEvent event) async {
+    final orderId = event.orderId;
     if (orderId <= 0) return;
-
-    // Check that the Order Receipt role is enabled before the expensive fetch.
-    final roleActive =
-        await PrinterService.instance.isRoleActive(ReceiptRole.orderReceipt);
-    if (!roleActive) return;
 
     // Fetch the full order so we have line items, totals, tax, etc.
     final res = await OrderService.instance.getOrderById(orderId);
@@ -135,24 +133,69 @@ class ReceiptAutoPrint {
       orderMap = Map<String, dynamic>.from(res['data'] as Map);
     }
     if (orderMap == null) return;
+    orderMap['id'] ??= orderId;
 
-    final businessName = await ReceiptService.resolveBusinessName();
-
-    try {
-      await PrinterService.instance.printOrderReceipt(
-        ReceiptData(
-          businessName: businessName,
-          order: ReceiptOrder.fromOrderMap(orderMap),
-          items: ReceiptData.itemsFromOrderMap(orderMap),
-          paperSize: PaperSize.mm80, // each printer overrides its own roll width
-          document: PrintDocument.receipt,
-        ),
-      );
-    } catch (e) {
-      // Non-fatal: the order is already saved; a failed auto-print is logged
-      // but must not surface as a crash or user-visible error.
-      // ignore: avoid_print
-      print('[ReceiptAutoPrint] Auto-print failed for order $orderId: $e');
+    // 1. Kitchen Receipt auto-printing:
+    // Auto-prints Kitchen Receipt following the same functionality as orders
+    // placed directly on the Primary Terminal.
+    if (await PrinterService.instance.hasKitchenPrinter()) {
+      try {
+        if (event.isDineIn) {
+          // If Dine-In order was already printed during Kitchen In, do not reprint.
+          if (!DineInKitchenAutoPrint.instance.isAlreadyPrinted(orderId)) {
+            final kitchenSent = orderMap['kitchen_sent_items'];
+            final hadPreviousKitchenSent = kitchenSent is List && kitchenSent.isNotEmpty;
+            if (hadPreviousKitchenSent) {
+              await ReceiptService.printKitchenDelta(order: orderMap);
+            } else {
+              await ReceiptService.printKitchenTicket(order: orderMap);
+            }
+            DineInKitchenAutoPrint.instance.markAsPrinted(orderId);
+          }
+        } else {
+          // Quick Sale order
+          if (!QuickSaleKitchenAutoPrint.instance.isAlreadyPrinted(orderId) &&
+              !DineInKitchenAutoPrint.instance.isAlreadyPrinted(orderId)) {
+            await ReceiptService.printKitchenTicket(order: orderMap);
+            QuickSaleKitchenAutoPrint.instance.markAsPrinted(orderId);
+            DineInKitchenAutoPrint.instance.markAsPrinted(orderId);
+          }
+        }
+      } catch (e) {
+        // Non-fatal: order is saved; log error
+        // ignore: avoid_print
+        print('[ReceiptAutoPrint] Kitchen print failed for order $orderId: $e');
+      }
     }
+
+    // 2. Customer Order Receipt auto-printing:
+    // Respects both the terminal-level print receipt toggle and the order receipt role.
+    final isRoleActive =
+        await PrinterService.instance.isRoleActive(ReceiptRole.orderReceipt);
+    final isTerminalPrintReceipt =
+        TerminalService.instance.isReceiptPrintEnabledForTerminal(event.terminalId) &&
+        event.printReceipt;
+
+    if (isRoleActive && isTerminalPrintReceipt) {
+      try {
+        final businessName = await ReceiptService.resolveBusinessName();
+        await PrinterService.instance.printOrderReceipt(
+          ReceiptData(
+            businessName: businessName,
+            order: ReceiptOrder.fromOrderMap(orderMap),
+            items: ReceiptData.itemsFromOrderMap(orderMap),
+            paperSize: PaperSize.mm80, // each printer overrides its own roll width
+            document: PrintDocument.receipt,
+          ),
+        );
+      } catch (e) {
+        // Non-fatal: order is saved; log error
+        // ignore: avoid_print
+        print('[ReceiptAutoPrint] Order receipt auto-print failed for order $orderId: $e');
+      }
+    }
+
+    // 3. Mark as printed on Primary POS to guard against duplicate events
+    markAsPrinted(orderId);
   }
 }

@@ -45,6 +45,44 @@ class FloorTableService {
         .collection('tables');
   }
 
+  // ── Document Reference Lookup Helpers ─────────────
+
+  Future<DocumentReference<Map<String, dynamic>>?> _findFloorDocRef(
+      String businessId, int id) async {
+    final ref = _floorsRef(businessId);
+    final directDoc = ref.doc(id.toString());
+    final directSnap = await directDoc.get();
+    if (directSnap.exists) return directDoc;
+
+    final qSnap = await ref.where('id', isEqualTo: id).get();
+    if (qSnap.docs.isNotEmpty) return qSnap.docs.first.reference;
+
+    final allDocs = await ref.get();
+    for (final doc in allDocs.docs) {
+      final docHash = (doc.id.hashCode.abs() % 900000) + 100000;
+      if (docHash == id) return doc.reference;
+    }
+    return null;
+  }
+
+  Future<DocumentReference<Map<String, dynamic>>?> _findTableDocRef(
+      String businessId, int id) async {
+    final ref = _tablesRef(businessId);
+    final directDoc = ref.doc(id.toString());
+    final directSnap = await directDoc.get();
+    if (directSnap.exists) return directDoc;
+
+    final qSnap = await ref.where('id', isEqualTo: id).get();
+    if (qSnap.docs.isNotEmpty) return qSnap.docs.first.reference;
+
+    final allDocs = await ref.get();
+    for (final doc in allDocs.docs) {
+      final docHash = (doc.id.hashCode.abs() % 900000) + 100000;
+      if (docHash == id) return doc.reference;
+    }
+    return null;
+  }
+
   // ── FLOOR APIs ────────────────────────────────────
 
   /// Get list of floors.
@@ -74,35 +112,91 @@ class FloorTableService {
       final floorsSnap = await _floorsRef(businessId).get();
       final tablesSnap = await _tablesRef(businessId).get();
 
-      // Count tables per floor
+      // Index floors for foreign key and table count resolution
+      final floors = <FloorModel>[];
+      final floorByDocId = <String, FloorModel>{};
+      final floorById = <int, FloorModel>{};
+      final floorByName = <String, FloorModel>{};
+
+      for (final doc in floorsSnap.docs) {
+        final data = doc.data();
+        final rawDocId = doc.id;
+        final rawId = data['id'];
+        int parsedId;
+        if (rawId is int) {
+          parsedId = rawId;
+        } else if (rawId != null && int.tryParse(rawId.toString()) != null) {
+          parsedId = int.parse(rawId.toString());
+        } else if (int.tryParse(rawDocId) != null) {
+          parsedId = int.parse(rawDocId);
+        } else {
+          parsedId = (rawDocId.hashCode.abs() % 900000) + 100000;
+        }
+
+        final floor = FloorModel(
+          id: parsedId,
+          name: (data['name'] ??
+                  data['floor_name'] ??
+                  data['floorName'] ??
+                  'Floor $parsedId')
+              .toString()
+              .trim(),
+          tableCount: 0,
+          createdAt: (data['created_at'] ?? data['createdAt'])?.toString(),
+          docId: rawDocId,
+        );
+
+        floors.add(floor);
+        floorByDocId[rawDocId] = floor;
+        floorById[parsedId] = floor;
+        if (floor.name.isNotEmpty) {
+          floorByName[floor.name.toLowerCase()] = floor;
+        }
+      }
+
+      // Count tables per floor accurately across numeric & string IDs
       final Map<int, int> tableCounts = {};
       for (final doc in tablesSnap.docs) {
         final data = doc.data();
-        final rawFloorId = data['floor_id'] ?? data['floorId'];
-        final fId = rawFloorId is int ? rawFloorId : (int.tryParse(rawFloorId?.toString() ?? '') ?? 0);
-        tableCounts[fId] = (tableCounts[fId] ?? 0) + 1;
+        final rawFloorId = data['floor_id'] ??
+            data['floorId'] ??
+            data['floor_doc_id'] ??
+            data['floorDocId'];
+        final rawFloorName =
+            (data['floor_name'] ?? data['floorName'])?.toString().trim().toLowerCase();
+
+        FloorModel? matchedFloor;
+        if (rawFloorId != null && floorByDocId.containsKey(rawFloorId.toString())) {
+          matchedFloor = floorByDocId[rawFloorId.toString()];
+        } else if (rawFloorId != null &&
+            floorById.containsKey(int.tryParse(rawFloorId.toString()))) {
+          matchedFloor = floorById[int.parse(rawFloorId.toString())];
+        } else if (rawFloorName != null && floorByName.containsKey(rawFloorName)) {
+          matchedFloor = floorByName[rawFloorName];
+        }
+
+        if (matchedFloor != null) {
+          tableCounts[matchedFloor.id] = (tableCounts[matchedFloor.id] ?? 0) + 1;
+        }
       }
 
-      final floors = floorsSnap.docs.map((doc) {
-        final data = doc.data();
-        final id = data['id'] is int ? (data['id'] as int) : (int.tryParse(doc.id) ?? doc.id.hashCode.abs() % 1000000);
-        final count = tableCounts[id] ?? (data['table_count'] ?? data['tableCount'] ?? 0);
-        return FloorModel.fromJson({
-          ...data,
-          'id': id,
-          'table_count': count,
-        });
-      }).toList();
+      final updatedFloors = floors.map((f) => FloorModel(
+            id: f.id,
+            name: f.name,
+            tableCount: tableCounts[f.id] ?? 0,
+            createdAt: f.createdAt,
+            docId: f.docId,
+          )).toList();
 
-      floors.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      updatedFloors.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
 
       // Keep SQLite caches in sync
-      await SettingsService.instance.saveFloorsToSqlite(floors);
+      await SettingsService.instance.saveFloorsToSqlite(updatedFloors);
       if (businessId.isNotEmpty) {
-        await FloorTableRepository.instance.upsertFloorsLocally(businessId, floors);
+        await FloorTableRepository.instance.upsertFloorsLocally(businessId, updatedFloors);
       }
 
-      return {'success': true, 'floors': floors};
+      return {'success': true, 'floors': updatedFloors};
     } catch (e) {
       final fallbackFloors = await SettingsService.instance.getFloorsFromSqlite();
       if (fallbackFloors.isNotEmpty) {
@@ -167,19 +261,27 @@ class FloorTableService {
     try {
       final businessId = await _resolveBusinessId();
       final now = DateTime.now();
-      final id = now.millisecondsSinceEpoch % 1000000;
+      final id = (now.millisecondsSinceEpoch % 900000) + 100000;
+      final cleanName = name.trim();
 
       final newFloor = FloorModel(
         id: id,
-        name: name,
+        name: cleanName,
         tableCount: 0,
         createdAt: now.toIso8601String(),
+        docId: id.toString(),
       );
 
       await _floorsRef(businessId).doc(id.toString()).set({
-        ...newFloor.toJson(),
+        'id': id,
+        'name': cleanName,
+        'level': 1,
+        'display_order': 1,
+        'table_count': 0,
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
+        'created_at': now.toIso8601String(),
+        'updated_at': now.toIso8601String(),
       });
 
       // Update SQLite and local repository
@@ -239,16 +341,24 @@ class FloorTableService {
   Future<Map<String, dynamic>> _updateFloorFirebase(int id, String name) async {
     try {
       final businessId = await _resolveBusinessId();
-      await _floorsRef(businessId).doc(id.toString()).set({
-        'name': name,
+      final cleanName = name.trim();
+      final docRef = await _findFloorDocRef(businessId, id);
+      final updateData = {
+        'name': cleanName,
         'updated_at': DateTime.now().toIso8601String(),
         'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+      };
 
-      await SettingsService.instance.updateFloorInSqlite(id, name);
+      if (docRef != null) {
+        await docRef.set(updateData, SetOptions(merge: true));
+      } else {
+        await _floorsRef(businessId).doc(id.toString()).set(updateData, SetOptions(merge: true));
+      }
+
+      await SettingsService.instance.updateFloorInSqlite(id, cleanName);
       if (businessId.isNotEmpty) {
         await FloorTableRepository.instance
-            .upsertFloorsLocally(businessId, [FloorModel(id: id, name: name)]);
+            .upsertFloorsLocally(businessId, [FloorModel(id: id, name: cleanName)]);
         await FloorPlanState.instance.refresh();
       }
 
@@ -300,12 +410,28 @@ class FloorTableService {
   Future<Map<String, dynamic>> _deleteFloorFirebase(int id) async {
     try {
       final businessId = await _resolveBusinessId();
-      await _floorsRef(businessId).doc(id.toString()).delete();
+      final docRef = await _findFloorDocRef(businessId, id);
+      String? floorDocId;
+      if (docRef != null) {
+        floorDocId = docRef.id;
+        await docRef.delete();
+      } else {
+        await _floorsRef(businessId).doc(id.toString()).delete();
+      }
 
       // Also clean up any tables for this floor
-      final tablesSnap = await _tablesRef(businessId).where('floor_id', isEqualTo: id).get();
+      final tablesSnap = await _tablesRef(businessId).get();
       for (final doc in tablesSnap.docs) {
-        await doc.reference.delete();
+        final data = doc.data();
+        final rawFloorId = data['floor_id'] ??
+            data['floorId'] ??
+            data['floor_doc_id'] ??
+            data['floorDocId'];
+        if (rawFloorId == id ||
+            rawFloorId == id.toString() ||
+            (floorDocId != null && rawFloorId == floorDocId)) {
+          await doc.reference.delete();
+        }
       }
 
       await SettingsService.instance.deleteFloorFromSqlite(id);
@@ -348,7 +474,7 @@ class FloorTableService {
   // ── TABLE APIs ────────────────────────────────────
 
   /// Get list of tables (filter by floorId optional).
-  Future<Map<String, dynamic>> getTables({int? floorId}) async {
+  Future<Map<String, dynamic>> getTables({int? floorId, bool forceApi = false}) async {
     if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
       return _getTablesFirebase(floorId: floorId);
     }
@@ -358,22 +484,134 @@ class FloorTableService {
   Future<Map<String, dynamic>> _getTablesFirebase({int? floorId}) async {
     try {
       final businessId = await _resolveBusinessId();
-      Query<Map<String, dynamic>> query = _tablesRef(businessId);
-      if (floorId != null) {
-        query = query.where('floor_id', isEqualTo: floorId);
+      final floorsSnap = await _floorsRef(businessId).get();
+      final tablesSnap = await _tablesRef(businessId).get();
+
+      // Index floors for accurate foreign-key mapping
+      final floorByDocId = <String, FloorModel>{};
+      final floorById = <int, FloorModel>{};
+      final floorByName = <String, FloorModel>{};
+
+      for (final doc in floorsSnap.docs) {
+        final data = doc.data();
+        final rawDocId = doc.id;
+        final rawId = data['id'];
+        int parsedId;
+        if (rawId is int) {
+          parsedId = rawId;
+        } else if (rawId != null && int.tryParse(rawId.toString()) != null) {
+          parsedId = int.parse(rawId.toString());
+        } else if (int.tryParse(rawDocId) != null) {
+          parsedId = int.parse(rawDocId);
+        } else {
+          parsedId = (rawDocId.hashCode.abs() % 900000) + 100000;
+        }
+
+        final floor = FloorModel(
+          id: parsedId,
+          name: (data['name'] ??
+                  data['floor_name'] ??
+                  data['floorName'] ??
+                  'Floor $parsedId')
+              .toString()
+              .trim(),
+          docId: rawDocId,
+        );
+        floorByDocId[rawDocId] = floor;
+        floorById[parsedId] = floor;
+        if (floor.name.isNotEmpty) {
+          floorByName[floor.name.toLowerCase()] = floor;
+        }
       }
 
-      final querySnapshot = await query.get();
-      final tables = querySnapshot.docs.map((doc) {
+      final tables = <TableModel>[];
+      for (final doc in tablesSnap.docs) {
         final data = doc.data();
-        return TableModel.fromJson({
-          ...data,
-          'id': data['id'] ?? (int.tryParse(doc.id) ?? doc.id.hashCode.abs() % 1000000),
-        });
-      }).toList();
+        final rawDocId = doc.id;
+        final rawId = data['id'];
+        int parsedId;
+        if (rawId is int) {
+          parsedId = rawId;
+        } else if (rawId != null && int.tryParse(rawId.toString()) != null) {
+          parsedId = int.parse(rawId.toString());
+        } else if (int.tryParse(rawDocId) != null) {
+          parsedId = int.parse(rawDocId);
+        } else {
+          parsedId = (rawDocId.hashCode.abs() % 900000) + 100000;
+        }
+
+        final rawFloorId = data['floor_id'] ??
+            data['floorId'] ??
+            data['floor_doc_id'] ??
+            data['floorDocId'];
+        final rawFloorName =
+            (data['floor_name'] ?? data['floorName'])?.toString().trim();
+
+        // Match floor
+        FloorModel? matchedFloor;
+        if (rawFloorId != null && floorByDocId.containsKey(rawFloorId.toString())) {
+          matchedFloor = floorByDocId[rawFloorId.toString()];
+        } else if (rawFloorId != null &&
+            floorById.containsKey(int.tryParse(rawFloorId.toString()))) {
+          matchedFloor = floorById[int.parse(rawFloorId.toString())];
+        } else if (rawFloorName != null &&
+            floorByName.containsKey(rawFloorName.toLowerCase())) {
+          matchedFloor = floorByName[rawFloorName.toLowerCase()];
+        }
+
+        final resolvedFloorId = matchedFloor?.id ??
+            (rawFloorId is int
+                ? rawFloorId
+                : (int.tryParse(rawFloorId?.toString() ?? '') ??
+                    (rawFloorId != null && rawFloorId.toString().isNotEmpty
+                        ? (rawFloorId.toString().hashCode.abs() % 900000) + 100000
+                        : 0)));
+
+        final resolvedFloorName = matchedFloor?.name ?? rawFloorName;
+
+        final rawName = data['table_name'] ??
+            data['tableName'] ??
+            data['table_number'] ??
+            data['tableNumber'] ??
+            data['name'];
+        final tableName = (rawName?.toString().trim().isNotEmpty ?? false)
+            ? rawName.toString().trim()
+            : 'Table $parsedId';
+
+        final rawHasActive = data['has_active_order'] ?? data['hasActiveOrder'];
+        final bool hasActive = rawHasActive == true ||
+            rawHasActive == 1 ||
+            rawHasActive == '1' ||
+            rawHasActive == 'true';
+
+        final rawActiveOrderId = data['active_order_id'] ?? data['activeOrderId'];
+        final parsedActiveOrderId = rawActiveOrderId is int
+            ? rawActiveOrderId
+            : int.tryParse(rawActiveOrderId?.toString() ?? '');
+
+        final table = TableModel(
+          id: parsedId,
+          floorId: resolvedFloorId,
+          floorName: resolvedFloorName,
+          tableName: tableName,
+          status: data['status']?.toString() ?? 'Available',
+          hasActiveOrder: hasActive,
+          activeOrderId: parsedActiveOrderId,
+          activeOrderNumber:
+              (data['active_order_number'] ?? data['activeOrderNumber'])?.toString(),
+          qrUrl: (data['qr_url'] ?? data['qrUrl'])?.toString(),
+          qrDataUrl: (data['qr_data_url'] ?? data['qrDataUrl'])?.toString(),
+          createdAt: (data['created_at'] ?? data['createdAt'])?.toString(),
+          docId: rawDocId,
+          floorDocId: matchedFloor?.docId ?? rawFloorId?.toString(),
+        );
+
+        if (floorId == null || table.floorId == floorId) {
+          tables.add(table);
+        }
+      }
 
       tables.sort((a, b) => a.tableName.toLowerCase().compareTo(b.tableName.toLowerCase()));
-
       return {'success': true, 'tables': tables};
     } catch (e) {
       return {
@@ -443,31 +681,52 @@ class FloorTableService {
     try {
       final businessId = await _resolveBusinessId();
       final now = DateTime.now();
-      final id = now.millisecondsSinceEpoch % 1000000;
+      final id = (now.millisecondsSinceEpoch % 900000) + 100000;
 
-      // Look up floor name
+      // Look up floor doc and name
       String? floorName;
+      String? floorDocId;
       try {
-        final fDoc = await _floorsRef(businessId).doc(floorId.toString()).get();
-        if (fDoc.exists) {
-          floorName = fDoc.data()?['name']?.toString();
+        final fDocRef = await _findFloorDocRef(businessId, floorId);
+        if (fDocRef != null) {
+          final fDoc = await fDocRef.get();
+          if (fDoc.exists) {
+            floorName = fDoc.data()?['name']?.toString();
+            floorDocId = fDoc.id;
+          }
         }
       } catch (_) {}
 
+      final cleanName = tableName.trim();
       final newTable = TableModel(
         id: id,
         floorId: floorId,
         floorName: floorName,
-        tableName: tableName,
+        tableName: cleanName,
         status: status,
         hasActiveOrder: false,
         createdAt: now.toIso8601String(),
+        docId: id.toString(),
+        floorDocId: floorDocId ?? floorId.toString(),
       );
 
       await _tablesRef(businessId).doc(id.toString()).set({
-        ...newTable.toJson(),
+        'id': id,
+        'floor_id': floorId,
+        'floorId': floorId,
+        'floor_doc_id': floorDocId ?? floorId.toString(),
+        'floor_name': floorName ?? 'Main Hall',
+        'table_name': cleanName,
+        'table_number': cleanName, // CRITICAL for Admin Panel
+        'seating_capacity': 4,
+        'status': status,
+        'has_active_order': false,
+        'active_order_id': null,
+        'active_order_number': null,
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
+        'created_at': now.toIso8601String(),
+        'updated_at': now.toIso8601String(),
       });
 
       if (businessId.isNotEmpty) {
@@ -548,10 +807,12 @@ class FloorTableService {
   }) async {
     try {
       final businessId = await _resolveBusinessId();
+      final cleanName = tableName.trim();
       final Map<String, dynamic> updateData = {
         'id': id,
-        'table_name': tableName,
-        'tableName': tableName,
+        'table_name': cleanName,
+        'tableName': cleanName,
+        'table_number': cleanName,
         'updated_at': DateTime.now().toIso8601String(),
         'updatedAt': FieldValue.serverTimestamp(),
       };
@@ -560,16 +821,23 @@ class FloorTableService {
         updateData['floorId'] = floorId;
       }
 
-      await _tablesRef(businessId).doc(id.toString()).set(
-        updateData,
-        SetOptions(merge: true),
-      );
+      final docRef = await _findTableDocRef(businessId, id);
+      if (docRef != null) {
+        await docRef.set(updateData, SetOptions(merge: true));
+      } else {
+        await _tablesRef(businessId).doc(id.toString()).set(
+              updateData,
+              SetOptions(merge: true),
+            );
+      }
 
-      final doc = await _tablesRef(businessId).doc(id.toString()).get();
+      final finalDocRef = docRef ?? _tablesRef(businessId).doc(id.toString());
+      final doc = await finalDocRef.get();
       final updated = TableModel.fromJson({
         ...doc.data() ?? {},
         'id': id,
-        'table_name': tableName,
+        'table_name': cleanName,
+        'table_number': cleanName,
       });
 
       if (businessId.isNotEmpty) {
@@ -633,11 +901,20 @@ class FloorTableService {
   Future<Map<String, dynamic>> _updateTableStatusFirebase(int id, String status) async {
     try {
       final businessId = await _resolveBusinessId();
-      await _tablesRef(businessId).doc(id.toString()).set({
+      final updateData = {
         'status': status,
         'updated_at': DateTime.now().toIso8601String(),
         'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+      };
+      final docRef = await _findTableDocRef(businessId, id);
+      if (docRef != null) {
+        await docRef.set(updateData, SetOptions(merge: true));
+      } else {
+        await _tablesRef(businessId).doc(id.toString()).set(
+              updateData,
+              SetOptions(merge: true),
+            );
+      }
 
       await FloorPlanState.instance.onTableStatusChanged(
         tableId: id,
@@ -691,7 +968,12 @@ class FloorTableService {
   Future<Map<String, dynamic>> _deleteTableFirebase(int id) async {
     try {
       final businessId = await _resolveBusinessId();
-      await _tablesRef(businessId).doc(id.toString()).delete();
+      final docRef = await _findTableDocRef(businessId, id);
+      if (docRef != null) {
+        await docRef.delete();
+      } else {
+        await _tablesRef(businessId).doc(id.toString()).delete();
+      }
 
       if (businessId.isNotEmpty) {
         await FloorTableRepository.instance.removeTableLocally(businessId, id);
@@ -737,7 +1019,8 @@ class FloorTableService {
           final data = doc.data();
           return FloorModel.fromJson({
             ...data,
-            'id': data['id'] ?? (int.tryParse(doc.id) ?? doc.id.hashCode.abs() % 1000000),
+            'id': data['id'] ?? (int.tryParse(doc.id) ?? (doc.id.hashCode.abs() % 900000) + 100000),
+            'doc_id': doc.id,
           });
         }).toList();
         list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
@@ -758,7 +1041,8 @@ class FloorTableService {
           final data = doc.data();
           return TableModel.fromJson({
             ...data,
-            'id': data['id'] ?? (int.tryParse(doc.id) ?? doc.id.hashCode.abs() % 1000000),
+            'id': data['id'] ?? (int.tryParse(doc.id) ?? (doc.id.hashCode.abs() % 900000) + 100000),
+            'doc_id': doc.id,
           });
         }).toList();
         list.sort((a, b) => a.tableName.toLowerCase().compareTo(b.tableName.toLowerCase()));

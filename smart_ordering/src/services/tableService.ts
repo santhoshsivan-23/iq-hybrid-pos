@@ -3,12 +3,8 @@ import {
   doc,
   getDocs,
   getDoc,
-  addDoc,
-  updateDoc,
+  setDoc,
   deleteDoc,
-  query,
-  where,
-  orderBy,
   onSnapshot,
   serverTimestamp,
   Unsubscribe,
@@ -22,12 +18,26 @@ export const tableService = {
    */
   async getFloors(businessId = DEFAULT_BUSINESS_ID): Promise<Floor[]> {
     const colRef = collection(db, 'businesses', businessId, 'floors');
-    const q = query(colRef, orderBy('display_order', 'asc'));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({
-      id: d.id,
-      ...d.data(),
-    } as Floor));
+    const snap = await getDocs(colRef);
+    const floors = snap.docs.map((d) => {
+      const data = d.data();
+      const rawId = data.id !== undefined ? data.id : d.id;
+      return {
+        id: String(rawId),
+        doc_id: d.id,
+        ...data,
+        name: data.name || data.floor_name || data.floorName || `Floor ${d.id}`,
+        level: data.level ?? 1,
+        display_order: data.display_order ?? data.level ?? 1,
+      } as Floor;
+    });
+
+    floors.sort(
+      (a, b) =>
+        (a.display_order ?? 0) - (b.display_order ?? 0) ||
+        (a.name || '').localeCompare(b.name || '')
+    );
+    return floors;
   },
 
   /**
@@ -35,14 +45,23 @@ export const tableService = {
    */
   async addFloor(name: string, level = 1, businessId = DEFAULT_BUSINESS_ID): Promise<Floor> {
     const colRef = collection(db, 'businesses', businessId, 'floors');
+    const numericId = (Date.now() % 900000) + 100000;
+    const docId = String(numericId);
+    const trimmedName = name.trim();
+
     const payload = {
-      name,
+      id: numericId,
+      name: trimmedName,
+      floor_name: trimmedName,
       level,
       display_order: level,
+      table_count: 0,
       created_at: serverTimestamp(),
+      updated_at: serverTimestamp(),
     };
-    const ref = await addDoc(colRef, payload);
-    return { id: ref.id, ...payload };
+
+    await setDoc(doc(colRef, docId), payload);
+    return { ...payload, id: docId } as unknown as Floor;
   },
 
   /**
@@ -50,27 +69,82 @@ export const tableService = {
    */
   async getTables(floorId?: string, businessId = DEFAULT_BUSINESS_ID): Promise<Table[]> {
     const colRef = collection(db, 'businesses', businessId, 'tables');
-    
-    let q = query(colRef, orderBy('table_number', 'asc'));
+    const snap = await getDocs(colRef);
+
+    let tables = snap.docs.map((d) => {
+      const data = d.data();
+      const rawId = data.id !== undefined ? data.id : d.id;
+      const tableNum = String(
+        data.table_number ||
+          data.table_name ||
+          data.tableName ||
+          data.tableNumber ||
+          data.name ||
+          `Table ${d.id}`
+      ).trim();
+
+      return {
+        id: String(rawId),
+        doc_id: d.id,
+        ...data,
+        table_number: tableNum,
+        table_name: tableNum,
+        floor_id: String(data.floor_id ?? data.floorId ?? data.floor_doc_id ?? ''),
+        floor_name: data.floor_name || data.floorName || 'Main Hall',
+        seating_capacity: Number(data.seating_capacity || data.seatingCapacity || 4),
+        status: (data.status || 'Available') as TableStatus,
+      } as Table;
+    });
+
     if (floorId && floorId !== 'all') {
-      q = query(colRef, where('floor_id', '==', floorId), orderBy('table_number', 'asc'));
+      const target = String(floorId).trim().toLowerCase();
+      tables = tables.filter(
+        (t) =>
+          String(t.floor_id).toLowerCase() === target ||
+          (t.floor_name && t.floor_name.toLowerCase() === target)
+      );
     }
 
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({
-      id: d.id,
-      ...d.data(),
-    } as Table));
+    tables.sort((a, b) =>
+      a.table_number.localeCompare(b.table_number, undefined, { numeric: true })
+    );
+    return tables;
   },
 
   /**
    * Get table by ID
    */
   async getTableById(id: string, businessId = DEFAULT_BUSINESS_ID): Promise<Table | null> {
-    const docRef = doc(db, 'businesses', businessId, 'tables', id);
-    const snap = await getDoc(docRef);
-    if (!snap.exists()) return null;
-    return { id: snap.id, ...snap.data() } as Table;
+    const colRef = collection(db, 'businesses', businessId, 'tables');
+    const directSnap = await getDoc(doc(colRef, id));
+    if (directSnap.exists()) {
+      const data = directSnap.data();
+      const tableNum = String(data.table_number || data.table_name || id).trim();
+      return {
+        id: directSnap.id,
+        doc_id: directSnap.id,
+        ...data,
+        table_number: tableNum,
+        table_name: tableNum,
+      } as unknown as Table;
+    }
+
+    // Fallback: search all docs if passed ID was numeric or hashed
+    const all = await getDocs(colRef);
+    for (const d of all.docs) {
+      const data = d.data();
+      if (String(data.id) === String(id) || d.id === id) {
+        const tableNum = String(data.table_number || data.table_name || d.id).trim();
+        return {
+          id: d.id,
+          doc_id: d.id,
+          ...data,
+          table_number: tableNum,
+          table_name: tableNum,
+        } as unknown as Table;
+      }
+    }
+    return null;
   },
 
   /**
@@ -88,7 +162,15 @@ export const tableService = {
         if (!snap.exists()) {
           onUpdate(null);
         } else {
-          onUpdate({ id: snap.id, ...snap.data() } as Table);
+          const data = snap.data();
+          const tableNum = String(data.table_number || data.table_name || snap.id).trim();
+          onUpdate({
+            id: snap.id,
+            doc_id: snap.id,
+            ...data,
+            table_number: tableNum,
+            table_name: tableNum,
+          } as unknown as Table);
         }
       },
       (err) => {
@@ -107,18 +189,47 @@ export const tableService = {
     businessId = DEFAULT_BUSINESS_ID
   ): Unsubscribe {
     const colRef = collection(db, 'businesses', businessId, 'tables');
-    let q = query(colRef, orderBy('table_number', 'asc'));
-    if (floorId && floorId !== 'all') {
-      q = query(colRef, where('floor_id', '==', floorId), orderBy('table_number', 'asc'));
-    }
 
     return onSnapshot(
-      q,
+      colRef,
       (snap) => {
-        const list = snap.docs.map((d) => ({
-          id: d.id,
-          ...d.data(),
-        })) as Table[];
+        let list = snap.docs.map((d) => {
+          const data = d.data();
+          const rawId = data.id !== undefined ? data.id : d.id;
+          const tableNum = String(
+            data.table_number ||
+              data.table_name ||
+              data.tableName ||
+              data.tableNumber ||
+              data.name ||
+              `Table ${d.id}`
+          ).trim();
+
+          return {
+            id: String(rawId),
+            doc_id: d.id,
+            ...data,
+            table_number: tableNum,
+            table_name: tableNum,
+            floor_id: String(data.floor_id ?? data.floorId ?? data.floor_doc_id ?? ''),
+            floor_name: data.floor_name || data.floorName || 'Main Hall',
+            seating_capacity: Number(data.seating_capacity || data.seatingCapacity || 4),
+            status: (data.status || 'Available') as TableStatus,
+          } as Table;
+        });
+
+        if (floorId && floorId !== 'all') {
+          const target = String(floorId).trim().toLowerCase();
+          list = list.filter(
+            (t) =>
+              String(t.floor_id).toLowerCase() === target ||
+              (t.floor_name && t.floor_name.toLowerCase() === target)
+          );
+        }
+
+        list.sort((a, b) =>
+          a.table_number.localeCompare(b.table_number, undefined, { numeric: true })
+        );
         onUpdate(list);
       },
       (err) => {
@@ -132,55 +243,71 @@ export const tableService = {
    */
   async addTable(data: Partial<Table>, businessId = DEFAULT_BUSINESS_ID): Promise<Table> {
     const colRef = collection(db, 'businesses', businessId, 'tables');
-    const tableNum = String(data.table_number || '').trim();
-    
+    const tableNum = String(data.table_number || data.table_name || '').trim();
+    const numericId = typeof data.id === 'number' ? data.id : ((Date.now() % 900000) + 100000);
+    const docId = String(numericId);
+
     const payload = {
+      id: numericId,
       table_number: tableNum,
+      table_name: tableNum,
       floor_id: data.floor_id || 'main',
       floor_name: data.floor_name || 'Main Hall',
       seating_capacity: Number(data.seating_capacity || 4),
       status: (data.status || 'Available') as TableStatus,
+      has_active_order: false,
       active_order_id: null,
+      active_order_number: null,
       created_at: serverTimestamp(),
       updated_at: serverTimestamp(),
     };
 
-    const ref = await addDoc(colRef, payload);
-    return { id: ref.id, ...payload };
+    await setDoc(doc(colRef, docId), payload);
+    return { ...payload, id: docId } as unknown as Table;
   },
 
   /**
    * Update table details
    */
   async updateTable(id: string, data: Partial<Table>, businessId = DEFAULT_BUSINESS_ID): Promise<void> {
-    const docRef = doc(db, 'businesses', businessId, 'tables', id);
-    await updateDoc(docRef, {
+    const colRef = collection(db, 'businesses', businessId, 'tables');
+    const updates: Record<string, any> = {
       ...data,
       updated_at: serverTimestamp(),
-    });
+    };
+
+    if (data.table_number || data.table_name) {
+      const name = String(data.table_number || data.table_name).trim();
+      updates.table_number = name;
+      updates.table_name = name;
+    }
+
+    // Direct doc set with merge
+    await setDoc(doc(colRef, id), updates, { merge: true });
   },
 
   /**
    * Update table status ('Available' | 'Occupied' | 'Reserved')
    */
   async updateTableStatus(id: string, status: TableStatus, businessId = DEFAULT_BUSINESS_ID): Promise<void> {
-    const docRef = doc(db, 'businesses', businessId, 'tables', id);
+    const colRef = collection(db, 'businesses', businessId, 'tables');
     const updates: any = {
       status,
       updated_at: serverTimestamp(),
     };
     if (status === 'Available') {
       updates.active_order_id = null;
+      updates.has_active_order = false;
     }
-    await updateDoc(docRef, updates);
+    await setDoc(doc(colRef, id), updates, { merge: true });
   },
 
   /**
    * Delete table
    */
   async deleteTable(id: string, businessId = DEFAULT_BUSINESS_ID): Promise<void> {
-    const docRef = doc(db, 'businesses', businessId, 'tables', id);
-    await deleteDoc(docRef);
+    const colRef = collection(db, 'businesses', businessId, 'tables');
+    await deleteDoc(doc(colRef, id));
   },
 
   /**

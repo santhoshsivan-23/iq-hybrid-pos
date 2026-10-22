@@ -335,9 +335,12 @@ class DashboardService {
           if (item is Map) {
             final name = item['product_name']?.toString() ?? item['name']?.toString() ?? 'Product';
             final qty = AppConstants.parseInt(item['quantity'], 1);
-            final rev = AppConstants.parseDouble(item['total'] ?? item['price']) * qty;
+            final itemTotal = item['total'] ?? item['subtotal'];
+            final price = AppConstants.parseDouble(item['price']);
+            final rev = itemTotal != null ? AppConstants.parseDouble(itemTotal) : (price * qty);
             final img = item['image_url']?.toString();
             final catName = item['category_name']?.toString() ?? 'General';
+            final catId = AppConstants.parseInt(item['category_id']);
 
             final existingP = productCounts[name];
             if (existingP == null) {
@@ -349,12 +352,20 @@ class DashboardService {
             }
 
             final curCat = categoryMap[catName];
-            final curCatSales = curCat != null ? AppConstants.parseDouble(curCat['sales']) : 0.0;
+            final curCatSales = curCat != null ? AppConstants.parseDouble(curCat['sales'] ?? curCat['sales_amount'] ?? curCat['revenue']) : 0.0;
             categoryMap[catName] = {
               'category_name': catName,
+              'category_id': curCat?['category_id'] ?? catId,
               'sales': curCatSales + rev,
+              'sales_amount': curCatSales + rev,
+              'revenue': curCatSales + rev,
+              'total_sales_value': curCatSales + rev,
               'orders': (curCat?['orders'] as int? ?? 0) + 1,
-              'color': '#FF5722',
+              'orders_count': (curCat?['orders_count'] as int? ?? 0) + 1,
+              'order_count': (curCat?['order_count'] as int? ?? 0) + 1,
+              'units_sold': (curCat?['units_sold'] as int? ?? 0) + qty,
+              'total_units_sold': (curCat?['total_units_sold'] as int? ?? 0) + qty,
+              'color': curCat?['color'] ?? '#FF5722',
             };
           }
         }
@@ -1055,34 +1066,45 @@ class DashboardService {
           final catList = catRaw.values.toList();
           catList.sort((a, b) {
             final aRev = AppConstants.parseDouble(
-                (a as Map)['sales_amount'] ?? a['revenue'] ?? a['total']);
+                (a as Map)['sales_amount'] ?? a['sales'] ?? a['revenue'] ?? a['total'] ?? a['total_sales_value']);
             final bRev = AppConstants.parseDouble(
-                (b as Map)['sales_amount'] ?? b['revenue'] ?? b['total']);
+                (b as Map)['sales_amount'] ?? b['sales'] ?? b['revenue'] ?? b['total'] ?? b['total_sales_value']);
             return bRev.compareTo(aRev);
           });
+
+          double calculatedTotal = 0.0;
+          for (int i = 0; i < catList.length; i++) {
+            final c = catList[i] as Map;
+            final salesAmt = AppConstants.parseDouble(
+                c['sales_amount'] ?? c['sales'] ?? c['revenue'] ?? c['total'] ?? c['total_sales_value']);
+            calculatedTotal += salesAmt;
+          }
+          final effectiveTotal = totalSales > 0 ? totalSales : calculatedTotal;
 
           for (int i = 0; i < catList.length; i++) {
             final c = catList[i] as Map;
             final salesAmt = AppConstants.parseDouble(
-                c['sales_amount'] ?? c['revenue'] ?? c['total']);
-            final pct = totalSales > 0 ? (salesAmt / totalSales * 100) : 0.0;
+                c['sales_amount'] ?? c['sales'] ?? c['revenue'] ?? c['total'] ?? c['total_sales_value']);
+            final pct = effectiveTotal > 0 ? (salesAmt / effectiveTotal * 100) : 0.0;
             categories.add(CategorySalesShare(
               categoryId: AppConstants.parseInt(c['category_id'] ?? c['id']),
               categoryName:
                   c['category_name']?.toString() ?? c['name']?.toString() ?? 'General',
               salesAmount: salesAmt,
-              unitsSold: AppConstants.parseInt(c['units_sold'] ?? c['quantity']),
-              ordersCount: AppConstants.parseInt(c['orders_count'] ?? c['orders']),
+              unitsSold: AppConstants.parseInt(c['units_sold'] ?? c['quantity'] ?? c['total_units_sold']),
+              ordersCount: AppConstants.parseInt(c['orders_count'] ?? c['orders'] ?? c['order_count']),
               percentage: pct,
               color: defaultColors[i % defaultColors.length],
             ));
           }
 
-          return CategorySalesData(
-            date: targetDate,
-            totalSales: totalSales,
-            categories: categories,
-          );
+          if (categories.isNotEmpty && (effectiveTotal > 0 || totalSales > 0)) {
+            return CategorySalesData(
+              date: targetDate,
+              totalSales: effectiveTotal,
+              categories: categories,
+            );
+          }
         }
       }
 
@@ -1100,9 +1122,36 @@ class DashboardService {
   ) async {
     final orders = await _fetchFirebaseOrders(businessId);
     final completed = orders.where((o) {
-      return o['order_status']?.toString() == 'Completed' &&
-          _dateOf(o['created_at']) == targetDate;
+      final status = o['order_status']?.toString() ?? '';
+      final isCompletedOrPaid = status == 'Completed' || status == 'KitchenIn' || o['payment_status']?.toString() == 'Paid';
+      final notCancelled = status != 'Cancelled' && status != 'Canceled';
+      return isCompletedOrPaid && notCancelled && _dateOf(o['created_at']) == targetDate;
     }).toList();
+
+    // Preload product-to-category mapping to correct any orders where category was omitted
+    final productCatMap = <String, Map<String, dynamic>>{};
+    try {
+      final firestore = PosFirebaseService.instance.firestore;
+      final prodsSnapshot = await firestore
+          .collection('businesses')
+          .doc(businessId)
+          .collection('products')
+          .get();
+      for (final pDoc in prodsSnapshot.docs) {
+        final pData = pDoc.data();
+        final pId = pData['id']?.toString() ?? pDoc.id;
+        final pName = (pData['name'] ?? '').toString().trim().toLowerCase();
+        final pCatId = pData['category_id'] ?? pData['categoryId'];
+        final pCatName = pData['category_name'] ?? pData['categoryName'];
+        if (pCatName != null && pCatName.toString().trim().isNotEmpty) {
+          final info = {'category_id': pCatId, 'category_name': pCatName.toString().trim()};
+          productCatMap[pId] = info;
+          if (pName.isNotEmpty) {
+            productCatMap['name:$pName'] = info;
+          }
+        }
+      }
+    } catch (_) {}
 
     final categoryMap = <String, _CategoryStat>{};
     double totalSales = 0;
@@ -1113,11 +1162,29 @@ class DashboardService {
 
       for (final it in items) {
         if (it is Map) {
-          final catName = it['category_name']?.toString() ?? 'General';
-          final catId = AppConstants.parseInt(it['category_id']);
+          var catName = it['category_name']?.toString()?.trim();
+          var catId = AppConstants.parseInt(it['category_id']);
+
+          if (catName == null || catName.isEmpty || catName == 'General' || catId == 0) {
+            final prodId = it['product_id']?.toString() ?? it['id']?.toString();
+            final rawName = (it['product_name'] ?? it['name'] ?? '')
+                .toString()
+                .split('\n')
+                .first
+                .trim()
+                .toLowerCase();
+            final match = (prodId != null ? productCatMap[prodId] : null) ?? productCatMap['name:$rawName'];
+            if (match != null) {
+              catName = match['category_name']?.toString();
+              catId = AppConstants.parseInt(match['category_id']);
+            }
+          }
+
+          catName = (catName != null && catName.isNotEmpty) ? catName : 'General';
           final qty = AppConstants.parseInt(it['quantity'], 1);
-          final lineTotal =
-              AppConstants.parseDouble(it['total'] ?? it['price']) * qty;
+          final itemTotal = it['total'] ?? it['subtotal'];
+          final price = AppConstants.parseDouble(it['price']);
+          final lineTotal = itemTotal != null ? AppConstants.parseDouble(itemTotal) : (price * qty);
 
           totalSales += lineTotal;
           final existing = categoryMap[catName];
@@ -1132,6 +1199,9 @@ class DashboardService {
           } else {
             existing.salesAmount += lineTotal;
             existing.unitsSold += qty;
+            if (catId != 0 && existing.categoryId == 0) {
+              existing.categoryId = catId;
+            }
             if (!visitedInOrder.contains(catName)) {
               existing.ordersCount++;
             }
@@ -1182,7 +1252,7 @@ class _ProductStat {
 }
 
 class _CategoryStat {
-  final int categoryId;
+  int categoryId;
   final String categoryName;
   double salesAmount;
   int unitsSold;

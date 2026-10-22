@@ -1757,19 +1757,24 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
               final data = entry.value is Map
                   ? entry.value as Map<String, dynamic>
                   : <String, dynamic>{};
-              final amount =
-                  (data['total_amount'] as num?)?.toDouble() ?? 0.0;
-              final count =
-                  (data['transaction_count'] as num?)?.toInt() ?? 0;
+              final amount = (data['total_amount'] as num?)?.toDouble() ??
+                  (data['amount'] as num?)?.toDouble() ??
+                  (data['revenue'] as num?)?.toDouble() ??
+                  0.0;
+              final count = (data['transaction_count'] as num?)?.toInt() ??
+                  (data['count'] as num?)?.toInt() ??
+                  (data['order_count'] as num?)?.toInt() ??
+                  0;
 
               // Color map for common payment methods
+              final cleanMethod = entry.key.toLowerCase().replaceAll(RegExp(r'[^a-z]'), '');
               final colorMap = {
-                'Cash': const Color(0xFF10B981),
-                'Card': const Color(0xFF3B82F6),
-                'UPI': const Color(0xFF8B5CF6),
+                'cash': const Color(0xFF10B981),
+                'card': const Color(0xFF3B82F6),
+                'upi': const Color(0xFF8B5CF6),
               };
               final color =
-                  colorMap[entry.key] ?? const Color(0xFF64748B);
+                  colorMap[cleanMethod] ?? const Color(0xFF64748B);
 
               return Padding(
                 padding: const EdgeInsets.only(bottom: 14),
@@ -1888,23 +1893,34 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
               final data = entry.value is Map
                   ? entry.value as Map<String, dynamic>
                   : <String, dynamic>{};
-              final revenue =
-                  (data['revenue'] as num?)?.toDouble() ?? 0.0;
-              final count =
-                  (data['order_count'] as num?)?.toInt() ?? 0;
+              final revenue = (data['revenue'] as num?)?.toDouble() ??
+                  (data['amount'] as num?)?.toDouble() ??
+                  (data['total_amount'] as num?)?.toDouble() ??
+                  0.0;
+              final count = (data['order_count'] as num?)?.toInt() ??
+                  (data['count'] as num?)?.toInt() ??
+                  (data['transaction_count'] as num?)?.toInt() ??
+                  0;
 
-              final label = entry.key == 'DineIn'
+              final cleanKey = entry.key.toLowerCase().replaceAll(RegExp(r'[^a-z]'), '');
+              final label = cleanKey == 'dinein'
                   ? 'Dine-In'
-                  : entry.key == 'QuickSale'
+                  : cleanKey == 'quicksale'
                       ? 'Quick Sale'
-                      : entry.key;
+                      : cleanKey == 'takeaway'
+                          ? 'Takeaway'
+                          : cleanKey == 'delivery'
+                              ? 'Delivery'
+                              : entry.key;
 
               final colorMap = {
-                'DineIn': const Color(0xFF6366F1),
-                'QuickSale': const Color(0xFFF59E0B),
+                'dinein': const Color(0xFF6366F1),
+                'quicksale': const Color(0xFFF59E0B),
+                'takeaway': const Color(0xFF10B981),
+                'delivery': const Color(0xFF3B82F6),
               };
               final color =
-                  colorMap[entry.key] ?? const Color(0xFF64748B);
+                  colorMap[cleanKey] ?? const Color(0xFF64748B);
 
               return Padding(
                 padding: const EdgeInsets.only(bottom: 14),

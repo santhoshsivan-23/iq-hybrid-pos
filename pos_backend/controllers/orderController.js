@@ -1089,6 +1089,11 @@ async function settleKitchenBatch(req, res) {
       [batchId]
     );
 
+    await conn.execute(
+      'UPDATE orders SET kitchen_printed_at = NOW() WHERE id = ? AND kitchen_printed_at IS NULL',
+      [orderId]
+    );
+
     await conn.commit();
     return res.status(200).json({
       success: true,

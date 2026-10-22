@@ -175,6 +175,63 @@ class OrderService {
           '${now.year.toString().substring(2)}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
       final orderNumber = '$prefix-$dateStr-${(orderId % 1000).toString().padLeft(3, '0')}';
 
+      final firestore = PosFirebaseService.instance.firestore;
+
+      // Verify and associate product category on all items before saving
+      final enrichedItems = <Map<String, dynamic>>[];
+      Map<String, Map<String, dynamic>>? catalogProductMap;
+
+      for (final rawItem in items) {
+        final item = Map<String, dynamic>.from(rawItem);
+        final rawCatName = item['category_name']?.toString()?.trim();
+        final catId = item['category_id'];
+
+        if (rawCatName == null || rawCatName.isEmpty || rawCatName == 'General' || catId == null) {
+          if (catalogProductMap == null) {
+            catalogProductMap = {};
+            try {
+              final prodsSnapshot = await firestore
+                  .collection('businesses')
+                  .doc(resolvedBusinessId)
+                  .collection('products')
+                  .get();
+              for (final pDoc in prodsSnapshot.docs) {
+                final pData = pDoc.data();
+                final pId = pData['id']?.toString() ?? pDoc.id;
+                final pName = (pData['name'] ?? '').toString().trim().toLowerCase();
+                final pCatId = pData['category_id'] ?? pData['categoryId'];
+                final pCatName = pData['category_name'] ?? pData['categoryName'];
+                if (pCatName != null && pCatName.toString().trim().isNotEmpty) {
+                  catalogProductMap[pId] = {'category_id': pCatId, 'category_name': pCatName.toString().trim()};
+                  if (pName.isNotEmpty) {
+                    catalogProductMap['name:$pName'] = {'category_id': pCatId, 'category_name': pCatName.toString().trim()};
+                  }
+                }
+              }
+            } catch (_) {}
+          }
+
+          final prodId = item['product_id']?.toString() ?? item['id']?.toString();
+          final rawProdName = (item['product_name'] ?? item['name'] ?? '')
+              .toString()
+              .split('\n')
+              .first
+              .trim()
+              .toLowerCase();
+
+          final match = (prodId != null ? catalogProductMap[prodId] : null) ?? catalogProductMap['name:$rawProdName'];
+          if (match != null) {
+            item['category_id'] = item['category_id'] ?? match['category_id'];
+            item['category_name'] = match['category_name'];
+          }
+        }
+
+        if (item['category_name'] == null || item['category_name'].toString().trim().isEmpty) {
+          item['category_name'] = 'General';
+        }
+        enrichedItems.add(item);
+      }
+
       final orderData = <String, dynamic>{
         'id': orderId,
         'order_id': orderId,
@@ -185,8 +242,8 @@ class OrderService {
         'terminal_id': terminalId,
         'terminal_name': currentTerminal?.terminalName,
         'terminal_type': currentTerminal?.terminalType,
-        'items': items,
-        'item_count': items.fold<int>(
+        'items': enrichedItems,
+        'item_count': enrichedItems.fold<int>(
           0,
           (acc, i) => acc + (AppConstants.parseInt(i['quantity']) > 0 ? AppConstants.parseInt(i['quantity']) : 1),
         ),
@@ -215,7 +272,6 @@ class OrderService {
         'kitchen_batches': <Map<String, dynamic>>[],
       };
 
-      final firestore = PosFirebaseService.instance.firestore;
       final ordersRef = firestore
           .collection('businesses')
           .doc(resolvedBusinessId)
@@ -394,13 +450,45 @@ class OrderService {
 
       // Payment method breakdown
       final Map<String, dynamic> paymentMethods = Map<String, dynamic>.from(current['payment_methods'] ?? {});
-      final curPay = AppConstants.parseDouble(paymentMethods[paymentMethod]);
-      paymentMethods[paymentMethod] = curPay + grandTotal;
+      final curPayRaw = paymentMethods[paymentMethod];
+      double curPayAmount = 0.0;
+      int curPayCount = 0;
+      if (curPayRaw is num) {
+        curPayAmount = curPayRaw.toDouble();
+        curPayCount = 1;
+      } else if (curPayRaw is Map) {
+        curPayAmount = AppConstants.parseDouble(curPayRaw['amount'] ?? curPayRaw['revenue'] ?? curPayRaw['total_amount']);
+        curPayCount = AppConstants.parseInt(curPayRaw['count'] ?? curPayRaw['order_count'] ?? curPayRaw['transaction_count']);
+      }
+      paymentMethods[paymentMethod] = {
+        'amount': curPayAmount + grandTotal,
+        'revenue': curPayAmount + grandTotal,
+        'total_amount': curPayAmount + grandTotal,
+        'count': curPayCount + 1,
+        'order_count': curPayCount + 1,
+        'transaction_count': curPayCount + 1,
+      };
 
       // Order type breakdown
       final Map<String, dynamic> orderTypes = Map<String, dynamic>.from(current['order_types'] ?? {});
-      final curType = AppConstants.parseDouble(orderTypes[orderType]);
-      orderTypes[orderType] = curType + grandTotal;
+      final curTypeRaw = orderTypes[orderType];
+      double curTypeAmount = 0.0;
+      int curTypeCount = 0;
+      if (curTypeRaw is num) {
+        curTypeAmount = curTypeRaw.toDouble();
+        curTypeCount = 1;
+      } else if (curTypeRaw is Map) {
+        curTypeAmount = AppConstants.parseDouble(curTypeRaw['amount'] ?? curTypeRaw['revenue'] ?? curTypeRaw['total_amount']);
+        curTypeCount = AppConstants.parseInt(curTypeRaw['count'] ?? curTypeRaw['order_count'] ?? curTypeRaw['transaction_count']);
+      }
+      orderTypes[orderType] = {
+        'amount': curTypeAmount + grandTotal,
+        'revenue': curTypeAmount + grandTotal,
+        'total_amount': curTypeAmount + grandTotal,
+        'count': curTypeCount + 1,
+        'order_count': curTypeCount + 1,
+        'transaction_count': curTypeCount + 1,
+      };
 
       // Top products map accumulation
       final Map<String, Map<String, dynamic>> productMap = {};
@@ -410,11 +498,17 @@ class OrderService {
           if (p is Map) {
             final name = p['name']?.toString() ?? p['product_name']?.toString() ?? '';
             if (name.isNotEmpty) {
+              final u = AppConstants.parseInt(p['units_sold'] ?? p['unitsSold'] ?? p['total_units_sold']);
+              final r = AppConstants.parseDouble(p['revenue'] ?? p['total_sales'] ?? p['total_sales_value']);
               productMap[name] = {
                 'id': p['id'] ?? p['product_id'],
                 'name': name,
-                'units_sold': AppConstants.parseInt(p['units_sold'] ?? p['unitsSold']),
-                'revenue': AppConstants.parseDouble(p['revenue']),
+                'product_name': name,
+                'units_sold': u,
+                'total_units_sold': u,
+                'revenue': r,
+                'total_sales': r,
+                'total_sales_value': r,
                 'image_url': p['image_url'] ?? p['imageUrl'] ?? '',
                 'category_name': p['category_name'] ?? p['categoryName'] ?? '',
               };
@@ -436,18 +530,27 @@ class OrderService {
 
         if (productMap.containsKey(name)) {
           final existing = productMap[name]!;
+          final newQty = (existing['units_sold'] as int) + qty;
+          final newRev = (existing['revenue'] as double) + rev;
           productMap[name] = {
             ...existing,
-            'units_sold': (existing['units_sold'] as int) + qty,
-            'revenue': (existing['revenue'] as double) + rev,
+            'units_sold': newQty,
+            'total_units_sold': newQty,
+            'revenue': newRev,
+            'total_sales': newRev,
+            'total_sales_value': newRev,
             if (img.isNotEmpty) 'image_url': img,
           };
         } else {
           productMap[name] = {
             'id': item['product_id'] ?? item['id'] ?? name.hashCode.abs() % 100000,
             'name': name,
+            'product_name': name,
             'units_sold': qty,
+            'total_units_sold': qty,
             'revenue': rev,
+            'total_sales': rev,
+            'total_sales_value': rev,
             'image_url': img,
             'category_name': cat,
           };
@@ -469,21 +572,32 @@ class OrderService {
       }
 
       for (final item in items) {
-        final catName = item['category_name']?.toString() ?? item['category']?.toString() ?? 'General';
+        var catName = item['category_name']?.toString()?.trim();
+        var catId = item['category_id'];
         final qty = AppConstants.parseInt(item['quantity']) > 0 ? AppConstants.parseInt(item['quantity']) : 1;
         final price = AppConstants.parseDouble(item['price']);
         final rev = AppConstants.parseDouble(item['total'] ?? item['subtotal']) > 0
             ? AppConstants.parseDouble(item['total'] ?? item['subtotal'])
             : (price * qty);
 
+        catName = (catName != null && catName.isNotEmpty) ? catName : 'General';
         final curCat = categoryMap[catName];
-        final curCatSales = curCat != null ? AppConstants.parseDouble(curCat['sales']) : 0.0;
-        final curCatOrders = curCat != null ? AppConstants.parseInt(curCat['orders']) : 0;
+        final curCatSales = curCat != null ? AppConstants.parseDouble(curCat['sales'] ?? curCat['revenue'] ?? curCat['total_sales_value']) : 0.0;
+        final curCatOrders = curCat != null ? AppConstants.parseInt(curCat['orders'] ?? curCat['orders_count'] ?? curCat['order_count']) : 0;
+        final curCatUnits = curCat != null ? AppConstants.parseInt(curCat['units_sold'] ?? curCat['total_units_sold']) : 0;
 
         categoryMap[catName] = {
           'category_name': catName,
+          'category_id': curCat?['category_id'] ?? catId ?? 0,
           'sales': curCatSales + rev,
+          'sales_amount': curCatSales + rev,
+          'revenue': curCatSales + rev,
+          'total_sales_value': curCatSales + rev,
           'orders': curCatOrders + 1,
+          'orders_count': curCatOrders + 1,
+          'order_count': curCatOrders + 1,
+          'units_sold': curCatUnits + qty,
+          'total_units_sold': curCatUnits + qty,
           'color': curCat?['color'] ?? '#FF5722',
         };
       }
@@ -1060,10 +1174,24 @@ class OrderService {
       final rawItems = (data['items'] as List<dynamic>?) ?? [];
       final existingBatches = (data['kitchen_batches'] as List<dynamic>?) ?? [];
 
-      // Compute previously sent quantities
+      // Check if another terminal/process is currently printing an in-flight batch (lock)
+      final now = DateTime.now();
+      for (final b in existingBatches) {
+        if (b is Map && b['claimed'] == true && b['printed'] != true) {
+          final claimedAtStr = b['claimed_at']?.toString();
+          if (claimedAtStr != null) {
+            final claimedAt = DateTime.tryParse(claimedAtStr);
+            if (claimedAt != null && now.difference(claimedAt).inSeconds < 30) {
+              return null; // Another terminal / thread is actively printing this batch
+            }
+          }
+        }
+      }
+
+      // Compute previously sent quantities (printed OR currently claimed)
       final sentMap = <String, int>{};
       for (final b in existingBatches) {
-        if (b is Map && b['printed'] == true) {
+        if (b is Map && (b['printed'] == true || b['claimed'] == true)) {
           final bItems = (b['items'] as List<dynamic>?) ?? [];
           for (final bi in bItems) {
             if (bi is Map) {
@@ -1201,7 +1329,11 @@ class OrderService {
         }
       }
 
-      await docRef.set({'kitchen_batches': updatedBatches}, SetOptions(merge: true));
+      await docRef.set({
+        'kitchen_batches': updatedBatches,
+        if (printed) 'kitchen_print_claimed': true,
+        if (printed) 'kitchen_print_claimed_at': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
       return true;
     } catch (_) {
       return false;

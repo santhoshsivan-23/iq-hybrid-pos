@@ -199,7 +199,7 @@ class _CategoryAnalysisScreenState extends State<CategoryAnalysisScreen> {
           child: _buildMetricCard(
             title: 'MOST UNITS SOLD',
             mainValue: mostUnits?['category_name']?.toString() ?? '—',
-            subValue: '${mostUnits?['total_units_sold'] ?? 0} Units Sold',
+            subValue: '${mostUnits?['total_units_sold'] ?? mostUnits?['units_sold'] ?? 0} Units Sold',
             badgeText: 'Top Volume',
             badgeBg: const Color(0xFFD1FAE5),
             badgeTextColor: const Color(0xFF059669),
@@ -214,7 +214,7 @@ class _CategoryAnalysisScreenState extends State<CategoryAnalysisScreen> {
           child: _buildMetricCard(
             title: 'ATTENTION NEEDED',
             mainValue: attention?['category_name']?.toString() ?? '—',
-            subValue: '${attention?['total_units_sold'] ?? 0} Units Sold',
+            subValue: '${attention?['total_units_sold'] ?? attention?['units_sold'] ?? 0} Units Sold',
             badgeText: 'Low Share',
             badgeBg: const Color(0xFFFEE2E2),
             badgeTextColor: const Color(0xFFDC2626),
@@ -229,7 +229,7 @@ class _CategoryAnalysisScreenState extends State<CategoryAnalysisScreen> {
           child: _buildMetricCard(
             title: 'TOP SALES VALUE',
             mainValue: topSales?['category_name']?.toString() ?? '—',
-            subValue: _formatCurrency(AppConstants.parseDouble(topSales?['total_sales'])),
+            subValue: _formatCurrency(AppConstants.parseDouble(topSales?['total_sales'] ?? topSales?['total_sales_value'] ?? topSales?['sales_amount'] ?? topSales?['revenue'])),
             badgeText: 'Highest Value',
             badgeBg: const Color(0xFFDBEAFE),
             badgeTextColor: const Color(0xFF2563EB),
@@ -244,7 +244,7 @@ class _CategoryAnalysisScreenState extends State<CategoryAnalysisScreen> {
           child: _buildMetricCard(
             title: 'BEST PERFORMER',
             mainValue: bestPerf?['category_name']?.toString() ?? '—',
-            subValue: '${bestPerf?['total_units_sold'] ?? 0} Units • ${_formatCurrency(AppConstants.parseDouble(bestPerf?['total_sales']))}',
+            subValue: '${bestPerf?['total_units_sold'] ?? bestPerf?['units_sold'] ?? 0} Units • ${_formatCurrency(AppConstants.parseDouble(bestPerf?['total_sales'] ?? bestPerf?['total_sales_value'] ?? bestPerf?['sales_amount'] ?? bestPerf?['revenue']))}',
             badgeText: 'Overall Best',
             badgeBg: const Color(0xFFFEF3C7),
             badgeTextColor: const Color(0xFFD97706),
@@ -520,8 +520,8 @@ class _CategoryAnalysisScreenState extends State<CategoryAnalysisScreen> {
   Widget _buildHighValueCategoryRow(Map<String, dynamic> item, int index) {
     final name = item['category_name']?.toString() ?? 'Category';
     final productCount = AppConstants.parseInt(item['product_count'], 0);
-    final sales = AppConstants.parseDouble(item['total_sales_value'] ?? item['sales_amount']);
-    final pct = (item['percentage'] ?? item['percentage_contribution'] as num?)?.toDouble() ?? 0.0;
+    final sales = AppConstants.parseDouble(item['total_sales_value'] ?? item['sales_amount'] ?? item['total_sales'] ?? item['revenue']);
+    final pct = (item['percentage'] ?? item['percentage_contribution'] ?? item['sharePct'] as num?)?.toDouble() ?? 0.0;
     final color = _ringColors[index % _ringColors.length];
 
     return Padding(
@@ -604,8 +604,8 @@ class _CategoryAnalysisScreenState extends State<CategoryAnalysisScreen> {
     final formattedList = _top5MostSold.map((item) => {
       ...item,
       'product_name': item['category_name'] ?? 'Category',
-      'units_sold': item['total_units_sold'] ?? item['units_sold'] ?? 0,
-      'sales_amount': item['total_sales_value'] ?? item['sales_amount'] ?? 0.0,
+      'units_sold': item['total_units_sold'] ?? item['units_sold'] ?? item['quantity'] ?? 0,
+      'sales_amount': item['total_sales_value'] ?? item['sales_amount'] ?? item['total_sales'] ?? item['revenue'] ?? 0.0,
     }).toList();
 
     return Container(
@@ -766,8 +766,8 @@ class _CategoryAnalysisScreenState extends State<CategoryAnalysisScreen> {
   Widget _buildLowCategoryRow(Map<String, dynamic> item, int rank) {
     final name = item['category_name']?.toString() ?? 'Category';
     final productCount = AppConstants.parseInt(item['product_count'], 0);
-    final units = AppConstants.parseInt(item['total_units_sold'] ?? item['units_sold'], 0);
-    final sales = AppConstants.parseDouble(item['total_sales_value'] ?? item['sales_amount']);
+    final units = AppConstants.parseInt(item['total_units_sold'] ?? item['units_sold'] ?? item['quantity'], 0);
+    final sales = AppConstants.parseDouble(item['total_sales_value'] ?? item['sales_amount'] ?? item['total_sales'] ?? item['revenue']);
     final avgValue = AppConstants.parseDouble(item['avg_selling_value']);
 
     return Padding(

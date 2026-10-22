@@ -130,9 +130,11 @@ class _CategoryDialogState extends State<CategoryDialog> {
           );
 
     if (!mounted) return;
-    Navigator.of(context, rootNavigator: true).pop();
+    setState(() => _isSaving = false);
 
     if (res['success'] == true) {
+      Navigator.of(context, rootNavigator: true).pop();
+
       final saved = res['category'];
       if (saved is Map) {
         ProductCatalog.instance.saveCategory(

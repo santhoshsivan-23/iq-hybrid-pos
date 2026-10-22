@@ -2044,6 +2044,11 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         'product_name': formattedName,
         'quantity': i.quantity,
         'price': i.unitPrice,
+        'category_id': i.product.categoryId,
+        'category_name': (i.product.categoryName != null && i.product.categoryName!.trim().isNotEmpty)
+            ? i.product.categoryName!
+            : 'General',
+        'image_url': i.product.imageUrl ?? '',
       };
     }).toList();
 

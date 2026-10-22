@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/category_model.dart';
@@ -17,6 +16,7 @@ import '../widgets/product_image.dart';
 import '../widgets/product_search_bar.dart';
 import '../services/order_service.dart';
 import '../services/settings_service.dart';
+import '../services/dine_in_kitchen_auto_print.dart';
 import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
@@ -41,11 +41,10 @@ class _DineInCartItem {
 
   _DineInCartItem({
     required this.product,
-    int quantity = 1,
+    this.quantity = 1,
     double? customPrice,
     List<ProductModifierModel>? selectedModifiers,
-  }) : quantity = quantity,
-       selectedModifiers =
+  }) : selectedModifiers =
            selectedModifiers ??
            (product.isModifier ? List.from(product.modifiers) : []),
        customPrice =
@@ -101,6 +100,11 @@ class _DineInCartItem {
         'product_name': formattedName,
         'quantity': quantity,
         'price': unitPrice,
+        'category_id': product.categoryId,
+        'category_name': (product.categoryName != null && product.categoryName!.trim().isNotEmpty)
+            ? product.categoryName!
+            : 'General',
+        'image_url': product.imageUrl ?? '',
       };
 
   /// Identity the kitchen tracks this line by — see [kitchenItemKey].
@@ -405,8 +409,9 @@ class _DineInScreenState extends State<DineInScreen>
     final type = _currentDiscountType;
     final value = _currentDiscountValue;
     if (type == 'fixed') return value > _subtotal ? _subtotal : value;
-    if (type == 'percentage')
+    if (type == 'percentage') {
       return (_subtotal * value / 100).clamp(0.0, _subtotal);
+    }
     return 0.0;
   }
 
@@ -1053,7 +1058,7 @@ class _DineInScreenState extends State<DineInScreen>
                               vertical: 8,
                             ),
                             itemCount: product.comboItems.length,
-                            separatorBuilder: (_, __) => const Divider(
+                            separatorBuilder: (_, _) => const Divider(
                               height: 1,
                               color: Color(0xFFE5E7EB),
                             ),
@@ -1431,10 +1436,17 @@ class _DineInScreenState extends State<DineInScreen>
       final orderId = AppConstants.parseInt(res['order_id']);
       KitchenDeltaResult? printResult;
       if (orderId > 0) {
+        // Mark as printed immediately to prevent background auto-printers from double printing
+        DineInKitchenAutoPrint.instance.markAsPrinted(orderId);
+
         printResult = await ReceiptService.printKitchenDelta(
           order: {'id': orderId, 'order_number': cartState.activeOrderNumber},
         );
         if (!mounted) return;
+
+        if (printResult != null && printResult.printed) {
+          unawaited(OrderService.instance.claimKitchenPrint(orderId));
+        }
 
         // Reread rather than assume. The button must reflect what the kitchen
         // was actually told, and only the server knows that — the print may
@@ -1471,6 +1483,7 @@ class _DineInScreenState extends State<DineInScreen>
         );
       }
 
+      if (!mounted) return;
       showDialog(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -1669,15 +1682,26 @@ class _DineInScreenState extends State<DineInScreen>
     int orderId = existingOrderId ?? 0;
 
     // If the table was already sent to Kitchen In and has no pending unsent kitchen items:
-    // Complete the order directly without re-saving as KitchenIn or reprinting the kitchen ticket.
+    // Complete the order directly without re-saving as KitchenIn.
     final alreadySentToKitchen = (existingOrderId != null && existingOrderId > 0) && !cartState.hasPendingKitchenWork;
 
-    KitchenDeltaResult? kitchenResult;
+    // Track whether the Kitchen Receipt has already been printed after clicking Kitchen In.
+    // When the Kitchen Receipt has already been printed after clicking Kitchen In,
+    // clicking Complete should print only the Order Receipt. The Kitchen Receipt should not be printed again.
+    final bool kitchenAlreadyPrinted = alreadySentToKitchen ||
+        (existingOrderId != null &&
+            existingOrderId > 0 &&
+            (DineInKitchenAutoPrint.instance.isAlreadyPrinted(existingOrderId) ||
+                cartState.kitchenSent.isNotEmpty) &&
+            !cartState.hasPendingKitchenWork);
+    final bool hadPreviousKitchenSent = cartState.kitchenSent.isNotEmpty;
+
     Map<String, dynamic> res;
 
     if (alreadySentToKitchen) {
       final finalOrderId = existingOrderId;
       ReceiptAutoPrint.instance.markAsPrinted(finalOrderId);
+      DineInKitchenAutoPrint.instance.markAsPrinted(finalOrderId);
 
       res = await OrderService.instance.updateOrderStatus(
         finalOrderId,
@@ -1720,17 +1744,10 @@ class _DineInScreenState extends State<DineInScreen>
           orderNum;
       cartState.activeOrderNumber = orderNum;
 
-      // Print any pending unsent items for the kitchen
-      kitchenResult = orderId > 0
-          ? await ReceiptService.printKitchenDelta(
-              order: {'id': orderId, 'order_number': orderNum},
-            )
-          : null;
-      if (!mounted) return;
-
       final finalOrderId = cartState.activeOrderId ?? orderId;
       if (finalOrderId > 0) {
         ReceiptAutoPrint.instance.markAsPrinted(finalOrderId);
+        DineInKitchenAutoPrint.instance.markAsPrinted(finalOrderId);
       }
 
       res = await OrderService.instance.updateOrderStatus(
@@ -1742,23 +1759,15 @@ class _DineInScreenState extends State<DineInScreen>
     if (!mounted) return;
     Navigator.pop(context);
 
-    if (kitchenResult != null &&
-        !kitchenResult.printed &&
-        !kitchenResult.skipped &&
-        kitchenResult.hadWork) {
-      _showSnackBar(
-        'The kitchen ticket for this order did not print.',
-        isError: true,
-      );
-    }
-
     if (res['success'] == true) {
       final finalOrderId = cartState.activeOrderId ?? orderId;
       if (finalOrderId > 0) {
         ReceiptAutoPrint.instance.markAsPrinted(finalOrderId);
+        DineInKitchenAutoPrint.instance.markAsPrinted(finalOrderId);
       }
 
-      // Snapshot the receipt before the per-table cart is discarded.
+      // Snapshot the items and receipt before the per-table cart is discarded.
+      final itemsPayload = _currentCart.map((i) => i.toOrderItem()).toList();
       final receiptOrder = ReceiptOrder(
         orderNumber: orderNum,
         status: OrderService.statusCompleted,
@@ -1783,10 +1792,43 @@ class _DineInScreenState extends State<DineInScreen>
       // Clear cart state for this table
       _tableCartMap.remove(table.id);
 
-      // Completing a Dine-In order is the only point where the customer
-      // receipt is printed (Kitchen In never prints it).
       final businessName = await ReceiptService.resolveBusinessName();
       if (!mounted) return;
+
+      // When the Kitchen Receipt has already been printed after clicking Kitchen In,
+      // clicking Complete should print only the Order Receipt.
+      // The Kitchen Receipt should not be printed again.
+      if (!kitchenAlreadyPrinted && finalOrderId > 0) {
+        final fullOrderMap = <String, dynamic>{
+          'id': finalOrderId,
+          'order_number': orderNum,
+          'order_type': OrderService.typeDineIn,
+          'table_id': table.id,
+          'table_name': table.tableName,
+          'items': itemsPayload,
+          'subtotal': _subtotal,
+          'discount': _discountAmount,
+          'tax': _taxAmount,
+          'total': _grandTotal,
+        };
+
+        if (hadPreviousKitchenSent) {
+          // If items were previously sent to kitchen, only print the new delta items
+          await ReceiptService.printKitchenDelta(
+            order: fullOrderMap,
+            businessName: businessName,
+          );
+        } else {
+          // Complete without prior Kitchen In: print the full kitchen ticket
+          await ReceiptService.printKitchenTicket(
+            order: fullOrderMap,
+            businessName: businessName,
+          );
+        }
+        DineInKitchenAutoPrint.instance.markAsPrinted(finalOrderId);
+        if (!mounted) return;
+      }
+
       await showReceiptPreview(
         context: context,
         order: receiptOrder,
@@ -3212,7 +3254,7 @@ class _DineInScreenState extends State<DineInScreen>
                 : ListView.separated(
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     itemCount: _currentCart.length,
-                    separatorBuilder: (_, __) =>
+                    separatorBuilder: (_, _) =>
                         const Divider(height: 1, color: Color(0xFFF8F8F8)),
                     itemBuilder: (_, i) => _buildCartItem(_currentCart[i]),
                   ),

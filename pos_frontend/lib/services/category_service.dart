@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
 import '../models/category_model.dart';
 import 'auth_service.dart';
@@ -19,9 +20,39 @@ class CategoryService {
   Future<String> _resolveBusinessId() async {
     try {
       final user = await AuthService.instance.getStoredUser();
-      return user?.businessId.trim() ?? '';
+      if (user != null && user.businessId.trim().isNotEmpty) {
+        return user.businessId.trim();
+      }
+      final prefs = await SharedPreferences.getInstance();
+      final userRaw = prefs.getString(AppConstants.prefUser);
+      if (userRaw != null) {
+        try {
+          final decoded = jsonDecode(userRaw) as Map<String, dynamic>;
+          final bId = decoded['business_id'] ?? decoded['businessId'];
+          if (bId != null && bId.toString().trim().isNotEmpty) {
+            return bId.toString().trim();
+          }
+        } catch (_) {}
+      }
+      final currentFbUser = PosFirebaseService.instance.currentUser;
+      if (currentFbUser != null) {
+        try {
+          final userDoc = await PosFirebaseService.instance.firestore
+              .collection('users')
+              .doc(currentFbUser.uid)
+              .get();
+          if (userDoc.exists) {
+            final data = userDoc.data();
+            final bId = data?['business_id'] ?? data?['businessId'];
+            if (bId != null && bId.toString().trim().isNotEmpty) {
+              return bId.toString().trim();
+            }
+          }
+        } catch (_) {}
+      }
+      return '100';
     } catch (_) {
-      return '';
+      return '100';
     }
   }
 
@@ -67,10 +98,14 @@ class CategoryService {
       final querySnapshot = await _categoriesRef(businessId).get();
 
       List<CategoryModel> categories = querySnapshot.docs
-          .map((doc) => CategoryModel.fromJson({
-                ...doc.data(),
-                'id': doc.data()['id'] ?? (int.tryParse(doc.id) ?? doc.id.hashCode.abs() % 1000000),
-              }))
+          .map((doc) {
+            final data = doc.data();
+            final rawId = data['id'] ?? int.tryParse(doc.id);
+            return CategoryModel.fromJson({
+              ...data,
+              'id': rawId is int ? rawId : (doc.id.hashCode.abs() % 1000000),
+            });
+          })
           .toList();
 
       // Search filter
@@ -83,8 +118,13 @@ class CategoryService {
             .toList();
       }
 
-      // Sort alphabetically by name
-      categories.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      // Sort by sort_order first, then alphabetically by name
+      categories.sort((a, b) {
+        if (a.sortOrder != b.sortOrder) {
+          return a.sortOrder.compareTo(b.sortOrder);
+        }
+        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
 
       final total = categories.length;
       final totalPages = limit > 0 ? (total / limit).ceil() : 1;
@@ -164,12 +204,16 @@ class CategoryService {
     required String name,
     String? description,
     String status = 'Active',
+    int sortOrder = 0,
+    String? imageUrl,
   }) async {
     if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
       return _addCategoryFirebase(
         name: name,
         description: description,
         status: status,
+        sortOrder: sortOrder,
+        imageUrl: imageUrl,
       );
     }
     return _addCategoryHttp(
@@ -183,6 +227,8 @@ class CategoryService {
     required String name,
     String? description,
     String status = 'Active',
+    int sortOrder = 0,
+    String? imageUrl,
   }) async {
     try {
       final businessId = await _resolveBusinessId();
@@ -194,15 +240,28 @@ class CategoryService {
         name: name,
         description: description,
         status: status,
+        sortOrder: sortOrder,
+        imageUrl: imageUrl,
         createdAt: now.toIso8601String(),
         updatedAt: now.toIso8601String(),
       );
 
-      await _categoriesRef(businessId).doc(id.toString()).set({
-        ...category.toJson(),
+      final docData = <String, dynamic>{
+        'id': id,
+        'name': name,
+        'description': description ?? '',
+        'status': status,
+        'sort_order': sortOrder,
+        'image_url': imageUrl ?? '',
+        'business_id': businessId.isEmpty ? '100' : businessId,
+        'products_count': 0,
+        'created_at': FieldValue.serverTimestamp(),
+        'updated_at': FieldValue.serverTimestamp(),
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
-      });
+      };
+
+      await _categoriesRef(businessId).doc(id.toString()).set(docData);
 
       return {
         'success': true,
@@ -210,6 +269,7 @@ class CategoryService {
         'category': category.toJson(),
       };
     } catch (e) {
+      debugPrint('Error creating category in Firestore: $e');
       return {
         'success': false,
         'message': 'Error creating category in Firestore: $e',
@@ -252,6 +312,8 @@ class CategoryService {
     required String name,
     String? description,
     String status = 'Active',
+    int? sortOrder,
+    String? imageUrl,
   }) async {
     if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
       return _updateCategoryFirebase(
@@ -259,6 +321,8 @@ class CategoryService {
         name: name,
         description: description,
         status: status,
+        sortOrder: sortOrder,
+        imageUrl: imageUrl,
       );
     }
     return _updateCategoryHttp(
@@ -274,23 +338,44 @@ class CategoryService {
     required String name,
     String? description,
     String status = 'Active',
+    int? sortOrder,
+    String? imageUrl,
   }) async {
     try {
       final businessId = await _resolveBusinessId();
-      await _categoriesRef(businessId).doc(id.toString()).set({
+      final now = DateTime.now();
+
+      final updateData = <String, dynamic>{
         'id': id,
         'name': name,
-        'description': description,
+        'description': description ?? '',
         'status': status,
-        'updated_at': DateTime.now().toIso8601String(),
+        'business_id': businessId.isEmpty ? '100' : businessId,
+        'updated_at': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+      };
+      if (sortOrder != null) updateData['sort_order'] = sortOrder;
+      if (imageUrl != null) updateData['image_url'] = imageUrl;
+
+      await _categoriesRef(businessId).doc(id.toString()).set(updateData, SetOptions(merge: true));
+
+      final category = CategoryModel(
+        id: id,
+        name: name,
+        description: description,
+        status: status,
+        sortOrder: sortOrder ?? 0,
+        imageUrl: imageUrl,
+        updatedAt: now.toIso8601String(),
+      );
 
       return {
         'success': true,
         'message': 'Category updated successfully.',
+        'category': category.toJson(),
       };
     } catch (e) {
+      debugPrint('Error updating category in Firestore: $e');
       return {
         'success': false,
         'message': 'Error updating category in Firestore: $e',
@@ -346,6 +431,7 @@ class CategoryService {
         'message': 'Category deleted successfully.',
       };
     } catch (e) {
+      debugPrint('Error deleting category in Firestore: $e');
       return {
         'success': false,
         'message': 'Error deleting category in Firestore: $e',
@@ -374,12 +460,18 @@ class CategoryService {
       yield* _categoriesRef(businessId).snapshots().map((snapshot) {
         final list = snapshot.docs.map((doc) {
           final data = doc.data();
+          final rawId = data['id'] ?? int.tryParse(doc.id);
           return CategoryModel.fromJson({
             ...data,
-            'id': data['id'] ?? (int.tryParse(doc.id) ?? doc.id.hashCode.abs() % 1000000),
+            'id': rawId is int ? rawId : (doc.id.hashCode.abs() % 1000000),
           });
         }).toList();
-        list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+        list.sort((a, b) {
+          if (a.sortOrder != b.sortOrder) {
+            return a.sortOrder.compareTo(b.sortOrder);
+          }
+          return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        });
         return list;
       });
     }

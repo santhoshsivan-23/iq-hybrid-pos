@@ -47,6 +47,31 @@ class AnalyticsService {
     return '';
   }
 
+  static List<Map<String, String>> _generateDateList(String start, String end) {
+    final list = <Map<String, String>>[];
+    final now = DateTime.now();
+    var cur = DateTime.tryParse(start) ?? now;
+    final endDate = DateTime.tryParse(end) ?? now;
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+    ];
+
+    while (!cur.isAfter(endDate)) {
+      final y = cur.year.toString().padLeft(4, '0');
+      final m = cur.month.toString().padLeft(2, '0');
+      final d = cur.day.toString().padLeft(2, '0');
+      final dStr = '$y-$m-$d';
+      final formatted = '${months[cur.month - 1]} ${cur.day}';
+      list.add({
+        'date': dStr,
+        'formatted_date': formatted,
+      });
+      cur = cur.add(const Duration(days: 1));
+    }
+    return list;
+  }
+
   Future<List<Map<String, dynamic>>> _fetchFirebaseOrders(String businessId) async {
     final snapshot = await PosFirebaseService.instance.firestore
         .collection('businesses')
@@ -174,8 +199,12 @@ class AnalyticsService {
       if (payRaw is Map) {
         payRaw.forEach((k, v) {
           final method = k.toString();
-          final amt = v is Map ? AppConstants.parseDouble(v['amount']) : AppConstants.parseDouble(v);
-          final cnt = v is Map ? AppConstants.parseInt(v['count'], 1) : 1;
+          final amt = v is Map
+              ? AppConstants.parseDouble(v['amount'] ?? v['total_amount'] ?? v['revenue'])
+              : AppConstants.parseDouble(v);
+          final cnt = v is Map
+              ? AppConstants.parseInt(v['count'] ?? v['transaction_count'] ?? v['order_count'], 1)
+              : 1;
           paymentCounts[method] = (paymentCounts[method] ?? 0.0) + amt;
           paymentOrderCounts[method] = (paymentOrderCounts[method] ?? 0) + cnt;
         });
@@ -185,8 +214,12 @@ class AnalyticsService {
       if (typeRaw is Map) {
         typeRaw.forEach((k, v) {
           final t = k.toString();
-          final amt = v is Map ? AppConstants.parseDouble(v['amount']) : AppConstants.parseDouble(v);
-          final cnt = v is Map ? AppConstants.parseInt(v['count'], 1) : 1;
+          final amt = v is Map
+              ? AppConstants.parseDouble(v['amount'] ?? v['revenue'] ?? v['total_amount'])
+              : AppConstants.parseDouble(v);
+          final cnt = v is Map
+              ? AppConstants.parseInt(v['count'] ?? v['order_count'] ?? v['transaction_count'], 1)
+              : 1;
           orderTypeCounts[t] = (orderTypeCounts[t] ?? 0.0) + amt;
           orderTypeOrderCounts[t] = (orderTypeOrderCounts[t] ?? 0) + cnt;
         });
@@ -227,7 +260,7 @@ class AnalyticsService {
           if (v is Map) {
             final cName = v['category_name']?.toString() ?? k.toString();
             final cId = AppConstants.parseInt(v['category_id'] ?? v['id']);
-            final qty = AppConstants.parseInt(v['units_sold'] ?? v['unitsSold'] ?? v['quantity']);
+            final qty = AppConstants.parseInt(v['units_sold'] ?? v['unitsSold'] ?? v['quantity'] ?? v['orders']);
             final rev = AppConstants.parseDouble(v['sales'] ?? v['sales_amount'] ?? v['revenue']);
             final orders = AppConstants.parseInt(v['orders'] ?? v['orders_count'], 1);
 
@@ -310,21 +343,74 @@ class AnalyticsService {
 
     final paymentBreakdown = <String, dynamic>{};
     paymentCounts.forEach((method, amount) {
+      final cnt = paymentOrderCounts[method] ?? 0;
+      final pct = totalRevenue > 0 ? (amount / totalRevenue * 100) : 0.0;
       paymentBreakdown[method] = {
-        'count': paymentOrderCounts[method] ?? 0,
+        'count': cnt,
+        'order_count': cnt,
+        'transaction_count': cnt,
         'amount': amount,
-        'percentage': totalRevenue > 0 ? (amount / totalRevenue * 100) : 0.0,
+        'revenue': amount,
+        'total_amount': amount,
+        'total_revenue': amount,
+        'percentage': pct,
       };
     });
 
     final orderTypeBreakdown = <String, dynamic>{};
     orderTypeCounts.forEach((type, amount) {
+      final cnt = orderTypeOrderCounts[type] ?? 0;
+      final pct = totalRevenue > 0 ? (amount / totalRevenue * 100) : 0.0;
       orderTypeBreakdown[type] = {
-        'count': orderTypeOrderCounts[type] ?? 0,
+        'count': cnt,
+        'order_count': cnt,
+        'transaction_count': cnt,
         'amount': amount,
-        'percentage': totalRevenue > 0 ? (amount / totalRevenue * 100) : 0.0,
+        'revenue': amount,
+        'total_amount': amount,
+        'total_revenue': amount,
+        'percentage': pct,
       };
     });
+
+    final enrichedProducts = productAgg.values.map((p) {
+      final rev = AppConstants.parseDouble(p['revenue'] ?? p['total_sales_value'] ?? p['sales_amount']);
+      final units = AppConstants.parseInt(p['units_sold'] ?? p['total_units_sold']);
+      final pct = totalRevenue > 0 ? (rev / totalRevenue * 100) : 0.0;
+      return {
+        ...p,
+        'total_units_sold': units,
+        'units_sold': units,
+        'quantity': units,
+        'total_sales_value': rev,
+        'sales_amount': rev,
+        'total_sales': rev,
+        'revenue': rev,
+        'percentage': double.parse(pct.toStringAsFixed(1)),
+        'percentage_contribution': double.parse(pct.toStringAsFixed(1)),
+        'sharePct': double.parse(pct.toStringAsFixed(1)),
+      };
+    }).toList();
+
+    final enrichedCategories = categoryAgg.values.map((c) {
+      final rev = AppConstants.parseDouble(c['revenue'] ?? c['total_sales_value'] ?? c['sales_amount']);
+      final units = AppConstants.parseInt(c['units_sold'] ?? c['total_units_sold']);
+      final pct = totalRevenue > 0 ? (rev / totalRevenue * 100) : 0.0;
+      return {
+        ...c,
+        'total_units_sold': units,
+        'units_sold': units,
+        'quantity': units,
+        'total_sales_value': rev,
+        'sales_amount': rev,
+        'total_sales': rev,
+        'revenue': rev,
+        'percentage': double.parse(pct.toStringAsFixed(1)),
+        'percentage_contribution': double.parse(pct.toStringAsFixed(1)),
+        'share': double.parse(pct.toStringAsFixed(1)),
+        'sharePct': double.parse(pct.toStringAsFixed(1)),
+      };
+    }).toList();
 
     return {
       'success': true,
@@ -347,8 +433,8 @@ class AnalyticsService {
       'daily_data': dailyData,
       'payment_breakdown': paymentBreakdown,
       'order_type_breakdown': orderTypeBreakdown,
-      'product_analysis': productAgg.values.toList(),
-      'category_analysis': categoryAgg.values.toList(),
+      'product_analysis': enrichedProducts,
+      'category_analysis': enrichedCategories,
     };
   }
 
@@ -362,22 +448,24 @@ class AnalyticsService {
 
     // Filter within range
     final rangeOrders = orders.where((o) {
-      final d = _dateOf(o['created_at']);
+      final d = _dateOf(o['created_at'] ?? o['createdAt']);
       return d.compareTo(start) >= 0 && d.compareTo(end) <= 0;
     }).toList();
 
     final totalOrders = rangeOrders.length;
-    final completed =
-        rangeOrders.where((o) => o['order_status']?.toString() == 'Completed').toList();
+    final completed = rangeOrders.where((o) {
+      final status = (o['order_status'] ?? o['orderStatus'] ?? o['status'])?.toString().trim().toLowerCase() ?? '';
+      return status == 'completed';
+    }).toList();
     final completedOrders = completed.length;
-    final pendingOrders = rangeOrders
-        .where((o) =>
-            o['order_status']?.toString() == 'Pending' ||
-            o['order_status']?.toString() == 'KitchenIn')
-        .length;
-    final cancelledOrders = rangeOrders
-        .where((o) => o['order_status']?.toString() == 'Cancelled')
-        .length;
+    final pendingOrders = rangeOrders.where((o) {
+      final status = (o['order_status'] ?? o['orderStatus'] ?? o['status'])?.toString().trim().toLowerCase() ?? '';
+      return status == 'pending' || status == 'kitchenin';
+    }).length;
+    final cancelledOrders = rangeOrders.where((o) {
+      final status = (o['order_status'] ?? o['orderStatus'] ?? o['status'])?.toString().trim().toLowerCase() ?? '';
+      return status == 'cancelled' || status == 'canceled';
+    }).length;
 
     final completionRate =
         totalOrders > 0 ? (completedOrders / totalOrders * 100) : 0.0;
@@ -397,11 +485,23 @@ class AnalyticsService {
     final productAgg = <String, Map<String, dynamic>>{};
     final categoryAgg = <String, Map<String, dynamic>>{};
 
+    // Order type breakdown across all non-cancelled orders (matches backend logic)
+    for (final o in rangeOrders) {
+      final status = (o['order_status'] ?? o['orderStatus'] ?? o['status'])?.toString().trim().toLowerCase() ?? '';
+      if (status == 'cancelled' || status == 'canceled') continue;
+      final oType = o['order_type']?.toString() ?? 'QuickSale';
+      final grand = AppConstants.parseDouble(o['grand_total'] ?? o['grandTotal']);
+      orderTypeOrderCounts[oType] = (orderTypeOrderCounts[oType] ?? 0) + 1;
+      if (status == 'completed' || (o['payment_status']?.toString().toLowerCase() == 'paid')) {
+        orderTypeCounts[oType] = (orderTypeCounts[oType] ?? 0.0) + grand;
+      }
+    }
+
     for (final o in completed) {
-      final sub = AppConstants.parseDouble(o['subtotal']);
-      final disc = AppConstants.parseDouble(o['discount_amount']);
-      final tax = AppConstants.parseDouble(o['tax_amount']);
-      final grand = AppConstants.parseDouble(o['grand_total']);
+      final sub = AppConstants.parseDouble(o['subtotal'] ?? o['subTotal']);
+      final disc = AppConstants.parseDouble(o['discount_amount'] ?? o['discountAmount']);
+      final tax = AppConstants.parseDouble(o['tax_amount'] ?? o['taxAmount']);
+      final grand = AppConstants.parseDouble(o['grand_total'] ?? o['grandTotal']);
 
       totalSales += sub;
       totalDiscount += disc;
@@ -413,11 +513,6 @@ class AnalyticsService {
       paymentCounts[payMethod] = (paymentCounts[payMethod] ?? 0.0) + grand;
       paymentOrderCounts[payMethod] = (paymentOrderCounts[payMethod] ?? 0) + 1;
 
-      // Order type breakdown
-      final oType = o['order_type']?.toString() ?? 'QuickSale';
-      orderTypeCounts[oType] = (orderTypeCounts[oType] ?? 0.0) + grand;
-      orderTypeOrderCounts[oType] = (orderTypeOrderCounts[oType] ?? 0) + 1;
-
       // Item aggregations
       final items = (o['items'] as List<dynamic>?) ?? [];
       for (final item in items) {
@@ -425,11 +520,14 @@ class AnalyticsService {
           final pName = item['product_name']?.toString() ??
               item['name']?.toString() ??
               'Product';
-          final pId = AppConstants.parseInt(item['product_id']);
-          final cName = item['category_name']?.toString() ?? 'General';
+          final pId = AppConstants.parseInt(item['product_id'] ?? item['id']);
+          final cName = item['category_name']?.toString() ?? item['category']?.toString() ?? 'General';
           final cId = AppConstants.parseInt(item['category_id']);
           final qty = AppConstants.parseInt(item['quantity'], 1);
-          final rev = AppConstants.parseDouble(item['total'] ?? item['price']) * qty;
+          final price = AppConstants.parseDouble(item['price']);
+          final rev = AppConstants.parseDouble(item['total'] ?? item['subtotal']) > 0
+              ? AppConstants.parseDouble(item['total'] ?? item['subtotal'])
+              : (price * qty);
 
           final existingP = productAgg[pName];
           if (existingP == null) {
@@ -481,15 +579,15 @@ class AnalyticsService {
         '${prevEndDt.year.toString().padLeft(4, '0')}-${prevEndDt.month.toString().padLeft(2, '0')}-${prevEndDt.day.toString().padLeft(2, '0')}';
 
     final prevOrders = orders.where((o) {
-      final d = _dateOf(o['created_at']);
+      final d = _dateOf(o['created_at'] ?? o['createdAt']);
       return d.compareTo(prevStartStr) >= 0 && d.compareTo(prevEndStr) <= 0;
     }).toList();
 
     final prevCompleted =
-        prevOrders.where((o) => o['order_status']?.toString() == 'Completed').toList();
+        prevOrders.where((o) => (o['order_status'] ?? o['orderStatus'] ?? o['status'])?.toString().trim().toLowerCase() == 'completed').toList();
     double prevRevenue = 0.0;
     for (final o in prevCompleted) {
-      prevRevenue += AppConstants.parseDouble(o['grand_total']);
+      prevRevenue += AppConstants.parseDouble(o['grand_total'] ?? o['grandTotal']);
     }
     final ordersGrowth = prevOrders.isNotEmpty
         ? ((totalOrders - prevOrders.length) / prevOrders.length * 100)
@@ -505,12 +603,12 @@ class AnalyticsService {
       final dStr =
           '${cur.year.toString().padLeft(4, '0')}-${cur.month.toString().padLeft(2, '0')}-${cur.day.toString().padLeft(2, '0')}';
       final dayOrders =
-          completed.where((o) => _dateOf(o['created_at']) == dStr).toList();
+          completed.where((o) => _dateOf(o['created_at'] ?? o['createdAt']) == dStr).toList();
       double dRev = 0.0;
       double dSales = 0.0;
       for (final o in dayOrders) {
-        dRev += AppConstants.parseDouble(o['grand_total']);
-        dSales += AppConstants.parseDouble(o['subtotal']);
+        dRev += AppConstants.parseDouble(o['grand_total'] ?? o['grandTotal']);
+        dSales += AppConstants.parseDouble(o['subtotal'] ?? o['subTotal']);
       }
       dailyData.add({
         'date': dStr,
@@ -523,21 +621,74 @@ class AnalyticsService {
 
     final paymentBreakdown = <String, dynamic>{};
     paymentCounts.forEach((method, amount) {
+      final cnt = paymentOrderCounts[method] ?? 0;
+      final pct = totalRevenue > 0 ? (amount / totalRevenue * 100) : 0.0;
       paymentBreakdown[method] = {
-        'count': paymentOrderCounts[method] ?? 0,
+        'count': cnt,
+        'order_count': cnt,
+        'transaction_count': cnt,
         'amount': amount,
-        'percentage': totalRevenue > 0 ? (amount / totalRevenue * 100) : 0.0,
+        'revenue': amount,
+        'total_amount': amount,
+        'total_revenue': amount,
+        'percentage': pct,
       };
     });
 
     final orderTypeBreakdown = <String, dynamic>{};
     orderTypeCounts.forEach((type, amount) {
+      final cnt = orderTypeOrderCounts[type] ?? 0;
+      final pct = totalRevenue > 0 ? (amount / totalRevenue * 100) : 0.0;
       orderTypeBreakdown[type] = {
-        'count': orderTypeOrderCounts[type] ?? 0,
+        'count': cnt,
+        'order_count': cnt,
+        'transaction_count': cnt,
         'amount': amount,
-        'percentage': totalRevenue > 0 ? (amount / totalRevenue * 100) : 0.0,
+        'revenue': amount,
+        'total_amount': amount,
+        'total_revenue': amount,
+        'percentage': pct,
       };
     });
+
+    final enrichedProducts = productAgg.values.map((p) {
+      final rev = AppConstants.parseDouble(p['revenue'] ?? p['total_sales_value'] ?? p['sales_amount']);
+      final units = AppConstants.parseInt(p['units_sold'] ?? p['total_units_sold']);
+      final pct = totalRevenue > 0 ? (rev / totalRevenue * 100) : 0.0;
+      return {
+        ...p,
+        'total_units_sold': units,
+        'units_sold': units,
+        'quantity': units,
+        'total_sales_value': rev,
+        'sales_amount': rev,
+        'total_sales': rev,
+        'revenue': rev,
+        'percentage': double.parse(pct.toStringAsFixed(1)),
+        'percentage_contribution': double.parse(pct.toStringAsFixed(1)),
+        'sharePct': double.parse(pct.toStringAsFixed(1)),
+      };
+    }).toList();
+
+    final enrichedCategories = categoryAgg.values.map((c) {
+      final rev = AppConstants.parseDouble(c['revenue'] ?? c['total_sales_value'] ?? c['sales_amount']);
+      final units = AppConstants.parseInt(c['units_sold'] ?? c['total_units_sold']);
+      final pct = totalRevenue > 0 ? (rev / totalRevenue * 100) : 0.0;
+      return {
+        ...c,
+        'total_units_sold': units,
+        'units_sold': units,
+        'quantity': units,
+        'total_sales_value': rev,
+        'sales_amount': rev,
+        'total_sales': rev,
+        'revenue': rev,
+        'percentage': double.parse(pct.toStringAsFixed(1)),
+        'percentage_contribution': double.parse(pct.toStringAsFixed(1)),
+        'share': double.parse(pct.toStringAsFixed(1)),
+        'sharePct': double.parse(pct.toStringAsFixed(1)),
+      };
+    }).toList();
 
     return {
       'success': true,
@@ -560,8 +711,8 @@ class AnalyticsService {
       'daily_data': dailyData,
       'payment_breakdown': paymentBreakdown,
       'order_type_breakdown': orderTypeBreakdown,
-      'product_analysis': productAgg.values.toList(),
-      'category_analysis': categoryAgg.values.toList(),
+      'product_analysis': enrichedProducts,
+      'category_analysis': enrichedCategories,
     };
   }
 
@@ -635,6 +786,34 @@ class AnalyticsService {
           : '${now.subtract(const Duration(days: 6)).year.toString().padLeft(4, '0')}-${now.subtract(const Duration(days: 6)).month.toString().padLeft(2, '0')}-${now.subtract(const Duration(days: 6)).day.toString().padLeft(2, '0')}';
 
       final firestore = PosFirebaseService.instance.firestore;
+
+      // 1. Fetch catalog products to ensure category names, prices, and low-sales items are tracked
+      final catalogMap = <String, Map<String, dynamic>>{};
+      try {
+        final catalogSnap = await firestore
+            .collection('businesses')
+            .doc(bId)
+            .collection('products')
+            .get();
+        for (final doc in catalogSnap.docs) {
+          final data = doc.data();
+          final name = data['name']?.toString() ?? data['product_name']?.toString() ?? '';
+          if (name.isNotEmpty) {
+            catalogMap[name] = {
+              'id': data['id'] ?? (int.tryParse(doc.id) ?? doc.id.hashCode.abs() % 100000),
+              'name': name,
+              'category': data['category']?.toString() ?? data['category_name']?.toString() ?? 'General',
+              'image_url': data['image_url']?.toString() ?? data['image']?.toString() ?? '',
+              'price': AppConstants.parseDouble(data['price'] ?? data['selling_price']),
+            };
+          }
+        }
+      } catch (_) {}
+
+      final productAgg = <String, Map<String, dynamic>>{};
+      final dailyMap = <String, Map<String, double>>{};
+
+      // 2. Try pre-aggregated daily summaries
       final summariesSnap = await firestore
           .collection('businesses')
           .doc(bId)
@@ -644,9 +823,6 @@ class AnalyticsService {
           .get();
 
       if (summariesSnap.docs.isNotEmpty) {
-        final productAgg = <String, Map<String, dynamic>>{};
-        final dailyMap = <String, Map<String, double>>{};
-
         for (final doc in summariesSnap.docs) {
           final d = doc.id;
           final dData = doc.data();
@@ -660,117 +836,168 @@ class AnalyticsService {
             for (final it in topRaw) {
               if (it is Map) {
                 final pName = it['product_name']?.toString() ?? it['name']?.toString() ?? 'Product';
-                final pId = AppConstants.parseInt(it['product_id'] ?? it['id']);
+                final catInfo = catalogMap[pName];
+                final pId = AppConstants.parseInt(it['product_id'] ?? it['id'] ?? catInfo?['id']);
+                final cName = it['category_name']?.toString() ?? it['category']?.toString() ?? catInfo?['category']?.toString() ?? 'General';
+                final img = it['image_url']?.toString() ?? it['product_image']?.toString() ?? catInfo?['image_url']?.toString() ?? '';
                 final qty = AppConstants.parseInt(it['units_sold'] ?? it['unitsSold'] ?? it['quantity'], 1);
                 final rev = AppConstants.parseDouble(it['revenue'] ?? it['total']);
+                final price = qty > 0 ? (rev / qty) : AppConstants.parseDouble(it['price'] ?? catInfo?['price']);
 
                 final existing = productAgg[pName];
                 if (existing == null) {
                   productAgg[pName] = {
                     'product_id': pId,
                     'product_name': pName,
+                    'name': pName,
+                    'category_name': cName,
+                    'category': cName,
+                    'image_url': img,
+                    'product_image': img,
                     'units_sold': qty,
                     'revenue': rev,
-                    'growth': 0.0,
+                    'price': price,
                   };
                 } else {
                   existing['units_sold'] = (existing['units_sold'] as int) + qty;
                   existing['revenue'] = (existing['revenue'] as double) + rev;
+                  if (img.isNotEmpty) {
+                    existing['image_url'] = img;
+                    existing['product_image'] = img;
+                  }
                 }
               }
             }
           }
         }
-
-        if (productAgg.isNotEmpty) {
-          final allProducts = productAgg.values.toList();
-          final sortedByRevenue = List<Map<String, dynamic>>.from(allProducts)
-            ..sort((a, b) => (b['revenue'] as double).compareTo(a['revenue'] as double));
-          final sortedByUnits = List<Map<String, dynamic>>.from(allProducts)
-            ..sort((a, b) => (b['units_sold'] as int).compareTo(a['units_sold'] as int));
-
-          final top5HighValue = sortedByRevenue.take(5).toList();
-          final top5MostSold = sortedByUnits.take(5).toList();
-          final low5 = sortedByUnits.reversed.take(5).toList();
-
-          final summary = <String, dynamic>{
-            'most_units_sold': top5MostSold.isNotEmpty ? top5MostSold.first : null,
-            'top_sales_value': top5HighValue.isNotEmpty ? top5HighValue.first : null,
-            'best_performer': top5HighValue.isNotEmpty ? top5HighValue.first : null,
-            'attention_needed': low5.isNotEmpty ? low5.first : null,
-          };
-
-          final dailyTrend = dailyMap.entries.map((e) {
-            return {
-              'date': e.key,
-              'revenue': e.value['revenue'],
-              'units_sold': e.value['units']?.toInt() ?? 0,
-            };
-          }).toList()
-            ..sort((a, b) => (a['date'] as String).compareTo(b['date'] as String));
-
-          return {
-            'success': true,
-            'summary': summary,
-            'top_5_high_value': top5HighValue,
-            'top_5_most_sold': top5MostSold,
-            'low_5': low5,
-            'daily_trend': dailyTrend,
-          };
-        }
       }
 
-      final orders = await _fetchFirebaseOrders(bId);
-      final completed = orders.where((o) {
-        if (o['order_status']?.toString() != 'Completed') return false;
-        final d = _dateOf(o['created_at']);
-        return d.compareTo(start) >= 0 && d.compareTo(end) <= 0;
-      }).toList();
+      // 3. Fallback to orders if summaries was empty or had no product sales
+      if (productAgg.isEmpty) {
+        final orders = await _fetchFirebaseOrders(bId);
+        final validOrders = orders.where((o) {
+          final status = (o['order_status'] ?? o['orderStatus'] ?? o['status'])?.toString().trim().toLowerCase() ?? '';
+          if (status == 'cancelled' || status == 'canceled') return false;
+          final d = _dateOf(o['created_at'] ?? o['createdAt']);
+          return d.compareTo(start) >= 0 && d.compareTo(end) <= 0;
+        }).toList();
 
-      final productAgg = <String, Map<String, dynamic>>{};
-      final dailyMap = <String, Map<String, double>>{};
+        for (final o in validOrders) {
+          final d = _dateOf(o['created_at'] ?? o['createdAt']);
+          dailyMap.putIfAbsent(d, () => {'revenue': 0.0, 'units': 0.0});
 
-      for (final o in completed) {
-        final d = _dateOf(o['created_at']);
-        dailyMap.putIfAbsent(d, () => {'revenue': 0.0, 'units': 0.0});
+          final items = (o['items'] as List<dynamic>?) ?? [];
+          for (final it in items) {
+            if (it is Map) {
+              final pName = it['product_name']?.toString() ?? it['name']?.toString() ?? 'Product';
+              final catInfo = catalogMap[pName];
+              final pId = AppConstants.parseInt(it['product_id'] ?? it['id'] ?? catInfo?['id']);
+              final cName = it['category_name']?.toString() ?? it['category']?.toString() ?? catInfo?['category']?.toString() ?? 'General';
+              final img = it['image_url']?.toString() ?? it['product_image']?.toString() ?? catInfo?['image_url']?.toString() ?? '';
+              final qty = AppConstants.parseInt(it['quantity'], 1);
+              final unitPrice = AppConstants.parseDouble(it['price'] ?? catInfo?['price']);
+              final rev = AppConstants.parseDouble(it['total'] ?? it['subtotal']) > 0
+                  ? AppConstants.parseDouble(it['total'] ?? it['subtotal'])
+                  : (unitPrice * qty);
 
-        final items = (o['items'] as List<dynamic>?) ?? [];
-        for (final it in items) {
-          if (it is Map) {
-            final pName = it['product_name']?.toString() ?? it['name']?.toString() ?? 'Product';
-            final pId = AppConstants.parseInt(it['product_id']);
-            final qty = AppConstants.parseInt(it['quantity'], 1);
-            final rev = AppConstants.parseDouble(it['total'] ?? it['price']) * qty;
+              dailyMap[d]!['revenue'] = dailyMap[d]!['revenue']! + rev;
+              dailyMap[d]!['units'] = dailyMap[d]!['units']! + qty;
 
-            dailyMap[d]!['revenue'] = dailyMap[d]!['revenue']! + rev;
-            dailyMap[d]!['units'] = dailyMap[d]!['units']! + qty;
-
-            final existing = productAgg[pName];
-            if (existing == null) {
-              productAgg[pName] = {
-                'product_id': pId,
-                'product_name': pName,
-                'units_sold': qty,
-                'revenue': rev,
-                'growth': 0.0,
-              };
-            } else {
-              existing['units_sold'] = (existing['units_sold'] as int) + qty;
-              existing['revenue'] = (existing['revenue'] as double) + rev;
+              final existing = productAgg[pName];
+              if (existing == null) {
+                productAgg[pName] = {
+                  'product_id': pId,
+                  'product_name': pName,
+                  'name': pName,
+                  'category_name': cName,
+                  'category': cName,
+                  'image_url': img,
+                  'product_image': img,
+                  'units_sold': qty,
+                  'revenue': rev,
+                  'price': unitPrice > 0 ? unitPrice : (qty > 0 ? rev / qty : 0.0),
+                };
+              } else {
+                existing['units_sold'] = (existing['units_sold'] as int) + qty;
+                existing['revenue'] = (existing['revenue'] as double) + rev;
+                if (img.isNotEmpty) {
+                  existing['image_url'] = img;
+                  existing['product_image'] = img;
+                }
+              }
             }
           }
         }
       }
 
-      final allProducts = productAgg.values.toList();
+      // Add unsold catalog products with 0 units for low-performer tracking
+      catalogMap.forEach((name, cat) {
+        if (!productAgg.containsKey(name)) {
+          productAgg[name] = {
+            'product_id': cat['id'],
+            'product_name': name,
+            'name': name,
+            'category_name': cat['category'],
+            'category': cat['category'],
+            'image_url': cat['image_url'],
+            'product_image': cat['image_url'],
+            'units_sold': 0,
+            'revenue': 0.0,
+            'price': cat['price'],
+          };
+        }
+      });
+
+      final totalSalesAll = productAgg.values.fold<double>(
+          0.0, (total, p) => total + AppConstants.parseDouble(p['revenue']));
+
+      final allProducts = productAgg.values.map((p) {
+        final units = AppConstants.parseInt(p['units_sold']);
+        final rev = AppConstants.parseDouble(p['revenue']);
+        final price = AppConstants.parseDouble(p['price']);
+        final pct = totalSalesAll > 0 ? (rev / totalSalesAll * 100) : 0.0;
+        return {
+          ...p,
+          'total_units_sold': units,
+          'units_sold': units,
+          'quantity': units,
+          'total_sales_value': rev,
+          'sales_amount': rev,
+          'total_sales': rev,
+          'revenue': rev,
+          'selling_price': price,
+          'price': price,
+          'avg_selling_value': price,
+          'percentage': double.parse(pct.toStringAsFixed(1)),
+          'percentage_contribution': double.parse(pct.toStringAsFixed(1)),
+          'growth': 0.0,
+        };
+      }).toList();
+
       final sortedByRevenue = List<Map<String, dynamic>>.from(allProducts)
-        ..sort((a, b) => (b['revenue'] as double).compareTo(a['revenue'] as double));
+        ..sort((a, b) {
+          final c = (b['revenue'] as double).compareTo(a['revenue'] as double);
+          if (c != 0) return c;
+          return (b['units_sold'] as int).compareTo(a['units_sold'] as int);
+        });
+
       final sortedByUnits = List<Map<String, dynamic>>.from(allProducts)
-        ..sort((a, b) => (b['units_sold'] as int).compareTo(a['units_sold'] as int));
+        ..sort((a, b) {
+          final c = (b['units_sold'] as int).compareTo(a['units_sold'] as int);
+          if (c != 0) return c;
+          return (b['revenue'] as double).compareTo(a['revenue'] as double);
+        });
+
+      final sortedByUnitsAsc = List<Map<String, dynamic>>.from(allProducts)
+        ..sort((a, b) {
+          final c = (a['units_sold'] as int).compareTo(b['units_sold'] as int);
+          if (c != 0) return c;
+          return (a['revenue'] as double).compareTo(b['revenue'] as double);
+        });
 
       final top5HighValue = sortedByRevenue.take(5).toList();
       final top5MostSold = sortedByUnits.take(5).toList();
-      final low5 = sortedByUnits.reversed.take(5).toList();
+      final low5 = sortedByUnitsAsc.take(5).toList();
 
       final summary = <String, dynamic>{
         'most_units_sold': top5MostSold.isNotEmpty ? top5MostSold.first : null,
@@ -779,20 +1006,28 @@ class AnalyticsService {
         'attention_needed': low5.isNotEmpty ? low5.first : null,
       };
 
-      final dailyTrend = dailyMap.entries.map((e) {
+      final dateList = _generateDateList(start, end);
+      final dailyTrend = dateList.map((dObj) {
+        final dStr = dObj['date']!;
+        final dData = dailyMap[dStr];
+        final rev = dData != null ? (dData['revenue'] ?? 0.0) : 0.0;
+        final units = dData != null ? (dData['units']?.toInt() ?? 0) : 0;
         return {
-          'date': e.key,
-          'revenue': e.value['revenue'],
-          'units_sold': e.value['units']?.toInt() ?? 0,
+          'date': dStr,
+          'formatted_date': dObj['formatted_date'],
+          'total_sales': rev,
+          'revenue': rev,
+          'sales': rev,
+          'units_sold': units,
         };
-      }).toList()
-        ..sort((a, b) => (a['date'] as String).compareTo(b['date'] as String));
+      }).toList();
 
       return {
         'success': true,
         'summary': summary,
         'top_5_high_value': top5HighValue,
         'top_5_most_sold': top5MostSold,
+        'top_5_by_units': top5MostSold,
         'low_5': low5,
         'daily_trend': dailyTrend,
       };
@@ -878,6 +1113,32 @@ class AnalyticsService {
           : '${now.subtract(const Duration(days: 6)).year.toString().padLeft(4, '0')}-${now.subtract(const Duration(days: 6)).month.toString().padLeft(2, '0')}-${now.subtract(const Duration(days: 6)).day.toString().padLeft(2, '0')}';
 
       final firestore = PosFirebaseService.instance.firestore;
+
+      // 1. Fetch categories to get IDs, names, and product count
+      final catalogCategories = <String, Map<String, dynamic>>{};
+      try {
+        final catSnap = await firestore
+            .collection('businesses')
+            .doc(bId)
+            .collection('categories')
+            .get();
+        for (final doc in catSnap.docs) {
+          final data = doc.data();
+          final name = data['name']?.toString() ?? data['category_name']?.toString() ?? '';
+          if (name.isNotEmpty) {
+            catalogCategories[name] = {
+              'id': data['id'] ?? (int.tryParse(doc.id) ?? doc.id.hashCode.abs() % 100000),
+              'name': name,
+              'product_count': AppConstants.parseInt(data['products_count'] ?? data['product_count']),
+            };
+          }
+        }
+      } catch (_) {}
+
+      final catAgg = <String, Map<String, dynamic>>{};
+      final dailyMap = <String, Map<String, double>>{};
+
+      // 2. Try pre-aggregated daily summaries
       final summariesSnap = await firestore
           .collection('businesses')
           .doc(bId)
@@ -887,9 +1148,6 @@ class AnalyticsService {
           .get();
 
       if (summariesSnap.docs.isNotEmpty) {
-        final catAgg = <String, Map<String, dynamic>>{};
-        final dailyMap = <String, Map<String, double>>{};
-
         for (final doc in summariesSnap.docs) {
           final d = doc.id;
           final dData = doc.data();
@@ -903,8 +1161,10 @@ class AnalyticsService {
             catRaw.forEach((k, v) {
               if (v is Map) {
                 final cName = v['category_name']?.toString() ?? k.toString();
-                final cId = AppConstants.parseInt(v['category_id'] ?? v['id']);
-                final qty = AppConstants.parseInt(v['units_sold'] ?? v['unitsSold'] ?? v['quantity']);
+                final catInfo = catalogCategories[cName];
+                final cId = AppConstants.parseInt(v['category_id'] ?? v['id'] ?? catInfo?['id']);
+                final prodCount = AppConstants.parseInt(v['product_count'] ?? catInfo?['product_count']);
+                final qty = AppConstants.parseInt(v['units_sold'] ?? v['unitsSold'] ?? v['quantity'] ?? v['orders']);
                 final rev = AppConstants.parseDouble(v['sales'] ?? v['sales_amount'] ?? v['revenue']);
 
                 final existing = catAgg[cName];
@@ -912,9 +1172,10 @@ class AnalyticsService {
                   catAgg[cName] = {
                     'category_id': cId,
                     'category_name': cName,
+                    'name': cName,
+                    'product_count': prodCount,
                     'units_sold': qty,
                     'revenue': rev,
-                    'growth': 0.0,
                   };
                 } else {
                   existing['units_sold'] = (existing['units_sold'] as int) + qty;
@@ -924,96 +1185,123 @@ class AnalyticsService {
             });
           }
         }
-
-        if (catAgg.isNotEmpty) {
-          final allCats = catAgg.values.toList();
-          final sortedByRevenue = List<Map<String, dynamic>>.from(allCats)
-            ..sort((a, b) => (b['revenue'] as double).compareTo(a['revenue'] as double));
-          final sortedByUnits = List<Map<String, dynamic>>.from(allCats)
-            ..sort((a, b) => (b['units_sold'] as int).compareTo(a['units_sold'] as int));
-
-          final top5HighValue = sortedByRevenue.take(5).toList();
-          final top5MostSold = sortedByUnits.take(5).toList();
-          final low5 = sortedByUnits.reversed.take(5).toList();
-
-          final summary = <String, dynamic>{
-            'most_units_sold': top5MostSold.isNotEmpty ? top5MostSold.first : null,
-            'top_sales_value': top5HighValue.isNotEmpty ? top5HighValue.first : null,
-            'best_performer': top5HighValue.isNotEmpty ? top5HighValue.first : null,
-            'attention_needed': low5.isNotEmpty ? low5.first : null,
-          };
-
-          final dailyTrend = dailyMap.entries.map((e) {
-            return {
-              'date': e.key,
-              'revenue': e.value['revenue'],
-              'units_sold': e.value['units']?.toInt() ?? 0,
-            };
-          }).toList()
-            ..sort((a, b) => (a['date'] as String).compareTo(b['date'] as String));
-
-          return {
-            'success': true,
-            'summary': summary,
-            'top_5_high_value': top5HighValue,
-            'top_5_most_sold': top5MostSold,
-            'low_5': low5,
-            'daily_trend': dailyTrend,
-          };
-        }
       }
 
-      final orders = await _fetchFirebaseOrders(bId);
-      final completed = orders.where((o) {
-        if (o['order_status']?.toString() != 'Completed') return false;
-        final d = _dateOf(o['created_at']);
-        return d.compareTo(start) >= 0 && d.compareTo(end) <= 0;
-      }).toList();
+      // 3. Fallback to orders if summaries was empty or had no category sales
+      if (catAgg.isEmpty) {
+        final orders = await _fetchFirebaseOrders(bId);
+        final validOrders = orders.where((o) {
+          final status = (o['order_status'] ?? o['orderStatus'] ?? o['status'])?.toString().trim().toLowerCase() ?? '';
+          if (status == 'cancelled' || status == 'canceled') return false;
+          final d = _dateOf(o['created_at'] ?? o['createdAt']);
+          return d.compareTo(start) >= 0 && d.compareTo(end) <= 0;
+        }).toList();
 
-      final catAgg = <String, Map<String, dynamic>>{};
-      final dailyMap = <String, Map<String, double>>{};
+        for (final o in validOrders) {
+          final d = _dateOf(o['created_at'] ?? o['createdAt']);
+          dailyMap.putIfAbsent(d, () => {'revenue': 0.0, 'units': 0.0});
 
-      for (final o in completed) {
-        final d = _dateOf(o['created_at']);
-        dailyMap.putIfAbsent(d, () => {'revenue': 0.0, 'units': 0.0});
+          final items = (o['items'] as List<dynamic>?) ?? [];
+          for (final it in items) {
+            if (it is Map) {
+              final cName = it['category_name']?.toString() ?? it['category']?.toString() ?? 'General';
+              final catInfo = catalogCategories[cName];
+              final cId = AppConstants.parseInt(it['category_id'] ?? catInfo?['id']);
+              final prodCount = AppConstants.parseInt(catInfo?['product_count']);
+              final qty = AppConstants.parseInt(it['quantity'], 1);
+              final unitPrice = AppConstants.parseDouble(it['price']);
+              final rev = AppConstants.parseDouble(it['total'] ?? it['subtotal']) > 0
+                  ? AppConstants.parseDouble(it['total'] ?? it['subtotal'])
+                  : (unitPrice * qty);
 
-        final items = (o['items'] as List<dynamic>?) ?? [];
-        for (final it in items) {
-          if (it is Map) {
-            final cName = it['category_name']?.toString() ?? 'General';
-            final cId = AppConstants.parseInt(it['category_id']);
-            final qty = AppConstants.parseInt(it['quantity'], 1);
-            final rev = AppConstants.parseDouble(it['total'] ?? it['price']) * qty;
+              dailyMap[d]!['revenue'] = dailyMap[d]!['revenue']! + rev;
+              dailyMap[d]!['units'] = dailyMap[d]!['units']! + qty;
 
-            dailyMap[d]!['revenue'] = dailyMap[d]!['revenue']! + rev;
-            dailyMap[d]!['units'] = dailyMap[d]!['units']! + qty;
-
-            final existing = catAgg[cName];
-            if (existing == null) {
-              catAgg[cName] = {
-                'category_id': cId,
-                'category_name': cName,
-                'units_sold': qty,
-                'revenue': rev,
-                'growth': 0.0,
-              };
-            } else {
-              existing['units_sold'] = (existing['units_sold'] as int) + qty;
-              existing['revenue'] = (existing['revenue'] as double) + rev;
+              final existing = catAgg[cName];
+              if (existing == null) {
+                catAgg[cName] = {
+                  'category_id': cId,
+                  'category_name': cName,
+                  'name': cName,
+                  'product_count': prodCount,
+                  'units_sold': qty,
+                  'revenue': rev,
+                };
+              } else {
+                existing['units_sold'] = (existing['units_sold'] as int) + qty;
+                existing['revenue'] = (existing['revenue'] as double) + rev;
+              }
             }
           }
         }
       }
 
-      final allCategories = catAgg.values.toList();
+      // Add unsold categories with 0 units for low-performer tracking
+      catalogCategories.forEach((name, cat) {
+        if (!catAgg.containsKey(name)) {
+          catAgg[name] = {
+            'category_id': cat['id'],
+            'category_name': name,
+            'name': name,
+            'product_count': cat['product_count'],
+            'units_sold': 0,
+            'revenue': 0.0,
+          };
+        }
+      });
+
+      final totalSalesAll = catAgg.values.fold<double>(
+          0.0, (total, c) => total + AppConstants.parseDouble(c['revenue']));
+
+      final allCategories = catAgg.values.map((c) {
+        final units = AppConstants.parseInt(c['units_sold']);
+        final rev = AppConstants.parseDouble(c['revenue']);
+        final pct = totalSalesAll > 0 ? (rev / totalSalesAll * 100) : 0.0;
+        final prodCount = AppConstants.parseInt(c['product_count']);
+        return {
+          ...c,
+          'product_count': prodCount,
+          'products_count': prodCount,
+          'total_units_sold': units,
+          'units_sold': units,
+          'quantity': units,
+          'total_sales_value': rev,
+          'sales_amount': rev,
+          'total_sales': rev,
+          'revenue': rev,
+          'avg_selling_value': units > 0 ? (rev / units) : 0.0,
+          'percentage': double.parse(pct.toStringAsFixed(1)),
+          'percentage_contribution': double.parse(pct.toStringAsFixed(1)),
+          'share': double.parse(pct.toStringAsFixed(1)),
+          'sharePct': double.parse(pct.toStringAsFixed(1)),
+          'growth': 0.0,
+        };
+      }).toList();
+
       final sortedByRevenue = List<Map<String, dynamic>>.from(allCategories)
-        ..sort((a, b) => (b['revenue'] as double).compareTo(a['revenue'] as double));
+        ..sort((a, b) {
+          final c = (b['revenue'] as double).compareTo(a['revenue'] as double);
+          if (c != 0) return c;
+          return (b['units_sold'] as int).compareTo(a['units_sold'] as int);
+        });
+
       final sortedByUnits = List<Map<String, dynamic>>.from(allCategories)
-        ..sort((a, b) => (b['units_sold'] as int).compareTo(a['units_sold'] as int));
+        ..sort((a, b) {
+          final c = (b['units_sold'] as int).compareTo(a['units_sold'] as int);
+          if (c != 0) return c;
+          return (b['revenue'] as double).compareTo(a['revenue'] as double);
+        });
+
+      final sortedByUnitsAsc = List<Map<String, dynamic>>.from(allCategories)
+        ..sort((a, b) {
+          final c = (a['units_sold'] as int).compareTo(b['units_sold'] as int);
+          if (c != 0) return c;
+          return (a['revenue'] as double).compareTo(b['revenue'] as double);
+        });
 
       final top5HighValue = sortedByRevenue.take(5).toList();
       final top5MostSold = sortedByUnits.take(5).toList();
-      final low5 = sortedByUnits.reversed.take(5).toList();
+      final low5 = sortedByUnitsAsc.take(5).toList();
 
       final summary = <String, dynamic>{
         'most_units_sold': top5MostSold.isNotEmpty ? top5MostSold.first : null,
@@ -1022,20 +1310,28 @@ class AnalyticsService {
         'attention_needed': low5.isNotEmpty ? low5.first : null,
       };
 
-      final dailyTrend = dailyMap.entries.map((e) {
+      final dateList = _generateDateList(start, end);
+      final dailyTrend = dateList.map((dObj) {
+        final dStr = dObj['date']!;
+        final dData = dailyMap[dStr];
+        final rev = dData != null ? (dData['revenue'] ?? 0.0) : 0.0;
+        final units = dData != null ? (dData['units']?.toInt() ?? 0) : 0;
         return {
-          'date': e.key,
-          'revenue': e.value['revenue'],
-          'units_sold': e.value['units']?.toInt() ?? 0,
+          'date': dStr,
+          'formatted_date': dObj['formatted_date'],
+          'total_sales': rev,
+          'revenue': rev,
+          'sales': rev,
+          'units_sold': units,
         };
-      }).toList()
-        ..sort((a, b) => (a['date'] as String).compareTo(b['date'] as String));
+      }).toList();
 
       return {
         'success': true,
         'summary': summary,
         'top_5_high_value': top5HighValue,
         'top_5_most_sold': top5MostSold,
+        'top_5_by_units': top5MostSold,
         'low_5': low5,
         'daily_trend': dailyTrend,
       };

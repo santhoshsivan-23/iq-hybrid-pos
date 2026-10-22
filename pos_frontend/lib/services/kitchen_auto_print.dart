@@ -26,4 +26,9 @@ class KitchenAutoPrint {
     await DineInKitchenAutoPrint.instance.stop();
     await QuickSaleKitchenAutoPrint.instance.stop();
   }
+
+  void clearPrintedHistory() {
+    DineInKitchenAutoPrint.instance.clearPrintedHistory();
+    QuickSaleKitchenAutoPrint.instance.clearPrintedHistory();
+  }
 }

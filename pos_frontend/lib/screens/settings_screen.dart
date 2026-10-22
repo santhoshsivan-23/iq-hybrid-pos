@@ -228,7 +228,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _loadFloors() async {
     setState(() => _isLoadingFloors = true);
-    final res = await FloorTableService.instance.getFloors();
+    final res = await FloorTableService.instance.getFloors(forceApi: true);
     if (!mounted) return;
 
     final loaded = res['success'] == true ? res['floors'] as List<FloorModel> : <FloorModel>[];
@@ -260,7 +260,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _loadTablesForFloor(int floorId) async {
     setState(() => _isLoadingTables = true);
-    final res = await FloorTableService.instance.getTables(floorId: floorId);
+    final res = await FloorTableService.instance.getTables(floorId: floorId, forceApi: true);
     if (!mounted) return;
 
     setState(() {

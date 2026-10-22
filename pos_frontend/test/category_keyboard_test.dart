@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:flutter_frontend/data/product_cache.dart';
+import 'package:flutter_frontend/data/product_repository.dart';
+import 'package:flutter_frontend/state/product_catalog.dart';
 import 'package:flutter_frontend/models/category_model.dart';
 import 'package:flutter_frontend/screens/category_screen.dart';
 import 'package:flutter_frontend/widgets/category_dialog.dart';
@@ -157,6 +160,16 @@ void main() {
 
     testWidgets('CategoryScreen Add Category button launches CategoryDialog with keyboard support', (tester) async {
       await tester.binding.setSurfaceSize(const Size(1400, 900));
+
+      final inMemoryCache = InMemoryProductCache();
+      ProductRepository.instance.cache = inMemoryCache;
+      await inMemoryCache.replaceCatalog(
+        businessId: '100',
+        products: const [],
+        categories: [CategoryModel(id: 1, name: 'Beverages')],
+        syncedAt: DateTime.now(),
+      );
+      await ProductCatalog.instance.ensureLoaded();
 
       await tester.pumpWidget(
         const MaterialApp(

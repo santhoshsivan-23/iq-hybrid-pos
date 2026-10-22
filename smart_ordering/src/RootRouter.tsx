@@ -3,6 +3,8 @@ import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { BusinessProvider } from '@/shared/context/BusinessContext';
 import { AdminAuthProvider } from '@/admin/context/AdminAuthContext';
 import AdminRoutes from '@/admin/AdminRoutes';
+import { SuperAdminAuthProvider } from '@/superadmin/context/SuperAdminAuthContext';
+import SuperAdminRoutes from '@/superadmin/SuperAdminRoutes';
 import CustomerApp from '@/customer/CustomerApp';
 import OfflineBanner from '@/shared/components/OfflineBanner';
 
@@ -12,7 +14,17 @@ export const RootRouter: React.FC = () => {
       <BrowserRouter>
         <OfflineBanner />
         <Routes>
-          {/* Modern React Admin Panel routes */}
+          {/* Dedicated Super Admin Panel routes */}
+          <Route
+            path="/superadmin/*"
+            element={
+              <SuperAdminAuthProvider>
+                <SuperAdminRoutes />
+              </SuperAdminAuthProvider>
+            }
+          />
+
+          {/* Customer Admin Panel routes */}
           <Route
             path="/admin/*"
             element={

@@ -113,7 +113,7 @@ class FloorTableRepository {
       // Parallel fetch — floors and tables together.
       final results = await Future.wait([
         FloorTableService.instance.getFloors(forceApi: true),
-        FloorTableService.instance.getTables(),
+        FloorTableService.instance.getTables(forceApi: true),
       ]);
 
       final floorsResult = results[0];

@@ -9,8 +9,6 @@ import {
   CreditCard,
   Monitor,
   UserCheck,
-  Mail,
-  ShieldCheck,
   LogOut,
   X,
 } from 'lucide-react';
@@ -31,8 +29,6 @@ const NAV_ITEMS = [
   { to: '/admin/payments', label: 'Payment Methods', icon: CreditCard },
   { to: '/admin/terminals', label: 'Terminals', icon: Monitor },
   { to: '/admin/users', label: 'Staff & Users', icon: UserCheck },
-  { to: '/admin/email-settings', label: 'Email Settings', icon: Mail },
-  { to: '/admin/superadmin', label: 'Super Admin', icon: ShieldCheck },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {

@@ -97,7 +97,7 @@ class _ProductUnitsBarChartState extends State<ProductUnitsBarChart>
 
     int maxUnits = 0;
     for (final p in list) {
-      final u = AppConstants.parseInt(p['total_units_sold'] ?? p['units_sold'], 0);
+      final u = AppConstants.parseInt(p['total_units_sold'] ?? p['units_sold'] ?? p['quantity'], 0);
       if (u > maxUnits) maxUnits = u;
     }
     if (maxUnits <= 0) maxUnits = 10;
@@ -131,8 +131,8 @@ class _ProductUnitsBarChartState extends State<ProductUnitsBarChart>
                       children: List.generate(list.length, (i) {
                         final item = list[i];
                         final name = item['product_name']?.toString() ?? 'Product';
-                        final units = AppConstants.parseInt(item['total_units_sold'] ?? item['units_sold'], 0);
-                        final sales = AppConstants.parseDouble(item['total_sales_value'] ?? item['sales_amount']);
+                        final units = AppConstants.parseInt(item['total_units_sold'] ?? item['units_sold'] ?? item['quantity'], 0);
+                        final sales = AppConstants.parseDouble(item['total_sales_value'] ?? item['sales_amount'] ?? item['total_sales'] ?? item['revenue']);
                         final isHovered = _hoveredIndex == i;
 
                         // Progressive stagger animation per bar
@@ -295,7 +295,7 @@ class _ProductUnitsBarChartState extends State<ProductUnitsBarChart>
                 children: List.generate(list.length, (i) {
                   final item = list[i];
                   final name = item['product_name']?.toString() ?? 'Product';
-                  final sales = AppConstants.parseDouble(item['total_sales_value'] ?? item['sales_amount']);
+                  final sales = AppConstants.parseDouble(item['total_sales_value'] ?? item['sales_amount'] ?? item['total_sales'] ?? item['revenue']);
                   final isHovered = _hoveredIndex == i;
 
                   return Expanded(

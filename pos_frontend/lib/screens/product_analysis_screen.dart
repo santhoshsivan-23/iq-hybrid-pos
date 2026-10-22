@@ -199,7 +199,7 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
           child: _buildMetricCard(
             title: 'MOST UNITS SOLD',
             mainValue: mostUnits?['product_name']?.toString() ?? '—',
-            subValue: '${mostUnits?['total_units_sold'] ?? 0} Units Sold',
+            subValue: '${mostUnits?['total_units_sold'] ?? mostUnits?['units_sold'] ?? 0} Units Sold',
             badgeText: 'Top Volume',
             badgeBg: const Color(0xFFD1FAE5),
             badgeTextColor: const Color(0xFF059669),
@@ -214,7 +214,7 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
           child: _buildMetricCard(
             title: 'ATTENTION NEEDED',
             mainValue: attention?['product_name']?.toString() ?? '—',
-            subValue: '${attention?['total_units_sold'] ?? 0} Units Sold',
+            subValue: '${attention?['total_units_sold'] ?? attention?['units_sold'] ?? 0} Units Sold',
             badgeText: 'Low Sales',
             badgeBg: const Color(0xFFFEE2E2),
             badgeTextColor: const Color(0xFFDC2626),
@@ -229,7 +229,7 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
           child: _buildMetricCard(
             title: 'TOP SALES VALUE',
             mainValue: topSales?['product_name']?.toString() ?? '—',
-            subValue: _formatCurrency(AppConstants.parseDouble(topSales?['total_sales'])),
+            subValue: _formatCurrency(AppConstants.parseDouble(topSales?['total_sales'] ?? topSales?['total_sales_value'] ?? topSales?['sales_amount'] ?? topSales?['revenue'])),
             badgeText: 'Highest Value',
             badgeBg: const Color(0xFFDBEAFE),
             badgeTextColor: const Color(0xFF2563EB),
@@ -244,7 +244,7 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
           child: _buildMetricCard(
             title: 'BEST PERFORMER',
             mainValue: bestPerf?['product_name']?.toString() ?? '—',
-            subValue: '${bestPerf?['total_units_sold'] ?? 0} Units • ${_formatCurrency(AppConstants.parseDouble(bestPerf?['total_sales']))}',
+            subValue: '${bestPerf?['total_units_sold'] ?? bestPerf?['units_sold'] ?? 0} Units • ${_formatCurrency(AppConstants.parseDouble(bestPerf?['total_sales'] ?? bestPerf?['total_sales_value'] ?? bestPerf?['sales_amount'] ?? bestPerf?['revenue']))}',
             badgeText: 'Overall Best',
             badgeBg: const Color(0xFFFEF3C7),
             badgeTextColor: const Color(0xFFD97706),
@@ -520,8 +520,8 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
   Widget _buildHighValueProductRow(Map<String, dynamic> item, int index) {
     final name = item['product_name']?.toString() ?? 'Product';
     final category = item['category']?.toString() ?? item['category_name']?.toString() ?? 'General';
-    final sales = AppConstants.parseDouble(item['total_sales_value'] ?? item['sales_amount']);
-    final pct = (item['percentage'] ?? item['percentage_contribution'] as num?)?.toDouble() ?? 0.0;
+    final sales = AppConstants.parseDouble(item['total_sales_value'] ?? item['sales_amount'] ?? item['total_sales'] ?? item['revenue']);
+    final pct = (item['percentage'] ?? item['percentage_contribution'] ?? item['sharePct'] as num?)?.toDouble() ?? 0.0;
     final color = _ringColors[index % _ringColors.length];
 
     return Padding(
@@ -752,8 +752,8 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
     final name = item['product_name']?.toString() ?? 'Product';
     final category = item['category']?.toString() ?? item['category_name']?.toString() ?? 'General';
     final imageUrl = item['product_image']?.toString() ?? item['image_url']?.toString();
-    final units = AppConstants.parseInt(item['total_units_sold'] ?? item['units_sold'], 0);
-    final sales = AppConstants.parseDouble(item['total_sales_value'] ?? item['sales_amount']);
+    final units = AppConstants.parseInt(item['total_units_sold'] ?? item['units_sold'] ?? item['quantity'], 0);
+    final sales = AppConstants.parseDouble(item['total_sales_value'] ?? item['sales_amount'] ?? item['total_sales'] ?? item['revenue']);
     final price = AppConstants.parseDouble(item['selling_price'] ?? item['price']);
 
     return Padding(

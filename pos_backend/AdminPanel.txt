@@ -1,59 +1,83 @@
-Google Console — Complete Gmail OAuth Setup 
+====================================================================
+IQ RESTAURANT POS — SUPER ADMIN & CUSTOMER ADMIN SEPARATION GUIDE
+====================================================================
 
-Portal Pages 
+1. DEDICATED SUPER ADMIN PANEL (Top-Level Platform Administration)
+--------------------------------------------------------------------
+Base URL: http://localhost:5173/superadmin
 
-portal/login.html → Used for User Login.  
+Section                                  URL
+--------------------------------------------------------------------
+Super Admin Login                        http://localhost:5173/superadmin/login
+Super Admin Registration                 http://localhost:5173/superadmin/register
+Super Admin Dashboard (System KPI)       http://localhost:5173/superadmin/dashboard
+Business Tenants Directory               http://localhost:5173/superadmin/businesses
+Centralized Email Configuration          http://localhost:5173/superadmin/email-settings
+OAuth Callback                           http://localhost:5173/superadmin/oauth-callback
 
-portal/terminals.html → Used for Adding and Managing Terminals.  
+Super Admin Registration Key:
+  9025420000
+  (Required during registration at /superadmin/register or direct Master Key login)
 
- 
+Super Admin Access Scope:
+  - Top-level administrator with complete oversight over all restaurant tenants.
+  - View real-time system metrics (total businesses, orders, gross platform revenue, active terminals).
+  - Manage business tenant statuses (Active, Inactive, Suspended).
+  - Centrally configure Google Gmail OAuth 2.0 API credentials and test email report delivery for all businesses.
 
-Super Admin Registration 
 
-For Super Admin Registration, use the following number as the Unique Key: 
+2. CUSTOMER ADMIN PANEL (Single-Store / Tenant Administration)
+--------------------------------------------------------------------
+Base URL: http://localhost:5173/admin
 
-9025420000 
+Section                                  URL
+--------------------------------------------------------------------
+Admin Login                              http://localhost:5173/admin/login
+Dashboard (Live Store Overview)          http://localhost:5173/admin/dashboard
+Tables & QR Codes                        http://localhost:5173/admin/tables
+Product Inventory & Modifiers            http://localhost:5173/admin/products
+Categories Management                    http://localhost:5173/admin/categories
+Customers Management                     http://localhost:5173/admin/customers
+POS Terminals Management                 http://localhost:5173/admin/terminals
+Staff & Users Management                 http://localhost:5173/admin/users
+Payment Methods                          http://localhost:5173/admin/payments
 
- 
+Note:
+  - The customer Admin Panel is completely isolated from Super Admin features.
+  - Email configuration and platform-wide controls are removed from the customer sidebar.
 
-Email Report Sending — Gmail Connection 
 
-For Email Report Sending, follow this process: 
+3. CUSTOMER SMART ORDERING (Diner Self-Service)
+--------------------------------------------------------------------
+View                                     URL
+--------------------------------------------------------------------
+Dine-In Table 5 (or any table ID)        http://localhost:5173/table/5
+Dine-In with Query Param                 http://localhost:5173/?tableId=5
+QR Scan / Welcome Landing Page           http://localhost:5173/
 
-In the Google Cloud Console, go to Google Auth Platform → Audience.  
 
-Under Test Users, click Add User.  
+4. GMAIL OAUTH 2.0 SETUP INSTRUCTIONS (FOR SUPER ADMIN)
+--------------------------------------------------------------------
+To configure automated daily/shift PDF report delivery via Gmail API:
 
-Add the Gmail account that will be used to authorize the application.  
+1. In the Google Cloud Console (https://console.cloud.google.com/):
+   - Go to "APIs & Services" -> "Credentials".
+   - Create an OAuth 2.0 Client ID (Web Application).
+   - Add Authorized redirect URIs:
+       http://localhost:5000/api/superadmin/email-settings/oauth/callback
+       http://localhost:5173/superadmin/oauth-callback
+   - Copy the Client ID and Client Secret.
 
-When the Connect Email button is clicked in the Admin Panel, the Google Gmail account selection popup will be displayed.  
+2. Audience & Test Users:
+   - Go to Google Auth Platform -> Audience.
+   - Under "Test Users", click "Add User".
+   - Add the Gmail account(s) that will send reports.
 
-Select the same Gmail account that was added under Audience → Test Users.  
-
-Complete the Google authorization and allow the “Send email on your behalf” permission.  
-
-After successful authorization, the Gmail account will be connected for Email Report Sending. 
-
------------------------>
-1. Admin Panel
-Section	URL
-
-Admin Login	http://localhost:5173/admin/login
-Super Admin Login	http://localhost:5173/admin/superadmin/login
-Dashboard (Overview & Live Alerts)	http://localhost:5173/admin/dashboard
-Tables & QR Codes	http://localhost:5173/admin/tables
-Product Inventory & Modifiers	http://localhost:5173/admin/products
-Categories Management	http://localhost:5173/admin/categories
-Customers Management	http://localhost:5173/admin/customers
-POS Terminals	http://localhost:5173/admin/terminals
-Staff & Users	http://localhost:5173/admin/users
-Payment Methods	http://localhost:5173/admin/payments
-Email & Report Settings	http://localhost:5173/admin/email-settings
-Super Admin Portal	http://localhost:5173/admin/superadmin
-
-2. Customer Smart Ordering (Mobile / Diner)
-View	URL
-
-Dine-In Table 5 (or any table ID)	http://localhost:5173/table/5
-Dine-In with Query Param	http://localhost:5173/?tableId=5
-QR Scan / Welcome Landing Page	http://localhost:5173/
+3. In the Super Admin Panel:
+   - Navigate to http://localhost:5173/superadmin/email-settings
+   - Select the target restaurant business.
+   - Enter the Sender Email, Google Client ID, and Google Client Secret.
+   - Click "Save Credentials", then click "Connect Gmail".
+   - Authorize using the Google account registered in Test Users.
+   - Click "Send Test Email" to verify live dispatch.
+====================================================================

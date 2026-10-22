@@ -20,6 +20,7 @@ async function getBaseSmartOrderingUrl() {
 async function addTable(req, res) {
   try {
     const { floor_id, table_name, status = 'Available' } = req.body;
+    const name = String(table_name || req.body.table_number || req.body.name || '').trim();
 
     if (!floor_id || isNaN(parseInt(floor_id, 10))) {
       return res.status(400).json({
@@ -28,7 +29,7 @@ async function addTable(req, res) {
       });
     }
 
-    if (!table_name || String(table_name).trim() === '') {
+    if (!name) {
       return res.status(400).json({
         success: false,
         message: 'Table name/number is required.',
@@ -36,7 +37,6 @@ async function addTable(req, res) {
     }
 
     const fid = parseInt(floor_id, 10);
-    const name = String(table_name).trim();
     const tableStatus = status === 'Reserved' ? 'Reserved' : 'Available';
 
     // Verify floor exists
@@ -76,6 +76,7 @@ async function addTable(req, res) {
 
     const tableObj = {
       ...newTable[0],
+      table_number: newTable[0].table_name,
       qr_url: qrTargetUrl,
       qr_data_url: qrDataUrl,
     };
@@ -121,6 +122,7 @@ async function getTables(req, res) {
 
     const formatted = tables.map((t) => ({
       ...t,
+      table_number: t.table_name,
       has_active_order: Boolean(t.has_active_order),
       qr_url: `${baseUrl}/?tableId=${t.id}`,
     }));
@@ -172,6 +174,7 @@ async function getTableById(req, res) {
       success: true,
       table: {
         ...rows[0],
+        table_number: rows[0].table_name,
         has_active_order: Boolean(rows[0].has_active_order),
         qr_url: qrTargetUrl,
       },
@@ -229,6 +232,7 @@ async function getTableQR(req, res) {
       success: true,
       table_id: table.id,
       table_name: table.table_name,
+      table_number: table.table_name,
       floor_name: table.floor_name,
       qr_url: qrTargetUrl,
       qr_data_url: qrDataUrl,
@@ -248,15 +252,14 @@ async function updateTable(req, res) {
   try {
     const { id } = req.params;
     const { floor_id, table_name } = req.body;
+    const name = String(table_name || req.body.table_number || req.body.name || '').trim();
 
-    if (!table_name || String(table_name).trim() === '') {
+    if (!name) {
       return res.status(400).json({
         success: false,
         message: 'Table name/number is required.',
       });
     }
-
-    const name = String(table_name).trim();
 
     const [existing] = await db.execute('SELECT id FROM tables WHERE id = ?', [id]);
     if (existing.length === 0) {
@@ -306,6 +309,7 @@ async function updateTable(req, res) {
       message: 'Table updated successfully.',
       table: {
         ...updated[0],
+        table_number: updated[0].table_name,
         qr_url: qrTargetUrl,
       },
     });

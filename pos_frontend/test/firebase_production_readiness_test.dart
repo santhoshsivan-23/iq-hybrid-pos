@@ -160,7 +160,7 @@ void main() {
       expect(receiptAutoPrint.isAlreadyPrinted(5001), isFalse);
     });
 
-    test('QuickSaleKitchenAutoPrint and DineInKitchenAutoPrint start and stop safely', () async {
+    test('QuickSaleKitchenAutoPrint and DineInKitchenAutoPrint start, stop, and deduplicate safely', () async {
       final qs = QuickSaleKitchenAutoPrint.instance;
       final di = DineInKitchenAutoPrint.instance;
 
@@ -168,6 +168,14 @@ void main() {
       expect(qs.isRunning, isTrue);
       await qs.stop();
       expect(qs.isRunning, isFalse);
+
+      di.clearPrintedHistory();
+      expect(di.isAlreadyPrinted(7001), isFalse);
+      di.markAsPrinted(7001);
+      expect(di.isAlreadyPrinted(7001), isTrue);
+      expect(di.skipOwnTerminal, isTrue);
+      di.clearPrintedHistory();
+      expect(di.isAlreadyPrinted(7001), isFalse);
 
       di.start();
       expect(di.isRunning, isTrue);

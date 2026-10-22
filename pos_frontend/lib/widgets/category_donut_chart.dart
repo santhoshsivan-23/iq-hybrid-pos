@@ -99,7 +99,7 @@ class _CategoryDonutChartState extends State<CategoryDonutChart>
       angle += 2 * math.pi;
     }
 
-    final totalSales = widget.data.totalSales;
+    final totalSales = widget.data.effectiveTotalSales;
     if (totalSales <= 0) return null;
 
     double cumulative = 0;
@@ -117,7 +117,7 @@ class _CategoryDonutChartState extends State<CategoryDonutChart>
   @override
   Widget build(BuildContext context) {
     final categories = widget.data.categories;
-    final totalSales = widget.data.totalSales;
+    final totalSales = widget.data.effectiveTotalSales;
     final hasData = categories.isNotEmpty && totalSales > 0;
 
     if (!hasData) {

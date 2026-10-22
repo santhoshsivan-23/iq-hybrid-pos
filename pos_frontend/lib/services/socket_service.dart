@@ -364,6 +364,19 @@ class SocketService {
       _orderCreatedCtrl.add(event);
     });
 
+    // Completed orders emitted by backend updateOrderStatus.
+    socket.on('order.completed', (data) {
+      final event = _parseOrder(data);
+      if (event == null) return;
+
+      _orderChangedCtrl.add(event);
+
+      final mine = TerminalService.instance.current?.id;
+      if (mine != null && event.terminalId == mine) return;
+
+      _orderCreatedCtrl.add(event);
+    });
+
     // ── Kitchen-ticket events (additive — order events above untouched) ───
     socket.on('kitchen_ticket_created', (data) {
       final event = _parseTicket(data);

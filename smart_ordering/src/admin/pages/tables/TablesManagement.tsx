@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Clock,
   AlertCircle,
+  X,
 } from 'lucide-react';
 import { useAdminAuth } from '@/admin/context/AdminAuthContext';
 import { tableService } from '@/services/tableService';
@@ -33,6 +34,10 @@ export const TablesManagement: React.FC = () => {
   const [editingTable, setEditingTable] = useState<Table | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [qrModalTable, setQrModalTable] = useState<Table | null>(null);
+  const [isFloorModalOpen, setIsFloorModalOpen] = useState(false);
+  const [newFloorName, setNewFloorName] = useState('');
+  const [isCreatingFloor, setIsCreatingFloor] = useState(false);
+  const [floorError, setFloorError] = useState('');
 
   const loadData = async () => {
     try {
@@ -72,6 +77,27 @@ export const TablesManagement: React.FC = () => {
 
     return () => unsub();
   }, [businessId, selectedFloorId]);
+
+  const handleCreateFloor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newFloorName.trim()) {
+      setFloorError('Floor name is required');
+      return;
+    }
+    setIsCreatingFloor(true);
+    setFloorError('');
+    try {
+      const nextLevel = floors.length + 1;
+      await tableService.addFloor(newFloorName.trim(), nextLevel, businessId);
+      setNewFloorName('');
+      setIsFloorModalOpen(false);
+      await loadData();
+    } catch (err: any) {
+      setFloorError(err?.message || 'Failed to create floor');
+    } finally {
+      setIsCreatingFloor(false);
+    }
+  };
 
   const handleSaveTable = async (data: Partial<Table>) => {
     if (editingTable) {
@@ -121,16 +147,30 @@ export const TablesManagement: React.FC = () => {
           </p>
         </div>
 
-        <button
-          onClick={() => {
-            setEditingTable(null);
-            setIsModalOpen(true);
-          }}
-          className="admin-btn admin-btn-primary"
-        >
-          <Plus size={16} />
-          <span>Add Dining Table</span>
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <button
+            onClick={() => {
+              setNewFloorName('');
+              setFloorError('');
+              setIsFloorModalOpen(true);
+            }}
+            className="admin-btn admin-btn-secondary"
+          >
+            <Plus size={16} />
+            <span>Add Floor</span>
+          </button>
+
+          <button
+            onClick={() => {
+              setEditingTable(null);
+              setIsModalOpen(true);
+            }}
+            className="admin-btn admin-btn-primary"
+          >
+            <Plus size={16} />
+            <span>Add Dining Table</span>
+          </button>
+        </div>
       </div>
 
       {/* Metrics Row */}
@@ -312,6 +352,57 @@ export const TablesManagement: React.FC = () => {
         businessId={businessId}
         onClose={() => setQrModalTable(null)}
       />
+
+      {/* Add Floor Modal */}
+      {isFloorModalOpen && (
+        <div className="admin-modal-backdrop" onClick={() => setIsFloorModalOpen(false)}>
+          <div className="admin-modal" style={{ maxWidth: '440px' }} onClick={(e) => e.stopPropagation()}>
+            <div className="admin-modal-head">
+              <h3 className="admin-modal-title">Add Dining Floor</h3>
+              <button className="admin-modal-close" onClick={() => setIsFloorModalOpen(false)}>
+                <X size={20} />
+              </button>
+            </div>
+            <form onSubmit={handleCreateFloor}>
+              <div className="admin-modal-body">
+                {floorError && (
+                  <div style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', padding: '10px 14px', borderRadius: '8px', fontSize: '13px' }}>
+                    {floorError}
+                  </div>
+                )}
+                <div className="admin-form-group">
+                  <label className="admin-label">Floor Name *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Ground Floor, 1st Floor, Terrace"
+                    className="admin-input"
+                    value={newFloorName}
+                    onChange={(e) => setNewFloorName(e.target.value)}
+                    autoFocus
+                  />
+                </div>
+              </div>
+              <div className="admin-modal-foot">
+                <button
+                  type="button"
+                  onClick={() => setIsFloorModalOpen(false)}
+                  className="admin-btn admin-btn-secondary"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isCreatingFloor}
+                  className="admin-btn admin-btn-primary"
+                >
+                  {isCreatingFloor ? 'Creating…' : 'Create Floor'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

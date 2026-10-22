@@ -42,7 +42,7 @@ class _ProductSalesLineChartState extends State<ProductSalesLineChart> {
 
     double maxVal = 0.0;
     for (final d in trend) {
-      final s = (d['total_sales'] as num?)?.toDouble() ?? 0.0;
+      final s = (d['total_sales'] ?? d['revenue'] ?? d['sales'] as num?)?.toDouble() ?? 0.0;
       if (s > maxVal) maxVal = s;
     }
     if (maxVal <= 0) maxVal = 1000.0;
@@ -137,7 +137,7 @@ class _ProductSalesLineChartState extends State<ProductSalesLineChart> {
 
     return List.generate(count, (i) {
       final shouldShow = (i == 0 || i == count - 1 || i % step == 0);
-      final label = trend[i]['formatted_date']?.toString() ?? '';
+      final label = trend[i]['formatted_date']?.toString() ?? trend[i]['date']?.toString() ?? '';
       final isHovered = _hoveredIndex == i;
 
       return Text(
@@ -159,8 +159,8 @@ class _ProductSalesLineChartState extends State<ProductSalesLineChart> {
   }) {
     final stepX = totalCount > 1 ? width / (totalCount - 1) : width / 2;
     final posX = (totalCount > 1 ? index * stepX : width / 2).clamp(50.0, width - 50.0);
-    final sales = (item['total_sales'] as num?)?.toDouble() ?? 0.0;
-    final date = item['formatted_date']?.toString() ?? '';
+    final sales = (item['total_sales'] ?? item['revenue'] ?? item['sales'] as num?)?.toDouble() ?? 0.0;
+    final date = item['formatted_date']?.toString() ?? item['date']?.toString() ?? '';
 
     return Positioned(
       left: posX - 50,
@@ -241,7 +241,7 @@ class _SalesLineChartPainter extends CustomPainter {
 
     final points = <Offset>[];
     for (int i = 0; i < count; i++) {
-      final val = (data[i]['total_sales'] as num?)?.toDouble() ?? 0.0;
+      final val = (data[i]['total_sales'] ?? data[i]['revenue'] ?? data[i]['sales'] as num?)?.toDouble() ?? 0.0;
       final normalizedY = (val / maxValue).clamp(0.0, 1.0);
       final y = size.height - (normalizedY * size.height * 0.85 * animProgress) - 6;
       final x = count > 1 ? i * stepX : size.width / 2;

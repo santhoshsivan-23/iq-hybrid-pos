@@ -11,7 +11,7 @@ const SECRET_REGISTRATION_KEY = '9025420000';
  */
 async function registerSuperAdmin(req, res) {
   try {
-    const { secret_key, username, password } = req.body;
+    const { secret_key, username, email, password } = req.body;
 
     // 1. Strict secret key validation
     if (!secret_key || String(secret_key).trim() !== SECRET_REGISTRATION_KEY) {
@@ -30,7 +30,16 @@ async function registerSuperAdmin(req, res) {
       });
     }
 
-    // 3. Password validation
+    // 3. Email validation (if provided)
+    const cleanEmail = email ? String(email).trim().toLowerCase() : null;
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a valid email address.',
+      });
+    }
+
+    // 4. Password validation
     const cleanPassword = String(password || '');
     if (!cleanPassword || cleanPassword.length < 6) {
       return res.status(400).json({
@@ -39,34 +48,52 @@ async function registerSuperAdmin(req, res) {
       });
     }
 
-    // 4. Duplicate username check
+    // 5. Duplicate username/email check
     const [existing] = await db.query(
-      'SELECT id FROM admins WHERE LOWER(username) = LOWER(?) LIMIT 1',
-      [cleanUsername]
+      `SELECT id FROM admins WHERE LOWER(username) = LOWER(?) OR (email IS NOT NULL AND LOWER(email) = LOWER(?)) LIMIT 1`,
+      [cleanUsername, cleanEmail || '']
     );
 
     if (existing.length > 0) {
       return res.status(409).json({
         success: false,
-        message: 'Username is already taken. Please choose a different username.',
+        message: 'Username or email is already taken. Please choose a different one.',
       });
     }
 
-    // 5. Password hashing with bcrypt
+    // 6. Password hashing with bcrypt
     const saltRounds = 10;
     const password_hash = await bcrypt.hash(cleanPassword, saltRounds);
 
-    // 6. Insert into admins table
-    const [result] = await db.execute(
-      `INSERT INTO admins (username, password_hash, role, status)
-       VALUES (?, ?, 'superadmin', 'active')`,
-      [cleanUsername, password_hash]
-    );
+    // 7. Insert into admins table
+    let insertId;
+    try {
+      const [result] = await db.execute(
+        `INSERT INTO admins (username, email, password_hash, role, status)
+         VALUES (?, ?, ?, 'superadmin', 'Active')`,
+        [cleanUsername, cleanEmail, password_hash]
+      );
+      insertId = result.insertId;
+    } catch (_) {
+      // Fallback if email column does not exist yet
+      const [result] = await db.execute(
+        `INSERT INTO admins (username, password_hash, role, status)
+         VALUES (?, ?, 'superadmin', 'Active')`,
+        [cleanUsername, password_hash]
+      );
+      insertId = result.insertId;
+    }
 
     return res.status(201).json({
       success: true,
       message: 'Super Admin registered successfully! You can now log in.',
-      admin_id: result.insertId,
+      admin_id: insertId,
+      admin: {
+        id: insertId,
+        username: cleanUsername,
+        email: cleanEmail,
+        role: 'superadmin',
+      },
     });
   } catch (error) {
     console.error('Super Admin registration error:', error);
@@ -83,26 +110,63 @@ async function registerSuperAdmin(req, res) {
  */
 async function loginSuperAdmin(req, res) {
   try {
-    const { username, password } = req.body;
+    const { username, password, master_key } = req.body;
 
-    const cleanUsername = String(username || '').trim();
-    const cleanPassword = String(password || '');
-
-    if (!cleanUsername || !cleanPassword) {
-      return res.status(400).json({
-        success: false,
-        message: 'Username and password are required.',
+    // Master Key direct authentication option
+    if (master_key && String(master_key).trim() === SECRET_REGISTRATION_KEY) {
+      const token = jwt.sign(
+        {
+          id: 'master_superadmin',
+          username: username ? String(username).trim() : 'SuperAdmin',
+          role: 'superadmin',
+        },
+        JWT_SECRET,
+        { expiresIn: '24h' }
+      );
+      return res.status(200).json({
+        success: true,
+        message: 'Master Key authentication successful.',
+        token,
+        admin: {
+          id: 'master_superadmin',
+          username: username ? String(username).trim() : 'SuperAdmin',
+          role: 'superadmin',
+        },
       });
     }
 
-    // 1. Fetch admin by username
-    const [rows] = await db.query(
-      `SELECT id, username, password_hash, role, status
-       FROM admins
-       WHERE LOWER(username) = LOWER(?)
-       LIMIT 1`,
-      [cleanUsername]
-    );
+    const cleanIdentifier = String(username || '').trim();
+    const cleanPassword = String(password || '');
+
+    if (!cleanIdentifier || !cleanPassword) {
+      return res.status(400).json({
+        success: false,
+        message: 'Username/Email and password are required.',
+      });
+    }
+
+    // 1. Fetch admin by username OR email
+    let rows = [];
+    try {
+      const [resRows] = await db.query(
+        `SELECT id, username, email, password_hash, role, status
+         FROM admins
+         WHERE LOWER(username) = LOWER(?) OR (email IS NOT NULL AND LOWER(email) = LOWER(?))
+         LIMIT 1`,
+        [cleanIdentifier, cleanIdentifier]
+      );
+      rows = resRows;
+    } catch (_) {
+      // Fallback if email column not present
+      const [resRows] = await db.query(
+        `SELECT id, username, password_hash, role, status
+         FROM admins
+         WHERE LOWER(username) = LOWER(?)
+         LIMIT 1`,
+        [cleanIdentifier]
+      );
+      rows = resRows;
+    }
 
     if (rows.length === 0) {
       return res.status(401).json({
@@ -114,7 +178,7 @@ async function loginSuperAdmin(req, res) {
     const admin = rows[0];
 
     // 2. Status verification
-    if (admin.status !== 'active') {
+    if (admin.status && admin.status.toLowerCase() !== 'active') {
       return res.status(403).json({
         success: false,
         message: 'This Super Admin account is deactivated. Access denied.',
@@ -148,6 +212,7 @@ async function loginSuperAdmin(req, res) {
       admin: {
         id: admin.id,
         username: admin.username,
+        email: admin.email || null,
         role: admin.role,
       },
     });

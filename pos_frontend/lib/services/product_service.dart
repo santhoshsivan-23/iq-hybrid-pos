@@ -83,15 +83,24 @@ class ProductService {
       final querySnapshot = await _productsRef(businessId).get();
 
       // Fetch category lookup map for business to backfill any missing category names
-      final catMap = <int, String>{};
+      final catIdToName = <int, String>{};
+      final catDocIdToName = <String, String>{};
+      final catDocIdToId = <String, int>{};
+      final catNameToId = <String, int>{};
+
       try {
         final catSnapshot = await _categoriesRef(businessId).get();
         for (final doc in catSnapshot.docs) {
           final data = doc.data();
           final rawId = data['id'] ?? int.tryParse(doc.id);
-          final catName = data['name']?.toString();
-          if (rawId is int && catName != null && catName.trim().isNotEmpty) {
-            catMap[rawId] = catName.trim();
+          final catName = (data['name'] ?? data['category_name'])?.toString()?.trim();
+          final parsedId = rawId is int ? rawId : (int.tryParse(doc.id) ?? (doc.id.hashCode.abs() % 1000000));
+
+          if (catName != null && catName.isNotEmpty) {
+            if (rawId is int) catIdToName[rawId] = catName;
+            catDocIdToName[doc.id] = catName;
+            catDocIdToId[doc.id] = parsedId;
+            catNameToId[catName.toLowerCase()] = parsedId;
           }
         }
       } catch (_) {}
@@ -99,17 +108,32 @@ class ProductService {
       final allProducts = querySnapshot.docs.map((doc) {
         final data = doc.data();
         final rawCatId = data['category_id'] ?? data['categoryId'];
-        final parsedCatId = rawCatId is int
+        int? parsedCatId = rawCatId is int
             ? rawCatId
             : (rawCatId != null ? int.tryParse(rawCatId.toString()) : null);
         final rawCatName = (data['category_name'] ?? data['categoryName']) as String?;
-        final resolvedCatName = (rawCatName != null && rawCatName.trim().isNotEmpty)
-            ? rawCatName
-            : (parsedCatId != null ? catMap[parsedCatId] : null);
+
+        if (parsedCatId == null && rawCatId != null) {
+          parsedCatId = catDocIdToId[rawCatId.toString()];
+        }
+
+        var resolvedCatName = (rawCatName != null && rawCatName.trim().isNotEmpty)
+            ? rawCatName.trim()
+            : (parsedCatId != null ? catIdToName[parsedCatId] : null);
+
+        if (resolvedCatName == null && rawCatId != null) {
+          resolvedCatName = catDocIdToName[rawCatId.toString()];
+        }
+
+        if (parsedCatId == null && resolvedCatName != null) {
+          parsedCatId = catNameToId[resolvedCatName.toLowerCase()];
+        }
 
         return ProductModel.fromJson({
           ...data,
           'id': data['id'] ?? (int.tryParse(doc.id) ?? doc.id.hashCode.abs() % 1000000),
+          'category_id': parsedCatId,
+          'categoryId': parsedCatId,
           'category_name': ?resolvedCatName,
           'categoryName': ?resolvedCatName,
         });

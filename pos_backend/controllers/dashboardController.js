@@ -485,6 +485,14 @@ async function getCategorySales(req, res) {
     const dayStr = formatDate(day);
     const startDateTime = `${dayStr} 00:00:00`;
     const endDateTime = `${dayStr} 23:59:59`;
+    const businessId = req.query.business_id || req.headers['x-business-id'];
+
+    const params = [startDateTime, endDateTime];
+    let businessWhere = '';
+    if (businessId) {
+      businessWhere = ' AND o.business_id = ?';
+      params.push(businessId);
+    }
 
     const [rows] = await db.execute(
       `SELECT
@@ -495,14 +503,17 @@ async function getCategorySales(req, res) {
          COUNT(DISTINCT oi.order_id) AS orders_count
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
-       LEFT JOIN products p ON (oi.product_id IS NOT NULL AND oi.product_id = p.id) OR (oi.product_name = p.name)
+       LEFT JOIN products p ON (oi.product_id IS NOT NULL AND oi.product_id = p.id) 
+                            OR (oi.product_name = p.name)
+                            OR (SUBSTRING_INDEX(oi.product_name, '\n', 1) = p.name)
        LEFT JOIN categories c ON p.category_id = c.id
        WHERE o.created_at >= ? AND o.created_at <= ?
          AND (o.order_status = 'Completed' OR o.payment_status = 'Paid')
          AND o.order_status NOT IN ('Cancelled', 'Canceled')
+         ${businessWhere}
        GROUP BY COALESCE(c.id, 0), COALESCE(c.name, 'General')
        ORDER BY sales_amount DESC`,
-      [startDateTime, endDateTime]
+      params
     );
 
     const totalSales = rows.reduce((sum, r) => sum + num(r.sales_amount), 0);
@@ -514,8 +525,11 @@ async function getCategorySales(req, res) {
         category_id: int(row.category_id),
         category_name: row.category_name,
         sales_amount: amount,
+        sales: amount,
+        revenue: amount,
         units_sold: int(row.units_sold),
         orders_count: int(row.orders_count),
+        orders: int(row.orders_count),
         percentage,
         color: CATEGORY_CHART_COLORS[index % CATEGORY_CHART_COLORS.length],
       };

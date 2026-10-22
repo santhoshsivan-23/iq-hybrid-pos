@@ -4,10 +4,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_frontend/models/terminal_model.dart';
+import 'package:flutter_frontend/services/dine_in_kitchen_auto_print.dart';
 import 'package:flutter_frontend/services/kitchen_auto_print.dart';
 import 'package:flutter_frontend/services/order_service.dart';
 import 'package:flutter_frontend/services/print_gate.dart';
 import 'package:flutter_frontend/services/printer_service.dart';
+import 'package:flutter_frontend/services/quick_sale_kitchen_auto_print.dart';
 import 'package:flutter_frontend/services/receipt_auto_print.dart';
 import 'package:flutter_frontend/services/receipt_service.dart';
 import 'package:flutter_frontend/services/socket_service.dart';
@@ -259,7 +261,84 @@ void main() {
 
       expect(quickSaleEvent.isCompleted, isTrue);
       expect(quickSaleEvent.isDineIn, isFalse);
-      // ReceiptAutoPrint handles completed quick sale event, prints kitchen ticket if not printed, then order receipt
+      expect(ReceiptAutoPrint.instance.isAlreadyPrinted(403), isFalse);
+      expect(QuickSaleKitchenAutoPrint.instance.isAlreadyPrinted(403), isFalse);
+
+      // Simulate completion on Primary POS
+      ReceiptAutoPrint.instance.markAsPrinted(403);
+      QuickSaleKitchenAutoPrint.instance.markAsPrinted(403);
+
+      expect(ReceiptAutoPrint.instance.isAlreadyPrinted(403), isTrue);
+      expect(QuickSaleKitchenAutoPrint.instance.isAlreadyPrinted(403), isTrue);
+    });
+
+    test('Scenario 4: Sub-Terminal Dine-In Direct Checkout (1 Kitchen, 1 Order)', () async {
+      await TerminalService.instance.selectTerminal(primaryTerminal);
+
+      final directCheckoutEvent = OrderEvent(
+        orderId: 404,
+        orderNumber: 'ORD-DI-404',
+        terminalId: 2,
+        terminalName: 'Sub Terminal A',
+        terminalType: 'Sub',
+        orderType: 'DineIn',
+        orderStatus: 'Completed',
+        printReceipt: true,
+        tableId: 5,
+        tableName: 'T5',
+        customerName: 'Walk-in',
+        username: 'staff',
+        itemCount: 2,
+        grandTotal: 40.0,
+        receivedAt: DateTime.now(),
+      );
+
+      // Never went through Kitchen In:
+      expect(DineInKitchenAutoPrint.instance.isAlreadyPrinted(404), isFalse);
+      expect(ReceiptAutoPrint.instance.isAlreadyPrinted(404), isFalse);
+
+      // Both kitchen ticket and customer receipt are processed and marked
+      DineInKitchenAutoPrint.instance.markAsPrinted(404);
+      ReceiptAutoPrint.instance.markAsPrinted(404);
+
+      expect(DineInKitchenAutoPrint.instance.isAlreadyPrinted(404), isTrue);
+      expect(ReceiptAutoPrint.instance.isAlreadyPrinted(404), isTrue);
+    });
+
+    test('Scenario 5: Sub-Terminal with printReceipt disabled suppresses Order Receipt but allows Kitchen Receipt', () async {
+      await TerminalService.instance.selectTerminal(primaryTerminal);
+
+      // Sub-terminal 3 has print receipt toggled OFF
+      await TerminalService.instance.setLocalTerminalPrintReceipt(3, false);
+      expect(TerminalService.instance.isReceiptPrintEnabledForTerminal(3), isFalse);
+
+      final event = OrderEvent(
+        orderId: 405,
+        orderNumber: 'ORD-405',
+        terminalId: 3,
+        terminalName: 'Sub Terminal B',
+        terminalType: 'Sub',
+        orderType: 'QuickSale',
+        orderStatus: 'Completed',
+        printReceipt: false,
+        tableId: null,
+        tableName: null,
+        customerName: 'Walk-in',
+        username: 'staff',
+        itemCount: 1,
+        grandTotal: 15.0,
+        receivedAt: DateTime.now(),
+      );
+
+      final isTerminalPrintReceipt =
+          TerminalService.instance.isReceiptPrintEnabledForTerminal(event.terminalId) &&
+          event.printReceipt;
+      // Customer receipt is suppressed
+      expect(isTerminalPrintReceipt, isFalse);
+
+      // But kitchen printing capability remains available on Primary POS
+      expect(TerminalService.instance.current?.isPrimary, isTrue);
+      expect(PrintGate.allowed, isTrue);
     });
   });
 }

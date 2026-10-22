@@ -272,12 +272,12 @@ class CategorySalesShare {
     }
 
     return CategorySalesShare(
-      categoryId: AppConstants.parseInt(json['category_id']),
-      categoryName: json['category_name'] as String? ?? 'General',
-      salesAmount: AppConstants.parseDouble(json['sales_amount']),
-      unitsSold: AppConstants.parseInt(json['units_sold']),
-      ordersCount: AppConstants.parseInt(json['orders_count']),
-      percentage: AppConstants.parseDouble(json['percentage']),
+      categoryId: AppConstants.parseInt(json['category_id'] ?? json['id']),
+      categoryName: (json['category_name'] ?? json['name']) as String? ?? 'General',
+      salesAmount: AppConstants.parseDouble(json['sales_amount'] ?? json['sales'] ?? json['revenue'] ?? json['total'] ?? json['total_sales_value']),
+      unitsSold: AppConstants.parseInt(json['units_sold'] ?? json['quantity'] ?? json['total_units_sold']),
+      ordersCount: AppConstants.parseInt(json['orders_count'] ?? json['orders'] ?? json['order_count']),
+      percentage: AppConstants.parseDouble(json['percentage'] ?? json['share']),
       color: parsedColor,
     );
   }
@@ -295,24 +295,66 @@ class CategorySalesData {
     this.categories = const [],
   });
 
+  /// Total sales amount, falling back to the sum of category sales if unpopulated.
+  double get effectiveTotalSales {
+    if (totalSales > 0) return totalSales;
+    return categories.fold<double>(0.0, (acc, c) => acc + c.salesAmount);
+  }
+
   factory CategorySalesData.fromJson(Map<String, dynamic> json) {
-    final rawList = json['categories'] as List<dynamic>? ?? const [];
+    final rawList = (json['categories'] ?? json['category_sales']) as dynamic;
     final list = <CategorySalesShare>[];
-    for (int i = 0; i < rawList.length; i++) {
-      if (rawList[i] is Map) {
-        list.add(CategorySalesShare.fromJson(
-          Map<String, dynamic>.from(rawList[i] as Map),
-          index: i,
-        ));
+
+    if (rawList is List) {
+      for (int i = 0; i < rawList.length; i++) {
+        if (rawList[i] is Map) {
+          list.add(CategorySalesShare.fromJson(
+            Map<String, dynamic>.from(rawList[i] as Map),
+            index: i,
+          ));
+        }
       }
+    } else if (rawList is Map) {
+      int idx = 0;
+      rawList.forEach((_, val) {
+        if (val is Map) {
+          list.add(CategorySalesShare.fromJson(
+            Map<String, dynamic>.from(val),
+            index: idx++,
+          ));
+        }
+      });
     }
+
+    final parsedTotal = AppConstants.parseDouble(
+        json['total_sales'] ?? json['totalSales'] ?? json['total_revenue'] ?? json['revenue']);
+    final sumSales = list.fold<double>(0.0, (acc, c) => acc + c.salesAmount);
+    final finalTotal = parsedTotal > 0 ? parsedTotal : sumSales;
+
+    // Recalculate percentage if missing
+    final recalculatedCategories = list.map((c) {
+      if (c.percentage <= 0 && finalTotal > 0) {
+        final pct = (c.salesAmount / finalTotal) * 100;
+        return CategorySalesShare(
+          categoryId: c.categoryId,
+          categoryName: c.categoryName,
+          salesAmount: c.salesAmount,
+          unitsSold: c.unitsSold,
+          ordersCount: c.ordersCount,
+          percentage: pct,
+          color: c.color,
+        );
+      }
+      return c;
+    }).toList();
+
     return CategorySalesData(
       date: json['date'] as String? ?? '',
-      totalSales: AppConstants.parseDouble(json['total_sales']),
-      categories: list,
+      totalSales: finalTotal,
+      categories: recalculatedCategories,
     );
   }
 
-  bool get isEmpty => categories.isEmpty || totalSales == 0;
+  bool get isEmpty => categories.isEmpty || effectiveTotalSales == 0;
 }
 

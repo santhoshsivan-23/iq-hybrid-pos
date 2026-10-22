@@ -286,9 +286,15 @@ async function getAnalyticsData(req, res) {
     const paymentBreakdown = {};
     for (const row of paymentRows) {
       const method = (row.payment_method || 'Cash').trim();
+      const amt = parseFloat(row.total_amount) || 0;
+      const cnt = parseInt(row.transaction_count, 10) || 0;
       paymentBreakdown[method] = {
-        total_amount: parseFloat(row.total_amount) || 0,
-        transaction_count: parseInt(row.transaction_count, 10) || 0,
+        total_amount: amt,
+        amount: amt,
+        revenue: amt,
+        transaction_count: cnt,
+        order_count: cnt,
+        count: cnt,
       };
     }
 
@@ -296,9 +302,15 @@ async function getAnalyticsData(req, res) {
     const orderTypeBreakdown = {};
     for (const row of orderTypeRows) {
       const type = (row.order_type || 'QuickSale').trim();
+      const cnt = parseInt(row.order_count, 10) || 0;
+      const rev = parseFloat(row.revenue) || 0;
       orderTypeBreakdown[type] = {
-        order_count: parseInt(row.order_count, 10) || 0,
-        revenue: parseFloat(row.revenue) || 0,
+        order_count: cnt,
+        count: cnt,
+        transaction_count: cnt,
+        revenue: rev,
+        amount: rev,
+        total_amount: rev,
       };
     }
 

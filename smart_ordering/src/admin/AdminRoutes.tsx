@@ -11,18 +11,18 @@ import CustomerManagement from './pages/customers/CustomerManagement';
 import TerminalManagement from './pages/terminals/TerminalManagement';
 import UserManagement from './pages/users/UserManagement';
 import PaymentMethods from './pages/payments/PaymentMethods';
-import SuperAdminDashboard from './pages/superadmin/SuperAdminDashboard';
-import SuperAdminLogin from './pages/superadmin/SuperAdminLogin';
-import EmailSettings from './pages/superadmin/EmailSettings';
-
 export const AdminRoutes: React.FC = () => {
   return (
     <Routes>
       {/* Public Auth Routes */}
       <Route path="login" element={<AdminLogin />} />
-      <Route path="superadmin/login" element={<SuperAdminLogin />} />
 
-      {/* Protected Admin Shell Routes */}
+      {/* Legacy redirects to dedicated Super Admin URL */}
+      <Route path="superadmin/login" element={<Navigate to="/superadmin/login" replace />} />
+      <Route path="superadmin" element={<Navigate to="/superadmin/dashboard" replace />} />
+      <Route path="email-settings" element={<Navigate to="/superadmin/email-settings" replace />} />
+
+      {/* Protected Customer Admin Shell Routes */}
       <Route
         element={
           <ProtectedRoute>
@@ -39,8 +39,6 @@ export const AdminRoutes: React.FC = () => {
         <Route path="terminals" element={<TerminalManagement />} />
         <Route path="users" element={<UserManagement />} />
         <Route path="payments" element={<PaymentMethods />} />
-        <Route path="email-settings" element={<EmailSettings />} />
-        <Route path="superadmin" element={<SuperAdminDashboard />} />
       </Route>
 
       {/* Fallback */}

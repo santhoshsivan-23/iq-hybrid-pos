@@ -23,6 +23,11 @@ class DineInKitchenAutoPrint {
 
   StreamSubscription<OrderEvent>? _sub;
   final Set<int> _inFlight = {};
+  final Set<int> _printedOrderIds = {};
+
+  /// If true (default), orders placed on this very device will not trigger an
+  /// auto-print (local screen handles its own printing).
+  bool skipOwnTerminal = true;
 
   bool get isRunning => _sub != null;
 
@@ -35,6 +40,23 @@ class DineInKitchenAutoPrint {
     await _sub?.cancel();
     _sub = null;
     _inFlight.clear();
+    _printedOrderIds.clear();
+  }
+
+  /// Call right before (or immediately after) a local screen prints an
+  /// order's kitchen ticket itself, so this listener does not print a
+  /// second copy when the resulting `order.updated` or snapshot event arrives.
+  void markAsPrinted(int orderId) {
+    if (orderId > 0) _printedOrderIds.add(orderId);
+  }
+
+  /// Whether [orderId] has already had its kitchen ticket printed on this device this session.
+  bool isAlreadyPrinted(int orderId) => _printedOrderIds.contains(orderId);
+
+  /// Clears in-flight tasks and the printed-order cache.
+  void clearPrintedHistory() {
+    _inFlight.clear();
+    _printedOrderIds.clear();
   }
 
   Future<void> _handle(OrderEvent event) async {
@@ -49,20 +71,35 @@ class DineInKitchenAutoPrint {
     // (kitchen tickets are sent round-by-round during Kitchen In).
     if (event.isCompleted) return;
 
+    final orderId = event.orderId;
+    if (orderId <= 0) return;
+
+    // Do not auto-print orders placed locally on this very device
+    if (skipOwnTerminal && event.terminalId != null && event.terminalId == currentTerminal.id) {
+      return;
+    }
+
+    // Fast-path duplicate check: if this device already printed it locally, skip.
+    if (isAlreadyPrinted(orderId)) return;
+
     if (!await PrinterService.instance.hasKitchenPrinter()) return;
 
-    final orderId = event.orderId;
-    if (orderId <= 0 || !_inFlight.add(orderId)) return;
+    if (!_inFlight.add(orderId)) return;
 
     try {
       final res = await OrderService.instance.getOrderById(orderId);
       if (res['success'] != true) return;
 
-      final order = res['order'] is Map
-          ? Map<String, dynamic>.from(res['order'] as Map)
-          : null;
+      Map<String, dynamic>? order;
+      if (res['order'] is Map) {
+        order = Map<String, dynamic>.from(res['order'] as Map);
+      } else if (res['data'] is Map) {
+        order = Map<String, dynamic>.from(res['data'] as Map);
+      }
       if (order == null) return;
+      order['id'] ??= orderId;
 
+      markAsPrinted(orderId);
       await ReceiptService.printKitchenDelta(order: order);
     } catch (err) {
       debugPrint('Dine-In kitchen auto-print failed for order $orderId: $err');
