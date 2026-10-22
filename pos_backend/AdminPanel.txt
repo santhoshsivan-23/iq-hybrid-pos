@@ -34,4 +34,26 @@ Complete the Google authorization and allow the “Send email on your behalf” 
 
 After successful authorization, the Gmail account will be connected for Email Report Sending. 
 
- 
+----------------------->
+1. Admin Panel
+Section	URL
+
+Admin Login	http://localhost:5173/admin/login
+Super Admin Login	http://localhost:5173/admin/superadmin/login
+Dashboard (Overview & Live Alerts)	http://localhost:5173/admin/dashboard
+Tables & QR Codes	http://localhost:5173/admin/tables
+Product Inventory & Modifiers	http://localhost:5173/admin/products
+Categories Management	http://localhost:5173/admin/categories
+Customers Management	http://localhost:5173/admin/customers
+POS Terminals	http://localhost:5173/admin/terminals
+Staff & Users	http://localhost:5173/admin/users
+Payment Methods	http://localhost:5173/admin/payments
+Email & Report Settings	http://localhost:5173/admin/email-settings
+Super Admin Portal	http://localhost:5173/admin/superadmin
+
+2. Customer Smart Ordering (Mobile / Diner)
+View	URL
+
+Dine-In Table 5 (or any table ID)	http://localhost:5173/table/5
+Dine-In with Query Param	http://localhost:5173/?tableId=5
+QR Scan / Welcome Landing Page	http://localhost:5173/

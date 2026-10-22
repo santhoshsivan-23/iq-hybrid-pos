@@ -7,15 +7,22 @@ service firebase.storage {
       return request.auth != null;
     }
 
-    // Businesses storage: products images, logos, receipts
+    function isValidImage() {
+      return request.resource.size <= 5 * 1024 * 1024 &&
+             (
+               request.resource.contentType == 'image/jpeg' ||
+               request.resource.contentType == 'image/png' ||
+               request.resource.contentType == 'image/webp'
+             );
+    }
+
+    // Business storage: product images, category icons, store logos
     match /businesses/{businessId}/{allPaths=**} {
-      // Anyone can read product images/assets so POS, customer display & menus can render them
+      // Anyone can read product images/category icons for display on menus and POS
       allow read: if true;
 
-      // Writes require authentication, max 10MB file size, and image MIME type
-      allow write: if isAuthenticated()
-                   && request.resource.size < 10 * 1024 * 1024
-                   && request.resource.contentType.matches('image/.*');
+      // Writes require authentication, max 5MB, and allowed image MIME types
+      allow write: if isAuthenticated() && isValidImage();
     }
   }
 }

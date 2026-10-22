@@ -176,3 +176,27 @@ button, input, select, textarea {
   display: inline-block;
   vertical-align: middle;
 }
+
+/* Mobile Safe Area & Touch Ergonomics for iOS Safari and Android Chrome */
+@supports (padding: max(0px)) {
+  body {
+    padding-left: min(0vmin, env(safe-area-inset-left));
+    padding-right: min(0vmin, env(safe-area-inset-right));
+  }
+}
+
+.safe-bottom {
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
+}
+
+.touch-scroll {
+  -webkit-overflow-scrolling: touch;
+  scroll-behavior: smooth;
+}
+
+button, a {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+

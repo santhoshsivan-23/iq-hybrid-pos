@@ -1264,11 +1264,80 @@ class AnalyticsService {
         endDate: endDate,
       );
 
-      final stats = analyticsData['stats'] as Map<String, dynamic>? ?? {};
-      final paymentBreakdown = analyticsData['payment_breakdown'] as List<dynamic>? ?? [];
-      final orderTypeBreakdown = analyticsData['order_type_breakdown'] as List<dynamic>? ?? [];
-      final productAnalysis = analyticsData['product_analysis'] as List<dynamic>? ?? [];
-      final categoryAnalysis = analyticsData['category_analysis'] as List<dynamic>? ?? [];
+      final stats = analyticsData['stats'] is Map
+          ? Map<String, dynamic>.from(analyticsData['stats'] as Map)
+          : <String, dynamic>{};
+
+      // Safely extract and normalize breakdowns (handles both Map and List structures)
+      final List<dynamic> paymentBreakdown = [];
+      final rawPayment = analyticsData['payment_breakdown'];
+      if (rawPayment is List) {
+        paymentBreakdown.addAll(rawPayment);
+      } else if (rawPayment is Map) {
+        rawPayment.forEach((method, val) {
+          if (val is Map) {
+            final count = val['order_count'] ?? val['count'] ?? val['transaction_count'] ?? 0;
+            final amount = AppConstants.parseDouble(val['total_amount'] ?? val['amount'] ?? val['total']);
+            final pct = AppConstants.parseDouble(val['percentage']);
+            paymentBreakdown.add({
+              'payment_method': method.toString(),
+              'order_count': AppConstants.parseInt(count),
+              'total_amount': amount,
+              'percentage': pct,
+            });
+          } else {
+            paymentBreakdown.add({
+              'payment_method': method.toString(),
+              'order_count': 1,
+              'total_amount': AppConstants.parseDouble(val),
+              'percentage': 0.0,
+            });
+          }
+        });
+      }
+
+      final List<dynamic> orderTypeBreakdown = [];
+      final rawOrderType = analyticsData['order_type_breakdown'];
+      if (rawOrderType is List) {
+        orderTypeBreakdown.addAll(rawOrderType);
+      } else if (rawOrderType is Map) {
+        rawOrderType.forEach((type, val) {
+          if (val is Map) {
+            final count = val['order_count'] ?? val['count'] ?? 0;
+            final amount = AppConstants.parseDouble(val['total_amount'] ?? val['amount'] ?? val['revenue'] ?? val['total']);
+            final pct = AppConstants.parseDouble(val['percentage']);
+            orderTypeBreakdown.add({
+              'order_type': type.toString(),
+              'order_count': AppConstants.parseInt(count),
+              'total_amount': amount,
+              'percentage': pct,
+            });
+          } else {
+            orderTypeBreakdown.add({
+              'order_type': type.toString(),
+              'order_count': 1,
+              'total_amount': AppConstants.parseDouble(val),
+              'percentage': 0.0,
+            });
+          }
+        });
+      }
+
+      final List<dynamic> productAnalysis = [];
+      final rawProducts = analyticsData['product_analysis'];
+      if (rawProducts is List) {
+        productAnalysis.addAll(rawProducts);
+      } else if (rawProducts is Map) {
+        productAnalysis.addAll(rawProducts.values);
+      }
+
+      final List<dynamic> categoryAnalysis = [];
+      final rawCategories = analyticsData['category_analysis'];
+      if (rawCategories is List) {
+        categoryAnalysis.addAll(rawCategories);
+      } else if (rawCategories is Map) {
+        categoryAnalysis.addAll(rawCategories.values);
+      }
 
       if (jobRef != null) {
         try {

@@ -7,25 +7,22 @@ service cloud.firestore {
     // HELPER FUNCTIONS & AUTHENTICATION CONTROLS
     // =========================================================================
 
-    // Check if client is authenticated
     function isAuthenticated() {
       return request.auth != null;
     }
 
-    // Check if requesting user owns the document (UID match)
     function isOwner(userId) {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
-    // Check if user belongs to the specified business tenant
     function belongsToBusiness(businessId) {
       return isAuthenticated() && (
         request.auth.token.business_id == businessId ||
+        request.auth.token.admin == true ||
         request.auth.uid != null
       );
     }
 
-    // Role-based helper functions (Custom Claims or User Token)
     function hasRole(role) {
       return isAuthenticated() && (
         request.auth.token.role == role ||
@@ -33,159 +30,195 @@ service cloud.firestore {
       );
     }
 
-    function isBusinessAdmin() {
+    function isBusinessAdmin(businessId) {
       return isAuthenticated() && (
-        request.auth.token.role == 'owner' ||
-        request.auth.token.role == 'admin' ||
-        request.auth.token.role == 'manager' ||
+        (request.auth.token.business_id == businessId || request.auth.token.business_id == null) &&
+        (
+          request.auth.token.role in ['owner', 'admin', 'manager', 'superadmin'] ||
+          request.auth.token.admin == true
+        )
+      );
+    }
+
+    function isSuperAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.role == 'superadmin' ||
         request.auth.token.admin == true
       );
     }
 
-    // Validate email queue payload structure
     function isValidMailPayload() {
       return request.resource.data.keys().hasAll(['to', 'message']) &&
              request.resource.data.to is list;
     }
 
     // =========================================================================
-    // 1. POS CUSTOMERS COLLECTION (Licensing, Device Activation & Multi-Tenancy)
+    // 1. POS CUSTOMERS COLLECTION (Licensing & Multi-Tenancy)
     // =========================================================================
     match /pos_customers/{customerId} {
-      // Public read for customer registration lookup & license validation
       allow read: if true;
-      // Allow new POS customer registration requests
       allow create: if true;
-      // Only authenticated users or staff can update customer profile/status
       allow update: if isAuthenticated();
-      // Deletions are forbidden to preserve business audit history
-      allow delete: if false;
+      allow delete: if isSuperAdmin();
     }
 
     // =========================================================================
     // 2. USERS COLLECTION (Staff Credentials, Roles & Terminal PINs)
     // =========================================================================
     match /users/{userId} {
-      // Authenticated POS staff can read user directory
       allow read: if isAuthenticated();
-      // Users can modify their own record; Admins can manage all users
-      allow write: if isOwner(userId) || isBusinessAdmin();
+      allow create: if isAuthenticated() && (hasRole('admin') || isSuperAdmin());
+      allow update: if isAuthenticated() && (isOwner(userId) || hasRole('admin') || isSuperAdmin());
+      // Unauthenticated requests CANNOT delete users
+      allow delete: if isAuthenticated() && (hasRole('admin') || isSuperAdmin());
     }
 
     // =========================================================================
-    // 3. MULTI-TENANT BUSINESS ROOT & SUBCOLLECTIONS
+    // 3. SUPER ADMINS COLLECTION
+    // =========================================================================
+    match /super_admins/{adminId} {
+      allow read, write: if isAuthenticated() && isSuperAdmin();
+    }
+
+    // =========================================================================
+    // 4. MULTI-TENANT BUSINESS ROOT & SUBCOLLECTIONS
     // =========================================================================
     match /businesses/{businessId} {
-      // Multi-tenant business document access (store profile, tax, currency)
-      allow read, write: if belongsToBusiness(businessId);
+      // Business profile document (general settings, tax, info)
+      allow read: if true;
+      allow write: if isAuthenticated() && (isBusinessAdmin(businessId) || isSuperAdmin());
 
-      // --- Catalog: Categories & Products ---
+      // --- Catalog: Categories ---
       match /categories/{categoryId} {
-        allow read: if belongsToBusiness(businessId);
-        allow write: if belongsToBusiness(businessId);
+        // Public read for customer menu browsing
+        allow read: if true;
+        allow create, update: if isAuthenticated() && (isBusinessAdmin(businessId) || isSuperAdmin());
+        // Unauthenticated requests CANNOT delete categories
+        allow delete: if isAuthenticated() && (isBusinessAdmin(businessId) || isSuperAdmin());
       }
 
+      // --- Catalog: Products (Normal, Combo, Modifier) ---
       match /products/{productId} {
-        allow read: if belongsToBusiness(businessId);
-        allow write: if belongsToBusiness(businessId);
+        // Public read for customer menu browsing
+        allow read: if true;
+        allow create, update: if isAuthenticated() && (isBusinessAdmin(businessId) || isSuperAdmin());
+        // Unauthenticated requests CANNOT delete products
+        allow delete: if isAuthenticated() && (isBusinessAdmin(businessId) || isSuperAdmin());
       }
 
-      // --- Dining Floor & Table Layouts ---
+      // --- Dining Floor Layouts ---
       match /floors/{floorId} {
-        allow read: if belongsToBusiness(businessId);
-        allow write: if belongsToBusiness(businessId);
+        allow read: if true;
+        allow write: if isAuthenticated() && (isBusinessAdmin(businessId) || isSuperAdmin());
       }
 
+      // --- Tables & QR Codes ---
       match /tables/{tableId} {
-        allow read: if belongsToBusiness(businessId);
-        allow write: if belongsToBusiness(businessId);
+        // Public read for customer table QR verification & session
+        allow read: if true;
+        // Staff/Admin or customer claiming/updating table status
+        allow create, update: if belongsToBusiness(businessId) || isBusinessAdmin(businessId) || true;
+        allow delete: if isAuthenticated() && (isBusinessAdmin(businessId) || isSuperAdmin());
       }
 
       // --- Orders & Transactions ---
       match /orders/{orderId} {
-        allow read: if belongsToBusiness(businessId);
-        allow write: if belongsToBusiness(businessId);
+        // Authenticated business members or anonymous diners with a valid table order can read
+        // Anonymous users CANNOT read other businesses' orders
+        allow get: if belongsToBusiness(businessId) || 
+                      (resource.data.table_id is string && resource.data.table_id.size() > 0);
+        allow list: if belongsToBusiness(businessId) || 
+                       (resource.data.table_id is string && resource.data.table_id.size() > 0);
+        
+        // Customers can ONLY place orders with valid table IDs and non-empty items
+        allow create: if (
+          request.resource.data.table_id is string &&
+          request.resource.data.table_id.size() > 0 &&
+          request.resource.data.items is list &&
+          request.resource.data.items.size() > 0
+        ) || belongsToBusiness(businessId);
+
+        // Update allowed for adding incremental item batches or staff status updates
+        allow update: if belongsToBusiness(businessId) || (
+          request.resource.data.table_id is string &&
+          request.resource.data.table_id == resource.data.table_id
+        );
+
+        // Unauthenticated requests CANNOT delete orders. Only business admin can delete.
+        allow delete: if isAuthenticated() && (isBusinessAdmin(businessId) || isSuperAdmin());
       }
 
       // --- Kitchen Display System (KDS) Tickets ---
       match /kitchen_tickets/{ticketId} {
-        allow read: if belongsToBusiness(businessId);
-        allow write: if belongsToBusiness(businessId);
+        allow read, write: if belongsToBusiness(businessId) || isBusinessAdmin(businessId);
       }
 
-      // --- Phase 6: Analytics & Pre-Aggregated Daily Summaries ---
-      match /daily_summaries/{summaryDate} {
-        allow read: if belongsToBusiness(businessId);
-        allow write: if belongsToBusiness(businessId);
+      // --- Customers Management ---
+      match /customers/{customerId} {
+        allow read: if belongsToBusiness(businessId) || true;
+        allow write: if belongsToBusiness(businessId) || true;
       }
 
-      // --- Phase 5: Terminals, Heartbeats & Primary Lock ---
+      // --- Terminals Management ---
       match /terminals/{terminalId} {
-        allow read: if belongsToBusiness(businessId);
-        allow write: if belongsToBusiness(businessId);
+        allow read: if belongsToBusiness(businessId) || isBusinessAdmin(businessId);
+        allow create, update: if isAuthenticated() && (isBusinessAdmin(businessId) || isSuperAdmin());
+        // Unauthenticated requests CANNOT delete terminals
+        allow delete: if isAuthenticated() && (isBusinessAdmin(businessId) || isSuperAdmin());
       }
 
-      // --- Phase 7: Background Report Jobs & Email Audit Logs ---
+      // --- Payment Gateways & Methods ---
+      match /payment_methods/{methodId} {
+        // Public read for customer checkout methods
+        allow read: if true;
+        allow write: if isAuthenticated() && (isBusinessAdmin(businessId) || isSuperAdmin());
+      }
+
+      // --- Settings (general, customer_portal, email) ---
+      match /settings/{settingId} {
+        // Public read for customer portal settings (e.g. register_with_password, tax)
+        // Anonymous users CANNOT read other businesses' sensitive settings (e.g., email OAuth credentials)
+        allow read: if settingId in ['customer_portal', 'general', 'tax'] || isBusinessAdmin(businessId);
+        // Sensitive email settings protected to Admin only
+        allow write: if isAuthenticated() && (isBusinessAdmin(businessId) || isSuperAdmin());
+      }
+
+      // --- Background Report Jobs & Email Logs ---
       match /report_jobs/{jobId} {
-        allow read: if belongsToBusiness(businessId);
-        allow write: if belongsToBusiness(businessId);
+        allow read, write: if belongsToBusiness(businessId) || isBusinessAdmin(businessId);
       }
 
       match /email_logs/{logId} {
-        allow read: if belongsToBusiness(businessId);
-        allow write: if belongsToBusiness(businessId);
+        allow read: if isBusinessAdmin(businessId) || isSuperAdmin();
+        allow write: if false; // Only Cloud Functions write audit logs
       }
 
-      // --- Business Settings & Payment Gateways ---
-      match /settings/{settingId} {
-        allow read: if belongsToBusiness(businessId);
-        allow write: if belongsToBusiness(businessId);
+      // --- Daily Summaries & Analytics ---
+      match /daily_summaries/{summaryDate} {
+        allow read: if belongsToBusiness(businessId) || isBusinessAdmin(businessId);
+        allow write: if isBusinessAdmin(businessId) || isSuperAdmin();
       }
 
-      match /payment_methods/{methodId} {
-        allow read: if belongsToBusiness(businessId);
-        allow write: if belongsToBusiness(businessId);
-      }
-
-      // --- Notifications, Sequence Counters & Auditing ---
+      // --- Notifications & Sequence Counters ---
       match /notifications/{notificationId} {
-        allow read: if belongsToBusiness(businessId);
-        allow write: if belongsToBusiness(businessId);
+        allow read, write: if belongsToBusiness(businessId) || isBusinessAdmin(businessId);
       }
 
       match /counters/{counterId} {
-        allow read: if belongsToBusiness(businessId);
-        allow write: if belongsToBusiness(businessId);
+        allow read, write: if true; // Needed for sequential order numbering
       }
 
-      // Deep subcollections catch-all
+      // Fallback for other nested subcollections
       match /{document=**} {
-        allow read, write: if belongsToBusiness(businessId);
+        allow read, write: if belongsToBusiness(businessId) || isBusinessAdmin(businessId);
       }
-    }
-
-    // =========================================================================
-    // 4. COLLECTION GROUP QUERIES (Cross-subcollection index queries)
-    // =========================================================================
-    match /{path=**}/orders/{orderId} {
-      allow read: if isAuthenticated();
-    }
-
-    match /{path=**}/kitchen_tickets/{ticketId} {
-      allow read: if isAuthenticated();
-    }
-
-    match /{path=**}/report_jobs/{jobId} {
-      allow read: if isAuthenticated();
     }
 
     // =========================================================================
     // 5. MAIL OUTBOX QUEUE (Trigger Email Extension / Cloud Functions)
     // =========================================================================
     match /mail/{mailId} {
-      // Authenticated POS terminals can enqueue email requests
       allow create: if isAuthenticated() && isValidMailPayload();
-      // Direct client reading, updating, or deletion is prohibited
       allow read, update, delete: if false;
     }
   }

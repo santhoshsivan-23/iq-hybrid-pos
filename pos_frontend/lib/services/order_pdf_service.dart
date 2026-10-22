@@ -120,10 +120,10 @@ class OrderPdfService {
   /// and saves it directly to local downloads (`Downloads/IQPOS/Reports/`).
   Future<File> generateAnalyticsReportPdf({
     required Map<String, dynamic> stats,
-    List<dynamic> paymentBreakdown = const [],
-    List<dynamic> orderTypeBreakdown = const [],
-    List<dynamic> productAnalysis = const [],
-    List<dynamic> categoryAnalysis = const [],
+    dynamic paymentBreakdown = const [],
+    dynamic orderTypeBreakdown = const [],
+    dynamic productAnalysis = const [],
+    dynamic categoryAnalysis = const [],
     required String startDate,
     required String endDate,
     String? businessName,
@@ -141,6 +141,73 @@ class OrderPdfService {
     final totalDiscount = AppConstants.parseDouble(stats['total_discount']);
     final totalTax = AppConstants.parseDouble(stats['total_tax']);
     final avgOrderValue = AppConstants.parseDouble(stats['avg_order_value']);
+
+    // Defensive normalization for breakdowns (handles both List<dynamic> and Map<String, dynamic>)
+    final List<dynamic> safePaymentBreakdown = [];
+    if (paymentBreakdown is List) {
+      safePaymentBreakdown.addAll(paymentBreakdown);
+    } else if (paymentBreakdown is Map) {
+      paymentBreakdown.forEach((method, val) {
+        if (val is Map) {
+          final count = val['order_count'] ?? val['count'] ?? val['transaction_count'] ?? 0;
+          final amount = AppConstants.parseDouble(val['total_amount'] ?? val['amount'] ?? val['total']);
+          final pct = AppConstants.parseDouble(val['percentage']);
+          safePaymentBreakdown.add({
+            'payment_method': method.toString(),
+            'order_count': AppConstants.parseInt(count),
+            'total_amount': amount,
+            'percentage': pct,
+          });
+        } else {
+          safePaymentBreakdown.add({
+            'payment_method': method.toString(),
+            'order_count': 1,
+            'total_amount': AppConstants.parseDouble(val),
+            'percentage': 0.0,
+          });
+        }
+      });
+    }
+
+    final List<dynamic> safeOrderTypeBreakdown = [];
+    if (orderTypeBreakdown is List) {
+      safeOrderTypeBreakdown.addAll(orderTypeBreakdown);
+    } else if (orderTypeBreakdown is Map) {
+      orderTypeBreakdown.forEach((type, val) {
+        if (val is Map) {
+          final count = val['order_count'] ?? val['count'] ?? 0;
+          final amount = AppConstants.parseDouble(val['total_amount'] ?? val['amount'] ?? val['revenue'] ?? val['total']);
+          final pct = AppConstants.parseDouble(val['percentage']);
+          safeOrderTypeBreakdown.add({
+            'order_type': type.toString(),
+            'order_count': AppConstants.parseInt(count),
+            'total_amount': amount,
+            'percentage': pct,
+          });
+        } else {
+          safeOrderTypeBreakdown.add({
+            'order_type': type.toString(),
+            'order_count': 1,
+            'total_amount': AppConstants.parseDouble(val),
+            'percentage': 0.0,
+          });
+        }
+      });
+    }
+
+    final List<dynamic> safeProductAnalysis = [];
+    if (productAnalysis is List) {
+      safeProductAnalysis.addAll(productAnalysis);
+    } else if (productAnalysis is Map) {
+      safeProductAnalysis.addAll(productAnalysis.values);
+    }
+
+    final List<dynamic> safeCategoryAnalysis = [];
+    if (categoryAnalysis is List) {
+      safeCategoryAnalysis.addAll(categoryAnalysis);
+    } else if (categoryAnalysis is Map) {
+      safeCategoryAnalysis.addAll(categoryAnalysis.values);
+    }
 
     pdf.addPage(
       pw.MultiPage(
@@ -171,34 +238,34 @@ class OrderPdfService {
             pw.SizedBox(height: 16),
 
             // Payment Methods Breakdown
-            if (paymentBreakdown.isNotEmpty) ...[
+            if (safePaymentBreakdown.isNotEmpty) ...[
               _buildSectionTitle('Payment Methods Breakdown'),
               pw.SizedBox(height: 6),
-              _buildPaymentBreakdownTable(paymentBreakdown),
+              _buildPaymentBreakdownTable(safePaymentBreakdown),
               pw.SizedBox(height: 14),
             ],
 
             // Order Types Breakdown
-            if (orderTypeBreakdown.isNotEmpty) ...[
+            if (safeOrderTypeBreakdown.isNotEmpty) ...[
               _buildSectionTitle('Order Types & Service Distribution'),
               pw.SizedBox(height: 6),
-              _buildOrderTypeBreakdownTable(orderTypeBreakdown),
+              _buildOrderTypeBreakdownTable(safeOrderTypeBreakdown),
               pw.SizedBox(height: 14),
             ],
 
             // Top Products Table
-            if (productAnalysis.isNotEmpty) ...[
+            if (safeProductAnalysis.isNotEmpty) ...[
               _buildSectionTitle('Top Selling Menu Items'),
               pw.SizedBox(height: 6),
-              _buildProductAnalysisTable(productAnalysis),
+              _buildProductAnalysisTable(safeProductAnalysis),
               pw.SizedBox(height: 14),
             ],
 
             // Category Breakdown Table
-            if (categoryAnalysis.isNotEmpty) ...[
+            if (safeCategoryAnalysis.isNotEmpty) ...[
               _buildSectionTitle('Category Sales Performance'),
               pw.SizedBox(height: 6),
-              _buildCategoryAnalysisTable(categoryAnalysis),
+              _buildCategoryAnalysisTable(safeCategoryAnalysis),
               pw.SizedBox(height: 14),
             ],
           ];
@@ -822,10 +889,12 @@ class OrderPdfService {
           ],
         ),
         ...paymentBreakdown.asMap().entries.map((e) {
-          final it = e.value as Map<String, dynamic>;
+          final it = e.value is Map<String, dynamic>
+              ? e.value as Map<String, dynamic>
+              : (e.value is Map ? Map<String, dynamic>.from(e.value as Map) : <String, dynamic>{});
           final method = it['payment_method'] as String? ?? 'Other';
-          final count = it['order_count'] ?? 0;
-          final total = AppConstants.parseDouble(it['total_amount'] ?? it['total']);
+          final count = it['order_count'] ?? it['count'] ?? 0;
+          final total = AppConstants.parseDouble(it['total_amount'] ?? it['total'] ?? it['amount']);
           final pct = AppConstants.parseDouble(it['percentage']);
           return pw.TableRow(
             decoration: pw.BoxDecoration(color: e.key.isEven ? PdfColors.white : bgMuted),
@@ -856,10 +925,12 @@ class OrderPdfService {
           ],
         ),
         ...orderTypeBreakdown.asMap().entries.map((e) {
-          final it = e.value as Map<String, dynamic>;
+          final it = e.value is Map<String, dynamic>
+              ? e.value as Map<String, dynamic>
+              : (e.value is Map ? Map<String, dynamic>.from(e.value as Map) : <String, dynamic>{});
           final type = it['order_type'] as String? ?? 'QuickSale';
-          final count = it['order_count'] ?? 0;
-          final total = AppConstants.parseDouble(it['total_amount'] ?? it['total']);
+          final count = it['order_count'] ?? it['count'] ?? 0;
+          final total = AppConstants.parseDouble(it['total_amount'] ?? it['total'] ?? it['amount'] ?? it['revenue']);
           final pct = AppConstants.parseDouble(it['percentage']);
           return pw.TableRow(
             decoration: pw.BoxDecoration(color: e.key.isEven ? PdfColors.white : bgMuted),
@@ -892,11 +963,13 @@ class OrderPdfService {
           ],
         ),
         ...displayItems.asMap().entries.map((e) {
-          final it = e.value as Map<String, dynamic>;
+          final it = e.value is Map<String, dynamic>
+              ? e.value as Map<String, dynamic>
+              : (e.value is Map ? Map<String, dynamic>.from(e.value as Map) : <String, dynamic>{});
           final name = it['product_name'] as String? ?? it['name'] as String? ?? 'Item';
           final cat = it['category_name'] as String? ?? '-';
-          final qty = it['quantity_sold'] ?? it['quantity'] ?? 0;
-          final total = AppConstants.parseDouble(it['total_revenue'] ?? it['total']);
+          final qty = it['quantity_sold'] ?? it['quantity'] ?? it['units_sold'] ?? 0;
+          final total = AppConstants.parseDouble(it['total_revenue'] ?? it['total'] ?? it['revenue'] ?? it['total_sales']);
           return pw.TableRow(
             decoration: pw.BoxDecoration(color: e.key.isEven ? PdfColors.white : bgMuted),
             children: [
@@ -927,10 +1000,12 @@ class OrderPdfService {
           ],
         ),
         ...categoryAnalysis.asMap().entries.map((e) {
-          final it = e.value as Map<String, dynamic>;
+          final it = e.value is Map<String, dynamic>
+              ? e.value as Map<String, dynamic>
+              : (e.value is Map ? Map<String, dynamic>.from(e.value as Map) : <String, dynamic>{});
           final name = it['category_name'] as String? ?? 'Category';
-          final qty = it['items_sold'] ?? it['quantity_sold'] ?? 0;
-          final total = AppConstants.parseDouble(it['total_revenue'] ?? it['total']);
+          final qty = it['items_sold'] ?? it['quantity_sold'] ?? it['units_sold'] ?? it['order_count'] ?? 0;
+          final total = AppConstants.parseDouble(it['total_revenue'] ?? it['total'] ?? it['revenue'] ?? it['total_sales']);
           final pct = AppConstants.parseDouble(it['percentage']);
           return pw.TableRow(
             decoration: pw.BoxDecoration(color: e.key.isEven ? PdfColors.white : bgMuted),

@@ -213,6 +213,57 @@ void main() {
         ReportStorageService.rootOverride = null;
       }
     });
+
+    test('generateAnalyticsReportPdf handles Map<String, dynamic> breakdowns without throwing type cast exception', () async {
+      final sampleStats = <String, dynamic>{
+        'total_sales': 12000.0,
+        'net_sales': 11500.0,
+        'total_revenue': 12000.0,
+        'total_orders': 40,
+        'completed_orders': 38,
+        'cancelled_orders': 2,
+        'total_discount': 500.0,
+        'total_tax': 600.0,
+        'avg_order_value': 315.0,
+      };
+
+      // Exactly matches Map structure returned by _getAnalyticsFirebase
+      final mapPaymentBreakdown = <String, dynamic>{
+        'Cash': {'count': 22, 'amount': 6500.0, 'percentage': 54.17},
+        'UPI / Card': {'count': 16, 'amount': 5500.0, 'percentage': 45.83},
+      };
+
+      final mapOrderTypeBreakdown = <String, dynamic>{
+        'QuickSale': {'count': 25, 'amount': 7200.0, 'percentage': 60.0},
+        'DineIn': {'count': 13, 'amount': 4800.0, 'percentage': 40.0},
+      };
+
+      final productAnalysis = [
+        {'product_name': 'Classic Burger', 'category_name': 'Burgers', 'units_sold': 20, 'revenue': 2400.0},
+      ];
+
+      final categoryAnalysis = [
+        {'category_name': 'Burgers', 'units_sold': 20, 'revenue': 2400.0},
+      ];
+
+      final pdfFile = await OrderPdfService.instance.generateAnalyticsReportPdf(
+        stats: sampleStats,
+        paymentBreakdown: mapPaymentBreakdown,
+        orderTypeBreakdown: mapOrderTypeBreakdown,
+        productAnalysis: productAnalysis,
+        categoryAnalysis: categoryAnalysis,
+        startDate: '2026-10-15',
+        endDate: '2026-10-21',
+        businessName: 'IQ Restaurant POS',
+        businessId: '100',
+        saveToReportsFolder: false,
+      );
+
+      expect(pdfFile.existsSync(), isTrue);
+      final bytes = await pdfFile.readAsBytes();
+      expect(bytes.length, greaterThan(1500));
+      expect(String.fromCharCodes(bytes.sublist(0, 5)), equals('%PDF-'));
+    });
   });
 
   group('ReportEmailService Order PDF Dispatch Tests', () {
