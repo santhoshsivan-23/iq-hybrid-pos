@@ -7,7 +7,6 @@ import '../services/order_service.dart';
 import '../services/settings_service.dart';
 import '../services/socket_service.dart';
 import '../utils/currency.dart';
-import 'ods_screen.dart';
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 //  KITCHEN MODE (FULL-SCREEN KDS)
@@ -72,6 +71,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
 
   StreamSubscription<OrderEvent>? _orderSub;
   StreamSubscription<KitchenTicketEvent>? _createdSub;
+  StreamSubscription<KitchenTicketEvent>? _updatedSub;
   StreamSubscription<KitchenTicketEvent>? _readySub;
   StreamSubscription<KitchenTicketEvent>? _closedSub;
   bool _refreshQueued = false;
@@ -85,6 +85,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
 
     _orderSub   = SocketService.instance.onOrderChanged.listen((_) => _onLiveEvent());
     _createdSub = SocketService.instance.onTicketCreated.listen((_) => _onLiveEvent());
+    _updatedSub = SocketService.instance.onTicketUpdated.listen((_) => _onLiveEvent());
     _readySub   = SocketService.instance.onTicketReady.listen((_) => _onLiveEvent());
     _closedSub  = SocketService.instance.onTicketClosed.listen((_) => _onLiveEvent());
   }
@@ -104,6 +105,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
   void dispose() {
     _orderSub?.cancel();
     _createdSub?.cancel();
+    _updatedSub?.cancel();
     _readySub?.cancel();
     _closedSub?.cancel();
     super.dispose();
@@ -152,9 +154,33 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
         });
       }
 
+      List<dynamic> deduplicateByOrder(List<dynamic> list) {
+        final seenOrderIds = <int>{};
+        final seenTicketIds = <int>{};
+        final dedup = <dynamic>[];
+        for (final item in list) {
+          if (item is! Map<String, dynamic>) continue;
+          final tId = AppConstants.parseInt(item['ticket_id']);
+          final oId = AppConstants.parseInt(item['order_id']);
+          if (oId > 0) {
+            if (seenOrderIds.add(oId)) {
+              if (tId > 0) seenTicketIds.add(tId);
+              dedup.add(item);
+            }
+          } else if (tId > 0) {
+            if (seenTicketIds.add(tId)) {
+              dedup.add(item);
+            }
+          } else {
+            dedup.add(item);
+          }
+        }
+        return dedup;
+      }
+
       setState(() {
-        _dineInOrders    = dineInList;
-        _quickSaleOrders = qsList;
+        _dineInOrders    = deduplicateByOrder(dineInList);
+        _quickSaleOrders = deduplicateByOrder(qsList);
         _isLoading       = false;
       });
     } catch (_) {

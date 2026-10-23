@@ -6,6 +6,7 @@ import '../constants/app_constants.dart';
 import '../models/terminal_model.dart';
 import 'auth_service.dart';
 import 'firebase_service.dart';
+import 'notification_center.dart';
 
 /// Fetches the business's terminals and remembers which one this device is.
 ///
@@ -157,8 +158,20 @@ class TerminalService {
           'print_receipt': true,
           'created_at': DateTime.now().toIso8601String(),
         };
+        final defaultSubData = {
+          'id': 2,
+          'business_id': businessId,
+          'terminal_name': 'Sub Terminal 1',
+          'terminal_code': 'TERM-02',
+          'terminal_type': 'Sub',
+          'status': 'Active',
+          'print_receipt': true,
+          'created_at': DateTime.now().toIso8601String(),
+        };
         await terminalsRef.doc('1').set(defaultPrimaryData);
+        await terminalsRef.doc('2').set(defaultSubData);
         terminals.add(TerminalModel.fromJson(defaultPrimaryData));
+        terminals.add(TerminalModel.fromJson(defaultSubData));
       } else {
         terminals = snapshot.docs.map((doc) {
           final data = doc.data();
@@ -283,6 +296,12 @@ class TerminalService {
     _current = terminal.copyWith(printReceipt: effectivePrintReceipt);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(AppConstants.prefTerminal, _current!.toJsonString());
+
+    if (_current!.isPrimary) {
+      await NotificationCenter.instance.start();
+    } else {
+      await NotificationCenter.instance.stop();
+    }
   }
 
   /// Restores the stored terminal into [current]. Call once at startup, before

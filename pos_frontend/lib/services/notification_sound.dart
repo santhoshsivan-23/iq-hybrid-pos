@@ -10,11 +10,13 @@ class NotificationSound {
   NotificationSound._();
   static final NotificationSound instance = NotificationSound._();
 
-  final AudioPlayer _player = AudioPlayer();
+  AudioPlayer? _player;
   bool _muted = false;
 
   bool get isMuted => _muted;
   void setMuted(bool value) => _muted = value;
+
+  AudioPlayer _getPlayer() => _player ??= AudioPlayer();
 
   /// Plays the chime, falling back to the platform alert sound.
   ///
@@ -27,8 +29,9 @@ class NotificationSound {
     try {
       // Restarts cleanly when two orders land within the chime's length,
       // instead of the second one being dropped while the first still plays.
-      await _player.stop();
-      await _player.play(AssetSource('sounds/new_order.wav'));
+      final player = _getPlayer();
+      await player.stop();
+      await player.play(AssetSource('sounds/new_order.wav'));
     } catch (error) {
       debugPrint('Chime unavailable, falling back to system alert: $error');
       try {
@@ -40,6 +43,7 @@ class NotificationSound {
   }
 
   Future<void> dispose() async {
-    await _player.dispose();
+    await _player?.dispose();
+    _player = null;
   }
 }

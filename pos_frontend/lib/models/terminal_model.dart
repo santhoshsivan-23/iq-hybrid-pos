@@ -34,9 +34,11 @@ class TerminalModel {
   static const String typePrimary = 'Primary';
   static const String typeSub = 'Sub';
 
-  bool get isPrimary => terminalType == typePrimary;
+  bool get isPrimary =>
+      terminalType.trim().toLowerCase() == 'primary' ||
+      terminalType.trim().toLowerCase() == 'main';
   bool get isSub => !isPrimary;
-  bool get isActive => status == 'Active';
+  bool get isActive => status.toLowerCase() == 'active';
 
   /// Whether this terminal may print receipts and kitchen tickets.
   /// Only the Primary terminal owns printing.

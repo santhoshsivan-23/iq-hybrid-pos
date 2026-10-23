@@ -134,9 +134,9 @@ async function createOrder(req, res) {
     // Who placed this, and from where. `req.user` is set by attachUser when the
     // client sent a token; both stay null for the older unauthenticated callers.
     const terminal = await resolveTerminal(terminal_id, businessId);
-    const termId = terminal?.id ?? null;
-    const termName = terminal?.terminal_name ?? null;
-    const termType = terminal?.terminal_type ?? null;
+    const termId = terminal?.id ?? (terminal_id ? parseInt(terminal_id, 10) : null);
+    const termName = terminal?.terminal_name ?? req.body?.terminal_name ?? null;
+    const termType = terminal?.terminal_type ?? req.body?.terminal_type ?? null;
     const userId = req.user?.id ?? null;
     const userName = req.user?.username ?? null;
 
@@ -147,9 +147,39 @@ async function createOrder(req, res) {
     // whether the broadcast below is order.created or order.updated.
     let existingOrderId = null;
 
-    if (typeVal === 'DineIn' && tId && statusVal === 'KitchenIn') {
+    const incomingOrderId = req.body?.order_id ? parseInt(req.body.order_id, 10) : null;
+    if (incomingOrderId) {
       const [existingOrders] = await db.execute(
-        `SELECT id, order_number FROM orders WHERE table_id = ? AND order_type = 'DineIn' AND order_status = 'KitchenIn' ORDER BY created_at DESC LIMIT 1`,
+        `SELECT id, order_number, order_status FROM orders WHERE id = ? LIMIT 1`,
+        [incomingOrderId]
+      );
+      if (existingOrders.length > 0) {
+        orderId = existingOrders[0].id;
+        existingOrderId = orderId;
+        finalOrderNum = existingOrders[0].order_number;
+
+        await db.execute(
+          `UPDATE orders SET
+            order_status = COALESCE(?, order_status),
+            subtotal = ?, discount_type = ?, discount_value = ?, discount_amount = ?,
+            tax_percentage = ?, tax_amount = ?, grand_total = ?,
+            customer_name = COALESCE(?, customer_name), payment_method = ?,
+            terminal_id = COALESCE(terminal_id, ?), terminal_name = COALESCE(terminal_name, ?),
+            terminal_type = COALESCE(terminal_type, ?),
+            user_id = COALESCE(user_id, ?), username = COALESCE(username, ?)
+           WHERE id = ?`,
+          [statusVal, subtotalVal, discountTypeVal, discountVal, discountAmt, taxPct, taxAmt, totalVal,
+            customerVal, paymentVal,
+            termId, termName, termType, userId, userName,
+            orderId]
+        );
+
+        // Clear existing items to insert updated list
+        await db.execute('DELETE FROM order_items WHERE order_id = ?', [orderId]);
+      }
+    } else if (typeVal === 'DineIn' && tId && (statusVal === 'KitchenIn' || statusVal === 'Pending')) {
+      const [existingOrders] = await db.execute(
+        `SELECT id, order_number FROM orders WHERE table_id = ? AND order_type = 'DineIn' AND order_status IN ('KitchenIn', 'Pending') ORDER BY created_at DESC LIMIT 1`,
         [tId]
       );
       if (existingOrders.length > 0) {
@@ -163,6 +193,7 @@ async function createOrder(req, res) {
         // they were never set (an order from before terminals existed).
         await db.execute(
           `UPDATE orders SET
+            order_status = COALESCE(?, order_status),
             subtotal = ?, discount_type = ?, discount_value = ?, discount_amount = ?,
             tax_percentage = ?, tax_amount = ?, grand_total = ?,
             customer_name = COALESCE(?, customer_name), payment_method = ?,
@@ -170,7 +201,7 @@ async function createOrder(req, res) {
             terminal_type = COALESCE(terminal_type, ?),
             user_id = COALESCE(user_id, ?), username = COALESCE(username, ?)
            WHERE id = ?`,
-          [subtotalVal, discountTypeVal, discountVal, discountAmt, taxPct, taxAmt, totalVal,
+          [statusVal, subtotalVal, discountTypeVal, discountVal, discountAmt, taxPct, taxAmt, totalVal,
             customerVal, paymentVal,
             termId, termName, termType, userId, userName,
             orderId]
@@ -601,30 +632,45 @@ async function updateOrderStatus(req, res) {
           }
         }
 
-        // When any QuickSale order transitions to KitchenIn or Completed, create its
-        // kitchen-display ticket if one does not exist yet.
-        if (order_status === 'KitchenIn' || order_status === 'Completed') {
-          if (ord.order_type !== 'DineIn') {
-            const [ticketCheck] = await db.execute(
+        // When any order transitions to KitchenIn, create or update/reopen its
+        // kitchen-display ticket with the latest accumulated items.
+        if (order_status === 'KitchenIn') {
+          const [orderItems] = await db.execute(
+            'SELECT * FROM order_items WHERE order_id = ?',
+            [id]
+          );
+          await createTicketForOrder({
+            orderId: parseInt(id, 10),
+            orderNumber: ord.order_number,
+            orderType: ord.order_type,
+            businessId: ord.business_id,
+            tableId: ord.table_id,
+            tableName: ord.table_name,
+            customerName: ord.customer_name,
+            items: orderItems,
+          });
+        } else if (order_status === 'Completed' || order_status === 'Cancelled') {
+          // Close corresponding kitchen tickets so they drop off KDS and ODS
+          try {
+            const [openTickets] = await db.execute(
               'SELECT id FROM kitchen_tickets WHERE order_id = ?',
               [id]
             );
-            if (ticketCheck.length === 0) {
-              const [orderItems] = await db.execute(
-                'SELECT * FROM order_items WHERE order_id = ?',
+            if (openTickets.length > 0) {
+              await db.execute(
+                "UPDATE kitchen_tickets SET kitchen_ticket_status = 'Closed', updated_at = NOW() WHERE order_id = ?",
                 [id]
               );
-              await createTicketForOrder({
-                orderId: parseInt(id, 10),
-                orderNumber: ord.order_number,
-                orderType: ord.order_type,
-                businessId: ord.business_id,
-                tableId: ord.table_id,
-                tableName: ord.table_name,
-                customerName: ord.customer_name,
-                items: orderItems,
-              });
+              for (const tk of openTickets) {
+                emitToBusiness(bId, 'kitchen_ticket_closed', {
+                  ticket_id: tk.id,
+                  order_id: parseInt(id, 10),
+                  business_id: bId,
+                });
+              }
             }
+          } catch (tErr) {
+            console.warn('Error closing kitchen tickets on order status change:', tErr.message);
           }
         }
 
@@ -632,9 +678,9 @@ async function updateOrderStatus(req, res) {
         const reqTermId = req.body?.terminal_id ? parseInt(req.body.terminal_id, 10) : null;
         const actingTerminal = reqTermId ? await resolveTerminal(reqTermId, bId) : null;
 
-        const broadcastTermId       = actingTerminal?.id ?? ord.terminal_id;
-        const broadcastTermName     = actingTerminal?.terminal_name ?? null;
-        const broadcastTermType     = actingTerminal?.terminal_type ?? ord.terminal_type;
+        const broadcastTermId       = actingTerminal?.id ?? reqTermId ?? ord.terminal_id;
+        const broadcastTermName     = actingTerminal?.terminal_name ?? req.body?.terminal_name ?? null;
+        const broadcastTermType     = actingTerminal?.terminal_type ?? req.body?.terminal_type ?? ord.terminal_type;
         const broadcastPrintReceipt = actingTerminal
           ? (actingTerminal.print_receipt === 1 || actingTerminal.print_receipt === true)
           : printReceipt;

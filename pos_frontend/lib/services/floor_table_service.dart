@@ -901,11 +901,20 @@ class FloorTableService {
   Future<Map<String, dynamic>> _updateTableStatusFirebase(int id, String status) async {
     try {
       final businessId = await _resolveBusinessId();
-      final updateData = {
+      final isAvailable = status.trim().toLowerCase() == 'available';
+      final updateData = <String, dynamic>{
         'status': status,
         'updated_at': DateTime.now().toIso8601String(),
         'updatedAt': FieldValue.serverTimestamp(),
       };
+      if (isAvailable) {
+        updateData['has_active_order'] = false;
+        updateData['hasActiveOrder'] = false;
+        updateData['active_order_id'] = null;
+        updateData['activeOrderId'] = null;
+        updateData['active_order_number'] = null;
+        updateData['activeOrderNumber'] = null;
+      }
       final docRef = await _findTableDocRef(businessId, id);
       if (docRef != null) {
         await docRef.set(updateData, SetOptions(merge: true));
@@ -916,10 +925,14 @@ class FloorTableService {
             );
       }
 
-      await FloorPlanState.instance.onTableStatusChanged(
-        tableId: id,
-        status: status,
-      );
+      if (isAvailable) {
+        await FloorPlanState.instance.onTableReleased(tableId: id);
+      } else {
+        await FloorPlanState.instance.onTableStatusChanged(
+          tableId: id,
+          status: status,
+        );
+      }
 
       return {
         'success': true,

@@ -404,12 +404,13 @@ Future<Uint8List> buildKitchenTicketBuffer(ReceiptData receipt) async {
   // Two lines per item rather than the receipt's single columnar row: the name
   // is printed double-size, which halves the usable width, and a truncated dish
   // name is a wrong dish. The quantity leads its own line for the same reason.
-  void addDishes(List<ReceiptItem> items) {
+  void addDishes(List<ReceiptItem> items, {bool isVoid = false}) {
     for (final item in items) {
+      final voidBadge = isVoid ? ' [VOIDED]' : '';
       parts.addAll([
         _sizeDouble,
         _boldOn,
-        _bytes('${item.quantity} x ${item.name}\n'),
+        _bytes('${item.quantity} x ${item.name}$voidBadge\n'),
         _boldOff,
         _sizeNormal,
       ]);
@@ -445,7 +446,7 @@ Future<Uint8List> buildKitchenTicketBuffer(ReceiptData receipt) async {
     // to work out what was cancelled, in the middle of service.
     if (receipt.voidedItems.isNotEmpty) {
       addSectionHeading(kitchenVoidHeading);
-      addDishes(receipt.voidedItems);
+      addDishes(receipt.voidedItems, isVoid: true);
     }
     if (receipt.items.isNotEmpty) {
       addSectionHeading(kitchenNewItemsHeading);

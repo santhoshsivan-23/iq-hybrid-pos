@@ -10,6 +10,7 @@ import 'auth_service.dart';
 import 'firebase_service.dart';
 import 'receipt_auto_print.dart';
 import 'terminal_service.dart';
+import '../state/floor_plan_state.dart';
 
 /// A kitchen print this terminal has claimed and now owes an answer for.
 ///
@@ -81,8 +82,133 @@ class OrderService {
     return id.isEmpty ? '100' : id;
   }
 
+  Future<DocumentReference<Map<String, dynamic>>?> _findTableDocRef(
+      String businessId, int id) async {
+    final ref = PosFirebaseService.instance.firestore
+        .collection('businesses')
+        .doc(businessId)
+        .collection('tables');
+    final directDoc = ref.doc(id.toString());
+    final directSnap = await directDoc.get();
+    if (directSnap.exists) return directDoc;
+
+    final qSnap = await ref.where('id', isEqualTo: id).get();
+    if (qSnap.docs.isNotEmpty) return qSnap.docs.first.reference;
+
+    final allDocs = await ref.get();
+    for (final doc in allDocs.docs) {
+      final docHash = (doc.id.hashCode.abs() % 900000) + 100000;
+      if (docHash == id) return doc.reference;
+    }
+    return null;
+  }
+
+  Future<DocumentReference<Map<String, dynamic>>?> _findOrderDocRef(
+      String businessId, int orderId) async {
+    final ref = PosFirebaseService.instance.firestore
+        .collection('businesses')
+        .doc(businessId)
+        .collection('orders');
+    final directDoc = ref.doc(orderId.toString());
+    final directSnap = await directDoc.get();
+    if (directSnap.exists) return directDoc;
+
+    var qSnap = await ref.where('id', isEqualTo: orderId).get();
+    if (qSnap.docs.isNotEmpty) return qSnap.docs.first.reference;
+    qSnap = await ref.where('id', isEqualTo: orderId.toString()).get();
+    if (qSnap.docs.isNotEmpty) return qSnap.docs.first.reference;
+
+    var qSnapOrd = await ref.where('order_id', isEqualTo: orderId).get();
+    if (qSnapOrd.docs.isNotEmpty) return qSnapOrd.docs.first.reference;
+    qSnapOrd = await ref.where('order_id', isEqualTo: orderId.toString()).get();
+    if (qSnapOrd.docs.isNotEmpty) return qSnapOrd.docs.first.reference;
+
+    final allDocs = await ref.get();
+    for (final doc in allDocs.docs) {
+      final docHash = doc.id.hashCode.abs() % 1000000;
+      if (docHash == orderId) return doc.reference;
+    }
+    return null;
+  }
+
+  // ── Local In-Flight / Placed Order Tracking ────────────────────
+  static final Set<int> _locallyPlacedOrderIds = <int>{};
+
+  /// Registers an order ID as placed/updated on THIS device instance.
+  void registerLocalOrder(int orderId) {
+    if (orderId > 0) {
+      _locallyPlacedOrderIds.add(orderId);
+      // Auto-expire after 60 seconds so future updates from external devices are not masked
+      Future.delayed(const Duration(seconds: 60), () {
+        _locallyPlacedOrderIds.remove(orderId);
+      });
+    }
+  }
+
+  /// Whether [orderId] was placed locally on this machine within the last 60 seconds.
+  bool wasLocallyPlaced(int orderId) => _locallyPlacedOrderIds.contains(orderId);
+
+  /// Resolves the canonical DocumentReference for a kitchen ticket by order ID or ticket ID.
+  Future<DocumentReference<Map<String, dynamic>>?> _findKitchenTicketDocRef(
+      String businessId, int orderId, {int? ticketId}) async {
+    final ref = PosFirebaseService.instance.firestore
+        .collection('businesses')
+        .doc(businessId)
+        .collection('kitchen_tickets');
+
+    // 1. Check computed ticketId
+    final expectedTicketId = (orderId + 1000) % 100000000;
+    try {
+      final doc1 = await ref.doc(expectedTicketId.toString()).get();
+      if (doc1.exists) return doc1.reference;
+    } catch (_) {}
+
+    // 2. Check orderId as doc id
+    try {
+      final doc2 = await ref.doc(orderId.toString()).get();
+      if (doc2.exists) return doc2.reference;
+    } catch (_) {}
+
+    // 3. Check explicit ticketId if given
+    if (ticketId != null && ticketId > 0 && ticketId != expectedTicketId) {
+      try {
+        final doc3 = await ref.doc(ticketId.toString()).get();
+        if (doc3.exists) return doc3.reference;
+      } catch (_) {}
+    }
+
+    // 4. Query by order_id
+    try {
+      final q1 = await ref.where('order_id', isEqualTo: orderId).limit(1).get();
+      if (q1.docs.isNotEmpty) return q1.docs.first.reference;
+    } catch (_) {}
+
+    try {
+      final q2 = await ref.where('order_id', isEqualTo: orderId.toString()).limit(1).get();
+      if (q2.docs.isNotEmpty) return q2.docs.first.reference;
+    } catch (_) {}
+
+    try {
+      final q3 = await ref.where('orderId', isEqualTo: orderId).limit(1).get();
+      if (q3.docs.isNotEmpty) return q3.docs.first.reference;
+    } catch (_) {}
+
+    return null;
+  }
+
+  // Helper to construct a canonical item key matching kitchen_delta.dart
+  String _itemKey(Map<String, dynamic> item) {
+    final prodId = item['product_id'] == null
+        ? (item['id'] == null ? null : AppConstants.parseInt(item['id']))
+        : AppConstants.parseInt(item['product_id']);
+    final name = (item['product_name'] ?? item['name'] ?? 'Product').toString();
+    final price = AppConstants.parseDouble(item['price']);
+    return kitchenItemKey(prodId, name, price);
+  }
+
   // ── Place Order ───────────────────────────────────────────────
   Future<Map<String, dynamic>> placeOrder({
+    int? orderId,
     String? businessId,
     required List<Map<String, dynamic>> items,
     required double subtotal,
@@ -103,6 +229,7 @@ class OrderService {
   }) async {
     if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
       return _placeOrderFirebase(
+        orderId: orderId,
         businessId: businessId,
         items: items,
         subtotal: subtotal,
@@ -123,6 +250,7 @@ class OrderService {
       );
     }
     return _placeOrderHttp(
+      orderId: orderId,
       businessId: businessId,
       items: items,
       subtotal: subtotal,
@@ -144,6 +272,7 @@ class OrderService {
   }
 
   Future<Map<String, dynamic>> _placeOrderFirebase({
+    int? orderId,
     String? businessId,
     required List<Map<String, dynamic>> items,
     required double subtotal,
@@ -164,18 +293,84 @@ class OrderService {
   }) async {
     try {
       final resolvedBusinessId = businessId ?? await _resolveBusinessId();
-      final currentTerminal = TerminalService.instance.current;
+      final currentTerminal = TerminalService.instance.current ??
+          await TerminalService.instance.loadStoredTerminal();
       final terminalId = currentTerminal?.id;
       final now = DateTime.now();
+      final firestore = PosFirebaseService.instance.firestore;
 
-      // Stable numeric ID for legacy component compatibility
-      final orderId = now.millisecondsSinceEpoch % 100000000;
+      final ordersRef = firestore
+          .collection('businesses')
+          .doc(resolvedBusinessId)
+          .collection('orders');
+
+      // Check if updating an existing active order for this table or by orderId
+      int? targetOrderId = (orderId != null && orderId > 0) ? orderId : null;
+      if (targetOrderId == null && tableId != null && tableId > 0 && orderType == typeDineIn) {
+        try {
+          final tableDocRef = await _findTableDocRef(resolvedBusinessId, tableId);
+          if (tableDocRef != null) {
+            final tableDoc = await tableDocRef.get();
+            if (tableDoc.exists) {
+              final tData = tableDoc.data();
+              final activeId = tData?['active_order_id'] ?? tData?['activeOrderId'];
+              if (activeId != null) {
+                final parsedActiveId = AppConstants.parseInt(activeId);
+                if (parsedActiveId > 0) {
+                  targetOrderId = parsedActiveId;
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
+      DocumentSnapshot<Map<String, dynamic>>? existingOrderDoc;
+      if (targetOrderId != null && targetOrderId > 0) {
+        try {
+          final docRef = await _findOrderDocRef(resolvedBusinessId, targetOrderId);
+          if (docRef != null) {
+            final doc = await docRef.get();
+            if (doc.exists) {
+              final docData = doc.data() ?? {};
+              final existingStatus = docData['order_status']?.toString() ?? '';
+              if (existingStatus != statusCompleted && existingStatus != statusCancelled) {
+                existingOrderDoc = doc;
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
       final prefix = orderType == typeDineIn ? 'DI' : 'QS';
       final dateStr =
           '${now.year.toString().substring(2)}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
-      final orderNumber = '$prefix-$dateStr-${(orderId % 1000).toString().padLeft(3, '0')}';
 
-      final firestore = PosFirebaseService.instance.firestore;
+      final int finalOrderId;
+      final String orderNumber;
+      final dynamic createdAt;
+      final dynamic createdAtServer;
+      final List<dynamic> existingBatches;
+      final List<dynamic> existingSentItems;
+
+      if (existingOrderDoc != null) {
+        final existingData = existingOrderDoc.data() ?? {};
+        finalOrderId = targetOrderId!;
+        orderNumber = existingData['order_number']?.toString() ??
+            existingData['orderNumber']?.toString() ??
+            '$prefix-$dateStr-${(finalOrderId % 1000).toString().padLeft(3, '0')}';
+        createdAt = existingData['created_at'] ?? now.toIso8601String();
+        createdAtServer = existingData['createdAt'] ?? FieldValue.serverTimestamp();
+        existingBatches = (existingData['kitchen_batches'] as List<dynamic>?) ?? [];
+        existingSentItems = (existingData['kitchen_sent_items'] as List<dynamic>?) ?? [];
+      } else {
+        finalOrderId = targetOrderId ?? (now.millisecondsSinceEpoch % 100000000);
+        orderNumber = '$prefix-$dateStr-${(finalOrderId % 1000).toString().padLeft(3, '0')}';
+        createdAt = now.toIso8601String();
+        createdAtServer = FieldValue.serverTimestamp();
+        existingBatches = <Map<String, dynamic>>[];
+        existingSentItems = <Map<String, dynamic>>[];
+      }
 
       // Verify and associate product category on all items before saving
       final enrichedItems = <Map<String, dynamic>>[];
@@ -233,8 +428,8 @@ class OrderService {
       }
 
       final orderData = <String, dynamic>{
-        'id': orderId,
-        'order_id': orderId,
+        'id': finalOrderId,
+        'order_id': finalOrderId,
         'order_number': orderNumber,
         'orderNumber': orderNumber,
         'business_id': resolvedBusinessId,
@@ -265,36 +460,41 @@ class OrderService {
         'customer_name': customerName,
         'payment_method': paymentMethod,
         'print_receipt': currentTerminal?.printReceipt ?? true,
-        'created_at': now.toIso8601String(),
-        'createdAt': FieldValue.serverTimestamp(),
+        'created_at': createdAt,
+        'createdAt': createdAtServer,
         'updated_at': now.toIso8601String(),
         'updatedAt': FieldValue.serverTimestamp(),
-        'kitchen_batches': <Map<String, dynamic>>[],
+        'kitchen_batches': existingBatches,
+        'kitchen_sent_items': existingSentItems,
       };
 
-      final ordersRef = firestore
-          .collection('businesses')
-          .doc(resolvedBusinessId)
-          .collection('orders');
-
-      await ordersRef.doc(orderId.toString()).set(orderData);
+      await ordersRef.doc(finalOrderId.toString()).set(orderData);
+      registerLocalOrder(finalOrderId);
 
       // If Dine-In table, update table status in Firestore and local SQLite cache
       if (tableId != null && tableId > 0) {
         final hasActive = (orderStatus == statusKitchenIn || orderStatus == statusPending);
-        await firestore
-            .collection('businesses')
-            .doc(resolvedBusinessId)
-            .collection('tables')
-            .doc(tableId.toString())
-            .set({
-              'has_active_order': hasActive,
-              'hasActiveOrder': hasActive,
-              'active_order_id': hasActive ? orderId : null,
-              'activeOrderId': hasActive ? orderId : null,
-              'updated_at': now.toIso8601String(),
-              'updatedAt': FieldValue.serverTimestamp(),
-            }, SetOptions(merge: true));
+        final tableUpdate = {
+          'has_active_order': hasActive,
+          'hasActiveOrder': hasActive,
+          'active_order_id': hasActive ? finalOrderId : null,
+          'activeOrderId': hasActive ? finalOrderId : null,
+          'status': hasActive ? 'Reserved' : 'Available',
+          'updated_at': now.toIso8601String(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        };
+
+        final tableDocRef = await _findTableDocRef(resolvedBusinessId, tableId);
+        if (tableDocRef != null) {
+          await tableDocRef.set(tableUpdate, SetOptions(merge: true));
+        } else {
+          await firestore
+              .collection('businesses')
+              .doc(resolvedBusinessId)
+              .collection('tables')
+              .doc(tableId.toString())
+              .set(tableUpdate, SetOptions(merge: true));
+        }
 
         try {
           final localTable = TableModel(
@@ -302,7 +502,7 @@ class OrderService {
             floorId: floorId ?? 0,
             tableName: tableName ?? 'Table $tableId',
             hasActiveOrder: hasActive,
-            activeOrderId: hasActive ? orderId : null,
+            activeOrderId: hasActive ? finalOrderId : null,
           );
           await FloorTableRepository.instance.upsertTablesLocally(
             resolvedBusinessId,
@@ -311,35 +511,65 @@ class OrderService {
         } catch (_) {}
       }
 
-      // Automatically generate a kitchen ticket if order is in kitchen or pending
+      // Automatically generate or update kitchen ticket if order is in kitchen or pending
       if (orderStatus == statusKitchenIn || orderStatus == statusPending) {
-        final ticketId = (orderId + 1000) % 100000000;
+        final ticketDocRef = await _findKitchenTicketDocRef(resolvedBusinessId, finalOrderId);
+        final defaultTicketId = (finalOrderId + 1000) % 100000000;
+        final targetRef = ticketDocRef ??
+            firestore
+                .collection('businesses')
+                .doc(resolvedBusinessId)
+                .collection('kitchen_tickets')
+                .doc(defaultTicketId.toString());
+
+        final existingTicketDoc = await targetRef.get();
+        final existingTicket = existingTicketDoc.data() ?? {};
+        final ticketId = existingTicket['ticket_id'] ??
+            existingTicket['ticketId'] ??
+            (int.tryParse(targetRef.id) ?? defaultTicketId);
+
         final ticketData = <String, dynamic>{
           'ticket_id': ticketId,
           'ticketId': ticketId,
-          'order_id': orderId,
-          'orderId': orderId,
+          'order_id': finalOrderId,
+          'orderId': finalOrderId,
           'order_number': orderNumber,
           'order_type': orderType,
           'table_id': tableId,
           'table_name': tableName,
           'customer_name': customerName,
           'terminal_id': terminalId,
-          'items': items,
+          'items': enrichedItems, // Accurately reflects current items including reductions/voids
+          'item_count': enrichedItems.fold<int>(
+            0,
+            (acc, i) => acc + (AppConstants.parseInt(i['quantity']) > 0 ? AppConstants.parseInt(i['quantity']) : 1),
+          ),
+          'grand_total': grandTotal,
+          // When Kitchen In is triggered or order is placed in kitchen, ticket is ALWAYS active/reopened to KitchenIn
           'kitchen_ticket_status': 'KitchenIn',
           'kitchenTicketStatus': 'KitchenIn',
-          'created_at': now.toIso8601String(),
-          'createdAt': FieldValue.serverTimestamp(),
+          'created_at': existingTicket['created_at'] ?? now.toIso8601String(),
+          'createdAt': existingTicket['createdAt'] ?? FieldValue.serverTimestamp(),
           'updated_at': now.toIso8601String(),
           'updatedAt': FieldValue.serverTimestamp(),
         };
 
-        await firestore
-            .collection('businesses')
-            .doc(resolvedBusinessId)
-            .collection('kitchen_tickets')
-            .doc(ticketId.toString())
-            .set(ticketData);
+        await targetRef.set(ticketData, SetOptions(merge: false));
+
+        // Clean up any duplicate ticket documents for this order
+        try {
+          final dupes = await firestore
+              .collection('businesses')
+              .doc(resolvedBusinessId)
+              .collection('kitchen_tickets')
+              .where('order_id', isEqualTo: finalOrderId)
+              .get();
+          for (final d in dupes.docs) {
+            if (d.id != targetRef.id) {
+              await d.reference.delete();
+            }
+          }
+        } catch (_) {}
       }
 
       // If completed immediately (e.g. QuickSale completed upon placement), pre-aggregate into daily_summaries
@@ -351,8 +581,8 @@ class OrderService {
         'success': true,
         'message': 'Order placed successfully.',
         'order': orderData,
-        'order_id': orderId,
-        'orderId': orderId,
+        'order_id': finalOrderId,
+        'orderId': finalOrderId,
         'order_number': orderNumber,
       };
     } catch (e) {
@@ -665,6 +895,7 @@ class OrderService {
   }
 
   Future<Map<String, dynamic>> _placeOrderHttp({
+    int? orderId,
     String? businessId,
     required List<Map<String, dynamic>> items,
     required double subtotal,
@@ -685,15 +916,20 @@ class OrderService {
   }) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/orders');
-      final terminalId = TerminalService.instance.current?.id;
+      final currentTerminal = TerminalService.instance.current ??
+          await TerminalService.instance.loadStoredTerminal();
+      final terminalId = currentTerminal?.id;
       final resolvedBusinessId = businessId ?? await _resolveBusinessId();
       final response = await client
           .post(
             uri,
             headers: await _authedJsonHeaders(),
             body: jsonEncode({
+              if (orderId != null && orderId > 0) 'order_id': orderId,
               'business_id':    resolvedBusinessId,
               'terminal_id':    terminalId,
+              'terminal_name':  currentTerminal?.terminalName,
+              'terminal_type':  currentTerminal?.terminalType,
               'items':          items,
               'subtotal':       subtotal,
               'discount_type':  discountType,
@@ -715,6 +951,10 @@ class OrderService {
           .timeout(const Duration(seconds: 15));
 
       final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final respOrdId = AppConstants.parseInt(body['order_id'] ?? body['orderId'] ?? body['id']);
+      if (respOrdId > 0) {
+        registerLocalOrder(respOrdId);
+      }
       return body;
     } catch (e) {
       return {
@@ -1082,7 +1322,127 @@ class OrderService {
   }
 
   Future<Map<String, dynamic>?> getActiveOrderForTable(int tableId) async {
+    if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
+      return _getActiveOrderForTableFirebase(tableId);
+    }
+    return _getActiveOrderForTableHttp(tableId);
+  }
+
+  Future<Map<String, dynamic>?> _getActiveOrderForTableFirebase(int tableId) async {
     try {
+      final resolvedBusinessId = await _resolveBusinessId();
+
+      // 1. Check in-memory FloorPlanState first
+      final memoryTable = FloorPlanState.instance.tableById(tableId);
+      if (memoryTable != null &&
+          memoryTable.status.toLowerCase() == 'available' &&
+          !memoryTable.hasActiveOrder &&
+          (memoryTable.activeOrderId == null || memoryTable.activeOrderId! <= 0)) {
+        return null;
+      }
+
+      // 2. Check the table document in Firestore
+      final tableRef = await _findTableDocRef(resolvedBusinessId, tableId);
+      int? activeOrderId;
+      bool hasActiveOrder = false;
+      String tableStatus = 'available';
+
+      if (tableRef != null) {
+        final tableSnap = await tableRef.get();
+        if (tableSnap.exists) {
+          final tData = tableSnap.data() ?? {};
+          tableStatus = (tData['status']?.toString() ?? 'Available').toLowerCase();
+          hasActiveOrder = tData['has_active_order'] == true ||
+              tData['hasActiveOrder'] == true ||
+              tData['has_active_order'] == 1 ||
+              tData['has_active_order'] == '1';
+          final rawActiveId = tData['active_order_id'] ?? tData['activeOrderId'];
+          if (rawActiveId != null) {
+            activeOrderId = AppConstants.parseInt(rawActiveId);
+          }
+        }
+      }
+
+      // If the table is Available and has no active order flag, return null
+      if (tableStatus == 'available' && !hasActiveOrder && (activeOrderId == null || activeOrderId <= 0)) {
+        return null;
+      }
+
+      // 3. If the table points to a specific active order, verify that order
+      if (activeOrderId != null && activeOrderId > 0) {
+        final orderDocRef = await _findOrderDocRef(resolvedBusinessId, activeOrderId);
+        if (orderDocRef != null) {
+          final orderSnap = await orderDocRef.get();
+          if (orderSnap.exists) {
+            final orderData = orderSnap.data() ?? {};
+            final orderStatus = (orderData['order_status'] ?? orderData['orderStatus'])?.toString().toLowerCase() ?? '';
+            // If the order is Completed or Cancelled, it's NOT an active order!
+            if (orderStatus == statusCompleted.toLowerCase() || orderStatus == statusCancelled.toLowerCase()) {
+              final tableUpdate = {
+                'has_active_order': false,
+                'hasActiveOrder': false,
+                'active_order_id': null,
+                'activeOrderId': null,
+                'active_order_number': null,
+                'activeOrderNumber': null,
+                'status': 'Available',
+                'updated_at': DateTime.now().toIso8601String(),
+                'updatedAt': FieldValue.serverTimestamp(),
+              };
+              if (tableRef != null) {
+                await tableRef.set(tableUpdate, SetOptions(merge: true));
+              }
+              await FloorPlanState.instance.onTableReleased(tableId: tableId);
+              return null;
+            }
+
+            if (orderStatus == statusKitchenIn.toLowerCase() || orderStatus == statusPending.toLowerCase()) {
+              return {
+                ...orderData,
+                'id': orderData['id'] ?? activeOrderId,
+                'order_id': orderData['order_id'] ?? activeOrderId,
+              };
+            }
+          }
+        }
+      }
+
+      // 4. Fallback: if table is marked Reserved or hasActiveOrder, query latest active KitchenIn/Pending order
+      if (hasActiveOrder || tableStatus != 'available') {
+        final res = await getOrders(
+          tableId: tableId,
+          status: statusKitchenIn,
+          orderType: typeDineIn,
+          limit: 5,
+        );
+        if (res['success'] == true) {
+          final orders = res['orders'] as List<dynamic>? ?? [];
+          for (final o in orders) {
+            if (o is Map<String, dynamic>) {
+              final st = (o['order_status'] ?? o['orderStatus'])?.toString().toLowerCase() ?? '';
+              if (st == statusKitchenIn.toLowerCase() || st == statusPending.toLowerCase()) {
+                return o;
+              }
+            }
+          }
+        }
+      }
+
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Map<String, dynamic>?> _getActiveOrderForTableHttp(int tableId) async {
+    try {
+      final memoryTable = FloorPlanState.instance.tableById(tableId);
+      if (memoryTable != null &&
+          memoryTable.status.toLowerCase() == 'available' &&
+          !memoryTable.hasActiveOrder &&
+          (memoryTable.activeOrderId == null || memoryTable.activeOrderId! <= 0)) {
+        return null;
+      }
       final res = await getOrders(
         tableId: tableId,
         status: statusKitchenIn,
@@ -1092,7 +1452,11 @@ class OrderService {
       if (res['success'] == true) {
         final orders = res['orders'] as List<dynamic>? ?? [];
         if (orders.isNotEmpty) {
-          return orders.first as Map<String, dynamic>;
+          final first = orders.first as Map<String, dynamic>;
+          final st = (first['order_status'] ?? first['orderStatus'])?.toString().toLowerCase() ?? '';
+          if (st == statusKitchenIn.toLowerCase() || st == statusPending.toLowerCase()) {
+            return first;
+          }
         }
       }
       return null;
@@ -1190,43 +1554,113 @@ class OrderService {
 
       // Compute previously sent quantities (printed OR currently claimed)
       final sentMap = <String, int>{};
+      final sentItemDetails = <String, Map<String, dynamic>>{};
+
       for (final b in existingBatches) {
         if (b is Map && (b['printed'] == true || b['claimed'] == true)) {
-          final bItems = (b['items'] as List<dynamic>?) ?? [];
-          for (final bi in bItems) {
+          final bNew = (b['new_items'] ?? b['items']) as List<dynamic>? ?? [];
+          for (final bi in bNew) {
             if (bi is Map) {
-              final sig = bi['signature']?.toString() ?? bi['name']?.toString() ?? '';
-              final qty = AppConstants.parseInt(bi['quantity']);
-              sentMap[sig] = (sentMap[sig] ?? 0) + qty;
+              final itemMap = Map<String, dynamic>.from(bi);
+              final key = _itemKey(itemMap);
+              final qty = AppConstants.parseInt(itemMap['quantity']);
+              sentMap[key] = (sentMap[key] ?? 0) + qty;
+              sentItemDetails[key] = itemMap;
+            }
+          }
+          final bVoid = (b['void_items']) as List<dynamic>? ?? [];
+          for (final bi in bVoid) {
+            if (bi is Map) {
+              final itemMap = Map<String, dynamic>.from(bi);
+              final key = _itemKey(itemMap);
+              final qty = AppConstants.parseInt(itemMap['quantity']);
+              sentMap[key] = (sentMap[key] ?? 0) - qty;
+              if ((sentMap[key] ?? 0) <= 0) {
+                sentMap.remove(key);
+              }
             }
           }
         }
       }
 
-      // Compute delta items
-      final deltaItems = <Map<String, dynamic>>[];
-      for (final item in rawItems) {
-        if (item is Map<String, dynamic>) {
-          final sig = item['signature']?.toString() ?? item['name']?.toString() ?? '';
-          final currentQty = AppConstants.parseInt(item['quantity']);
-          final prevSent = sentMap[sig] ?? 0;
-          if (currentQty > prevSent) {
-            final addedQty = currentQty - prevSent;
-            deltaItems.add({
-              ...item,
-              'quantity': addedQty,
-              'added_quantity': addedQty,
-            });
+      // If no batches exist yet, check kitchen_sent_items
+      if (existingBatches.isEmpty) {
+        final rawSent = data['kitchen_sent_items'];
+        if (rawSent is List && rawSent.isNotEmpty) {
+          for (final entry in rawSent) {
+            if (entry is Map) {
+              final itemMap = Map<String, dynamic>.from(entry);
+              final key = _itemKey(itemMap);
+              final qty = AppConstants.parseInt(itemMap['quantity']);
+              sentMap[key] = (sentMap[key] ?? 0) + qty;
+              sentItemDetails[key] = itemMap;
+            }
           }
         }
       }
 
-      if (deltaItems.isEmpty) return null;
+      final currentMap = <String, int>{};
+      final currentItemDetails = <String, Map<String, dynamic>>{};
+
+      for (final rawItem in rawItems) {
+        if (rawItem is Map) {
+          final itemMap = Map<String, dynamic>.from(rawItem);
+          final key = _itemKey(itemMap);
+          final qty = AppConstants.parseInt(itemMap['quantity']);
+          currentMap[key] = (currentMap[key] ?? 0) + qty;
+          currentItemDetails[key] = itemMap;
+        }
+      }
+
+      final newItems = <Map<String, dynamic>>[];
+      final voidItems = <Map<String, dynamic>>[];
+
+      // Items added or quantity increased
+      for (final entry in currentMap.entries) {
+        final key = entry.key;
+        final currentQty = entry.value;
+        final prevSent = sentMap[key] ?? 0;
+        if (currentQty > prevSent) {
+          final addedQty = currentQty - prevSent;
+          final item = currentItemDetails[key]!;
+          newItems.add({
+            ...item,
+            'item_key': key,
+            'quantity': addedQty,
+            'added_quantity': addedQty,
+          });
+        }
+      }
+
+      // Items removed or quantity decreased
+      for (final entry in sentMap.entries) {
+        final key = entry.key;
+        final sentQty = entry.value;
+        final currentQty = currentMap[key] ?? 0;
+        if (sentQty > currentQty) {
+          final removedQty = sentQty - currentQty;
+          final item = currentItemDetails[key] ?? sentItemDetails[key] ?? {};
+          voidItems.add({
+            ...item,
+            'item_key': key,
+            'quantity': removedQty,
+            'void_quantity': removedQty,
+          });
+        }
+      }
+
+      if (newItems.isEmpty && voidItems.isEmpty) return null;
+
+      final isFirstSend = existingBatches.isEmpty &&
+          (data['kitchen_sent_items'] == null ||
+              (data['kitchen_sent_items'] as List).isEmpty);
 
       final batchId = DateTime.now().millisecondsSinceEpoch % 100000000;
       final newBatch = {
         'batch_id': batchId,
-        'items': deltaItems,
+        'new_items': newItems,
+        'void_items': voidItems,
+        'items': newItems,
         'claimed': true,
         'printed': false,
         'claimed_at': DateTime.now().toIso8601String(),
@@ -1241,7 +1675,9 @@ class OrderService {
         batchId: batchId,
         delta: KitchenDelta.fromResponse({
           'batch_id': batchId,
-          'new_items': deltaItems,
+          'new_items': newItems,
+          'void_items': voidItems,
+          'first_send': isFirstSend,
         }),
       );
     } catch (_) {
@@ -1329,8 +1765,53 @@ class OrderService {
         }
       }
 
+      // Recompute kitchen_sent_items from all printed batches
+      final updatedSentMap = <String, Map<String, dynamic>>{};
+      for (final b in updatedBatches) {
+        if (b['printed'] == true) {
+          final bNew = (b['new_items'] ?? b['items']) as List<dynamic>? ?? [];
+          for (final bi in bNew) {
+            if (bi is Map) {
+              final itemMap = Map<String, dynamic>.from(bi);
+              final key = _itemKey(itemMap);
+              final qty = AppConstants.parseInt(itemMap['quantity']);
+              final existing = updatedSentMap[key];
+              final curQty = existing != null ? AppConstants.parseInt(existing['quantity']) : 0;
+              updatedSentMap[key] = {
+                ...itemMap,
+                'quantity': curQty + qty,
+              };
+            }
+          }
+          final bVoid = (b['void_items']) as List<dynamic>? ?? [];
+          for (final bi in bVoid) {
+            if (bi is Map) {
+              final itemMap = Map<String, dynamic>.from(bi);
+              final key = _itemKey(itemMap);
+              final qty = AppConstants.parseInt(itemMap['quantity']);
+              final existing = updatedSentMap[key];
+              if (existing != null) {
+                final curQty = AppConstants.parseInt(existing['quantity']);
+                final newQty = curQty - qty;
+                if (newQty > 0) {
+                  updatedSentMap[key] = {
+                    ...existing,
+                    'quantity': newQty,
+                  };
+                } else {
+                  updatedSentMap.remove(key);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      final kitchenSentItems = updatedSentMap.values.toList();
+
       await docRef.set({
         'kitchen_batches': updatedBatches,
+        if (printed) 'kitchen_sent_items': kitchenSentItems,
         if (printed) 'kitchen_print_claimed': true,
         if (printed) 'kitchen_print_claimed_at': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
@@ -1388,36 +1869,108 @@ class OrderService {
       final existingBatches = (data['kitchen_batches'] as List<dynamic>?) ?? [];
 
       final sentMap = <String, int>{};
+      final sentItemDetails = <String, Map<String, dynamic>>{};
+
       for (final b in existingBatches) {
         if (b is Map && b['printed'] == true) {
-          final bItems = (b['items'] as List<dynamic>?) ?? [];
-          for (final bi in bItems) {
+          final bNew = (b['new_items'] ?? b['items']) as List<dynamic>? ?? [];
+          for (final bi in bNew) {
             if (bi is Map) {
-              final sig = bi['signature']?.toString() ?? bi['name']?.toString() ?? '';
-              final qty = AppConstants.parseInt(bi['quantity']);
-              sentMap[sig] = (sentMap[sig] ?? 0) + qty;
+              final itemMap = Map<String, dynamic>.from(bi);
+              final key = _itemKey(itemMap);
+              final qty = AppConstants.parseInt(itemMap['quantity']);
+              sentMap[key] = (sentMap[key] ?? 0) + qty;
+              sentItemDetails[key] = itemMap;
+            }
+          }
+          final bVoid = (b['void_items']) as List<dynamic>? ?? [];
+          for (final bi in bVoid) {
+            if (bi is Map) {
+              final itemMap = Map<String, dynamic>.from(bi);
+              final key = _itemKey(itemMap);
+              final qty = AppConstants.parseInt(itemMap['quantity']);
+              sentMap[key] = (sentMap[key] ?? 0) - qty;
+              if ((sentMap[key] ?? 0) <= 0) {
+                sentMap.remove(key);
+              }
             }
           }
         }
       }
 
-      final pendingItems = <Map<String, dynamic>>[];
-      for (final item in rawItems) {
-        if (item is Map<String, dynamic>) {
-          final sig = item['signature']?.toString() ?? item['name']?.toString() ?? '';
-          final currentQty = AppConstants.parseInt(item['quantity']);
-          final prevSent = sentMap[sig] ?? 0;
-          if (currentQty > prevSent) {
-            pendingItems.add({
-              ...item,
-              'quantity': currentQty - prevSent,
-            });
+      if (existingBatches.isEmpty) {
+        final rawSent = data['kitchen_sent_items'];
+        if (rawSent is List && rawSent.isNotEmpty) {
+          for (final entry in rawSent) {
+            if (entry is Map) {
+              final itemMap = Map<String, dynamic>.from(entry);
+              final key = _itemKey(itemMap);
+              final qty = AppConstants.parseInt(itemMap['quantity']);
+              sentMap[key] = (sentMap[key] ?? 0) + qty;
+              sentItemDetails[key] = itemMap;
+            }
           }
         }
       }
 
-      if (pendingItems.isEmpty) return KitchenDelta.empty;
-      return KitchenDelta.fromResponse({'new_items': pendingItems});
+      final currentMap = <String, int>{};
+      final currentItemDetails = <String, Map<String, dynamic>>{};
+
+      for (final rawItem in rawItems) {
+        if (rawItem is Map) {
+          final itemMap = Map<String, dynamic>.from(rawItem);
+          final key = _itemKey(itemMap);
+          final qty = AppConstants.parseInt(itemMap['quantity']);
+          currentMap[key] = (currentMap[key] ?? 0) + qty;
+          currentItemDetails[key] = itemMap;
+        }
+      }
+
+      final pendingNew = <Map<String, dynamic>>[];
+      final pendingVoid = <Map<String, dynamic>>[];
+
+      for (final entry in currentMap.entries) {
+        final key = entry.key;
+        final curQty = entry.value;
+        final sentQty = sentMap[key] ?? 0;
+        if (curQty > sentQty) {
+          final added = curQty - sentQty;
+          pendingNew.add({
+            ...currentItemDetails[key]!,
+            'item_key': key,
+            'quantity': added,
+            'added_quantity': added,
+          });
+        }
+      }
+
+      for (final entry in sentMap.entries) {
+        final key = entry.key;
+        final sentQty = entry.value;
+        final curQty = currentMap[key] ?? 0;
+        if (sentQty > curQty) {
+          final removed = sentQty - curQty;
+          final item = currentItemDetails[key] ?? sentItemDetails[key] ?? {};
+          pendingVoid.add({
+            ...item,
+            'item_key': key,
+            'quantity': removed,
+            'void_quantity': removed,
+          });
+        }
+      }
+
+      if (pendingNew.isEmpty && pendingVoid.isEmpty) return KitchenDelta.empty;
+
+      final isFirstSend = existingBatches.isEmpty &&
+          (data['kitchen_sent_items'] == null ||
+              (data['kitchen_sent_items'] as List).isEmpty);
+
+      return KitchenDelta.fromResponse({
+        'new_items': pendingNew,
+        'void_items': pendingVoid,
+        'first_send': isFirstSend,
+      });
     } catch (_) {
       return KitchenDelta.empty;
     }
@@ -1460,17 +2013,45 @@ class OrderService {
 
       if (!doc.exists) return null;
       final data = doc.data() ?? {};
-      final existingBatches = (data['kitchen_batches'] as List<dynamic>?) ?? [];
 
+      // Prefer kitchen_sent_items if present
+      final rawSent = data['kitchen_sent_items'];
+      if (rawSent is List && rawSent.isNotEmpty) {
+        final out = <String, int>{};
+        for (final entry in rawSent) {
+          if (entry is Map) {
+            final itemMap = Map<String, dynamic>.from(entry);
+            final key = _itemKey(itemMap);
+            final qty = AppConstants.parseInt(itemMap['quantity']);
+            if (qty > 0) {
+              out[key] = (out[key] ?? 0) + qty;
+            }
+          }
+        }
+        return out;
+      }
+
+      final existingBatches = (data['kitchen_batches'] as List<dynamic>?) ?? [];
       final sentMap = <String, int>{};
       for (final b in existingBatches) {
         if (b is Map && b['printed'] == true) {
-          final bItems = (b['items'] as List<dynamic>?) ?? [];
-          for (final bi in bItems) {
+          final bNew = (b['new_items'] ?? b['items']) as List<dynamic>? ?? [];
+          for (final bi in bNew) {
             if (bi is Map) {
-              final sig = bi['signature']?.toString() ?? bi['name']?.toString() ?? '';
+              final key = _itemKey(Map<String, dynamic>.from(bi));
               final qty = AppConstants.parseInt(bi['quantity']);
-              sentMap[sig] = (sentMap[sig] ?? 0) + qty;
+              sentMap[key] = (sentMap[key] ?? 0) + qty;
+            }
+          }
+          final bVoid = (b['void_items']) as List<dynamic>? ?? [];
+          for (final bi in bVoid) {
+            if (bi is Map) {
+              final key = _itemKey(Map<String, dynamic>.from(bi));
+              final qty = AppConstants.parseInt(bi['quantity']);
+              sentMap[key] = (sentMap[key] ?? 0) - qty;
+              if ((sentMap[key] ?? 0) <= 0) {
+                sentMap.remove(key);
+              }
             }
           }
         }
@@ -1517,11 +2098,12 @@ class OrderService {
     try {
       final resolvedBusinessId = await _resolveBusinessId();
       final firestore = PosFirebaseService.instance.firestore;
-      final orderRef = firestore
-          .collection('businesses')
-          .doc(resolvedBusinessId)
-          .collection('orders')
-          .doc(orderId.toString());
+      final orderRef = await _findOrderDocRef(resolvedBusinessId, orderId) ??
+          firestore
+              .collection('businesses')
+              .doc(resolvedBusinessId)
+              .collection('orders')
+              .doc(orderId.toString());
 
       final doc = await orderRef.get();
       if (!doc.exists) {
@@ -1534,7 +2116,8 @@ class OrderService {
       final tableName = orderData['table_name']?.toString();
 
       final now = DateTime.now();
-      final currentTerminal = TerminalService.instance.current;
+      final currentTerminal = TerminalService.instance.current ??
+          await TerminalService.instance.loadStoredTerminal();
       await orderRef.set({
         'order_status': newStatus,
         'orderStatus': newStatus,
@@ -1546,35 +2129,155 @@ class OrderService {
         'updated_at': now.toIso8601String(),
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
+      registerLocalOrder(orderId);
+
+      // When transitioning to KitchenIn, automatically create or reopen kitchen ticket
+      if (newStatus == statusKitchenIn) {
+        try {
+          final ordNum = orderData['order_number']?.toString() ??
+              orderData['orderNumber']?.toString() ??
+              'ORD-$orderId';
+          final ordType = orderData['order_type']?.toString() ??
+              orderData['orderType']?.toString() ??
+              typeQuickSale;
+          final custName = orderData['customer_name'] ?? orderData['customerName'];
+          final termId = orderData['terminal_id'] ?? orderData['terminalId'];
+          final gTotal = AppConstants.parseDouble(orderData['grand_total'] ?? orderData['grandTotal']);
+          final rawItems = (orderData['items'] as List<dynamic>?) ?? [];
+          final ordItems = rawItems.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+
+          final ticketDocRef = await _findKitchenTicketDocRef(resolvedBusinessId, orderId);
+          final defaultTicketId = (orderId + 1000) % 100000000;
+          final targetRef = ticketDocRef ??
+              firestore
+                  .collection('businesses')
+                  .doc(resolvedBusinessId)
+                  .collection('kitchen_tickets')
+                  .doc(defaultTicketId.toString());
+
+          final existingTicketDoc = await targetRef.get();
+          final existingTicket = existingTicketDoc.data() ?? {};
+          final ticketId = existingTicket['ticket_id'] ??
+              existingTicket['ticketId'] ??
+              (int.tryParse(targetRef.id) ?? defaultTicketId);
+
+          final ticketData = <String, dynamic>{
+            'ticket_id': ticketId,
+            'ticketId': ticketId,
+            'order_id': orderId,
+            'orderId': orderId,
+            'order_number': ordNum,
+            'order_type': ordType,
+            'table_id': tableId,
+            'table_name': tableName,
+            'customer_name': custName,
+            'terminal_id': termId,
+            'items': ordItems,
+            'item_count': ordItems.fold<int>(
+              0,
+              (acc, i) => acc + (AppConstants.parseInt(i['quantity']) > 0 ? AppConstants.parseInt(i['quantity']) : 1),
+            ),
+            'grand_total': gTotal,
+            // Reopen or set ticket to KitchenIn
+            'kitchen_ticket_status': 'KitchenIn',
+            'kitchenTicketStatus': 'KitchenIn',
+            'created_at': existingTicket['created_at'] ?? now.toIso8601String(),
+            'createdAt': existingTicket['createdAt'] ?? FieldValue.serverTimestamp(),
+            'updated_at': now.toIso8601String(),
+            'updatedAt': FieldValue.serverTimestamp(),
+          };
+
+          await targetRef.set(ticketData, SetOptions(merge: false));
+
+          // Clean up any duplicate ticket documents for this order
+          try {
+            final dupes = await firestore
+                .collection('businesses')
+                .doc(resolvedBusinessId)
+                .collection('kitchen_tickets')
+                .where('order_id', isEqualTo: orderId)
+                .get();
+            for (final d in dupes.docs) {
+              if (d.id != targetRef.id) {
+                await d.reference.delete();
+              }
+            }
+          } catch (_) {}
+        } catch (ktErr) {
+          debugPrint('[OrderService] Error creating/reopening ticket on KitchenIn: $ktErr');
+        }
+      }
 
       // If order is completed or cancelled, release table in Firestore & SQLite
       if ((newStatus == statusCompleted || newStatus == statusCancelled) && tableId != null && tableId > 0) {
-        await firestore
-            .collection('businesses')
-            .doc(resolvedBusinessId)
-            .collection('tables')
-            .doc(tableId.toString())
-            .set({
-              'has_active_order': false,
-              'hasActiveOrder': false,
-              'active_order_id': null,
-              'activeOrderId': null,
-              'updated_at': now.toIso8601String(),
-              'updatedAt': FieldValue.serverTimestamp(),
-            }, SetOptions(merge: true));
+        final tableDocRef = await _findTableDocRef(resolvedBusinessId, tableId);
+        final tableUpdate = {
+          'has_active_order': false,
+          'hasActiveOrder': false,
+          'active_order_id': null,
+          'activeOrderId': null,
+          'active_order_number': null,
+          'activeOrderNumber': null,
+          'status': 'Available',
+          'updated_at': now.toIso8601String(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        };
+
+        if (tableDocRef != null) {
+          await tableDocRef.set(tableUpdate, SetOptions(merge: true));
+        } else {
+          await firestore
+              .collection('businesses')
+              .doc(resolvedBusinessId)
+              .collection('tables')
+              .doc(tableId.toString())
+              .set(tableUpdate, SetOptions(merge: true));
+        }
 
         try {
           final localTable = TableModel(
             id: tableId,
             floorId: floorId ?? 0,
             tableName: tableName ?? 'Table $tableId',
+            status: 'Available',
             hasActiveOrder: false,
             activeOrderId: null,
+            activeOrderNumber: null,
           );
           await FloorTableRepository.instance.upsertTablesLocally(
             resolvedBusinessId,
             [localTable],
           );
+          await FloorPlanState.instance.onTableReleased(tableId: tableId);
+        } catch (_) {}
+
+        // Close associated kitchen ticket in kitchen_tickets collection
+        try {
+          final ticketDocRef = await _findKitchenTicketDocRef(resolvedBusinessId, orderId);
+          if (ticketDocRef != null) {
+            await ticketDocRef.set({
+              'kitchen_ticket_status': 'Closed',
+              'kitchenTicketStatus': 'Closed',
+              'status': 'Closed',
+              'updated_at': now.toIso8601String(),
+              'updatedAt': FieldValue.serverTimestamp(),
+            }, SetOptions(merge: true));
+          }
+          final qTicket = await firestore
+              .collection('businesses')
+              .doc(resolvedBusinessId)
+              .collection('kitchen_tickets')
+              .where('order_id', isEqualTo: orderId)
+              .get();
+          for (final d in qTicket.docs) {
+            await d.reference.set({
+              'kitchen_ticket_status': 'Closed',
+              'kitchenTicketStatus': 'Closed',
+              'status': 'Closed',
+              'updated_at': now.toIso8601String(),
+              'updatedAt': FieldValue.serverTimestamp(),
+            }, SetOptions(merge: true));
+          }
         } catch (_) {}
       }
 
@@ -1604,18 +2307,24 @@ class OrderService {
   Future<Map<String, dynamic>> _updateOrderStatusHttp(int orderId, String newStatus) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/status');
-      final currentTerminal = TerminalService.instance.current;
+      final currentTerminal = TerminalService.instance.current ??
+          await TerminalService.instance.loadStoredTerminal();
       final response = await client
           .put(
             uri,
             headers: await _authedJsonHeaders(),
             body: jsonEncode({
               'order_status': newStatus,
-              if (currentTerminal != null) 'terminal_id': currentTerminal.id,
+              if (currentTerminal != null) ...{
+                'terminal_id': currentTerminal.id,
+                'terminal_name': currentTerminal.terminalName,
+                'terminal_type': currentTerminal.terminalType,
+              },
             }),
           )
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
+      registerLocalOrder(orderId);
       return body;
     } catch (e) {
       return {

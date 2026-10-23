@@ -143,6 +143,34 @@ Map<String, int> kitchenSentFromOrder(Map<String, dynamic> order) {
     return out;
   }
 
+  // If kitchen_batches exist, calculate net sent quantities from printed batches
+  final batches = order['kitchen_batches'];
+  if (batches is List && batches.isNotEmpty) {
+    final out = <String, int>{};
+    for (final b in batches) {
+      if (b is Map && b['printed'] == true) {
+        final bNew = (b['new_items'] ?? b['items']) as List<dynamic>? ?? [];
+        for (final bi in bNew) {
+          if (bi is Map) {
+            final line = KitchenLine.fromJson(Map<String, dynamic>.from(bi));
+            final key = kitchenItemKey(line.productId, line.productName, line.price);
+            out[key] = (out[key] ?? 0) + line.quantity;
+          }
+        }
+        final bVoid = b['void_items'] as List<dynamic>? ?? [];
+        for (final bi in bVoid) {
+          if (bi is Map) {
+            final line = KitchenLine.fromJson(Map<String, dynamic>.from(bi));
+            final key = kitchenItemKey(line.productId, line.productName, line.price);
+            out[key] = (out[key] ?? 0) - line.quantity;
+            if ((out[key] ?? 0) <= 0) out.remove(key);
+          }
+        }
+      }
+    }
+    if (out.isNotEmpty) return out;
+  }
+
   // If kitchen_sent_items is not explicitly provided, but the order is already
   // in KitchenIn or Completed status, all items in this order have already been sent to the kitchen.
   final status = order['order_status']?.toString();

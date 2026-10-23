@@ -65,6 +65,7 @@ class _OdsScreenState extends State<OdsScreen> {
 
   // Socket.IO subscriptions — cancelled on dispose
   StreamSubscription<KitchenTicketEvent>? _createdSub;
+  StreamSubscription<KitchenTicketEvent>? _updatedSub;
   StreamSubscription<KitchenTicketEvent>? _readySub;
   StreamSubscription<KitchenTicketEvent>? _closedSub;
 
@@ -89,6 +90,7 @@ class _OdsScreenState extends State<OdsScreen> {
     // Cancel all ODS-specific socket subscriptions.
     // Does NOT disconnect the main socket — other screens still use it.
     _createdSub?.cancel();
+    _updatedSub?.cancel();
     _readySub?.cancel();
     _closedSub?.cancel();
     super.dispose();
@@ -98,8 +100,22 @@ class _OdsScreenState extends State<OdsScreen> {
 
   void _subscribeToTicketEvents() {
     _createdSub = SocketService.instance.onTicketCreated.listen(_onTicketCreated);
+    _updatedSub = SocketService.instance.onTicketUpdated.listen(_onTicketUpdated);
     _readySub   = SocketService.instance.onTicketReady.listen(_onTicketReady);
     _closedSub  = SocketService.instance.onTicketClosed.listen(_onTicketClosed);
+  }
+
+  /// Handles real-time updates for kitchen tickets across all status changes
+  void _onTicketUpdated(KitchenTicketEvent event) {
+    if (!mounted) return;
+    final status = event.status.toLowerCase().trim();
+    if (status == 'closed') {
+      _onTicketClosed(event);
+    } else if (status == 'ready') {
+      _onTicketReady(event);
+    } else {
+      _onTicketCreated(event);
+    }
   }
 
   /// A ticket arrived or reopened to KitchenIn — move it to Preparing.
@@ -115,6 +131,7 @@ class _OdsScreenState extends State<OdsScreen> {
       _preparing.insert(0, _ticketFromEvent(event, 'KitchenIn'));
       _busyTicketIds.remove(event.ticketId);
     });
+    _fetchTickets(showSpinner: false);
   }
 
   /// A ticket moved to Ready — shift it from Preparing to Ready.
@@ -137,6 +154,7 @@ class _OdsScreenState extends State<OdsScreen> {
       _ready.insert(0, ticket);
       _busyTicketIds.remove(event.ticketId);
     });
+    _fetchTickets(showSpinner: false);
   }
 
   /// A ticket was closed — remove it from both Ready and Preparing.
@@ -147,6 +165,7 @@ class _OdsScreenState extends State<OdsScreen> {
       _ready.removeWhere((t) => _ticketId(t) == event.ticketId || _orderId(t) == event.orderId);
       _busyTicketIds.remove(event.ticketId);
     });
+    _fetchTickets(showSpinner: false);
   }
 
   // ── Helpers ───────────────────────────────────────────────
@@ -385,8 +404,6 @@ class _OdsScreenState extends State<OdsScreen> {
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final isCompact = constraints.maxWidth < 1150;
-
           final exitBtn = OutlinedButton.icon(
             onPressed: () => Navigator.of(context).pop(),
             icon:  const Icon(Icons.fullscreen_exit_rounded, size: 20, color: AppConstants.posTextDark),

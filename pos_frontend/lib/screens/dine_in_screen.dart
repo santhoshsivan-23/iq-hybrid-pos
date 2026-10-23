@@ -369,6 +369,11 @@ class _DineInScreenState extends State<DineInScreen>
 
     final open = _cartTable;
     if (open != null && event.tableId == open.id) {
+      // Do not wipe or reload the cart while an order is completing or cancelled
+      if (event.orderStatus == OrderService.statusCompleted ||
+          event.orderStatus == OrderService.statusCancelled) {
+        return;
+      }
       _reloadOpenTableCart(open);
     }
   }
@@ -554,9 +559,13 @@ class _DineInScreenState extends State<DineInScreen>
       state.hasLocalEdits = false;
     } else {
       // No open order: a fresh table owes the kitchen everything it is given.
+      state.items.clear();
       state.kitchenSent = {};
       state.activeOrderId = null;
       state.activeOrderNumber = null;
+      state.hasLocalEdits = false;
+      state.discountType = 'none';
+      state.discountValue = 0.0;
     }
 
     setState(() => _cartTable = table);
@@ -1405,6 +1414,7 @@ class _DineInScreenState extends State<DineInScreen>
     // computed on the server from these rows, so the kitchen's next ticket is
     // only as correct as this write.
     final res = await OrderService.instance.placeOrder(
+      orderId: cartState.activeOrderId,
       items: itemsPayload,
       subtotal: _subtotal,
       discountType: cartState.discountType,
@@ -1444,7 +1454,7 @@ class _DineInScreenState extends State<DineInScreen>
         );
         if (!mounted) return;
 
-        if (printResult != null && printResult.printed) {
+        if (printResult.printed) {
           unawaited(OrderService.instance.claimKitchenPrint(orderId));
         }
 
@@ -1668,6 +1678,16 @@ class _DineInScreenState extends State<DineInScreen>
     final table = _cartTable!;
     final cartState = _stateFor(table.id);
 
+    // Snapshot cart items and financial totals immediately BEFORE any async operations
+    final List<Map<String, dynamic>> itemsPayloadSnapshot =
+        _currentCart.map((i) => i.toOrderItem()).toList();
+    final List<ReceiptItem> receiptItemsSnapshot = _buildReceiptItems();
+    final double subtotalSnapshot = _subtotal;
+    final double discountAmountSnapshot = _discountAmount;
+    final double taxAmountSnapshot = _taxAmount;
+    final double taxPercentageSnapshot = _taxPercentage;
+    final double grandTotalSnapshot = _grandTotal;
+
     if (cartState.activeOrderId == null || cartState.activeOrderId! <= 0) {
       final active = await OrderService.instance.getActiveOrderForTable(table.id);
       if (active != null) {
@@ -1710,14 +1730,15 @@ class _DineInScreenState extends State<DineInScreen>
     } else {
       // Direct checkout or table with newly added items: save changes.
       final saveRes = await OrderService.instance.placeOrder(
-        items: _currentCart.map((i) => i.toOrderItem()).toList(),
-        subtotal: _subtotal,
+        orderId: existingOrderId ?? cartState.activeOrderId,
+        items: itemsPayloadSnapshot,
+        subtotal: subtotalSnapshot,
         discountType: cartState.discountType,
         discountValue: cartState.discountValue,
-        discountAmount: _discountAmount,
-        taxPercentage: _taxPercentage,
-        taxAmount: _taxAmount,
-        grandTotal: _grandTotal,
+        discountAmount: discountAmountSnapshot,
+        taxPercentage: taxPercentageSnapshot,
+        taxAmount: taxAmountSnapshot,
+        grandTotal: grandTotalSnapshot,
         orderStatus: OrderService.statusKitchenIn,
         orderType: OrderService.typeDineIn,
         floorId: table.floorId,
@@ -1767,18 +1788,36 @@ class _DineInScreenState extends State<DineInScreen>
       }
 
       // Snapshot the items and receipt before the per-table cart is discarded.
-      final itemsPayload = _currentCart.map((i) => i.toOrderItem()).toList();
-      final receiptOrder = ReceiptOrder(
+      ReceiptOrder receiptOrder = ReceiptOrder(
         orderNumber: orderNum,
         status: OrderService.statusCompleted,
-        subtotal: _subtotal,
-        discount: _discountAmount,
-        taxAmount: _taxAmount,
-        taxPercentage: _taxPercentage,
-        total: _grandTotal,
+        subtotal: subtotalSnapshot,
+        discount: discountAmountSnapshot,
+        taxAmount: taxAmountSnapshot,
+        taxPercentage: taxPercentageSnapshot,
+        total: grandTotalSnapshot,
         createdAt: DateTime.now(),
+        orderType: OrderService.typeDineIn,
+        tableName: table.tableName,
       );
-      final receiptItems = _buildReceiptItems();
+      List<ReceiptItem> receiptItems = List<ReceiptItem>.from(receiptItemsSnapshot);
+      List<Map<String, dynamic>> itemsPayload = List<Map<String, dynamic>>.from(itemsPayloadSnapshot);
+
+      // Fallback: If snapshot was empty or zero, fetch completed order from backend
+      if (finalOrderId > 0 && (receiptItems.isEmpty || (receiptOrder.total ?? 0) <= 0)) {
+        try {
+          final fetchRes = await OrderService.instance.getOrderById(finalOrderId);
+          final Map<String, dynamic>? orderMap = fetchRes['order'] is Map
+              ? Map<String, dynamic>.from(fetchRes['order'] as Map)
+              : (fetchRes['data'] is Map ? Map<String, dynamic>.from(fetchRes['data'] as Map) : null);
+          if (orderMap != null) {
+            receiptOrder = ReceiptOrder.fromOrderMap(orderMap);
+            receiptItems = ReceiptData.itemsFromOrderMap(orderMap);
+            final rawItems = (orderMap['items'] as List<dynamic>?) ?? [];
+            itemsPayload = rawItems.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          }
+        } catch (_) {}
+      }
 
       // Mark the table as Available immediately in shared state + SQLite.
       // FloorTableService.updateTableStatus() already calls the API.
@@ -1791,6 +1830,9 @@ class _DineInScreenState extends State<DineInScreen>
 
       // Clear cart state for this table
       _tableCartMap.remove(table.id);
+      if (_cartTable?.id == table.id) {
+        setState(() => _cartTable = null);
+      }
 
       final businessName = await ReceiptService.resolveBusinessName();
       if (!mounted) return;
@@ -1801,15 +1843,15 @@ class _DineInScreenState extends State<DineInScreen>
       if (!kitchenAlreadyPrinted && finalOrderId > 0) {
         final fullOrderMap = <String, dynamic>{
           'id': finalOrderId,
-          'order_number': orderNum,
+          'order_number': receiptOrder.orderNumber ?? orderNum,
           'order_type': OrderService.typeDineIn,
           'table_id': table.id,
           'table_name': table.tableName,
           'items': itemsPayload,
-          'subtotal': _subtotal,
-          'discount': _discountAmount,
-          'tax': _taxAmount,
-          'total': _grandTotal,
+          'subtotal': receiptOrder.subtotal ?? subtotalSnapshot,
+          'discount': receiptOrder.discount ?? discountAmountSnapshot,
+          'tax': receiptOrder.taxAmount ?? taxAmountSnapshot,
+          'total': receiptOrder.total ?? grandTotalSnapshot,
         };
 
         if (hadPreviousKitchenSent) {

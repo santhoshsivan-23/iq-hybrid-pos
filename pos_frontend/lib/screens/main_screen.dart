@@ -6,6 +6,7 @@ import '../constants/pos_sections.dart';
 import '../models/user_model.dart';
 import '../services/auth_service.dart';
 import '../services/barcode_scanner_service.dart';
+import '../services/notification_center.dart';
 import '../services/socket_service.dart';
 import '../widgets/app_header.dart';
 import '../widgets/sidebar_widget.dart';
@@ -63,6 +64,7 @@ class _MainScreenState extends State<MainScreen> {
     super.initState();
     _loadUser();
     _orderSub = SocketService.instance.onOrderCreated.listen(_onLiveOrder);
+    unawaited(NotificationCenter.instance.start());
 
     // Started from the shell rather than from `main()`: this installs a
     // keyboard handler, and over the login screen every keystroke belongs to a

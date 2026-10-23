@@ -6,6 +6,7 @@ import '../constants/app_constants.dart';
 import '../state/floor_plan_state.dart';
 import 'auth_service.dart';
 import 'firebase_service.dart';
+import 'order_service.dart';
 import 'terminal_service.dart';
 
 /// A live order pushed from the backend when another terminal rings one up.
@@ -76,17 +77,38 @@ class OrderEvent {
   ///
   /// Case-insensitive so a backend returning 'sub' or 'SUB' is still
   /// recognized — the column is an enum on MySQL but free text on Firestore.
-  bool get isFromSubTerminal =>
-      terminalType != null && terminalType!.toLowerCase() == 'sub';
+  bool get isFromSubTerminal {
+    if (terminalType != null) {
+      final t = terminalType!.toLowerCase().trim();
+      if (t == 'sub' || t == 'subterminal' || t == 'sub_terminal' || t.contains('sub')) {
+        return true;
+      }
+    }
+    final n = terminalName.toLowerCase().trim();
+    return n.contains('sub') || n.contains('handheld') || n.contains('waiter');
+  }
 
-  /// True when the order did not originate on [localTerminalId].
+  /// True when the order did not originate on this machine or [localTerminalId].
   ///
   /// Broader than [isFromSubTerminal]: catches Smart Ordering, a second
   /// Primary, or any future station type. Used by auto-print and notification
   /// services that must react to *every* external order, not just Sub ones.
-  bool isExternalOrder(int? localTerminalId) =>
-      isFromSubTerminal ||
-      (terminalId != null && localTerminalId != null && terminalId != localTerminalId);
+  bool isExternalOrder(int? localTerminalId) {
+    if (OrderService.instance.wasLocallyPlaced(orderId)) return false;
+    if (isFromSubTerminal) return true;
+    if (terminalId != null && localTerminalId != null) {
+      return terminalId != localTerminalId;
+    }
+    if (terminalType != null &&
+        (terminalType!.toLowerCase().contains('primary') ||
+            terminalType!.toLowerCase() == 'main')) {
+      if (terminalId != null && localTerminalId != null) {
+        return terminalId != localTerminalId;
+      }
+      return false;
+    }
+    return true;
+  }
 
   /// "Table 4" for dine-in, the customer's name for a quick sale, and the
   /// order number when neither is known — always something to show.
@@ -107,6 +129,13 @@ class OrderEvent {
     final idVal = json['order_id'] ?? json['orderId'] ?? json['id'];
     final tIdVal = json['terminal_id'] ?? json['terminalId'];
     final tblIdVal = json['table_id'] ?? json['tableId'];
+    final tType = (json['terminal_type'] ?? json['terminalType'])?.toString();
+    final isSub = tType != null &&
+        (tType.toLowerCase().trim() == 'sub' ||
+            tType.toLowerCase().trim() == 'subterminal' ||
+            tType.toLowerCase().contains('sub'));
+    final rawTerminalName = (json['terminal_name'] ?? json['terminalName'])?.toString();
+    final defaultTerminalName = isSub ? 'Subterminal' : 'Unknown terminal';
 
     return OrderEvent(
       orderId: AppConstants.parseInt(idVal),
@@ -114,8 +143,10 @@ class OrderEvent {
       terminalId: tIdVal == null
           ? null
           : AppConstants.parseInt(tIdVal),
-      terminalName: (json['terminal_name'] ?? json['terminalName'])?.toString() ?? 'Unknown terminal',
-      terminalType: (json['terminal_type'] ?? json['terminalType'])?.toString(),
+      terminalName: (rawTerminalName != null && rawTerminalName.trim().isNotEmpty)
+          ? rawTerminalName
+          : defaultTerminalName,
+      terminalType: tType,
       orderType: (json['order_type'] ?? json['orderType'])?.toString() ?? 'QuickSale',
       orderStatus: (json['order_status'] ?? json['orderStatus'])?.toString() ?? '',
       printReceipt: parsePR(json['print_receipt'] ?? json['printReceipt']),
@@ -164,6 +195,7 @@ class KitchenTicketEvent {
   });
 
   bool get isDineIn => orderType == 'DineIn';
+  String get status => kitchenTicketStatus;
 
   factory KitchenTicketEvent.fromJson(Map<String, dynamic> json) {
     final tktId = json['ticket_id'] ?? json['ticketId'] ?? json['id'];
@@ -220,6 +252,7 @@ class SocketService {
   // ── Kitchen-ticket & Table streams ───────────────────────
   // Additive — the existing order streams above are untouched.
   final _ticketCreatedCtrl = StreamController<KitchenTicketEvent>.broadcast();
+  final _ticketUpdatedCtrl = StreamController<KitchenTicketEvent>.broadcast();
   final _ticketReadyCtrl   = StreamController<KitchenTicketEvent>.broadcast();
   final _ticketClosedCtrl  = StreamController<KitchenTicketEvent>.broadcast();
   final _tableUpdatedCtrl  = StreamController<Map<String, dynamic>>.broadcast();
@@ -230,6 +263,9 @@ class SocketService {
   /// Orders rung up elsewhere in the business. Events from this device's own
   /// terminal are filtered out — the screen that placed the order already knows.
   Stream<OrderEvent> get onOrderCreated => _orderCreatedCtrl.stream;
+
+  @visibleForTesting
+  void emitOrderCreated(OrderEvent event) => _orderCreatedCtrl.add(event);
 
   /// Every order write in the business: new orders and additions to an already
   /// open one, this terminal's included.
@@ -256,6 +292,9 @@ class SocketService {
   /// A new kitchen ticket was created (fired immediately after an order is
   /// placed). The ticket starts at KitchenIn status.
   Stream<KitchenTicketEvent> get onTicketCreated => _ticketCreatedCtrl.stream;
+
+  /// A kitchen ticket was updated with item changes, quantity reductions, or voids.
+  Stream<KitchenTicketEvent> get onTicketUpdated => _ticketUpdatedCtrl.stream;
 
   /// Kitchen staff tapped Ready — the ticket moved KitchenIn → Ready.
   Stream<KitchenTicketEvent> get onTicketReady => _ticketReadyCtrl.stream;
@@ -396,6 +435,11 @@ class SocketService {
       if (event != null) _ticketCreatedCtrl.add(event);
     });
 
+    socket.on('kitchen_ticket_updated', (data) {
+      final event = _parseTicket(data);
+      if (event != null) _ticketUpdatedCtrl.add(event);
+    });
+
     socket.on('kitchen_ticket_ready', (data) {
       final event = _parseTicket(data);
       if (event != null) _ticketReadyCtrl.add(event);
@@ -519,17 +563,25 @@ class SocketService {
           // Check timestamp: only forward if the order was created/updated
           // after we connected.
           final updatedAtRaw = data['updated_at'] ?? data['updatedAt'] ?? data['created_at'] ?? data['createdAt'];
-          if (updatedAtRaw is String) {
-            final updatedAt = DateTime.tryParse(updatedAtRaw);
-            if (updatedAt != null && updatedAt.isBefore(connectTime)) continue;
-          } else {
-            continue; // No timestamp on initial snapshot → historical
+          DateTime? updatedAt;
+          if (updatedAtRaw is Timestamp) {
+            updatedAt = updatedAtRaw.toDate();
+          } else if (updatedAtRaw is String) {
+            updatedAt = DateTime.tryParse(updatedAtRaw);
           }
+          if (updatedAt != null && updatedAt.isBefore(connectTime)) continue;
+          if (updatedAt == null) continue; // No timestamp on initial snapshot → historical
         }
 
         if (change.type == DocumentChangeType.added || change.type == DocumentChangeType.modified) {
+          final isLocallyPlaced = OrderService.instance.wasLocallyPlaced(event.orderId);
+          // If placed on this device instance locally, do not trigger notification/auto-print on self
+          if (isLocallyPlaced) continue;
+
           final mine = TerminalService.instance.current?.id;
-          if (mine != null && event.terminalId == mine) continue;
+          if (mine != null && event.terminalId == mine && !event.isFromSubTerminal) {
+            continue;
+          }
           _orderCreatedCtrl.add(event);
         }
       }
@@ -560,6 +612,8 @@ class SocketService {
             _ticketReadyCtrl.add(event);
           } else if (event.kitchenTicketStatus == 'Closed') {
             _ticketClosedCtrl.add(event);
+          } else {
+            _ticketUpdatedCtrl.add(event);
           }
         }
       }

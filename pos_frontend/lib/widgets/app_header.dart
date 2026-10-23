@@ -46,6 +46,7 @@ class _AppHeaderState extends State<AppHeader> {
   /// Whether the live order feed is up. Seeded from the service rather than
   /// waiting for the first event, so a header built after the socket connected
   /// does not sit there claiming to be offline.
+  // ignore: unused_field
   bool _live = SocketService.instance.isConnected;
   StreamSubscription<bool>? _liveSub;
 
@@ -198,10 +199,6 @@ class _AppHeaderState extends State<AppHeader> {
             borderRadius: BorderRadius.circular(14),
             side: const BorderSide(color: AppConstants.posBorderMedium),
           ),
-          // Opening the list is what makes it read. Nothing is dismissed and
-          // nothing is dropped — only the "you have not seen these" claim is
-          // answered, which is the one thing opening it actually settles.
-          onOpened: centre.markAllRead,
           itemBuilder: (context) => [
             PopupMenuItem<void>(
               enabled: false,

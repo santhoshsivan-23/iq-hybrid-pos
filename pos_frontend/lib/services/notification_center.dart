@@ -78,30 +78,37 @@ class NotificationCenter extends ChangeNotifier {
   static const String _prefsKey = 'header_order_notifications';
 
   final List<OrderNotification> _items = [];
-  int _unread = 0;
 
   StreamSubscription<OrderEvent>? _sub;
 
-  /// Newest first.
+  /// Newest first. Always displays only the latest 10 orders.
   List<OrderNotification> get items => List.unmodifiable(_items);
 
-  int get unreadCount => _unread;
-  bool get hasUnread => _unread > 0;
+  /// The notification count reflects the actual number of notifications
+  /// for the latest 10 orders only (0 to 10).
+  /// Resets to 0 only when the user clicks the Clear button.
+  int get unreadCount => _items.length;
+  int get count => _items.length;
+  bool get hasUnread => _items.isNotEmpty;
 
   /// Begins collecting. Safe to call more than once.
   ///
   /// Restores the stored list first so a restart mid-service does not open on
   /// an empty bell — the orders it is about are still on the boards.
   Future<void> start() async {
-    if (_sub != null) return;
-
     await _restore();
 
-    // Only the Primary terminal collects these. A Sub terminal has no counter
-    // and no kitchen, so telling its user that a different waiter sent an order
-    // is noise they cannot act on.
-    if (!(TerminalService.instance.current?.isPrimary ?? false)) return;
+    var current = TerminalService.instance.current;
+    current ??= await TerminalService.instance.loadStoredTerminal();
 
+    // Only explicitly stop if this terminal is definitely configured as a Sub terminal.
+    // If Primary or unconfigured, keep collecting notifications.
+    if (current != null && current.isSub) {
+      await stop();
+      return;
+    }
+
+    if (_sub != null) return;
     _sub = SocketService.instance.onOrderCreated.listen(_handle);
   }
 
@@ -111,6 +118,8 @@ class NotificationCenter extends ChangeNotifier {
   }
 
   void _handle(OrderEvent event) {
+    if (event.orderId <= 0) return;
+
     // Orders rung at the counter are not news to the counter. `onOrderCreated`
     // already drops this terminal's own; this additionally checks via the
     // broader isExternalOrder helper so any external station (Sub, Smart
@@ -128,8 +137,8 @@ class NotificationCenter extends ChangeNotifier {
       0,
       OrderNotification(
         orderId: event.orderId,
-        orderNumber: event.orderNumber,
-        terminalName: event.terminalName,
+        orderNumber: event.orderNumber.isNotEmpty ? event.orderNumber : 'ORD-${event.orderId}',
+        terminalName: event.terminalName.isNotEmpty ? event.terminalName : 'Handheld',
         receivedAt: event.receivedAt,
       ),
     );
@@ -137,27 +146,20 @@ class NotificationCenter extends ChangeNotifier {
       _items.removeLast();
     }
 
-    _unread = (_unread + 1).clamp(0, maxItems);
-
     notifyListeners();
     unawaited(_persist());
   }
 
-  /// Clears the badge without clearing the list — called when the dropdown is
-  /// opened. The orders stay readable; only the "you have not seen these" part
-  /// is answered.
+  /// Retained for backwards compatibility.
+  /// The count resets to 0 only when the user clicks the Clear button.
   void markAllRead() {
-    if (_unread == 0) return;
-    _unread = 0;
-    notifyListeners();
-    unawaited(_persist());
+    // No-op: If notifications are not cleared, the count remains unchanged.
   }
 
-  /// Empties the list, for the "Clear" action in the dropdown.
+  /// Empties the list and resets the notification count to 0 when the user clicks the "Clear" button.
   void clear() {
-    if (_items.isEmpty && _unread == 0) return;
+    if (_items.isEmpty) return;
     _items.clear();
-    _unread = 0;
     notifyListeners();
     unawaited(_persist());
   }
@@ -168,7 +170,6 @@ class NotificationCenter extends ChangeNotifier {
       await prefs.setString(
         _prefsKey,
         jsonEncode({
-          'unread': _unread,
           'items': _items.map((n) => n.toJson()).toList(),
         }),
       );
@@ -197,9 +198,6 @@ class NotificationCenter extends ChangeNotifier {
           _items.removeLast();
         }
       }
-
-      final storedUnread = decoded['unread'];
-      _unread = (storedUnread is int ? storedUnread : 0).clamp(0, _items.length);
 
       notifyListeners();
     } catch (_) {
