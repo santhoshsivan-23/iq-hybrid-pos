@@ -31,9 +31,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
           onSubmit: (items, customer) => PosService.instance.placeOrder(
             items: items,
             orderType: PosService.typeQuickSale,
-            // Pending, not Completed: payment happens at the counter, and the
-            // Primary terminal closes and prints it from Sales History.
-            orderStatus: PosService.statusPending,
+            orderStatus: PosService.statusCompleted,
             customerName: customer,
           ),
         ),

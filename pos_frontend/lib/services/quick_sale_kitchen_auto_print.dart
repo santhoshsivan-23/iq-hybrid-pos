@@ -76,9 +76,7 @@ class QuickSaleKitchenAutoPrint {
     if (orderId <= 0) return;
 
     // Do not auto-print orders placed locally on this very device
-    if (skipOwnTerminal && event.terminalId != null && event.terminalId == currentTerminal.id) {
-      return;
-    }
+    if (skipOwnTerminal && !event.isExternalOrder(currentTerminal.id)) return;
 
     // If this order was already printed, skip.
     if (isAlreadyPrinted(orderId) || ReceiptAutoPrint.instance.isAlreadyPrinted(orderId)) return;

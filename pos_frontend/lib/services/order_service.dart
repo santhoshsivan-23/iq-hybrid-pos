@@ -183,7 +183,7 @@ class OrderService {
 
       for (final rawItem in items) {
         final item = Map<String, dynamic>.from(rawItem);
-        final rawCatName = item['category_name']?.toString()?.trim();
+        final rawCatName = item['category_name']?.toString().trim();
         final catId = item['category_id'];
 
         if (rawCatName == null || rawCatName.isEmpty || rawCatName == 'General' || catId == null) {
@@ -572,7 +572,7 @@ class OrderService {
       }
 
       for (final item in items) {
-        var catName = item['category_name']?.toString()?.trim();
+        var catName = item['category_name']?.toString().trim();
         var catId = item['category_id'];
         final qty = AppConstants.parseInt(item['quantity']) > 0 ? AppConstants.parseInt(item['quantity']) : 1;
         final price = AppConstants.parseDouble(item['price']);
@@ -1534,9 +1534,15 @@ class OrderService {
       final tableName = orderData['table_name']?.toString();
 
       final now = DateTime.now();
+      final currentTerminal = TerminalService.instance.current;
       await orderRef.set({
         'order_status': newStatus,
         'orderStatus': newStatus,
+        if (currentTerminal != null) ...{
+          'terminal_id': currentTerminal.id,
+          'terminal_name': currentTerminal.terminalName,
+          'terminal_type': currentTerminal.terminalType,
+        },
         'updated_at': now.toIso8601String(),
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));

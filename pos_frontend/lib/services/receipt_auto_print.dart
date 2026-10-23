@@ -89,16 +89,19 @@ class ReceiptAutoPrint {
     if (currentTerminal == null || !currentTerminal.isPrimary) return;
     if (!PrintGate.allowed) return;
 
-    // Only act on orders that have reached Completed status.
-    if (!event.isCompleted) return;
+    // Auto-print on:
+    // 1. Any order that has reached Completed status.
+    // 2. Any incoming Quick Sale order placed from an external station (Pending or Completed).
+    final isExternal = event.isExternalOrder(currentTerminal.id);
+    final isExternalQuickSale = isExternal && !event.isDineIn;
+
+    if (!event.isCompleted && !isExternalQuickSale) return;
 
     final orderId = event.orderId;
     if (orderId <= 0) return;
 
     // Do not auto-print orders placed locally on this very device
-    if (skipOwnTerminal && event.terminalId != null && event.terminalId == currentTerminal.id) {
-      return;
-    }
+    if (skipOwnTerminal && !isExternal) return;
 
     // If local checkout UI on Primary POS already printed this order's receipt, skip.
     if (isAlreadyPrinted(orderId)) return;
@@ -169,14 +172,18 @@ class ReceiptAutoPrint {
     }
 
     // 2. Customer Order Receipt auto-printing:
-    // Respects both the terminal-level print receipt toggle and the order receipt role.
+    // Follows the same functionality as orders placed directly on Primary Terminal:
+    // Prints if the Primary Terminal has an active order receipt printer and printing is enabled,
+    // unless this specific subterminal was explicitly muted locally on this Primary Terminal.
     final isRoleActive =
         await PrinterService.instance.isRoleActive(ReceiptRole.orderReceipt);
-    final isTerminalPrintReceipt =
+    final isPrimaryPrintEnabled =
+        TerminalService.instance.isCurrentTerminalReceiptPrintEnabled();
+    final isTerminalAllowed =
         TerminalService.instance.isReceiptPrintEnabledForTerminal(event.terminalId) &&
-        event.printReceipt;
+        (event.isFromSubTerminal || event.printReceipt);
 
-    if (isRoleActive && isTerminalPrintReceipt) {
+    if (isRoleActive && isPrimaryPrintEnabled && isTerminalAllowed) {
       try {
         final businessName = await ReceiptService.resolveBusinessName();
         await PrinterService.instance.printOrderReceipt(

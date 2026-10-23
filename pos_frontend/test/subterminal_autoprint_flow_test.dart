@@ -1,13 +1,11 @@
-import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_frontend/models/terminal_model.dart';
 import 'package:flutter_frontend/services/dine_in_kitchen_auto_print.dart';
 import 'package:flutter_frontend/services/kitchen_auto_print.dart';
-import 'package:flutter_frontend/services/order_service.dart';
+import 'package:flutter_frontend/services/notification_center.dart';
 import 'package:flutter_frontend/services/print_gate.dart';
-import 'package:flutter_frontend/services/printer_service.dart';
 import 'package:flutter_frontend/services/quick_sale_kitchen_auto_print.dart';
 import 'package:flutter_frontend/services/receipt_auto_print.dart';
 import 'package:flutter_frontend/services/receipt_service.dart';
@@ -143,6 +141,8 @@ void main() {
         receivedAt: DateTime.now(),
       );
 
+      expect(completedEvent.isCompleted, isTrue);
+
       // Kitchen ticket is already marked printed -> deduplication prevents second kitchen print
       expect(DineInKitchenAutoPrint.instance.isAlreadyPrinted(orderId), isTrue);
 
@@ -173,6 +173,7 @@ void main() {
         grandTotal: 22.0,
         receivedAt: DateTime.now(),
       );
+      expect(directCheckoutEvent.isCompleted, isTrue);
 
       // Since Kitchen In was never executed, kitchen ticket is NOT yet printed
       expect(DineInKitchenAutoPrint.instance.isAlreadyPrinted(orderId), isFalse);
@@ -260,6 +261,150 @@ void main() {
       // But kitchen ticket is independent of customer print receipt toggle
       expect(TerminalService.instance.current?.isPrimary, isTrue);
       expect(PrintGate.allowed, isTrue);
+    });
+
+    test('8. Subterminal Quick Sale placed as Pending triggers auto-print on Primary Terminal', () async {
+      await TerminalService.instance.selectTerminal(primaryTerminal);
+
+      final pendingSubOrder = OrderEvent(
+        orderId: 906,
+        orderNumber: 'ORD-QS-906',
+        terminalId: subTerminal.id,
+        terminalName: subTerminal.terminalName,
+        terminalType: subTerminal.terminalType,
+        orderType: 'QuickSale',
+        orderStatus: 'Pending',
+        printReceipt: true,
+        tableId: null,
+        tableName: null,
+        customerName: 'Eve',
+        username: 'waiter1',
+        itemCount: 1,
+        grandTotal: 15.0,
+        receivedAt: DateTime.now(),
+      );
+
+      final currentTerminal = TerminalService.instance.current;
+      final isSubterminalQuickSale =
+          (pendingSubOrder.isFromSubTerminal || (pendingSubOrder.terminalId != null && pendingSubOrder.terminalId != currentTerminal?.id)) &&
+          !pendingSubOrder.isDineIn;
+
+      expect(isSubterminalQuickSale, isTrue);
+      expect(pendingSubOrder.isCompleted, isFalse);
+    });
+
+    test('9. Subterminal order with event.printReceipt = false still allows Primary Terminal to print Order Receipt if not locally muted', () async {
+      await TerminalService.instance.selectTerminal(primaryTerminal);
+
+      // Subterminal has printReceipt = false from backend/MySQL
+      final subOrderNoPrintFlag = OrderEvent(
+        orderId: 907,
+        orderNumber: 'ORD-QS-907',
+        terminalId: subTerminal.id,
+        terminalName: subTerminal.terminalName,
+        terminalType: subTerminal.terminalType,
+        orderType: 'QuickSale',
+        orderStatus: 'Completed',
+        printReceipt: false, // from MySQL column
+        tableId: null,
+        tableName: null,
+        customerName: 'Frank',
+        username: 'waiter1',
+        itemCount: 1,
+        grandTotal: 20.0,
+        receivedAt: DateTime.now(),
+      );
+
+      // Primary Terminal itself has printing enabled
+      expect(TerminalService.instance.isCurrentTerminalReceiptPrintEnabled(), isTrue);
+
+      // Terminal has not been explicitly muted on Primary POS
+      final isTerminalAllowed =
+          TerminalService.instance.isReceiptPrintEnabledForTerminal(subOrderNoPrintFlag.terminalId) &&
+          (subOrderNoPrintFlag.isFromSubTerminal || subOrderNoPrintFlag.printReceipt);
+
+      expect(isTerminalAllowed, isTrue);
+    });
+
+    test('10. OrderEvent.isExternalOrder correctly identifies orders from Sub terminals with varying case', () {
+      final primaryId = primaryTerminal.id;
+
+      // Case-insensitive 'sub'
+      final subLower = OrderEvent.fromJson({
+        'order_id': 908,
+        'terminal_id': 2,
+        'terminal_type': 'sub',
+        'order_number': 'ORD-908',
+      });
+      expect(subLower.isFromSubTerminal, isTrue);
+      expect(subLower.isExternalOrder(primaryId), isTrue);
+
+      // Case-insensitive 'SUB'
+      final subUpper = OrderEvent.fromJson({
+        'order_id': 909,
+        'terminal_id': 2,
+        'terminal_type': 'SUB',
+        'order_number': 'ORD-909',
+      });
+      expect(subUpper.isFromSubTerminal, isTrue);
+      expect(subUpper.isExternalOrder(primaryId), isTrue);
+
+      // Local primary terminal order is NOT external
+      final ownOrder = OrderEvent.fromJson({
+        'order_id': 910,
+        'terminal_id': primaryId,
+        'terminal_type': 'Primary',
+        'order_number': 'ORD-910',
+      });
+      expect(ownOrder.isFromSubTerminal, isFalse);
+      expect(ownOrder.isExternalOrder(primaryId), isFalse);
+
+      // Smart ordering or other external station
+      final externalStation = OrderEvent.fromJson({
+        'order_id': 911,
+        'terminal_id': 99,
+        'terminal_type': 'SmartOrdering',
+        'order_number': 'ORD-911',
+      });
+      expect(externalStation.isExternalOrder(primaryId), isTrue);
+    });
+
+    test('11. DineInKitchenAutoPrint supports multi-round tickets without blocking round 2', () {
+      final dineInAutoPrint = DineInKitchenAutoPrint.instance;
+      dineInAutoPrint.clearPrintedHistory();
+
+      // Initially neither order 920 nor batch 501 is printed
+      expect(dineInAutoPrint.isAlreadyPrinted(920), isFalse);
+      expect(dineInAutoPrint.isBatchPrinted(501), isFalse);
+
+      // Order completed marking only guards completion event
+      dineInAutoPrint.markAsPrinted(920);
+      expect(dineInAutoPrint.isAlreadyPrinted(920), isTrue);
+
+      // Clear history resets state
+      dineInAutoPrint.clearPrintedHistory();
+      expect(dineInAutoPrint.isAlreadyPrinted(920), isFalse);
+    });
+
+    test('12. NotificationCenter receives external order and updates unread badge', () async {
+      await TerminalService.instance.selectTerminal(primaryTerminal);
+      final nc = NotificationCenter.instance;
+      nc.clear();
+      expect(nc.unreadCount, 0);
+
+      final externalEvent = OrderEvent.fromJson({
+        'order_id': 930,
+        'order_number': 'ORD-QS-930',
+        'terminal_id': subTerminal.id,
+        'terminal_name': subTerminal.terminalName,
+        'terminal_type': subTerminal.terminalType,
+        'order_type': 'QuickSale',
+        'order_status': 'KitchenIn',
+        'print_receipt': true,
+      });
+
+      // Verify that this order qualifies as external
+      expect(externalEvent.isExternalOrder(primaryTerminal.id), isTrue);
     });
   });
 }

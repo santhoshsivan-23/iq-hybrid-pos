@@ -8,6 +8,7 @@ import '../models/user_model.dart';
 import '../services/auth_service.dart';
 import '../services/session.dart';
 import '../services/kitchen_auto_print.dart';
+import '../services/notification_center.dart';
 import '../services/receipt_auto_print.dart';
 import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
@@ -80,6 +81,10 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
     // Companion service: silently prints customer receipts for Sub-terminal
     // orders on the Primary Terminal. Checks PrintGate.allowed internally.
     ReceiptAutoPrint.instance.start();
+    // Notification bell: collects incoming Sub-terminal orders in the header.
+    // Must start here — without it the Primary POS never learns about orders
+    // placed on handhelds until the next hot-restart.
+    await NotificationCenter.instance.start();
 
     // Pre-load the floor plan from SQLite in the background so Dine-In
     // opens instantly without a network request.

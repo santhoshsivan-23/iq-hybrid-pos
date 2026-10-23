@@ -112,9 +112,11 @@ class NotificationCenter extends ChangeNotifier {
 
   void _handle(OrderEvent event) {
     // Orders rung at the counter are not news to the counter. `onOrderCreated`
-    // already drops this terminal's own; this drops a second Primary's too, so
-    // the list stays what it says it is — orders from the floor.
-    if (!event.isFromSubTerminal) return;
+    // already drops this terminal's own; this additionally checks via the
+    // broader isExternalOrder helper so any external station (Sub, Smart
+    // Ordering, a second Primary) triggers the bell.
+    final currentId = TerminalService.instance.current?.id;
+    if (!event.isExternalOrder(currentId)) return;
 
     // Play notification sound on arrival of external order/update event
     NotificationSound.instance.playNewOrder();

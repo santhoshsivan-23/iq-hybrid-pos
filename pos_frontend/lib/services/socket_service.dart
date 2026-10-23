@@ -73,7 +73,20 @@ class OrderEvent {
   bool get isCompleted => orderStatus == 'Completed';
 
   /// Whether a Sub terminal — a waiter's handheld — rang this order.
-  bool get isFromSubTerminal => terminalType == 'Sub';
+  ///
+  /// Case-insensitive so a backend returning 'sub' or 'SUB' is still
+  /// recognized — the column is an enum on MySQL but free text on Firestore.
+  bool get isFromSubTerminal =>
+      terminalType != null && terminalType!.toLowerCase() == 'sub';
+
+  /// True when the order did not originate on [localTerminalId].
+  ///
+  /// Broader than [isFromSubTerminal]: catches Smart Ordering, a second
+  /// Primary, or any future station type. Used by auto-print and notification
+  /// services that must react to *every* external order, not just Sub ones.
+  bool isExternalOrder(int? localTerminalId) =>
+      isFromSubTerminal ||
+      (terminalId != null && localTerminalId != null && terminalId != localTerminalId);
 
   /// "Table 4" for dine-in, the customer's name for a quick sale, and the
   /// order number when neither is known — always something to show.
@@ -476,6 +489,13 @@ class SocketService {
     final effectiveBusinessId = businessId.isEmpty ? '100' : businessId;
     final firestore = PosFirebaseService.instance.firestore;
 
+    // Gate: orders written before this moment are part of the initial Firestore
+    // snapshot backfill and must NOT be forwarded to _orderCreatedCtrl — doing
+    // so would flood the notification bell with yesterday's orders and trigger
+    // auto-print for tickets already on paper.
+    final connectTime = DateTime.now().subtract(const Duration(seconds: 5));
+    bool initialOrderSnapshotDone = false;
+
     // 1. Orders collection real-time stream
     _fbOrdersSub = firestore
         .collection('businesses')
@@ -493,12 +513,27 @@ class SocketService {
 
         _orderChangedCtrl.add(event);
 
+        // Skip historical documents that arrive as 'added' in the very first
+        // snapshot — they are not new orders.
+        if (!initialOrderSnapshotDone && change.type == DocumentChangeType.added) {
+          // Check timestamp: only forward if the order was created/updated
+          // after we connected.
+          final updatedAtRaw = data['updated_at'] ?? data['updatedAt'] ?? data['created_at'] ?? data['createdAt'];
+          if (updatedAtRaw is String) {
+            final updatedAt = DateTime.tryParse(updatedAtRaw);
+            if (updatedAt != null && updatedAt.isBefore(connectTime)) continue;
+          } else {
+            continue; // No timestamp on initial snapshot → historical
+          }
+        }
+
         if (change.type == DocumentChangeType.added || change.type == DocumentChangeType.modified) {
           final mine = TerminalService.instance.current?.id;
           if (mine != null && event.terminalId == mine) continue;
           _orderCreatedCtrl.add(event);
         }
       }
+      initialOrderSnapshotDone = true;
     }, onError: (err) {
       debugPrint('[SocketService-Firebase] orders snapshot error: $err');
     });

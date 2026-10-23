@@ -109,7 +109,10 @@ class _MainScreenState extends State<MainScreen> {
     switch (_selectedSection) {
       case PosSection.dashboard:
         // "New Order" on the dashboard jumps straight to Quick Sale.
-        return DashboardScreen(onNewOrder: () => _selectSection(PosSection.quickSale));
+        return DashboardScreen(
+          key: ValueKey('dashboard-$_liveOrderRevision'),
+          onNewOrder: () => _selectSection(PosSection.quickSale),
+        );
       case PosSection.dineIn:
         // Both ordering screens are header-free — the sidebar is collapsed
         // from its own toggle rather than from inside the screen.
