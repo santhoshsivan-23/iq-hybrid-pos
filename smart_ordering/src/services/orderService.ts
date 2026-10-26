@@ -121,6 +121,9 @@ export const orderService = {
       const newOrderDocRef = doc(ordersCol);
       const newOrderData: any = {
         order_number: String(nextNum),
+        order_type: 'DineIn',
+        terminal_name: 'Smart Ordering',
+        terminal_type: 'SmartOrdering',
         table_id: String(tableId),
         table_number: String(tableNumber),
         customer_id: customerInfo.customerId || null,
@@ -142,9 +145,35 @@ export const orderService = {
       // 3. Mark Table as Occupied and assign active order
       transaction.update(tableDocRef, {
         status: 'Occupied',
+        has_active_order: true,
         active_order_id: newOrderDocRef.id,
+        active_order_number: String(nextNum),
         updated_at: serverTimestamp(),
       });
+
+      // 4. Create initial kitchen ticket so KDS and ODS display the order in real time
+      try {
+        const ticketDocRef = doc(db, 'businesses', businessId, 'kitchen_tickets', String(nextNum));
+        transaction.set(ticketDocRef, {
+          ticket_id: nextNum,
+          order_id: nextNum,
+          order_number: String(nextNum),
+          order_type: 'DineIn',
+          table_id: String(tableId),
+          table_name: tableNumber ? `Table ${tableNumber}` : `Table ${tableId}`,
+          customer_name: customerInfo.name || 'Guest',
+          terminal_name: 'Smart Ordering',
+          terminal_type: 'SmartOrdering',
+          items: items.map(item => ({ ...item, batch_id: 1 })),
+          item_count: items.reduce((sum, item) => sum + (item.quantity || 1), 0),
+          grand_total: Number(grandTotal.toFixed(2)),
+          kitchen_ticket_status: 'KitchenIn',
+          created_at: serverTimestamp(),
+          updated_at: serverTimestamp(),
+        });
+      } catch (ticketErr) {
+        console.warn('Could not create initial kitchen ticket for smart ordering:', ticketErr);
+      }
 
       return {
         id: newOrderDocRef.id,
@@ -198,6 +227,44 @@ export const orderService = {
       };
 
       transaction.update(orderDocRef, updates);
+
+      // Also ensure table status is maintained as Occupied
+      if (existingData.table_id) {
+        try {
+          const tableDocRef = doc(db, 'businesses', businessId, 'tables', String(existingData.table_id));
+          transaction.update(tableDocRef, {
+            status: 'Occupied',
+            has_active_order: true,
+            active_order_id: orderId,
+            active_order_number: existingData.order_number,
+            updated_at: serverTimestamp(),
+          });
+        } catch (_) {}
+      }
+
+      // Update or reopen the kitchen ticket with all items & status KitchenIn
+      try {
+        const ticketKey = existingData.order_number || orderId;
+        const ticketDocRef = doc(db, 'businesses', businessId, 'kitchen_tickets', String(ticketKey));
+        transaction.set(ticketDocRef, {
+          ticket_id: parseInt(existingData.order_number || '0') || 1000,
+          order_id: parseInt(existingData.order_number || '0') || 1000,
+          order_number: existingData.order_number || '',
+          order_type: 'DineIn',
+          table_id: String(existingData.table_id || ''),
+          table_name: existingData.table_number ? `Table ${existingData.table_number}` : '',
+          customer_name: existingData.customer_name || 'Guest',
+          terminal_name: 'Smart Ordering',
+          terminal_type: 'SmartOrdering',
+          items: mergedItems,
+          item_count: mergedItems.reduce((sum, item) => sum + (item.quantity || 1), 0),
+          grand_total: Number(grandTotal.toFixed(2)),
+          kitchen_ticket_status: 'KitchenIn',
+          updated_at: serverTimestamp(),
+        }, { merge: true });
+      } catch (ticketErr) {
+        console.warn('Could not update kitchen ticket on append:', ticketErr);
+      }
 
       return {
         ...existingData,

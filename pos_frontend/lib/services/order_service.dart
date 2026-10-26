@@ -9,6 +9,7 @@ import '../utils/kitchen_delta.dart';
 import 'auth_service.dart';
 import 'firebase_service.dart';
 import 'receipt_auto_print.dart';
+import 'socket_service.dart';
 import 'terminal_service.dart';
 import '../state/floor_plan_state.dart';
 
@@ -51,10 +52,29 @@ class OrderService {
   }
 
   // ── Valid statuses ────────────────────────────────────────────
-  static const String statusPending   = 'Pending';
-  static const String statusKitchenIn = 'KitchenIn';
-  static const String statusCompleted = 'Completed';
-  static const String statusCancelled = 'Cancelled';
+  static const String statusPending    = 'Pending';
+  static const String statusKitchenIn  = 'KitchenIn';
+  static const String statusPlaced     = 'Placed';
+  static const String statusProcessing = 'Processing';
+  static const String statusCompleted  = 'Completed';
+  static const String statusCancelled  = 'Cancelled';
+
+  /// Whether an order status represents an active, unclosed dining session.
+  static bool isActiveStatus(String? status) {
+    if (status == null) return false;
+    final s = status.toLowerCase().trim();
+    return s == 'kitchenin' ||
+        s == 'pending' ||
+        s == 'placed' ||
+        s == 'processing';
+  }
+
+  /// Whether an order status represents a finalized (paid or voided) order.
+  static bool isClosedStatus(String? status) {
+    if (status == null) return false;
+    final s = status.toLowerCase().trim();
+    return s == 'completed' || s == 'cancelled' || s == 'canceled' || s == 'closed';
+  }
 
   // ── Valid types ───────────────────────────────────────────────
   static const String typeQuickSale = 'QuickSale';
@@ -104,7 +124,8 @@ class OrderService {
   }
 
   Future<DocumentReference<Map<String, dynamic>>?> _findOrderDocRef(
-      String businessId, int orderId) async {
+      String businessId, dynamic orderId) async {
+    if (orderId == null) return null;
     final ref = PosFirebaseService.instance.firestore
         .collection('businesses')
         .doc(businessId)
@@ -123,10 +144,19 @@ class OrderService {
     qSnapOrd = await ref.where('order_id', isEqualTo: orderId.toString()).get();
     if (qSnapOrd.docs.isNotEmpty) return qSnapOrd.docs.first.reference;
 
+    var qSnapNum = await ref.where('order_number', isEqualTo: orderId.toString()).get();
+    if (qSnapNum.docs.isNotEmpty) return qSnapNum.docs.first.reference;
+
+    final parsedInt = int.tryParse(orderId.toString());
     final allDocs = await ref.get();
     for (final doc in allDocs.docs) {
       final docHash = doc.id.hashCode.abs() % 1000000;
-      if (docHash == orderId) return doc.reference;
+      final docData = doc.data();
+      if ((parsedInt != null && docHash == parsedInt) ||
+          doc.id == orderId.toString() ||
+          docData['order_number']?.toString() == orderId.toString()) {
+        return doc.reference;
+      }
     }
     return null;
   }
@@ -1343,6 +1373,7 @@ class OrderService {
 
       // 2. Check the table document in Firestore
       final tableRef = await _findTableDocRef(resolvedBusinessId, tableId);
+      dynamic rawActiveId;
       int? activeOrderId;
       bool hasActiveOrder = false;
       String tableStatus = 'available';
@@ -1352,14 +1383,20 @@ class OrderService {
         if (tableSnap.exists) {
           final tData = tableSnap.data() ?? {};
           tableStatus = (tData['status']?.toString() ?? 'Available').toLowerCase();
+          rawActiveId = tData['active_order_id'] ?? tData['activeOrderId'];
+          if (rawActiveId != null &&
+              rawActiveId.toString().trim().isNotEmpty &&
+              rawActiveId.toString() != '0') {
+            activeOrderId = int.tryParse(rawActiveId.toString()) ??
+                (rawActiveId.toString().hashCode.abs() % 1000000);
+          }
           hasActiveOrder = tData['has_active_order'] == true ||
               tData['hasActiveOrder'] == true ||
               tData['has_active_order'] == 1 ||
-              tData['has_active_order'] == '1';
-          final rawActiveId = tData['active_order_id'] ?? tData['activeOrderId'];
-          if (rawActiveId != null) {
-            activeOrderId = AppConstants.parseInt(rawActiveId);
-          }
+              tData['has_active_order'] == '1' ||
+              tableStatus == 'occupied' ||
+              tableStatus == 'reserved' ||
+              (activeOrderId != null && activeOrderId > 0);
         }
       }
 
@@ -1369,15 +1406,15 @@ class OrderService {
       }
 
       // 3. If the table points to a specific active order, verify that order
-      if (activeOrderId != null && activeOrderId > 0) {
-        final orderDocRef = await _findOrderDocRef(resolvedBusinessId, activeOrderId);
+      if (rawActiveId != null || (activeOrderId != null && activeOrderId > 0)) {
+        final orderDocRef = await _findOrderDocRef(resolvedBusinessId, rawActiveId ?? activeOrderId);
         if (orderDocRef != null) {
           final orderSnap = await orderDocRef.get();
           if (orderSnap.exists) {
             final orderData = orderSnap.data() ?? {};
             final orderStatus = (orderData['order_status'] ?? orderData['orderStatus'])?.toString().toLowerCase() ?? '';
             // If the order is Completed or Cancelled, it's NOT an active order!
-            if (orderStatus == statusCompleted.toLowerCase() || orderStatus == statusCancelled.toLowerCase()) {
+            if (isClosedStatus(orderStatus)) {
               final tableUpdate = {
                 'has_active_order': false,
                 'hasActiveOrder': false,
@@ -1396,35 +1433,54 @@ class OrderService {
               return null;
             }
 
-            if (orderStatus == statusKitchenIn.toLowerCase() || orderStatus == statusPending.toLowerCase()) {
+            if (isActiveStatus(orderStatus)) {
+              final resolvedId = AppConstants.parseInt(orderData['id'] ?? orderData['order_id']) > 0
+                  ? AppConstants.parseInt(orderData['id'] ?? orderData['order_id'])
+                  : (activeOrderId ?? (int.tryParse(orderData['order_number']?.toString() ?? '') ?? (orderSnap.id.hashCode.abs() % 1000000)));
+
               return {
                 ...orderData,
-                'id': orderData['id'] ?? activeOrderId,
-                'order_id': orderData['order_id'] ?? activeOrderId,
+                'id': resolvedId,
+                'order_id': resolvedId,
+                'order_number': orderData['order_number'] ?? orderData['orderNumber'] ?? 'ORD-$resolvedId',
               };
             }
           }
         }
       }
 
-      // 4. Fallback: if table is marked Reserved or hasActiveOrder, query latest active KitchenIn/Pending order
+      // 4. Fallback: query active orders for this table directly
       if (hasActiveOrder || tableStatus != 'available') {
-        final res = await getOrders(
-          tableId: tableId,
-          status: statusKitchenIn,
-          orderType: typeDineIn,
-          limit: 5,
-        );
-        if (res['success'] == true) {
-          final orders = res['orders'] as List<dynamic>? ?? [];
-          for (final o in orders) {
-            if (o is Map<String, dynamic>) {
-              final st = (o['order_status'] ?? o['orderStatus'])?.toString().toLowerCase() ?? '';
-              if (st == statusKitchenIn.toLowerCase() || st == statusPending.toLowerCase()) {
-                return o;
+        final firestore = PosFirebaseService.instance.firestore;
+        final ordersCol = firestore
+            .collection('businesses')
+            .doc(resolvedBusinessId)
+            .collection('orders');
+
+        final queries = [
+          ordersCol.where('table_id', isEqualTo: tableId).limit(5),
+          ordersCol.where('table_id', isEqualTo: tableId.toString()).limit(5),
+        ];
+
+        for (final q in queries) {
+          try {
+            final snap = await q.get();
+            for (final doc in snap.docs) {
+              final data = doc.data();
+              final st = (data['order_status'] ?? data['orderStatus'])?.toString().toLowerCase() ?? '';
+              if (isActiveStatus(st)) {
+                final resolvedId = AppConstants.parseInt(data['id'] ?? data['order_id']) > 0
+                    ? AppConstants.parseInt(data['id'] ?? data['order_id'])
+                    : (int.tryParse(data['order_number']?.toString() ?? '') ?? (doc.id.hashCode.abs() % 1000000));
+                return {
+                  ...data,
+                  'id': resolvedId,
+                  'order_id': resolvedId,
+                  'order_number': data['order_number'] ?? data['orderNumber'] ?? 'ORD-$resolvedId',
+                };
               }
             }
-          }
+          } catch (_) {}
         }
       }
 
@@ -1454,7 +1510,7 @@ class OrderService {
         if (orders.isNotEmpty) {
           final first = orders.first as Map<String, dynamic>;
           final st = (first['order_status'] ?? first['orderStatus'])?.toString().toLowerCase() ?? '';
-          if (st == statusKitchenIn.toLowerCase() || st == statusPending.toLowerCase()) {
+          if (isActiveStatus(st)) {
             return first;
           }
         }
@@ -1462,6 +1518,177 @@ class OrderService {
       return null;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Ensures a synchronized kitchen ticket exists in Firestore for an active order
+  /// (used for Smart Ordering and Subterminal real-time order synchronization).
+  Future<void> ensureKitchenTicketForOrder({
+    required String businessId,
+    required Map<String, dynamic> orderData,
+  }) async {
+    try {
+      final firestore = PosFirebaseService.instance.firestore;
+      final rawOrderId = orderData['id'] ?? orderData['order_id'];
+      final orderNumber = (orderData['order_number'] ?? orderData['orderNumber'])?.toString() ?? '';
+      int resolvedOrderId = AppConstants.parseInt(rawOrderId);
+      if (resolvedOrderId <= 0) {
+        resolvedOrderId = int.tryParse(orderNumber) ??
+            (orderData['doc_id']?.toString().hashCode.abs() ?? 0) % 1000000;
+      }
+      if (resolvedOrderId <= 0) return;
+
+      final existingTicketRef = await _findKitchenTicketDocRef(businessId, resolvedOrderId);
+      final defaultTicketId = (resolvedOrderId + 1000) % 100000000;
+      final targetRef = existingTicketRef ??
+          firestore
+              .collection('businesses')
+              .doc(businessId)
+              .collection('kitchen_tickets')
+              .doc((orderNumber.isNotEmpty ? orderNumber : defaultTicketId.toString()));
+
+      final snap = await targetRef.get();
+      if (snap.exists) {
+        final existing = snap.data() ?? {};
+        final existingStatus = (existing['kitchen_ticket_status'] ?? existing['kitchenTicketStatus'])?.toString();
+        // If ticket already exists and is active, avoid duplicate overwrites
+        if (existingStatus == 'KitchenIn' || existingStatus == 'Ready') {
+          return;
+        }
+      }
+
+      final itemsRaw = orderData['items'] as List<dynamic>? ?? [];
+      final enrichedItems = itemsRaw.map((i) => Map<String, dynamic>.from(i as Map)).toList();
+
+      final ticketData = <String, dynamic>{
+        'ticket_id': resolvedOrderId,
+        'ticketId': resolvedOrderId,
+        'order_id': resolvedOrderId,
+        'orderId': resolvedOrderId,
+        'order_number': orderNumber,
+        'order_type': orderData['order_type'] ?? 'DineIn',
+        'table_id': orderData['table_id'],
+        'table_name': orderData['table_name'],
+        'customer_name': orderData['customer_name'] ?? 'Guest',
+        'terminal_name': orderData['terminal_name'] ?? 'Smart Ordering',
+        'terminal_type': orderData['terminal_type'] ?? 'SmartOrdering',
+        'items': enrichedItems,
+        'item_count': enrichedItems.fold<int>(
+          0,
+          (acc, i) => acc + (AppConstants.parseInt(i['quantity']) > 0 ? AppConstants.parseInt(i['quantity']) : 1),
+        ),
+        'grand_total': AppConstants.parseDouble(orderData['grand_total']),
+        'kitchen_ticket_status': 'KitchenIn',
+        'kitchenTicketStatus': 'KitchenIn',
+        'created_at': DateTime.now().toIso8601String(),
+        'createdAt': FieldValue.serverTimestamp(),
+        'updated_at': DateTime.now().toIso8601String(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+
+      await targetRef.set(ticketData, SetOptions(merge: true));
+    } catch (e) {
+      debugPrint('[OrderService] ensureKitchenTicketForOrder warning: $e');
+    }
+  }
+
+  /// Mirrors an external order (e.g. from Subterminal via Socket.IO) into
+  /// Cloud Firestore so that all connected devices stay in sync.
+  Future<void> syncExternalOrderToFirebase(OrderEvent event, Map<String, dynamic> rawData) async {
+    if (!AppConstants.useFirebaseBackend || !PosFirebaseService.instance.isInitialized) return;
+    try {
+      final businessId = await _resolveBusinessId();
+      final firestore = PosFirebaseService.instance.firestore;
+      final now = DateTime.now();
+
+      registerLocalOrder(event.orderId);
+
+      final ordersRef = firestore
+          .collection('businesses')
+          .doc(businessId)
+          .collection('orders');
+
+      final itemsRaw = (rawData['items'] as List<dynamic>?) ?? [];
+      final items = itemsRaw.map((i) => Map<String, dynamic>.from(i as Map)).toList();
+
+      final orderDocData = <String, dynamic>{
+        'id': event.orderId,
+        'order_id': event.orderId,
+        'order_number': event.orderNumber,
+        'orderNumber': event.orderNumber,
+        'business_id': businessId,
+        'businessId': businessId,
+        'terminal_id': event.terminalId,
+        'terminal_name': event.terminalName,
+        'terminal_type': event.terminalType,
+        'order_type': event.orderType,
+        'orderType': event.orderType,
+        'order_status': event.orderStatus,
+        'orderStatus': event.orderStatus,
+        'table_id': event.tableId,
+        'table_name': event.tableName,
+        'customer_name': event.customerName,
+        'grand_total': event.grandTotal,
+        'item_count': event.itemCount > 0 ? event.itemCount : items.length,
+        'items': items,
+        'print_receipt': event.printReceipt,
+        'created_at': now.toIso8601String(),
+        'createdAt': FieldValue.serverTimestamp(),
+        'updated_at': now.toIso8601String(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+
+      await ordersRef.doc(event.orderId.toString()).set(orderDocData, SetOptions(merge: true));
+
+      // If Dine-In, update table document
+      if (event.isDineIn && event.tableId != null && event.tableId! > 0) {
+        final isClosed = isClosedStatus(event.orderStatus);
+        final tableUpdate = <String, dynamic>{
+          'has_active_order': !isClosed,
+          'hasActiveOrder': !isClosed,
+          'active_order_id': isClosed ? null : event.orderId,
+          'activeOrderId': isClosed ? null : event.orderId,
+          'active_order_number': isClosed ? null : event.orderNumber,
+          'status': isClosed ? 'Available' : 'Reserved',
+          'updated_at': now.toIso8601String(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        };
+
+        final tableRef = await _findTableDocRef(businessId, event.tableId!);
+        if (tableRef != null) {
+          await tableRef.set(tableUpdate, SetOptions(merge: true));
+        } else {
+          await firestore
+              .collection('businesses')
+              .doc(businessId)
+              .collection('tables')
+              .doc(event.tableId.toString())
+              .set(tableUpdate, SetOptions(merge: true));
+        }
+      }
+
+      // Ensure kitchen ticket is in Firestore
+      if (event.orderStatus == statusKitchenIn ||
+          event.orderStatus == statusPending ||
+          event.orderStatus == statusPlaced ||
+          event.orderStatus == statusProcessing) {
+        await ensureKitchenTicketForOrder(businessId: businessId, orderData: {
+          ...rawData,
+          'id': event.orderId,
+          'order_id': event.orderId,
+          'order_number': event.orderNumber,
+          'order_type': event.orderType,
+          'table_id': event.tableId,
+          'table_name': event.tableName,
+          'customer_name': event.customerName,
+          'terminal_name': event.terminalName,
+          'terminal_type': event.terminalType,
+          'items': items,
+          'grand_total': event.grandTotal,
+        });
+      }
+    } catch (e) {
+      debugPrint('[OrderService] syncExternalOrderToFirebase error: $e');
     }
   }
 

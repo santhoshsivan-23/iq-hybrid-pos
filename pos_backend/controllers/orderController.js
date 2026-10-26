@@ -283,6 +283,9 @@ async function createOrder(req, res) {
         emitToBusiness(businessId, 'table.updated', {
           table_id: tId,
           status: 'Reserved',
+          has_active_order: true,
+          active_order_id: orderId,
+          active_order_number: finalOrderNum,
         });
       } catch (tableError) {
         // A table that could not be seated must not fail the order — the food
@@ -361,7 +364,11 @@ async function createOrder(req, res) {
         table_id: tId,
         table_name: tName,
         customer_name: customerVal,
+        items: items,
         item_count: items.length,
+        subtotal: subtotalVal,
+        discount_amount: discountAmt,
+        tax_amount: taxAmt,
         grand_total: totalVal,
         timestamp: new Date().toISOString(),
       });
@@ -628,6 +635,9 @@ async function updateOrderStatus(req, res) {
             emitToBusiness(bId, 'table.updated', {
               table_id: ord.table_id,
               status: 'Available',
+              has_active_order: false,
+              active_order_id: null,
+              active_order_number: null,
             });
           }
         }
@@ -1446,6 +1456,9 @@ async function appendItemsToTableOrder(req, res) {
     emitToBusiness(bId, 'table.updated', {
       table_id: tId,
       status: 'Reserved',
+      has_active_order: true,
+      active_order_id: orderId,
+      active_order_number: order.order_number,
     });
 
     // Send Kitchen ticket update (accumulates all items of the order)
@@ -1477,6 +1490,7 @@ async function appendItemsToTableOrder(req, res) {
       table_id: tId,
       table_name: order.table_name,
       customer_name: customerVal,
+      items: existingItems,
       item_count: existingItems.length,
       items_added: items.length,
       grand_total: grandTotal,

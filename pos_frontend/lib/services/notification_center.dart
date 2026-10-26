@@ -150,6 +150,9 @@ class NotificationCenter extends ChangeNotifier {
     unawaited(_persist());
   }
 
+  @visibleForTesting
+  void handleOrderForTesting(OrderEvent event) => _handle(event);
+
   /// Retained for backwards compatibility.
   /// The count resets to 0 only when the user clicks the Clear button.
   void markAllRead() {

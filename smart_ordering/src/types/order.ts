@@ -30,6 +30,9 @@ export interface Order {
   tax_amount: number;
   discount_amount?: number;
   grand_total: number;
+  order_type?: string;
+  terminal_name?: string;
+  terminal_type?: string;
   order_status: OrderStatus;
   payment_status?: PaymentStatus;
   payment_method?: string;

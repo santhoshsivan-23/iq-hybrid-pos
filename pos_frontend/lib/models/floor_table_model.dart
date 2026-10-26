@@ -37,7 +37,7 @@ class FloorModel {
           ? rawCount
           : int.tryParse(rawCount?.toString() ?? '0') ?? 0,
       createdAt: (json['created_at'] ?? json['createdAt'])?.toString(),
-      docId: rawDocId ?? (rawId != null ? rawId.toString() : null),
+      docId: rawDocId ?? rawId?.toString(),
     );
   }
 
@@ -112,16 +112,28 @@ class TableModel {
       parsedFloorId = 0;
     }
 
+    final rawStatus = (json['status'] ?? json['table_status'] ?? 'Available').toString();
+
+    final rawActiveOrderId = json['active_order_id'] ?? json['activeOrderId'];
+    int? parsedActiveOrderId;
+    if (rawActiveOrderId is int) {
+      parsedActiveOrderId = rawActiveOrderId;
+    } else if (rawActiveOrderId != null &&
+        int.tryParse(rawActiveOrderId.toString()) != null) {
+      parsedActiveOrderId = int.parse(rawActiveOrderId.toString());
+    } else if (rawActiveOrderId != null &&
+        rawActiveOrderId.toString().trim().isNotEmpty &&
+        rawActiveOrderId.toString() != '0') {
+      parsedActiveOrderId = (rawActiveOrderId.toString().hashCode.abs() % 1000000);
+    }
+
     final rawHasActive = json['has_active_order'] ?? json['hasActiveOrder'];
     final bool hasActive = rawHasActive == true ||
         rawHasActive == 1 ||
         rawHasActive == '1' ||
-        rawHasActive == 'true';
-
-    final rawActiveOrderId = json['active_order_id'] ?? json['activeOrderId'];
-    final parsedActiveOrderId = rawActiveOrderId is int
-        ? rawActiveOrderId
-        : int.tryParse(rawActiveOrderId?.toString() ?? '');
+        rawHasActive == 'true' ||
+        rawStatus.toLowerCase() == 'occupied' ||
+        (parsedActiveOrderId != null && parsedActiveOrderId > 0);
 
     final rawTableName = json['table_name'] ??
         json['tableName'] ??
@@ -145,9 +157,8 @@ class TableModel {
       qrUrl: (json['qr_url'] ?? json['qrUrl']) as String?,
       qrDataUrl: (json['qr_data_url'] ?? json['qrDataUrl']) as String?,
       createdAt: (json['created_at'] ?? json['createdAt'])?.toString(),
-      docId: rawDocId ?? (rawId != null ? rawId.toString() : null),
-      floorDocId:
-          rawFloorDocId ?? (rawFloorId != null ? rawFloorId.toString() : null),
+      docId: rawDocId ?? rawId?.toString(),
+      floorDocId: rawFloorDocId ?? rawFloorId?.toString(),
     );
   }
 
@@ -170,7 +181,8 @@ class TableModel {
     };
   }
 
-  bool get isAvailable => status == 'Available' && !hasActiveOrder;
-  bool get isReserved => status == 'Reserved' && !hasActiveOrder;
+  bool get isAvailable => status.toLowerCase() == 'available' && !hasActiveOrder;
+  bool get isReserved => status.toLowerCase() == 'reserved' && !hasActiveOrder;
+  bool get isOccupied => status.toLowerCase() == 'occupied' || hasActiveOrder;
   bool get isInKitchen => hasActiveOrder;
 }

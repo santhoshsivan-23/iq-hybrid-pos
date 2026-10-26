@@ -287,19 +287,36 @@ class FloorPlanState extends ChangeNotifier {
   /// The event payload is the minimal update the backend sends — at minimum
   /// `table_id` and `status`. We merge it into local state immediately.
   Future<void> handleLiveTableUpdate(Map<String, dynamic> data) async {
-    final tableId = data['table_id'] is int
-        ? data['table_id'] as int
-        : int.tryParse(data['table_id']?.toString() ?? '');
+    final rawId = data['table_id'] ?? data['id'] ?? data['doc_id'];
+    int? tableId;
+    if (rawId is int) {
+      tableId = rawId;
+    } else if (rawId != null && int.tryParse(rawId.toString()) != null) {
+      tableId = int.parse(rawId.toString());
+    } else if (rawId != null && rawId.toString().trim().isNotEmpty) {
+      tableId = (rawId.toString().hashCode.abs() % 900000) + 100000;
+    }
     if (tableId == null) return;
 
-    final status = data['status'] as String?;
+    final status = (data['status'] ?? data['table_status']) as String?;
+    final rawActiveId = data['active_order_id'] ?? data['activeOrderId'];
+    int? activeOrderId;
+    if (rawActiveId is int) {
+      activeOrderId = rawActiveId;
+    } else if (rawActiveId != null && int.tryParse(rawActiveId.toString()) != null) {
+      activeOrderId = int.parse(rawActiveId.toString());
+    } else if (rawActiveId != null &&
+        rawActiveId.toString().trim().isNotEmpty &&
+        rawActiveId.toString() != '0') {
+      activeOrderId = (rawActiveId.toString().hashCode.abs() % 1000000);
+    }
+
     final hasActiveOrder = data['has_active_order'] == true ||
         data['has_active_order'] == 1 ||
-        data['has_active_order'] == '1';
-    final activeOrderId = data['active_order_id'] is int
-        ? data['active_order_id'] as int?
-        : int.tryParse(data['active_order_id']?.toString() ?? '');
-    final activeOrderNumber = data['active_order_number'] as String?;
+        data['has_active_order'] == '1' ||
+        status?.toLowerCase() == 'occupied' ||
+        (activeOrderId != null && activeOrderId > 0);
+    final activeOrderNumber = (data['active_order_number'] ?? data['activeOrderNumber']) as String?;
 
     if (status != null) {
       await _mutateTable(tableId, (t) => TableModel(
@@ -336,7 +353,9 @@ class FloorPlanState extends ChangeNotifier {
     final tableId = event.tableId;
     if (tableId == null) return;
 
-    final isClosed = event.isCompleted || event.orderStatus == 'Cancelled';
+    final isClosed = event.isCompleted ||
+        event.orderStatus.toLowerCase() == 'cancelled' ||
+        event.orderStatus.toLowerCase() == 'canceled';
     final targetStatus = isClosed ? 'Available' : 'Reserved';
     final hasActive = !isClosed;
     final activeId = isClosed ? null : event.orderId;
@@ -389,6 +408,20 @@ class FloorPlanState extends ChangeNotifier {
   @visibleForTesting
   Future<void> resetForTests() async {
     endSession();
+  }
+
+  @visibleForTesting
+  void setFloorPlanForTesting({
+    required List<FloorModel> floors,
+    required List<TableModel> tables,
+    String businessId = 'biz-test',
+  }) {
+    _floors = List.unmodifiable(floors);
+    _tables = List.unmodifiable(tables);
+    _businessId = businessId;
+    _status = FloorPlanStatus.ready;
+    _rebuildIndexes();
+    notifyListeners();
   }
 
   // ── Private helpers ───────────────────────────────────────────────────────

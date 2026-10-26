@@ -88,14 +88,26 @@ class OrderEvent {
     return n.contains('sub') || n.contains('handheld') || n.contains('waiter');
   }
 
+  /// Whether Smart Ordering placed this order directly from the diner portal.
+  bool get isSmartOrdering {
+    if (terminalType != null) {
+      final t = terminalType!.toLowerCase().trim();
+      if (t.contains('smart') || t.contains('portal') || t.contains('web')) {
+        return true;
+      }
+    }
+    final n = terminalName.toLowerCase().trim();
+    return n.contains('smart') || n.contains('portal') || n.contains('diner') || n.contains('customer');
+  }
+
   /// True when the order did not originate on this machine or [localTerminalId].
   ///
   /// Broader than [isFromSubTerminal]: catches Smart Ordering, a second
   /// Primary, or any future station type. Used by auto-print and notification
   /// services that must react to *every* external order, not just Sub ones.
-  bool isExternalOrder(int? localTerminalId) {
+  bool isExternalOrder([int? localTerminalId]) {
     if (OrderService.instance.wasLocallyPlaced(orderId)) return false;
-    if (isFromSubTerminal) return true;
+    if (isFromSubTerminal || isSmartOrdering) return true;
     if (terminalId != null && localTerminalId != null) {
       return terminalId != localTerminalId;
     }
@@ -135,28 +147,83 @@ class OrderEvent {
             tType.toLowerCase().trim() == 'subterminal' ||
             tType.toLowerCase().contains('sub'));
     final rawTerminalName = (json['terminal_name'] ?? json['terminalName'])?.toString();
-    final defaultTerminalName = isSub ? 'Subterminal' : 'Unknown terminal';
+
+    final hasTable = tblIdVal != null && tblIdVal.toString().trim().isNotEmpty && tblIdVal.toString() != '0';
+    final isSmart = (rawTerminalName != null && rawTerminalName.toLowerCase().contains('smart')) ||
+        (tType != null && tType.toLowerCase().contains('smart')) ||
+        (hasTable && tIdVal == null && !isSub);
+
+    final defaultTerminalName = isSub
+        ? 'Subterminal'
+        : (isSmart ? 'Smart Ordering' : 'Unknown terminal');
+    final effectiveTerminalType = tType ?? (isSub ? 'Sub' : (isSmart ? 'SmartOrdering' : null));
+
+    // Determine orderType: If table_id is provided, it is DineIn even if order_type was omitted!
+    String resolvedOrderType = (json['order_type'] ?? json['orderType'])?.toString() ?? '';
+    if (resolvedOrderType.isEmpty) {
+      resolvedOrderType = hasTable ? 'DineIn' : 'QuickSale';
+    }
+
+    // Resolve robust order ID (handle string doc IDs and order numbers)
+    int resolvedOrderId = AppConstants.parseInt(idVal);
+    if (resolvedOrderId <= 0) {
+      resolvedOrderId = int.tryParse(json['order_number']?.toString() ?? '') ??
+          int.tryParse(json['orderNumber']?.toString() ?? '') ??
+          ((idVal?.toString().hashCode.abs() ?? 0) % 1000000);
+    }
+    if (resolvedOrderId <= 0) {
+      resolvedOrderId = (DateTime.now().millisecondsSinceEpoch % 1000000);
+    }
+
+    // Resolve robust table ID
+    int? resolvedTableId;
+    if (hasTable) {
+      resolvedTableId = int.tryParse(tblIdVal.toString()) ??
+          ((tblIdVal.toString().hashCode.abs() % 900000) + 100000);
+    }
+
+    // Resolve robust table name
+    String? resolvedTableName = (json['table_name'] ?? json['tableName'])?.toString();
+    if (resolvedTableName == null || resolvedTableName.isEmpty) {
+      final tblNum = (json['table_number'] ?? json['tableNumber'])?.toString();
+      if (tblNum != null && tblNum.isNotEmpty) {
+        resolvedTableName = tblNum.startsWith('Table') ? tblNum : 'Table $tblNum';
+      } else if (resolvedTableId != null && resolvedTableId > 0) {
+        resolvedTableName = 'Table $resolvedTableId';
+      }
+    }
+
+    // Resolve item count
+    int resolvedItemCount = AppConstants.parseInt(json['item_count'] ?? json['itemCount']);
+    if (resolvedItemCount <= 0 && json['items'] is List) {
+      final itemsList = json['items'] as List;
+      resolvedItemCount = itemsList.fold<int>(0, (total, i) {
+        if (i is Map) {
+          final q = AppConstants.parseInt(i['quantity'] ?? i['qty'], 1);
+          return total + (q > 0 ? q : 1);
+        }
+        return total + 1;
+      });
+    }
 
     return OrderEvent(
-      orderId: AppConstants.parseInt(idVal),
-      orderNumber: (json['order_number'] ?? json['orderNumber'])?.toString() ?? '',
+      orderId: resolvedOrderId,
+      orderNumber: (json['order_number'] ?? json['orderNumber'])?.toString() ?? 'ORD-$resolvedOrderId',
       terminalId: tIdVal == null
           ? null
           : AppConstants.parseInt(tIdVal),
       terminalName: (rawTerminalName != null && rawTerminalName.trim().isNotEmpty)
           ? rawTerminalName
           : defaultTerminalName,
-      terminalType: tType,
-      orderType: (json['order_type'] ?? json['orderType'])?.toString() ?? 'QuickSale',
+      terminalType: effectiveTerminalType,
+      orderType: resolvedOrderType,
       orderStatus: (json['order_status'] ?? json['orderStatus'])?.toString() ?? '',
       printReceipt: parsePR(json['print_receipt'] ?? json['printReceipt']),
-      tableId: tblIdVal == null
-          ? null
-          : AppConstants.parseInt(tblIdVal),
-      tableName: (json['table_name'] ?? json['tableName'])?.toString(),
+      tableId: resolvedTableId,
+      tableName: resolvedTableName,
       customerName: (json['customer_name'] ?? json['customerName'])?.toString(),
       username: json['username']?.toString(),
-      itemCount: AppConstants.parseInt(json['item_count'] ?? json['itemCount']),
+      itemCount: resolvedItemCount,
       grandTotal: AppConstants.parseDouble(json['grand_total'] ?? json['grandTotal']),
       receivedAt: DateTime.now(),
     );
@@ -305,47 +372,65 @@ class SocketService {
   bool _connected = false;
   bool get isConnected => _connected;
 
+  // ── Deduplication tracking ──────────────────────────────────
+  final Map<String, DateTime> _recentlyHandledOrderKeys = <String, DateTime>{};
+
+  bool _isDuplicateEvent(String key) {
+    final now = DateTime.now();
+    _recentlyHandledOrderKeys.removeWhere((_, time) => now.difference(time).inSeconds > 30);
+    final last = _recentlyHandledOrderKeys[key];
+    if (last != null && now.difference(last).inSeconds < 15) {
+      return true;
+    }
+    return false;
+  }
+
+  void _recordEventHandled(String key) {
+    _recentlyHandledOrderKeys[key] = DateTime.now();
+  }
+
   /// Opens the connection using the stored session. Safe to call more than
   /// once; a second call while already connected is a no-op.
   Future<void> connect() async {
+    await disconnect();
+
+    // Ensure FloorPlanState listens to all live order changes
+    await _orderChangedFloorSub?.cancel();
+    _orderChangedFloorSub = _orderChangedCtrl.stream.listen((event) {
+      FloorPlanState.instance.handleLiveOrderEvent(event);
+    });
+
     if (AppConstants.useFirebaseBackend && PosFirebaseService.instance.isInitialized) {
       await _connectFirebase();
+      // Also establish Socket.IO connection to receive events from pos_backend (e.g. Subterminal app)
+      unawaited(_connectSocketIo());
       return;
     }
 
+    await _connectSocketIo();
+  }
+
+  Future<void> _connectSocketIo() async {
     if (_socket != null && _socket!.connected) return;
 
     final token = await AuthService.instance.getToken();
-    if (token == null || token.isEmpty) return;
-
     final terminal = TerminalService.instance.current;
-
-    // Disposing any half-open socket first — reconnect() on a stale instance
-    // leaves the old listeners attached and events arrive twice.
-    await disconnect();
 
     final socket = io.io(
       AppConstants.baseUrl,
       io.OptionBuilder()
           // Allow WebSocket with HTTP long-polling as a fallback.
-          // Polling is required when connecting through ngrok or any reverse
-          // proxy that strips or does not upgrade the Upgrade header — with
-          // only ['websocket'] the handshake fails silently and the client
-          // never reconnects.
           .setTransports(['websocket', 'polling'])
           .enableAutoConnect()
           .enableReconnection()
           .setReconnectionDelay(500)
           .setReconnectionDelayMax(2000)
-          // Skip the ngrok browser-warning page and the Cloudflare tunnel
-          // reminder that would otherwise intercept the initial HTTP request
-          // and return HTML instead of a Socket.IO handshake response.
           .setExtraHeaders({
             'ngrok-skip-browser-warning': 'true',
             'bypass-tunnel-reminder': 'true',
           })
           .setAuth({
-            'token': token,
+            if (token != null && token.isNotEmpty) 'token': token,
             if (terminal != null)
               'terminal': {
                 'id': terminal.id,
@@ -359,8 +444,6 @@ class SocketService {
     socket.onConnect((_) {
       _connected = true;
       _connectionCtrl.add(true);
-      // Re-announce on every connect, not just the first. After a dropout the
-      // server has forgotten this socket, and the terminal it was acting as.
       final current = TerminalService.instance.current;
       if (current != null) {
         socket.emit('terminal.register', {
@@ -369,22 +452,23 @@ class SocketService {
           'type': current.terminalType,
         });
       }
-      // ignore: avoid_print
-      print('[SocketService] ✅ Connected to ${AppConstants.baseUrl}');
+      debugPrint('[SocketService] Connected to Socket.IO at ${AppConstants.baseUrl}');
     });
 
     socket.onDisconnect((reason) {
-      _connected = false;
-      _connectionCtrl.add(false);
-      // ignore: avoid_print
-      print('[SocketService] 🔌 Disconnected — reason: $reason');
+      if (!AppConstants.useFirebaseBackend) {
+        _connected = false;
+        _connectionCtrl.add(false);
+      }
+      debugPrint('[SocketService] Socket.IO disconnected ($reason)');
     });
 
     socket.onConnectError((err) {
-      _connected = false;
-      _connectionCtrl.add(false);
-      // ignore: avoid_print
-      print('[SocketService] ❌ Connect error: $err');
+      if (!AppConstants.useFirebaseBackend) {
+        _connected = false;
+        _connectionCtrl.add(false);
+      }
+      debugPrint('[SocketService] Socket.IO connect error: $err');
     });
 
     socket.on('order.created', (data) {
@@ -393,43 +477,73 @@ class SocketService {
 
       _orderChangedCtrl.add(event);
 
-      // An order this very terminal just placed comes back through the room
-      // broadcast too. Announcing it would tell the cashier about their own
-      // keystroke, so it stops here.
-      final mine = TerminalService.instance.current?.id;
-      if (mine != null && event.terminalId == mine) return;
+      final dedupeKey = '${event.orderId}:${event.orderStatus}:${event.itemCount}';
+      if (_isDuplicateEvent(dedupeKey)) return;
 
+      final mine = TerminalService.instance.current?.id;
+      if (mine != null && event.terminalId == mine && !event.isFromSubTerminal && !event.isSmartOrdering) return;
+      if (OrderService.instance.wasLocallyPlaced(event.orderId)) return;
+
+      _recordEventHandled(dedupeKey);
       _orderCreatedCtrl.add(event);
+
+      // If operating in Firebase mode, sync external order into Firestore so all devices stay in sync
+      if (AppConstants.useFirebaseBackend && data is Map) {
+        unawaited(OrderService.instance.syncExternalOrderToFirebase(
+          event,
+          Map<String, dynamic>.from(data),
+        ));
+      }
     });
 
-    // Items added to a table's already-open order or status updates (e.g. Kitchen In).
     socket.on('order.updated', (data) {
       final event = _parseOrder(data);
       if (event == null) return;
 
       _orderChangedCtrl.add(event);
 
-      // Forward external order update notifications so header alerts & notification bell fire.
-      final mine = TerminalService.instance.current?.id;
-      if (mine != null && event.terminalId == mine) return;
+      final dedupeKey = '${event.orderId}:${event.orderStatus}:${event.itemCount}';
+      if (_isDuplicateEvent(dedupeKey)) return;
 
+      final mine = TerminalService.instance.current?.id;
+      if (mine != null && event.terminalId == mine && !event.isFromSubTerminal && !event.isSmartOrdering) return;
+      if (OrderService.instance.wasLocallyPlaced(event.orderId)) return;
+
+      _recordEventHandled(dedupeKey);
       _orderCreatedCtrl.add(event);
+
+      if (AppConstants.useFirebaseBackend && data is Map) {
+        unawaited(OrderService.instance.syncExternalOrderToFirebase(
+          event,
+          Map<String, dynamic>.from(data),
+        ));
+      }
     });
 
-    // Completed orders emitted by backend updateOrderStatus.
     socket.on('order.completed', (data) {
       final event = _parseOrder(data);
       if (event == null) return;
 
       _orderChangedCtrl.add(event);
 
-      final mine = TerminalService.instance.current?.id;
-      if (mine != null && event.terminalId == mine) return;
+      final dedupeKey = '${event.orderId}:${event.orderStatus}:${event.itemCount}';
+      if (_isDuplicateEvent(dedupeKey)) return;
 
+      final mine = TerminalService.instance.current?.id;
+      if (mine != null && event.terminalId == mine && !event.isFromSubTerminal && !event.isSmartOrdering) return;
+      if (OrderService.instance.wasLocallyPlaced(event.orderId)) return;
+
+      _recordEventHandled(dedupeKey);
       _orderCreatedCtrl.add(event);
+
+      if (AppConstants.useFirebaseBackend && data is Map) {
+        unawaited(OrderService.instance.syncExternalOrderToFirebase(
+          event,
+          Map<String, dynamic>.from(data),
+        ));
+      }
     });
 
-    // ── Kitchen-ticket events (additive — order events above untouched) ───
     socket.on('kitchen_ticket_created', (data) {
       final event = _parseTicket(data);
       if (event != null) _ticketCreatedCtrl.add(event);
@@ -454,8 +568,6 @@ class SocketService {
       if (data is Map) {
         final payload = Map<String, dynamic>.from(data);
         _tableUpdatedCtrl.add(payload);
-        // Forward directly into FloorPlanState so any terminal's table change
-        // is reflected on THIS device's Dine-In without a network call.
         FloorPlanState.instance.handleLiveTableUpdate(payload);
       }
     });
@@ -467,17 +579,6 @@ class SocketService {
     });
 
     _socket = socket;
-
-    // ── FloorPlanState subscriptions ──────────────────
-    // Subscribe AFTER _socket is set so dispose() during a quick teardown
-    // does not leave dangling subscriptions.
-    await _tableUpdateSub?.cancel();
-    await _orderChangedFloorSub?.cancel();
-
-    // order.created / order.updated → update table status on all terminals.
-    _orderChangedFloorSub = _orderChangedCtrl.stream.listen((event) {
-      FloorPlanState.instance.handleLiveOrderEvent(event);
-    });
   }
 
   /// Decodes a broadcast payload, or null when it is not the map we expect.
@@ -493,8 +594,7 @@ class SocketService {
   }
 
   Future<void> disconnect() async {
-    // Cancel FloorPlanState subscriptions first — the stream controllers
-    // stay open because they outlive any one socket instance.
+    // Cancel FloorPlanState subscriptions first
     await _tableUpdateSub?.cancel();
     await _orderChangedFloorSub?.cancel();
     _tableUpdateSub = null;
@@ -526,18 +626,16 @@ class SocketService {
   /// Connects directly to Cloud Firestore real-time snapshot streams
   /// when Firebase backend is enabled.
   Future<void> _connectFirebase() async {
-    await disconnect();
-
     final user = await AuthService.instance.getStoredUser();
     final businessId = user?.businessId.trim() ?? '';
     final effectiveBusinessId = businessId.isEmpty ? '100' : businessId;
     final firestore = PosFirebaseService.instance.firestore;
 
-    // Gate: orders written before this moment are part of the initial Firestore
+    // Gate: orders written before connectTime are part of the initial Firestore
     // snapshot backfill and must NOT be forwarded to _orderCreatedCtrl — doing
     // so would flood the notification bell with yesterday's orders and trigger
     // auto-print for tickets already on paper.
-    final connectTime = DateTime.now().subtract(const Duration(seconds: 5));
+    final connectTime = DateTime.now().subtract(const Duration(seconds: 15));
     bool initialOrderSnapshotDone = false;
 
     // 1. Orders collection real-time stream
@@ -547,21 +645,24 @@ class SocketService {
         .collection('orders')
         .snapshots()
         .listen((snapshot) {
+      _connected = true;
+      _connectionCtrl.add(true);
+
       for (final change in snapshot.docChanges) {
         final data = change.doc.data();
         if (data == null) continue;
+        final docId = change.doc.id;
         final event = OrderEvent.fromJson({
           ...data,
-          'order_id': data['id'] ?? (int.tryParse(change.doc.id) ?? change.doc.id.hashCode.abs() % 1000000),
+          'order_id': data['id'] ?? data['order_id'] ?? (int.tryParse(docId) ?? (docId.hashCode.abs() % 1000000)),
+          'doc_id': docId,
         });
 
+        // Always update order changes stream (for floor plan table status and open cart)
         _orderChangedCtrl.add(event);
 
-        // Skip historical documents that arrive as 'added' in the very first
-        // snapshot — they are not new orders.
+        // Skip historical documents that arrive as 'added' in the very first snapshot
         if (!initialOrderSnapshotDone && change.type == DocumentChangeType.added) {
-          // Check timestamp: only forward if the order was created/updated
-          // after we connected.
           final updatedAtRaw = data['updated_at'] ?? data['updatedAt'] ?? data['created_at'] ?? data['createdAt'];
           DateTime? updatedAt;
           if (updatedAtRaw is Timestamp) {
@@ -575,19 +676,49 @@ class SocketService {
 
         if (change.type == DocumentChangeType.added || change.type == DocumentChangeType.modified) {
           final isLocallyPlaced = OrderService.instance.wasLocallyPlaced(event.orderId);
-          // If placed on this device instance locally, do not trigger notification/auto-print on self
           if (isLocallyPlaced) continue;
 
           final mine = TerminalService.instance.current?.id;
-          if (mine != null && event.terminalId == mine && !event.isFromSubTerminal) {
+          if (mine != null && event.terminalId == mine && !event.isFromSubTerminal && !event.isSmartOrdering) {
             continue;
           }
+
+          final dedupeKey = '${event.orderId}:${event.orderStatus}:${event.itemCount}';
+          if (_isDuplicateEvent(dedupeKey)) continue;
+
+          _recordEventHandled(dedupeKey);
           _orderCreatedCtrl.add(event);
+
+          // If this is a Smart Ordering order with active status, automatically ensure a kitchen ticket exists!
+          if (event.isSmartOrdering &&
+              (event.orderStatus == 'Placed' || event.orderStatus == 'Processing' || event.orderStatus == 'KitchenIn')) {
+            unawaited(OrderService.instance.ensureKitchenTicketForOrder(
+              businessId: effectiveBusinessId,
+              orderData: {
+                ...data,
+                'id': event.orderId,
+                'order_id': event.orderId,
+                'order_number': event.orderNumber,
+                'order_type': event.orderType,
+                'table_id': event.tableId,
+                'table_name': event.tableName,
+                'customer_name': event.customerName,
+                'terminal_name': event.terminalName,
+                'terminal_type': event.terminalType,
+              },
+            ));
+          }
         }
       }
       initialOrderSnapshotDone = true;
     }, onError: (err) {
       debugPrint('[SocketService-Firebase] orders snapshot error: $err');
+      _connected = false;
+      _connectionCtrl.add(false);
+      // Auto-reconnect after brief delay
+      Future.delayed(const Duration(seconds: 4), () {
+        if (!_connected) _connectFirebase();
+      });
     });
 
     // 2. Kitchen tickets real-time stream
@@ -602,7 +733,7 @@ class SocketService {
         if (data == null) continue;
         final event = KitchenTicketEvent.fromJson({
           ...data,
-          'ticket_id': data['ticket_id'] ?? (int.tryParse(change.doc.id) ?? change.doc.id.hashCode.abs() % 1000000),
+          'ticket_id': data['ticket_id'] ?? (int.tryParse(change.doc.id) ?? (change.doc.id.hashCode.abs() % 1000000)),
         });
 
         if (change.type == DocumentChangeType.added) {
@@ -631,9 +762,11 @@ class SocketService {
       for (final change in snapshot.docChanges) {
         final data = change.doc.data();
         if (data == null) continue;
+        final docId = change.doc.id;
         final payload = {
           ...data,
-          'id': data['id'] ?? (int.tryParse(change.doc.id) ?? change.doc.id.hashCode.abs() % 1000000),
+          'id': data['id'] ?? (int.tryParse(docId) ?? ((docId.hashCode.abs() % 900000) + 100000)),
+          'doc_id': docId,
         };
         _tableUpdatedCtrl.add(payload);
         FloorPlanState.instance.handleLiveTableUpdate(payload);
@@ -652,9 +785,10 @@ class SocketService {
       for (final change in snapshot.docChanges) {
         final data = change.doc.data();
         if (data == null) continue;
+        final docId = change.doc.id;
         final payload = {
           ...data,
-          'id': data['id'] ?? (int.tryParse(change.doc.id) ?? change.doc.id.hashCode.abs() % 1000000),
+          'id': data['id'] ?? (int.tryParse(docId) ?? ((docId.hashCode.abs() % 900000) + 100000)),
         };
         _terminalUpdatedCtrl.add(payload);
       }
@@ -664,11 +798,5 @@ class SocketService {
 
     _connected = true;
     _connectionCtrl.add(true);
-
-    // FloorPlanState subscription for live order events
-    await _orderChangedFloorSub?.cancel();
-    _orderChangedFloorSub = _orderChangedCtrl.stream.listen((event) {
-      FloorPlanState.instance.handleLiveOrderEvent(event);
-    });
   }
 }
