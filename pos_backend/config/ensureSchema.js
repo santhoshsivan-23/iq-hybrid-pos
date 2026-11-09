@@ -678,6 +678,84 @@ async function ensureEmailSendersSchema() {
   }
 }
 
+async function ensureRefundSchema() {
+  try {
+    // 1. Ensure refund tracking columns on orders table
+    if (await tableExists('orders')) {
+      await ensureColumn(
+        'orders',
+        'refund_status',
+        "ENUM('No Refund', 'Partially Refunded', 'Fully Refunded') NOT NULL DEFAULT 'No Refund'"
+      );
+      await ensureColumn(
+        'orders',
+        'total_refunded_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'orders',
+        'refunded_subtotal',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'orders',
+        'refunded_discount_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'orders',
+        'refunded_tax_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureIndex('orders', 'idx_orders_refund_status', 'refund_status');
+    }
+
+    // 2. Ensure refunded_quantity on order_items table
+    if (await tableExists('order_items')) {
+      await ensureColumn(
+        'order_items',
+        'refunded_quantity',
+        'INT NOT NULL DEFAULT 0'
+      );
+    }
+
+    // 3. Ensure order_refunds ledger table exists
+    if (!(await tableExists('order_refunds'))) {
+      await db.query(`
+        CREATE TABLE order_refunds (
+          id                     INT AUTO_INCREMENT PRIMARY KEY,
+          refund_number          VARCHAR(50)   NOT NULL UNIQUE,
+          order_id               INT           NOT NULL,
+          business_id            CHAR(3)       NOT NULL DEFAULT '100',
+          refund_type            ENUM('Partial', 'Full') NOT NULL DEFAULT 'Partial',
+          refund_subtotal        DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          refund_discount_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          refund_tax_amount      DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          refund_total_amount    DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          refund_reason          VARCHAR(255)  NOT NULL,
+          refund_payment_method  VARCHAR(50)   NOT NULL DEFAULT 'Cash',
+          refund_status          ENUM('Completed', 'Cancelled') NOT NULL DEFAULT 'Completed',
+          terminal_id            INT           NULL,
+          terminal_name          VARCHAR(100)  NULL,
+          terminal_type          VARCHAR(20)   NULL,
+          user_id                INT           NULL,
+          username               VARCHAR(100)  NULL,
+          notes                  TEXT          NULL,
+          items                  LONGTEXT      NOT NULL,
+          created_at             TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          KEY idx_order_refunds_order (order_id),
+          KEY idx_order_refunds_biz_date (business_id, created_at),
+          CONSTRAINT fk_order_refunds_order
+            FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE RESTRICT
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      console.log('🛠️  Created table order_refunds');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureRefundSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -693,6 +771,7 @@ module.exports = {
   ensureReportJobsSchema,
   ensureSuperAdminSchema,
   ensureEmailSendersSchema,
+  ensureRefundSchema,
 };
 
 

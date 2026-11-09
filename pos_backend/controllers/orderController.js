@@ -1460,6 +1460,483 @@ async function appendItemsToTableOrder(req, res) {
   }
 }
 
+function round2(val) {
+  return Math.round(((parseFloat(val) || 0) + Number.EPSILON) * 100) / 100;
+}
+
+// GET /api/orders/:id/refundable - Get order details with refundable items and balances
+async function getRefundableOrder(req, res) {
+  try {
+    const { id } = req.params;
+    const orderId = parseInt(id, 10);
+    if (isNaN(orderId)) {
+      return res.status(400).json({ success: false, message: 'Invalid order ID.' });
+    }
+
+    const [orderRows] = await db.execute('SELECT * FROM orders WHERE id = ?', [orderId]);
+    if (orderRows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Order not found.' });
+    }
+
+    const order = orderRows[0];
+    const [items] = await db.execute(
+      'SELECT id, order_id, product_id, product_name, quantity, COALESCE(refunded_quantity, 0) AS refunded_quantity, price, total FROM order_items WHERE order_id = ?',
+      [orderId]
+    );
+
+    const subtotal = parseFloat(order.subtotal) || 0;
+    const discountAmount = parseFloat(order.discount_amount) || 0;
+    const taxPct = parseFloat(order.tax_percentage) || 0;
+
+    const discountRatio = subtotal > 0 ? (discountAmount / subtotal) : 0;
+
+    const enrichedItems = items.map((it) => {
+      const qty = parseInt(it.quantity, 10) || 0;
+      const refQty = parseInt(it.refunded_quantity, 10) || 0;
+      const remQty = Math.max(0, qty - refQty);
+      const price = parseFloat(it.price) || 0;
+
+      const unitDiscount = round2(price * discountRatio);
+      const unitNet = Math.max(0, price - unitDiscount);
+      const unitTax = round2(unitNet * (taxPct / 100));
+      const unitNetRefund = round2(unitNet + unitTax);
+
+      return {
+        ...it,
+        quantity: qty,
+        refunded_quantity: refQty,
+        remaining_quantity: remQty,
+        can_refund: remQty > 0,
+        unit_discount: unitDiscount,
+        unit_tax: unitTax,
+        unit_net_refund: unitNetRefund,
+      };
+    });
+
+    const [refundRows] = await db.execute(
+      'SELECT * FROM order_refunds WHERE order_id = ? ORDER BY created_at DESC',
+      [orderId]
+    );
+
+    const parsedRefunds = refundRows.map((r) => {
+      let parsedItems = [];
+      try {
+        parsedItems = typeof r.items === 'string' ? JSON.parse(r.items) : (r.items || []);
+      } catch (_) {
+        parsedItems = [];
+      }
+      return {
+        ...r,
+        items: parsedItems,
+      };
+    });
+
+    const grandTotal = parseFloat(order.grand_total) || 0;
+    const totalRefunded = parseFloat(order.total_refunded_amount) || 0;
+    const remainingRefundableAmount = Math.max(0, round2(grandTotal - totalRefunded));
+
+    return res.status(200).json({
+      success: true,
+      order: {
+        ...order,
+        grand_total: grandTotal,
+        total_refunded_amount: totalRefunded,
+        remaining_refundable_amount: remainingRefundableAmount,
+        refund_status: order.refund_status || 'No Refund',
+        items: enrichedItems,
+        previous_refunds: parsedRefunds,
+      },
+    });
+  } catch (error) {
+    console.error('getRefundableOrder error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+// POST /api/orders/:id/refund - Process a Partial or Full Refund
+async function processRefund(req, res) {
+  let conn;
+  try {
+    const { id } = req.params;
+    const orderId = parseInt(id, 10);
+    if (isNaN(orderId)) {
+      return res.status(400).json({ success: false, message: 'Invalid order ID.' });
+    }
+
+    const {
+      refund_type = 'Partial',
+      items = [],
+      refund_reason,
+      refund_payment_method = 'Cash',
+      notes = '',
+      terminal_id = null,
+    } = req.body;
+
+    if (!refund_reason || !String(refund_reason).trim()) {
+      return res.status(400).json({ success: false, message: 'Refund reason is required.' });
+    }
+
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+
+    // 1. Lock the order row
+    const [orderRows] = await conn.execute(
+      'SELECT * FROM orders WHERE id = ? FOR UPDATE',
+      [orderId]
+    );
+
+    if (orderRows.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({ success: false, message: 'Order not found.' });
+    }
+
+    const order = orderRows[0];
+
+    if (order.order_status !== 'Completed') {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'Only completed orders can be refunded.',
+      });
+    }
+
+    if (order.refund_status === 'Fully Refunded') {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'This order is already fully refunded.',
+      });
+    }
+
+    // 2. Lock item rows
+    const [dbItems] = await conn.execute(
+      'SELECT id, order_id, product_id, product_name, quantity, COALESCE(refunded_quantity, 0) AS refunded_quantity, price, total FROM order_items WHERE order_id = ? FOR UPDATE',
+      [orderId]
+    );
+
+    if (dbItems.length === 0) {
+      await conn.rollback();
+      return res.status(400).json({ success: false, message: 'Order has no items.' });
+    }
+
+    const itemMap = new Map();
+    for (const it of dbItems) {
+      itemMap.set(it.id, it);
+    }
+
+    // 3. Resolve requested items and quantities
+    const itemsToRefund = [];
+
+    if (refund_type === 'Full') {
+      for (const it of dbItems) {
+        const qty = parseInt(it.quantity, 10) || 0;
+        const refQty = parseInt(it.refunded_quantity, 10) || 0;
+        const remaining = Math.max(0, qty - refQty);
+        if (remaining > 0) {
+          itemsToRefund.push({
+            orderItem: it,
+            refund_quantity: remaining,
+          });
+        }
+      }
+    } else {
+      if (!Array.isArray(items) || items.length === 0) {
+        await conn.rollback();
+        return res.status(400).json({
+          success: false,
+          message: 'At least one item must be selected for partial refund.',
+        });
+      }
+
+      for (const reqItem of items) {
+        const itemId = parseInt(reqItem.order_item_id, 10);
+        const reqQty = parseInt(reqItem.refund_quantity, 10);
+
+        if (isNaN(reqQty) || reqQty <= 0) continue;
+
+        const it = itemMap.get(itemId);
+        if (!it) {
+          await conn.rollback();
+          return res.status(400).json({
+            success: false,
+            message: `Item with ID ${itemId} does not belong to this order.`,
+          });
+        }
+
+        const qty = parseInt(it.quantity, 10) || 0;
+        const refQty = parseInt(it.refunded_quantity, 10) || 0;
+        const available = Math.max(0, qty - refQty);
+
+        if (reqQty > available) {
+          await conn.rollback();
+          return res.status(400).json({
+            success: false,
+            message: `Cannot refund ${reqQty} units of "${it.product_name}". Only ${available} available.`,
+          });
+        }
+
+        itemsToRefund.push({
+          orderItem: it,
+          refund_quantity: reqQty,
+        });
+      }
+    }
+
+    if (itemsToRefund.length === 0) {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'No eligible items or quantities selected for refund.',
+      });
+    }
+
+    // Check if this refund exhausts all remaining quantities on the entire order
+    let isFinishingAllItems = true;
+    for (const it of dbItems) {
+      const qty = parseInt(it.quantity, 10) || 0;
+      const refQty = parseInt(it.refunded_quantity, 10) || 0;
+      const currentRef = itemsToRefund.find(x => x.orderItem.id === it.id)?.refund_quantity || 0;
+      if (refQty + currentRef < qty) {
+        isFinishingAllItems = false;
+        break;
+      }
+    }
+
+    // 4. Calculations
+    const subtotalOrig = parseFloat(order.subtotal) || 0;
+    const discountOrig = parseFloat(order.discount_amount) || 0;
+    const taxPct = parseFloat(order.tax_percentage) || 0;
+    const taxOrig = parseFloat(order.tax_amount) || 0;
+    const grandTotalOrig = parseFloat(order.grand_total) || 0;
+
+    const prevSubtotalRef = parseFloat(order.refunded_subtotal) || 0;
+    const prevDiscountRef = parseFloat(order.refunded_discount_amount) || 0;
+    const prevTaxRef = parseFloat(order.refunded_tax_amount) || 0;
+    const prevTotalRef = parseFloat(order.total_refunded_amount) || 0;
+
+    const discountRatio = subtotalOrig > 0 ? (discountOrig / subtotalOrig) : 0;
+
+    const refundedLines = [];
+    let grossSubtotalRef = 0;
+    let allocatedDiscountRef = 0;
+    let allocatedTaxRef = 0;
+    let netRefundTotal = 0;
+
+    for (const { orderItem, refund_quantity } of itemsToRefund) {
+      const price = parseFloat(orderItem.price) || 0;
+      const lineSubtotal = round2(refund_quantity * price);
+      const lineDiscount = subtotalOrig > 0 ? round2(lineSubtotal * discountRatio) : 0;
+      const lineNet = Math.max(0, round2(lineSubtotal - lineDiscount));
+      const lineTax = round2(lineNet * (taxPct / 100));
+      const lineTotal = round2(lineNet + lineTax);
+
+      grossSubtotalRef = round2(grossSubtotalRef + lineSubtotal);
+      allocatedDiscountRef = round2(allocatedDiscountRef + lineDiscount);
+      allocatedTaxRef = round2(allocatedTaxRef + lineTax);
+      netRefundTotal = round2(netRefundTotal + lineTotal);
+
+      refundedLines.push({
+        order_item_id: orderItem.id,
+        product_id: orderItem.product_id,
+        product_name: orderItem.product_name,
+        original_quantity: parseInt(orderItem.quantity, 10),
+        refund_quantity: refund_quantity,
+        unit_price: price,
+        item_subtotal: lineSubtotal,
+        item_discount: lineDiscount,
+        item_tax: lineTax,
+        item_net_refund: lineTotal,
+      });
+    }
+
+    // 5. Remainder Reconciliation for Full / Final Refund
+    if (isFinishingAllItems) {
+      grossSubtotalRef = round2(Math.max(0, subtotalOrig - prevSubtotalRef));
+      allocatedDiscountRef = round2(Math.max(0, discountOrig - prevDiscountRef));
+      allocatedTaxRef = round2(Math.max(0, taxOrig - prevTaxRef));
+      netRefundTotal = round2(Math.max(0, grandTotalOrig - prevTotalRef));
+    } else {
+      const maxPossibleRefund = round2(Math.max(0, grandTotalOrig - prevTotalRef));
+      if (netRefundTotal > maxPossibleRefund) {
+        netRefundTotal = maxPossibleRefund;
+      }
+    }
+
+    if (netRefundTotal <= 0) {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'Calculated refund amount must be greater than zero.',
+      });
+    }
+
+    // 6. Generate Refund Number
+    const [cntRows] = await conn.execute(
+      'SELECT COUNT(*) AS cnt FROM order_refunds WHERE order_id = ?',
+      [orderId]
+    );
+    const refundIdx = (cntRows[0]?.cnt || 0) + 1;
+    const refundNumber = `RFND-${order.order_number}-${refundIdx}`;
+
+    // Attribution
+    const businessId = (req.user && req.user.business_id)
+      ? String(req.user.business_id).trim()
+      : String(order.business_id || '100').trim();
+
+    const terminal = await resolveTerminal(terminal_id, businessId);
+    const termId = terminal?.id ?? (order.terminal_id || null);
+    const termName = terminal?.terminal_name ?? (order.terminal_name || null);
+    const termType = terminal?.terminal_type ?? (order.terminal_type || null);
+    const userId = req.user?.id ?? null;
+    const userName = req.user?.username ?? null;
+
+    // 7. Insert into order_refunds
+    const [refundResult] = await conn.execute(
+      `INSERT INTO order_refunds
+        (refund_number, order_id, business_id, refund_type, refund_subtotal,
+         refund_discount_amount, refund_tax_amount, refund_total_amount,
+         refund_reason, refund_payment_method, refund_status,
+         terminal_id, terminal_name, terminal_type, user_id, username, notes, items)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed', ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        refundNumber,
+        orderId,
+        businessId,
+        refund_type,
+        grossSubtotalRef,
+        allocatedDiscountRef,
+        allocatedTaxRef,
+        netRefundTotal,
+        String(refund_reason).trim(),
+        String(refund_payment_method).trim(),
+        termId,
+        termName,
+        termType,
+        userId,
+        userName,
+        notes ? String(notes).trim() : null,
+        JSON.stringify(refundedLines),
+      ]
+    );
+
+    const refundId = refundResult.insertId;
+
+    // 8. Update order_items refunded_quantity
+    for (const { order_item_id, refund_quantity } of refundedLines) {
+      await conn.execute(
+        'UPDATE order_items SET refunded_quantity = refunded_quantity + ? WHERE id = ? AND order_id = ?',
+        [refund_quantity, order_item_id, orderId]
+      );
+    }
+
+    // 9. Update orders cumulative totals and status
+    const newRefundStatus = isFinishingAllItems ? 'Fully Refunded' : 'Partially Refunded';
+
+    await conn.execute(
+      `UPDATE orders SET
+        refund_status = ?,
+        total_refunded_amount = total_refunded_amount + ?,
+        refunded_subtotal = refunded_subtotal + ?,
+        refunded_discount_amount = refunded_discount_amount + ?,
+        refunded_tax_amount = refunded_tax_amount + ?
+       WHERE id = ?`,
+      [
+        newRefundStatus,
+        netRefundTotal,
+        grossSubtotalRef,
+        allocatedDiscountRef,
+        allocatedTaxRef,
+        orderId,
+      ]
+    );
+
+    await conn.commit();
+
+    // 10. Broadcast via socket
+    try {
+      emitToBusiness(businessId, 'order.refunded', {
+        order_id: orderId,
+        order_number: order.order_number,
+        refund_id: refundId,
+        refund_number: refundNumber,
+        refund_total_amount: netRefundTotal,
+        refund_status: newRefundStatus,
+        refund_reason: String(refund_reason).trim(),
+        username: userName,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (sockErr) {
+      console.error('order.refunded broadcast error:', sockErr.message);
+    }
+
+    const remainingBalance = Math.max(0, round2(grandTotalOrig - (prevTotalRef + netRefundTotal)));
+
+    return res.status(201).json({
+      success: true,
+      message: `${refund_type} refund processed successfully.`,
+      refund: {
+        id: refundId,
+        refund_number: refundNumber,
+        order_id: orderId,
+        order_number: order.order_number,
+        refund_type: refund_type,
+        refund_subtotal: grossSubtotalRef,
+        refund_discount_amount: allocatedDiscountRef,
+        refund_tax_amount: allocatedTaxRef,
+        refund_total_amount: netRefundTotal,
+        refund_reason: refund_reason,
+        refund_payment_method: refund_payment_method,
+        refund_status: newRefundStatus,
+        remaining_balance: remainingBalance,
+        created_at: new Date().toISOString(),
+        items: refundedLines,
+      },
+    });
+  } catch (error) {
+    if (conn) {
+      try { await conn.rollback(); } catch (_) { }
+    }
+    console.error('processRefund error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to process refund: ' + error.message });
+  } finally {
+    if (conn) conn.release();
+  }
+}
+
+// GET /api/orders/:id/refunds - Get all refund receipts for an order
+async function getOrderRefunds(req, res) {
+  try {
+    const { id } = req.params;
+    const orderId = parseInt(id, 10);
+    if (isNaN(orderId)) {
+      return res.status(400).json({ success: false, message: 'Invalid order ID.' });
+    }
+
+    const [rows] = await db.execute(
+      'SELECT * FROM order_refunds WHERE order_id = ? ORDER BY created_at DESC',
+      [orderId]
+    );
+
+    const refunds = rows.map((r) => {
+      let items = [];
+      try {
+        items = typeof r.items === 'string' ? JSON.parse(r.items) : (r.items || []);
+      } catch (_) {
+        items = [];
+      }
+      return {
+        ...r,
+        items,
+      };
+    });
+
+    return res.status(200).json({ success: true, refunds });
+  } catch (error) {
+    console.error('getOrderRefunds error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
 module.exports = {
   createOrder,
   getOrders,
@@ -1473,6 +1950,9 @@ module.exports = {
   claimKitchenBatch,
   settleKitchenBatch,
   getKitchenPending,
+  getRefundableOrder,
+  processRefund,
+  getOrderRefunds,
   // Exported for their own sake, not for a route: these two are the whole of
   // the incremental-Kitchen-In rule, and they are pure, so they can be checked
   // without a database behind them.

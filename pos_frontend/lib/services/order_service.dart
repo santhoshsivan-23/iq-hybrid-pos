@@ -220,6 +220,73 @@ class OrderService {
     }
   }
 
+  /// Get order with refundable items, remaining quantities, and refund history.
+  Future<Map<String, dynamic>> getRefundableOrder(int orderId) async {
+    try {
+      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/refundable');
+      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final body     = jsonDecode(response.body) as Map<String, dynamic>;
+      return body;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+      };
+    }
+  }
+
+  /// Process a Partial or Full Refund on a completed order.
+  Future<Map<String, dynamic>> processRefund({
+    required int orderId,
+    required String refundType, // 'Partial' | 'Full'
+    required List<Map<String, dynamic>> items,
+    required String refundReason,
+    String refundPaymentMethod = 'Cash',
+    String? notes,
+    int? terminalId,
+  }) async {
+    try {
+      final uri     = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/refund');
+      final payload = {
+        'refund_type': refundType,
+        'items': items,
+        'refund_reason': refundReason,
+        'refund_payment_method': refundPaymentMethod,
+        if (notes?.isNotEmpty == true) 'notes': notes,
+        ?terminalId == null ? null : 'terminal_id': terminalId,
+      };
+
+      final response = await client.post(
+        uri,
+        headers: AppConstants.apiHeaders,
+        body: jsonEncode(payload),
+      ).timeout(const Duration(seconds: 15));
+
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      return body;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error processing refund: $e',
+      };
+    }
+  }
+
+  /// Get all past refund records for an order.
+  Future<Map<String, dynamic>> getOrderRefunds(int orderId) async {
+    try {
+      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/refunds');
+      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final body     = jsonDecode(response.body) as Map<String, dynamic>;
+      return body;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+      };
+    }
+  }
+
   /// Get summary order counts (All, Completed, Pending, Canceled).
   Future<Map<String, dynamic>> getOrderStats() async {
     try {

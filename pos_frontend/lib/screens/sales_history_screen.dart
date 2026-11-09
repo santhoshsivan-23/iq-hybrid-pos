@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
@@ -5,8 +6,10 @@ import '../services/order_pdf_service.dart';
 import '../services/order_service.dart';
 import '../services/receipt_service.dart';
 import '../services/report_email_service.dart';
+import '../services/socket_service.dart';
 import '../widgets/app_dropdown.dart';
 import '../widgets/date_range_picker_popup.dart';
+import '../widgets/refund_dialog.dart';
 
 // ══════════════════════════════════════════════════════
 //  SALES HISTORY SCREEN
@@ -23,6 +26,7 @@ class SalesHistoryScreen extends StatefulWidget {
 
 class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   bool _isLoading = true;
+  StreamSubscription<OrderEvent>? _orderChangedSub;
 
   // Filter state
   String _selectedStatusFilter = 'All'; // 'All' | 'Completed' | 'Pending' | 'Canceled'
@@ -47,6 +51,15 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   void initState() {
     super.initState();
     _fetchData();
+    _orderChangedSub = SocketService.instance.onOrderChanged.listen((_) {
+      if (mounted) _fetchData();
+    });
+  }
+
+  @override
+  void dispose() {
+    _orderChangedSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _fetchData({int? page}) async {
@@ -407,24 +420,68 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     await ReceiptService.printOrderReceipt(context: context, order: order);
   }
 
+  Future<void> _promptPrintRefundReceipt(Map<String, dynamic>? refund) async {
+    if (refund == null) return;
+    final printNow = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(Icons.print_rounded, color: AppConstants.posGreen, size: 22),
+            const SizedBox(width: 10),
+            Text('Print Refund Voucher', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16)),
+          ],
+        ),
+        content: Text(
+          'Refund #${refund['refund_number']} of ₹${AppConstants.parseDouble(refund['refund_total_amount']).toStringAsFixed(2)} was processed.\n\nWould you like to print the Refund Voucher / Receipt now?',
+          style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text('Skip', style: GoogleFonts.inter(color: AppConstants.posTextMedium)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.posGreen,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            child: Text('Print Receipt', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
+          ),
+        ],
+      ),
+    );
+
+    if (printNow == true && mounted) {
+      await ReceiptService.printRefundReceipt(context, refundData: refund);
+    }
+  }
+
   /// Loads the complete order (all money columns + items) before showing the
   /// details modal, so the receipt printed from here carries every field.
   Future<void> _showOrderDetailsModal(Map<String, dynamic> rawOrder) async {
     final order = await ReceiptService.fetchFullOrder(rawOrder);
     if (!mounted) return;
 
-    final orderNum   = order['order_number'] as String? ?? 'ORD-0000';
-    final items      = order['items'] as List<dynamic>? ?? [];
-    final subtotal   = AppConstants.parseDouble(order['subtotal']);
-    final discount   = AppConstants.parseDouble(order['discount_amount']);
-    final taxAmount  = AppConstants.parseDouble(order['tax_amount']);
-    final taxPct     = AppConstants.parseDouble(order['tax_percentage']);
-    final grandTotal = AppConstants.parseDouble(order['grand_total']);
-    final status     = order['order_status'] as String? ?? 'Pending';
-    final createdAt  = order['created_at'] as String? ?? '';
-    final orderType  = order['order_type'] as String? ?? 'QuickSale';
-    final floorName  = order['floor_name'] as String?;
-    final tableName  = order['table_name'] as String?;
+    final orderNum      = order['order_number'] as String? ?? 'ORD-0000';
+    final items         = order['items'] as List<dynamic>? ?? [];
+    final subtotal      = AppConstants.parseDouble(order['subtotal']);
+    final discount      = AppConstants.parseDouble(order['discount_amount']);
+    final taxAmount     = AppConstants.parseDouble(order['tax_amount']);
+    final taxPct        = AppConstants.parseDouble(order['tax_percentage']);
+    final grandTotal    = AppConstants.parseDouble(order['grand_total']);
+    final status        = order['order_status'] as String? ?? 'Pending';
+    final refundStatus  = order['refund_status'] as String? ?? 'No Refund';
+    final totalRefunded = AppConstants.parseDouble(order['total_refunded_amount']);
+    final createdAt     = order['created_at'] as String? ?? '';
+    final orderType     = order['order_type'] as String? ?? 'QuickSale';
+    final floorName     = order['floor_name'] as String?;
+    final tableName     = order['table_name'] as String?;
+
+    final bool canRefund = (status == OrderService.statusCompleted) && (refundStatus != 'Fully Refunded');
 
     if (!mounted) return;
     showDialog(
@@ -448,6 +505,13 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               Row(
                 children: [
                   _statusBadge(status),
+                  if (refundStatus == 'Partially Refunded') ...[
+                    const SizedBox(width: 6),
+                    _refundStatusBadge('PARTIAL REFUND', const Color(0xFFFFF7ED), const Color(0xFFF59E0B)),
+                  ] else if (refundStatus == 'Fully Refunded') ...[
+                    const SizedBox(width: 6),
+                    _refundStatusBadge('REFUNDED', const Color(0xFFF5F3FF), const Color(0xFF8B5CF6)),
+                  ],
                   const Spacer(),
                   Text(_formatDateTime(createdAt), style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w500, color: Colors.black87)),
                 ],
@@ -536,6 +600,21 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                       style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: AppConstants.posGreen)),
                 ],
               ),
+              if (totalRefunded > 0) ...[
+                const SizedBox(height: 4),
+                _summaryRow('Refunded Amount', totalRefunded, prefix: '- ', color: const Color(0xFFF59E0B)),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    Text('Net Amount:', style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: Colors.black)),
+                    const Spacer(),
+                    Text(
+                      '₹${(grandTotal - totalRefunded).clamp(0.0, double.infinity).toStringAsFixed(2)}',
+                      style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w800, color: const Color(0xFF1E293B)),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -561,6 +640,35 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                     style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13),
                   ),
                 ),
+                if (canRefund) ...[
+                  const SizedBox(width: 8),
+                  ElevatedButton.icon(
+                    onPressed: () async {
+                      Navigator.pop(ctx);
+                      final res = await showRefundDialog(context, rawOrder: order);
+                      if (res != null && res['success'] == true) {
+                        _showSnackBar(
+                          'Refund processed: ₹${AppConstants.parseDouble(res['refund']?['refund_total_amount']).toStringAsFixed(2)}',
+                        );
+                        _fetchData();
+                        if (mounted) {
+                          _promptPrintRefundReceipt(res['refund'] as Map<String, dynamic>?);
+                        }
+                      }
+                    },
+                    icon: const Icon(Icons.assignment_return_rounded, size: 16, color: Colors.white),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFF59E0B),
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    label: Text(
+                      'Refund',
+                      style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13),
+                    ),
+                  ),
+                ],
                 const Spacer(),
                 TextButton(
                   onPressed: () => Navigator.pop(ctx),
@@ -896,7 +1004,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     );
   }
 
-  Widget _summaryRow(String label, double value, {String prefix = ''}) {
+  Widget _summaryRow(String label, double value, {String prefix = '', Color? color}) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(
@@ -904,7 +1012,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
           Text(label, style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w500, color: Colors.black87)),
           const Spacer(),
           Text('$prefix₹${value.toStringAsFixed(2)}',
-              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black)),
+              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: color ?? Colors.black)),
         ],
       ),
     );
@@ -1395,13 +1503,15 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   }
 
   Widget _buildOrderRow(Map<String, dynamic> ord) {
-    final orderNum   = ord['order_number'] as String? ?? 'ORD-0000';
-    final createdAt  = ord['created_at']   as String?;
-    final orderType  = ord['order_type']   as String? ?? 'QuickSale';
-    final tableName  = ord['table_name']   as String?;
-    final status     = ord['order_status'] as String? ?? 'Pending';
-    final grandTotal = AppConstants.parseDouble(ord['grand_total']);
-    final isPending  = (status == 'Pending');
+    final orderNum     = ord['order_number'] as String? ?? 'ORD-0000';
+    final createdAt    = ord['created_at']   as String?;
+    final orderType    = ord['order_type']   as String? ?? 'QuickSale';
+    final tableName    = ord['table_name']   as String?;
+    final status       = ord['order_status'] as String? ?? 'Pending';
+    final refundStatus = ord['refund_status'] as String? ?? 'No Refund';
+    final refundedAmt  = AppConstants.parseDouble(ord['total_refunded_amount']);
+    final grandTotal   = AppConstants.parseDouble(ord['grand_total']);
+    final isPending    = (status == 'Pending');
 
     String tableCustomerText = 'Takeaway';
     if (orderType == 'DineIn') {
@@ -1468,26 +1578,76 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               ),
             ),
 
-            // Status Badge
+            // Status Badge & Refund Badge
             Expanded(
               flex: 3,
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: _statusBadge(status),
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    _statusBadge(status),
+                    if (refundStatus == 'Partially Refunded')
+                      _refundStatusBadge('PARTIAL REFUND', const Color(0xFFFFF7ED), const Color(0xFFF59E0B)),
+                    if (refundStatus == 'Fully Refunded')
+                      _refundStatusBadge('REFUNDED', const Color(0xFFF5F3FF), const Color(0xFF8B5CF6)),
+                  ],
+                ),
               ),
             ),
 
             // Total Amount
             Expanded(
               flex: 2,
-              child: Text(
-                '₹${grandTotal.toStringAsFixed(2)}',
-                textAlign: TextAlign.right,
-                style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '₹${grandTotal.toStringAsFixed(2)}',
+                    textAlign: TextAlign.right,
+                    style: GoogleFonts.inter(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: refundStatus == 'Fully Refunded' ? const Color(0xFF94A3B8) : AppConstants.posTextDark,
+                      decoration: refundStatus == 'Fully Refunded' ? TextDecoration.lineThrough : null,
+                    ),
+                  ),
+                  if (refundedAmt > 0)
+                    Text(
+                      'Ref: -₹${refundedAmt.toStringAsFixed(2)}',
+                      textAlign: TextAlign.right,
+                      style: GoogleFonts.inter(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFFF59E0B),
+                      ),
+                    ),
+                ],
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _refundStatusBadge(String label, Color bg, Color fg) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(10)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(width: 5, height: 5, decoration: BoxDecoration(shape: BoxShape.circle, color: fg)),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: GoogleFonts.inter(fontSize: 9, fontWeight: FontWeight.w800, color: fg),
+          ),
+        ],
       ),
     );
   }

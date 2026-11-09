@@ -180,6 +180,68 @@ class ReceiptService {
     );
   }
 
+  /// Builds a Refund Credit Note receipt payload and shows the preview dialog.
+  static Future<void> printRefundReceipt(
+    BuildContext context, {
+    required Map<String, dynamic> refundData,
+    String? businessName,
+  }) async {
+    if (!PrintGate.allowed) return;
+
+    if (!await PrinterService.instance.isRoleActive(ReceiptRole.orderReceipt)) {
+      return;
+    }
+    if (!context.mounted) return;
+
+    final resolvedName = businessName ?? await resolveBusinessName();
+    if (!context.mounted) return;
+
+    final refundNum = refundData['refund_number'] as String? ?? 'RFND-0000';
+    final orderNum  = refundData['order_number'] as String? ?? '';
+    final reason    = refundData['refund_reason'] as String? ?? 'Refund';
+    final payMethod = refundData['refund_payment_method'] as String? ?? 'Cash';
+    final total     = AppConstants.parseDouble(refundData['refund_total_amount']);
+    final subtotal  = AppConstants.parseDouble(refundData['refund_subtotal']);
+    final discount  = AppConstants.parseDouble(refundData['refund_discount_amount']);
+    final taxAmount = AppConstants.parseDouble(refundData['refund_tax_amount']);
+
+    final itemsList = refundData['items'] as List<dynamic>? ?? [];
+    final receiptItems = <ReceiptItem>[];
+
+    for (var i = 0; i < itemsList.length; i++) {
+      final it = itemsList[i] as Map<String, dynamic>;
+      final name = it['product_name'] as String? ?? 'Item';
+      final qty  = AppConstants.parseInt(it['refund_quantity'], 1);
+      final lineTot = AppConstants.parseDouble(it['item_net_refund']);
+      receiptItems.add(
+        ReceiptItem(
+          cartItemId: i + 1,
+          name: '$name (REFUND)',
+          quantity: qty,
+          lineTotal: lineTot,
+        ),
+      );
+    }
+
+    final refundOrder = ReceiptOrder(
+      orderNumber: '$refundNum (Order #$orderNum)',
+      status: 'REFUNDED ($payMethod)',
+      subtotal: subtotal,
+      discount: discount,
+      taxAmount: taxAmount,
+      total: total,
+      createdAt: DateTime.now(),
+      customerName: 'Reason: $reason',
+    );
+
+    await showReceiptPreview(
+      context: context,
+      order: refundOrder,
+      items: receiptItems,
+      businessName: '$resolvedName [REFUND RECEIPT]',
+    );
+  }
+
   /// Prints an order's kitchen copy, exactly once across the whole system.
   ///
   /// Every route to a kitchen printer comes through here — auto-print when an

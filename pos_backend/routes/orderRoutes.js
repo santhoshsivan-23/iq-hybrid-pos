@@ -14,6 +14,9 @@ const {
   claimKitchenBatch,
   settleKitchenBatch,
   getKitchenPending,
+  getRefundableOrder,
+  processRefund,
+  getOrderRefunds,
 } = require('../controllers/orderController');
 
 // Optional, not required: these routes have always accepted anonymous calls and
@@ -33,6 +36,11 @@ router.post('/append-table/:tableId', appendItemsToTableOrder);
 router.get('/:id',                    getOrderById);
 router.put('/:id/status',             updateOrderStatus);
 router.post('/:id/kitchen-print',     claimKitchenPrint);
+
+// Refund routes
+router.get('/:id/refundable',         getRefundableOrder);
+router.post('/:id/refund',            processRefund);
+router.get('/:id/refunds',            getOrderRefunds);
 
 // Incremental Kitchen In. Registered before the bare '/:id' patterns would
 // matter — Express matches in order and these are all longer paths, so the

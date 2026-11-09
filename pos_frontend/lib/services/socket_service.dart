@@ -341,6 +341,13 @@ class SocketService {
       _orderCreatedCtrl.add(event);
     });
 
+    socket.on('order.refunded', (data) {
+      final event = _parseOrder(data);
+      if (event != null) {
+        _orderChangedCtrl.add(event);
+      }
+    });
+
     // ── Kitchen-ticket events (additive — order events above untouched) ───
     socket.on('kitchen_ticket_created', (data) {
       final event = _parseTicket(data);

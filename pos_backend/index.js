@@ -41,6 +41,7 @@ const {
   ensureReportJobsSchema,
   ensureSuperAdminSchema,
   ensureEmailSendersSchema,
+  ensureRefundSchema,
 } = require('./config/ensureSchema');
 const cryptoUtil = require('./utils/cryptoUtil');
 const { requireAuth } = require('./middleware/requireAuth');
@@ -187,6 +188,8 @@ server.listen(PORT, async () => {
   await ensureSuperAdminSchema();
   // Email senders Gmail OAuth schema
   await ensureEmailSendersSchema();
+  // Order refunds schema
+  await ensureRefundSchema();
 });
 
 
