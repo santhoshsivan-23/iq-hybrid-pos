@@ -56,6 +56,28 @@ class RegisterClosedDialog extends StatelessWidget {
     return true;
   }
 
+  /// Handles a backend `{ "register_closed": true }` error payload on POS terminals.
+  ///
+  /// Syncs local register state (`isOpen = false`, `currentShift = null`), then:
+  /// - On Subterminals: opens [RegisterClosedDialog] directing staff to Primary.
+  /// - On Primary Terminal: opens [OpenShiftDialog] so the cashier can open a
+  ///   new shift without losing the current cart.
+  static Future<void> handleRegisterClosedResponse(
+    BuildContext context, {
+    String? customMessage,
+  }) {
+    CashFloatService.instance.isOpen.value = false;
+    CashFloatService.instance.currentShift.value = null;
+
+    final terminal = TerminalService.instance.current;
+    final isSub = terminal?.isSub ?? false;
+
+    if (isSub) {
+      return show(context, customMessage: customMessage);
+    }
+    return OpenShiftDialog.show(context);
+  }
+
   @override
   Widget build(BuildContext context) {
     const defaultMsg =

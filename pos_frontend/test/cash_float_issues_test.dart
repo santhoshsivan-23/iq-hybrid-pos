@@ -3279,4 +3279,313 @@ void main() {
       _assertNoException(tester, 'Terminal Shift Report date range layout at $viewport');
     }
   });
+
+  testWidgets(
+      'Close Shift Validation: Blocks closing and shows Dine-In & Takeaway uncompleted counts in a popup before Z-Report',
+      (tester) async {
+    int closeAttempts = 0;
+    int summaryCalls = 0;
+    int uncompletedCalls = 0;
+
+    Map<String, dynamic> uncompletedPayload = {
+      'dine_in_total': 2,
+      'dine_in_pending': 0,
+      'dine_in_kitchen_in': 2,
+      'takeaway_total': 5,
+      'takeaway_pending': 3,
+      'takeaway_kitchen_in': 2,
+      'other_total': 0,
+      'other_pending': 0,
+      'other_kitchen_in': 0,
+      'total': 7,
+    };
+
+    await _setupServices(expectedCash: 3500.0);
+
+    final mockClient = MockClient((request) async {
+      final path = request.url.path;
+      if (path.endsWith('/api/cash-float/current')) {
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'isOpen': true,
+            'shift': {
+              'id': 16,
+              'shift_number': 'SHIFT-20261110-005',
+              'business_id': '988',
+              'terminal_id': 3,
+              'terminal_name': 'New Terminal',
+              'terminal_type': 'Primary',
+              'opened_by_user_id': 19,
+              'opened_by_username': 'santhosh',
+              'status': 'Open',
+              'opened_at': '2026-11-10T03:50:51.000Z',
+              'opening_float': 1000,
+              'total_cash_in': 0,
+              'total_cash_out': 0,
+              'total_cash_sales': 2500,
+              'total_cash_refunds': 0,
+              'expected_cash': 3500,
+            },
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/api/cash-float/uncompleted-orders') && request.method == 'GET') {
+        uncompletedCalls++;
+        final total = (uncompletedPayload['total'] as num?)?.toInt() ?? 0;
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'has_uncompleted_orders': total > 0,
+            'uncompleted_orders': uncompletedPayload,
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/api/cash-float/close') && request.method == 'POST') {
+        closeAttempts++;
+        final total = (uncompletedPayload['total'] as num?)?.toInt() ?? 0;
+        if (total > 0) {
+          return http.Response(
+            jsonEncode({
+              'success': false,
+              'has_uncompleted_orders': true,
+              'message': 'Cannot close shift while uncompleted orders remain.',
+              'uncompleted_orders': uncompletedPayload,
+            }),
+            400,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'message': 'Shift closed.',
+            'shift': {'id': 16, 'status': 'Closed'},
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/api/cash-float/summary/16')) {
+        summaryCalls++;
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'summary': {
+              'shift_number': 'SHIFT-20261110-005',
+              'terminal_name': 'New Terminal',
+              'status': 'Closed',
+              'opening_float': 1000,
+              'expected_cash': 3500,
+              'actual_cash': 3500,
+              'discrepancy': 0,
+            },
+          }),
+          200,
+        );
+      }
+      return http.Response('{"success":false}', 404);
+    });
+
+    CashFloatService.instance.client = mockClient;
+    await CashFloatService.instance.fetchCurrentShift();
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 800);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final darkAppTheme = ThemeData.dark().copyWith(
+      scaffoldBackgroundColor: AppConstants.backgroundDark,
+      textTheme: ThemeData.dark().textTheme.apply(
+        bodyColor: AppConstants.textPrimary,
+        displayColor: AppConstants.textPrimary,
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: darkAppTheme,
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) => Center(
+              child: ElevatedButton(
+                onPressed: () => CloseShiftDialog.show(ctx),
+                child: const Text('OPEN_CLOSE_SHIFT'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('OPEN_CLOSE_SHIFT'));
+    await tester.pumpAndSettle();
+
+    // 1. Click Save, Close & Print Z-Report without even entering notes first -> uncompleted orders popup blocks immediately!
+    await tester.tap(find.text('Save, Close & Print Z-Report'));
+    await tester.pumpAndSettle();
+    _assertNoException(tester, 'Uncompleted orders blocking popup open');
+
+    expect(uncompletedCalls, 1);
+    expect(closeAttempts, 0);
+    expect(summaryCalls, 0);
+    expect(CashFloatService.instance.isOpen.value, isTrue);
+
+    expect(find.text('Cannot Close Cash Register'), findsOneWidget);
+    expect(find.text('Dine-In: 2 orders not yet completed.'), findsOneWidget);
+    expect(find.text('Takeaway: 5 orders not yet completed.'), findsOneWidget);
+    expect(find.text('Kitchen In: 2'), findsNWidgets(2));
+    expect(find.text('Pending: 0'), findsOneWidget);
+    expect(find.text('Pending: 3'), findsOneWidget);
+
+    // Verify light visible dialog contrast under ThemeData.dark() and responsive layout
+    final blockingDialog = tester.widgetList<AlertDialog>(find.byType(AlertDialog)).last;
+    expect(blockingDialog.backgroundColor, Colors.white);
+    expect(
+      tester.widget<Text>(find.text('Cannot Close Cash Register')).style?.color,
+      AppConstants.posTextDark,
+    );
+
+    for (final viewport in const [Size(1024, 768), Size(1400, 900), Size(1280, 800)]) {
+      tester.view.physicalSize = viewport;
+      await tester.pumpAndSettle();
+      _assertNoException(tester, 'Uncompleted orders popup at $viewport');
+    }
+
+    // Dismiss popup -> CloseShiftDialog remains open & shift still open
+    await tester.tap(find.text('OK, Understood'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CloseShiftDialog), findsOneWidget);
+    expect(CashFloatService.instance.isOpen.value, isTrue);
+
+    // 2. Clear Takeaway orders (Dine-In still has 1 order) -> STILL blocked with singular wording!
+    uncompletedPayload = {
+      'dine_in_total': 1,
+      'dine_in_pending': 0,
+      'dine_in_kitchen_in': 1,
+      'takeaway_total': 0,
+      'takeaway_pending': 0,
+      'takeaway_kitchen_in': 0,
+      'other_total': 0,
+      'other_pending': 0,
+      'other_kitchen_in': 0,
+      'total': 1,
+    };
+    await tester.tap(find.text('Save, Close & Print Z-Report'));
+    await tester.pumpAndSettle();
+    _assertNoException(tester, 'Single Dine-In order blocking popup');
+
+    expect(find.text('Dine-In: 1 order not yet completed.'), findsOneWidget);
+    expect(find.text('Takeaway: 0 orders not yet completed.'), findsOneWidget);
+    expect(closeAttempts, 0);
+    expect(CashFloatService.instance.isOpen.value, isTrue);
+
+    await tester.tap(find.text('OK, Understood'));
+    await tester.pumpAndSettle();
+
+    // 3. Race condition fallback: precheck shows 0, then concurrent Takeaway order hits /close -> backend 400 triggers popup!
+    bool simulatedRaceTriggered = false;
+    CashFloatService.instance.client = MockClient((request) async {
+      final path = request.url.path;
+      if (path.endsWith('/api/cash-float/uncompleted-orders')) {
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'has_uncompleted_orders': false,
+            'uncompleted_orders': {
+              'dine_in_total': 0,
+              'dine_in_pending': 0,
+              'dine_in_kitchen_in': 0,
+              'takeaway_total': 0,
+              'takeaway_pending': 0,
+              'takeaway_kitchen_in': 0,
+              'total': 0,
+            },
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/api/cash-float/close') && request.method == 'POST') {
+        closeAttempts++;
+        if (!simulatedRaceTriggered) {
+          simulatedRaceTriggered = true;
+          return http.Response(
+            jsonEncode({
+              'success': false,
+              'has_uncompleted_orders': true,
+              'message': 'Cannot close Cash Register shift while uncompleted orders exist (Takeaway: 2 orders not yet completed).',
+              'uncompleted_orders': {
+                'dine_in_total': 0,
+                'dine_in_pending': 0,
+                'dine_in_kitchen_in': 0,
+                'takeaway_total': 2,
+                'takeaway_pending': 2,
+                'takeaway_kitchen_in': 0,
+                'total': 2,
+              },
+            }),
+            400,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'message': 'Shift closed.',
+            'shift': {'id': 16, 'status': 'Closed'},
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/api/cash-float/summary/16')) {
+        summaryCalls++;
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'summary': {
+              'shift_number': 'SHIFT-20261110-005',
+              'terminal_name': 'New Terminal',
+              'status': 'Closed',
+              'opening_float': 1000,
+              'expected_cash': 3500,
+              'actual_cash': 3500,
+              'discrepancy': 0,
+            },
+          }),
+          200,
+        );
+      }
+      return http.Response('{"success":false}', 404);
+    });
+
+    // Enter exact cash (7 x 500 = 3500) so variance check passes into /close
+    await tester.enterText(find.byType(TextField).at(0), '7');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Save, Close & Print Z-Report'));
+    await tester.pumpAndSettle();
+    _assertNoException(tester, 'Race-condition close 400 blocking popup');
+
+    expect(closeAttempts, 1);
+    expect(summaryCalls, 0);
+    expect(CashFloatService.instance.isOpen.value, isTrue);
+    expect(find.text('Cannot Close Cash Register'), findsOneWidget);
+    expect(find.text('Dine-In: 0 orders not yet completed.'), findsOneWidget);
+    expect(find.text('Takeaway: 2 orders not yet completed.'), findsOneWidget);
+
+    await tester.tap(find.text('OK, Understood'));
+    await tester.pumpAndSettle();
+
+    // 4. Finally all orders completed -> Save, Close & Print Z-Report closes shift & prints Z-Report
+    await tester.tap(find.text('Save, Close & Print Z-Report'));
+    for (int i = 0; i < 20 && find.byType(CloseShiftDialog).evaluate().isNotEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await tester.pumpAndSettle();
+    _assertNoException(tester, 'Submit close after uncompleted orders cleared');
+
+    expect(closeAttempts, 2);
+    expect(summaryCalls, 1);
+    expect(find.byType(CloseShiftDialog), findsNothing);
+    expect(CashFloatService.instance.isOpen.value, isFalse);
+  });
 }

@@ -814,6 +814,106 @@ async function addTransaction(req, res) {
 }
 
 /**
+ * Count uncompleted ('Pending' and 'KitchenIn') orders for a business, grouped
+ * separately by Dine-In ('DineIn') and Takeaway / Quick Sale ('QuickSale').
+ */
+async function queryUncompletedOrdersSummary(runner, businessId) {
+  const [rows] = await runner.execute(
+    `SELECT order_type, order_status, COUNT(*) AS cnt
+       FROM orders
+      WHERE business_id = ?
+        AND order_status IN ('Pending', 'KitchenIn')
+      GROUP BY order_type, order_status`,
+    [businessId]
+  );
+
+  let dineInPending = 0;
+  let dineInKitchenIn = 0;
+  let takeawayPending = 0;
+  let takeawayKitchenIn = 0;
+  let otherPending = 0;
+  let otherKitchenIn = 0;
+
+  for (const row of rows) {
+    const type = String(row.order_type || '').trim().toLowerCase();
+    const status = String(row.order_status || '').trim().toLowerCase();
+    const count = Number(row.cnt || 0);
+    const isKitchenIn = status === 'kitchenin';
+
+    if (type === 'dinein' || type === 'dine-in' || type === 'dine_in') {
+      if (isKitchenIn) dineInKitchenIn += count;
+      else dineInPending += count;
+    } else if (type === 'quicksale' || type === 'quick_sale' || type === 'takeaway') {
+      if (isKitchenIn) takeawayKitchenIn += count;
+      else takeawayPending += count;
+    } else {
+      if (isKitchenIn) otherKitchenIn += count;
+      else otherPending += count;
+    }
+  }
+
+  const dineInTotal = dineInPending + dineInKitchenIn;
+  const takeawayTotal = takeawayPending + takeawayKitchenIn;
+  const otherTotal = otherPending + otherKitchenIn;
+  const total = dineInTotal + takeawayTotal + otherTotal;
+
+  return {
+    dine_in_total: dineInTotal,
+    dine_in_pending: dineInPending,
+    dine_in_kitchen_in: dineInKitchenIn,
+    takeaway_total: takeawayTotal,
+    takeaway_pending: takeawayPending,
+    takeaway_kitchen_in: takeawayKitchenIn,
+    other_total: otherTotal,
+    other_pending: otherPending,
+    other_kitchen_in: otherKitchenIn,
+    total,
+  };
+}
+
+function formatUncompletedOrdersMessage(summary) {
+  const plural = (n) => (n === 1 ? 'order' : 'orders');
+  const parts = [];
+  if (summary.dine_in_total > 0) {
+    parts.push(`Dine-In: ${summary.dine_in_total} ${plural(summary.dine_in_total)} not yet completed`);
+  }
+  if (summary.takeaway_total > 0) {
+    parts.push(`Takeaway: ${summary.takeaway_total} ${plural(summary.takeaway_total)} not yet completed`);
+  }
+  if (summary.other_total > 0) {
+    parts.push(`Other: ${summary.other_total} ${plural(summary.other_total)} not yet completed`);
+  }
+  if (parts.length === 0) {
+    return 'No uncompleted orders found.';
+  }
+  return `Cannot close Cash Register shift while uncompleted orders exist (${parts.join('; ')}). Please complete or cancel all Pending and Kitchen In orders first.`;
+}
+
+/**
+ * GET /api/cash-float/uncompleted-orders
+ * Returns counts of uncompleted ('Pending' and 'KitchenIn') orders broken down
+ * separately by Dine-In and Takeaway (Quick Sale) for the caller's business.
+ */
+async function getUncompletedOrders(req, res) {
+  try {
+    const businessId = String(req.user?.business_id || '100').trim();
+    const summary = await queryUncompletedOrdersSummary(db, businessId);
+    return res.status(200).json({
+      success: true,
+      has_uncompleted_orders: summary.total > 0,
+      uncompleted_orders: summary,
+    });
+  } catch (error) {
+    console.error('getUncompletedOrders error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to check uncompleted orders.',
+      error: error.message,
+    });
+  }
+}
+
+/**
  * POST /api/cash-float/close
  * Reconciles and closes the active Cash Register shift on Primary Terminal.
  * Calculates:
@@ -823,7 +923,7 @@ async function addTransaction(req, res) {
  * - Broadcasts `cash_float:closed` via socket.
  */
 async function closeShift(req, res) {
-  const businessId = req.user?.business_id || '100';
+  const businessId = String(req.user?.business_id || '100').trim();
   const userId = req.user?.id;
   const username = req.user?.username || 'Cashier';
   const { shift_id, terminal_id, actual_cash, denominations_json, closing_notes } = req.body || {};
@@ -902,6 +1002,19 @@ async function closeShift(req, res) {
         });
       }
       shift = shiftRows[0];
+    }
+
+    // 1b. Block closing shift if any KitchenIn or Pending orders exist (Dine-In or Takeaway / QuickSale)
+    const uncompletedSummary = await queryUncompletedOrdersSummary(connection, businessId);
+    if (uncompletedSummary.total > 0) {
+      await connection.rollback();
+      connection.release();
+      return res.status(400).json({
+        success: false,
+        has_uncompleted_orders: true,
+        message: formatUncompletedOrdersMessage(uncompletedSummary),
+        uncompleted_orders: uncompletedSummary,
+      });
     }
 
     const openedAt = shift.opened_at;
@@ -1674,6 +1787,8 @@ async function getTerminalShiftReport(req, res) {
 module.exports = {
   getCashFloatStatus,
   getCurrentShift,
+  getUncompletedOrders,
+  queryUncompletedOrdersSummary,
   openShift,
   addTransaction,
   closeShift,

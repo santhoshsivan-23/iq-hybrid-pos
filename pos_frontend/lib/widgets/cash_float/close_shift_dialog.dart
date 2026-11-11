@@ -112,19 +112,32 @@ class _CloseShiftDialogState extends State<CloseShiftDialog> {
       return;
     }
 
+    setState(() {
+      _isSubmitting = true;
+      _error = null;
+    });
+
+    // Check uncompleted Kitchen In & Pending orders separately for Dine-In and Takeaway (Quick Sale)
+    final precheck = await CashFloatService.instance.fetchUncompletedOrders();
+    if (!mounted) return;
+
+    if (precheck != null && precheck.hasUncompletedOrders) {
+      setState(() => _isSubmitting = false);
+      await _showUncompletedOrdersBlockingDialog(precheck);
+      return;
+    }
+
     final actual = _actualCash;
     final expected = activeShift.expectedCash;
     final discrepancy = actual - expected;
 
     if (discrepancy.abs() > 0.01 && _closingNotesController.text.trim().isEmpty) {
-      setState(() => _error = 'Please provide an explanation in closing notes for the cash variance.');
+      setState(() {
+        _isSubmitting = false;
+        _error = 'Please provide an explanation in closing notes for the cash variance.';
+      });
       return;
     }
-
-    setState(() {
-      _isSubmitting = true;
-      _error = null;
-    });
 
     final res = await CashFloatService.instance.closeShift(
       actualCash: actual,
@@ -147,11 +160,279 @@ class _CloseShiftDialogState extends State<CloseShiftDialog> {
         ),
       );
     } else {
-      setState(() {
-        _isSubmitting = false;
-        _error = res['message'] ?? 'Failed to close shift.';
-      });
+      setState(() => _isSubmitting = false);
+      final blockedSummary = res['uncompleted_orders'];
+      if (res['has_uncompleted_orders'] == true && blockedSummary is UncompletedOrdersSummary) {
+        await _showUncompletedOrdersBlockingDialog(blockedSummary);
+      } else {
+        setState(() {
+          _error = res['message']?.toString() ?? 'Failed to close shift.';
+        });
+      }
     }
+  }
+
+  Future<void> _showUncompletedOrdersBlockingDialog(UncompletedOrdersSummary summary) {
+    String headline(String label, int count) =>
+        '$label: $count ${count == 1 ? 'order' : 'orders'} not yet completed.';
+
+    return showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierColor: Colors.black.withValues(alpha: 0.55),
+      builder: (ctx) {
+        return AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          titlePadding: const EdgeInsets.fromLTRB(24, 22, 24, 12),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+          actionsPadding: const EdgeInsets.fromLTRB(24, 16, 24, 20),
+          title: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEF2F2),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFFECACA)),
+                ),
+                child: const Icon(
+                  Icons.warning_amber_rounded,
+                  color: Color(0xFFDC2626),
+                  size: 24,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Cannot Close Cash Register',
+                      style: GoogleFonts.inter(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 17,
+                        color: AppConstants.posTextDark,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Uncompleted orders must be settled or cancelled first.',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        color: AppConstants.posTextMedium,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 460),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _uncompletedOrderTypeCard(
+                    title: 'Dine-In',
+                    headline: headline('Dine-In', summary.dineInTotal),
+                    totalCount: summary.dineInTotal,
+                    kitchenInCount: summary.dineInKitchenIn,
+                    pendingCount: summary.dineInPending,
+                    icon: Icons.restaurant_rounded,
+                  ),
+                  const SizedBox(height: 10),
+                  _uncompletedOrderTypeCard(
+                    title: 'Takeaway (Quick Sale)',
+                    headline: headline('Takeaway', summary.takeawayTotal),
+                    totalCount: summary.takeawayTotal,
+                    kitchenInCount: summary.takeawayKitchenIn,
+                    pendingCount: summary.takeawayPending,
+                    icon: Icons.shopping_bag_rounded,
+                  ),
+                  if (summary.otherTotal > 0) ...[
+                    const SizedBox(height: 10),
+                    _uncompletedOrderTypeCard(
+                      title: 'Other Orders',
+                      headline: headline('Other', summary.otherTotal),
+                      totalCount: summary.otherTotal,
+                      kitchenInCount: summary.otherKitchenIn,
+                      pendingCount: summary.otherPending,
+                      icon: Icons.receipt_long_rounded,
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFFBEB),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFFDE68A)),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(
+                          Icons.info_outline_rounded,
+                          size: 18,
+                          color: Color(0xFFD97706),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Shift closing is blocked while ${summary.total} uncompleted ${summary.total == 1 ? 'order remains' : 'orders remain'}. Complete or cancel all Kitchen In and Pending orders in Dine-In or Quick Sale, then close the shift.',
+                            style: GoogleFonts.inter(
+                              fontSize: 12,
+                              height: 1.4,
+                              fontWeight: FontWeight.w600,
+                              color: const Color(0xFF92400E),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            ElevatedButton.icon(
+              onPressed: () => Navigator.of(ctx).pop(),
+              icon: const Icon(Icons.check_rounded, size: 18),
+              label: Text(
+                'OK, Understood',
+                style: GoogleFonts.inter(fontWeight: FontWeight.w700),
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFDC2626),
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _uncompletedOrderTypeCard({
+    required String title,
+    required String headline,
+    required int totalCount,
+    required int kitchenInCount,
+    required int pendingCount,
+    required IconData icon,
+  }) {
+    final hasOrders = totalCount > 0;
+    final bg = hasOrders ? const Color(0xFFFEF2F2) : const Color(0xFFECFDF5);
+    final border = hasOrders ? const Color(0xFFFECACA) : const Color(0xFFA7F3D0);
+    final accent = hasOrders ? const Color(0xFFDC2626) : const Color(0xFF059669);
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: border),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: border),
+            ),
+            child: Icon(icon, size: 18, color: accent),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: GoogleFonts.inter(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: border),
+                      ),
+                      child: Text(
+                        '$totalCount',
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: accent,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  headline,
+                  style: GoogleFonts.inter(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: accent,
+                  ),
+                ),
+                if (hasOrders) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      _statusChip('Kitchen In: $kitchenInCount', accent, border),
+                      _statusChip('Pending: $pendingCount', accent, border),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _statusChip(String label, Color textColor, Color borderColor) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: borderColor),
+      ),
+      child: Text(
+        label,
+        style: GoogleFonts.inter(
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: textColor,
+        ),
+      ),
+    );
   }
 
   static const Color _inputFill = Color(0xFFF9FAFB);

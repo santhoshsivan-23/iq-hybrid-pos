@@ -179,7 +179,10 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
     } else {
       setState(() => _completingIds.remove(orderId));
       if (res['register_closed'] == true) {
-        RegisterClosedDialog.show(context, customMessage: res['message'] as String?);
+        RegisterClosedDialog.handleRegisterClosedResponse(
+          context,
+          customMessage: res['message'] as String?,
+        );
       } else {
         _showSnackBar(
           res['message'] as String? ?? 'Failed to complete order',

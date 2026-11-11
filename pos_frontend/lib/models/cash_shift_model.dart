@@ -274,3 +274,75 @@ class CashRegisterStatusModel {
   }
 }
 
+/// Breakdown of uncompleted ('Pending' and 'KitchenIn') orders blocking shift close.
+class UncompletedOrdersSummary {
+  final int dineInTotal;
+  final int dineInPending;
+  final int dineInKitchenIn;
+  final int takeawayTotal;
+  final int takeawayPending;
+  final int takeawayKitchenIn;
+  final int otherTotal;
+  final int otherPending;
+  final int otherKitchenIn;
+  final int total;
+
+  const UncompletedOrdersSummary({
+    required this.dineInTotal,
+    required this.dineInPending,
+    required this.dineInKitchenIn,
+    required this.takeawayTotal,
+    required this.takeawayPending,
+    required this.takeawayKitchenIn,
+    this.otherTotal = 0,
+    this.otherPending = 0,
+    this.otherKitchenIn = 0,
+    required this.total,
+  });
+
+  bool get hasUncompletedOrders => total > 0;
+
+  factory UncompletedOrdersSummary.fromJson(Map<String, dynamic> json) {
+    int parseInt(dynamic v) {
+      if (v is int) return v;
+      if (v is num) return v.toInt();
+      return int.tryParse(v?.toString() ?? '') ?? 0;
+    }
+
+    final dPending = parseInt(json['dine_in_pending']);
+    final dKitchen = parseInt(json['dine_in_kitchen_in']);
+    final dTotal = json.containsKey('dine_in_total')
+        ? parseInt(json['dine_in_total'])
+        : (dPending + dKitchen);
+
+    final tPending = parseInt(json['takeaway_pending']);
+    final tKitchen = parseInt(json['takeaway_kitchen_in']);
+    final tTotal = json.containsKey('takeaway_total')
+        ? parseInt(json['takeaway_total'])
+        : (tPending + tKitchen);
+
+    final oPending = parseInt(json['other_pending']);
+    final oKitchen = parseInt(json['other_kitchen_in']);
+    final oTotal = json.containsKey('other_total')
+        ? parseInt(json['other_total'])
+        : (oPending + oKitchen);
+
+    final total = json.containsKey('total')
+        ? parseInt(json['total'])
+        : (dTotal + tTotal + oTotal);
+
+    return UncompletedOrdersSummary(
+      dineInTotal: dTotal,
+      dineInPending: dPending,
+      dineInKitchenIn: dKitchen,
+      takeawayTotal: tTotal,
+      takeawayPending: tPending,
+      takeawayKitchenIn: tKitchen,
+      otherTotal: oTotal,
+      otherPending: oPending,
+      otherKitchenIn: oKitchen,
+      total: total,
+    );
+  }
+}
+

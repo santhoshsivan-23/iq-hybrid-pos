@@ -376,7 +376,10 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                     _fetchData();
                   } else if (mounted) {
                     if (res['register_closed'] == true) {
-                      RegisterClosedDialog.show(context, customMessage: res['message'] as String?);
+                      RegisterClosedDialog.handleRegisterClosedResponse(
+                        context,
+                        customMessage: res['message'] as String?,
+                      );
                     } else {
                       _showSnackBar(res['message'] as String? ?? 'Failed to complete order.', isError: true);
                     }

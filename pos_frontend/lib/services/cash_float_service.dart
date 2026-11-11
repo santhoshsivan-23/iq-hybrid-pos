@@ -269,6 +269,34 @@ class CashFloatService {
     }
   }
 
+  /// Checks for uncompleted ('Pending' and 'KitchenIn') orders grouped by
+  /// Dine-In and Takeaway (Quick Sale) before closing the cash register shift.
+  Future<UncompletedOrdersSummary?> fetchUncompletedOrders() async {
+    try {
+      final headers = await _headers();
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/uncompleted-orders');
+      final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 10));
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        return null;
+      }
+
+      final data = jsonDecode(res.body);
+      if (data is! Map<String, dynamic>) {
+        return null;
+      }
+
+      if (data['success'] == true && data['uncompleted_orders'] is Map) {
+        return UncompletedOrdersSummary.fromJson(
+          Map<String, dynamic>.from(data['uncompleted_orders'] as Map),
+        );
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[CashFloatService] fetchUncompletedOrders error: $e');
+      return null;
+    }
+  }
+
   /// Reconciles and closes the active shift, kicks the drawer, and prints the Z-Report.
   Future<Map<String, dynamic>> closeShift({
     required double actualCash,
@@ -326,7 +354,21 @@ class CashFloatService {
         };
       }
 
-      return {'success': false, 'message': data['message'] ?? 'Failed to close shift.'};
+      UncompletedOrdersSummary? uncompletedOrders;
+      if (data['uncompleted_orders'] is Map) {
+        uncompletedOrders = UncompletedOrdersSummary.fromJson(
+          Map<String, dynamic>.from(data['uncompleted_orders'] as Map),
+        );
+      }
+      final hasUncompleted = data['has_uncompleted_orders'] == true ||
+          (uncompletedOrders?.hasUncompletedOrders ?? false);
+
+      return {
+        'success': false,
+        'message': data['message'] ?? 'Failed to close shift.',
+        if (hasUncompleted) 'has_uncompleted_orders': true,
+        'uncompleted_orders': ?uncompletedOrders,
+      };
     } catch (e) {
       return {'success': false, 'message': 'Network error: $e'};
     } finally {

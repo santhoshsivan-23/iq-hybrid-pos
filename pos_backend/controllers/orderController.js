@@ -109,6 +109,34 @@ async function resolveTerminal(terminalId, businessId) {
   return rows[0] || null;
 }
 
+/**
+ * Check whether an active ('Open') Cash Register shift exists in `cash_shifts`
+ * for the given business. Returns its shift id or null when closed.
+ */
+async function findOpenCashShiftId(businessId) {
+  const [openShifts] = await db.execute(
+    `SELECT id FROM cash_shifts WHERE business_id = ? AND status = 'Open' LIMIT 1`,
+    [String(businessId || '100').trim()]
+  );
+  return openShifts.length > 0 ? openShifts[0].id : null;
+}
+
+/**
+ * Standard HTTP 400 error payload returned when any POS order action is
+ * attempted while the Cash Register shift is Closed.
+ */
+function buildRegisterClosedError(terminalType) {
+  const isSub = terminalType === 'Sub';
+  return {
+    success: false,
+    register_closed: true,
+    terminal_type: terminalType || 'Primary',
+    message: isSub
+      ? 'Cash Register is not opened for today. Please open the Cash Register from the Primary Terminal before placing or completing orders.'
+      : 'Cash Register shift is closed. Please open the Cash Register before placing or completing orders.',
+  };
+}
+
 // POST /api/orders - Create Order (QuickSale or DineIn)
 async function createOrder(req, res) {
   try {
@@ -215,23 +243,20 @@ async function createOrder(req, res) {
     const userId = req.user?.id ?? null;
     const userName = req.user?.username ?? null;
 
-    // Cash Shift linkage: find active Primary shift for this business
-    let cashShiftId = null;
-    const [openShifts] = await db.execute(
-      `SELECT id FROM cash_shifts WHERE business_id = ? AND status = 'Open' LIMIT 1`,
-      [businessId]
-    );
-    if (openShifts.length > 0) {
-      cashShiftId = openShifts[0].id;
-    }
+    // Cash Shift linkage & validation: check active Open shift in DB first
+    const cashShiftId = await findOpenCashShiftId(businessId);
+    const isPosTerminal = termType === 'Primary' || termType === 'Sub';
 
-    // Subterminal cash restriction: if Subterminal attempts cash sale when register is closed
-    if (String(paymentVal || '').trim().toLowerCase() === 'cash' && termType === 'Sub' && !cashShiftId) {
-      return res.status(400).json({
-        success: false,
-        message: 'Cash Register is not opened for today. Please open the Cash Register from the Primary Terminal before proceeding with cash sales.',
-        register_closed: true,
-      });
+    // Block POS terminals (Primary or Sub) from creating Pending / KitchenIn /
+    // Completed orders when no Cash Register shift is Open.
+    // Smart Ordering QR orders and Cancelled status remain unaffected.
+    if (
+      paymentChannel !== 'Smart Ordering' &&
+      isPosTerminal &&
+      statusVal !== 'Cancelled' &&
+      !cashShiftId
+    ) {
+      return res.status(400).json(buildRegisterClosedError(termType));
     }
 
     // Check if an active KitchenIn order already exists for this DineIn table
@@ -691,35 +716,35 @@ async function updateOrderStatus(req, res) {
     const actingTermOnUpdate = (reqTermIdParsed && !isNaN(reqTermIdParsed))
       ? await resolveTerminal(reqTermIdParsed, orderRow.business_id || '100')
       : null;
+    const actingTermType = actingTermOnUpdate?.terminal_type ?? null;
+    const isPosTerminalUpdate = actingTermType === 'Primary' || actingTermType === 'Sub';
 
     let attachShiftId = orderRow.cash_shift_id;
-    if (order_status === 'Completed' && orderRow.order_status !== 'Completed') {
-      let needsActiveShift = !attachShiftId;
-      if (attachShiftId) {
-        const [linkedShifts] = await db.execute(
-          'SELECT status FROM cash_shifts WHERE id = ? LIMIT 1',
-          [attachShiftId]
-        );
-        if (linkedShifts.length === 0 || linkedShifts[0].status !== 'Open') {
-          needsActiveShift = true;
-        }
+    if (order_status !== 'Cancelled') {
+      const openShiftId = await findOpenCashShiftId(orderRow.business_id || '100');
+
+      // Block POS terminals from moving orders into Pending / KitchenIn / Completed
+      // while the Cash Register shift is Closed.
+      if (isPosTerminalUpdate && !openShiftId) {
+        return res.status(400).json(buildRegisterClosedError(actingTermType));
       }
-      if (needsActiveShift) {
-        const [openShifts] = await db.execute(
-          `SELECT id FROM cash_shifts WHERE business_id = ? AND status = 'Open' LIMIT 1`,
-          [orderRow.business_id || '100']
-        );
-        if (openShifts.length > 0) {
-          attachShiftId = openShifts[0].id;
-        } else if (String(effectivePaymentMethod).trim().toLowerCase() === 'cash') {
-          if (actingTermOnUpdate && actingTermOnUpdate.terminal_type === 'Sub') {
-            return res.status(400).json({
-              success: false,
-              register_closed: true,
-              message: 'Cash Register is not opened for today. Please open the Cash Register from the Primary Terminal before proceeding with cash sales.'
-            });
+
+      if (order_status === 'Completed' && orderRow.order_status !== 'Completed') {
+        let needsActiveShift = !attachShiftId;
+        if (attachShiftId) {
+          const [linkedShifts] = await db.execute(
+            'SELECT status FROM cash_shifts WHERE id = ? LIMIT 1',
+            [attachShiftId]
+          );
+          if (linkedShifts.length === 0 || linkedShifts[0].status !== 'Open') {
+            needsActiveShift = true;
           }
         }
+        if (needsActiveShift && openShiftId) {
+          attachShiftId = openShiftId;
+        }
+      } else if (!attachShiftId && openShiftId) {
+        attachShiftId = openShiftId;
       }
     }
 

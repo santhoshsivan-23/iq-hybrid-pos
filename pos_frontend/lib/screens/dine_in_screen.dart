@@ -1586,10 +1586,17 @@ class _DineInScreenState extends State<DineInScreen>
         ),
       );
     } else {
-      _showSnackBar(
-        res['message'] ?? 'Failed to send to kitchen',
-        isError: true,
-      );
+      if (res['register_closed'] == true) {
+        RegisterClosedDialog.handleRegisterClosedResponse(
+          context,
+          customMessage: res['message'] as String?,
+        );
+      } else {
+        _showSnackBar(
+          res['message'] ?? 'Failed to send to kitchen',
+          isError: true,
+        );
+      }
     }
   }
 
@@ -1727,7 +1734,10 @@ class _DineInScreenState extends State<DineInScreen>
       if (saveRes['success'] != true) {
         Navigator.pop(context);
         if (saveRes['register_closed'] == true) {
-          RegisterClosedDialog.show(context, customMessage: saveRes['message'] as String?);
+          RegisterClosedDialog.handleRegisterClosedResponse(
+            context,
+            customMessage: saveRes['message'] as String?,
+          );
         } else {
           _showSnackBar(
             saveRes['message'] ?? 'Failed to save the order',
@@ -1925,7 +1935,10 @@ class _DineInScreenState extends State<DineInScreen>
       );
     } else {
       if (res['register_closed'] == true) {
-        RegisterClosedDialog.show(context, customMessage: res['message'] as String?);
+        RegisterClosedDialog.handleRegisterClosedResponse(
+          context,
+          customMessage: res['message'] as String?,
+        );
       } else {
         _showSnackBar(
           res['message'] ?? 'Failed to complete order',

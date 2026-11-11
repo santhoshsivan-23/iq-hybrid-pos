@@ -2257,7 +2257,10 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       );
     } else {
       if (res['register_closed'] == true) {
-        RegisterClosedDialog.show(context, customMessage: res['message'] as String?);
+        RegisterClosedDialog.handleRegisterClosedResponse(
+          context,
+          customMessage: res['message'] as String?,
+        );
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(

@@ -4,6 +4,7 @@ const { attachUser } = require('../middleware/attachUser');
 const {
   getCashFloatStatus,
   getCurrentShift,
+  getUncompletedOrders,
   openShift,
   addTransaction,
   closeShift,
@@ -23,6 +24,9 @@ router.get('/status', getCashFloatStatus);
 
 // Active shift details with live dynamic totals
 router.get('/current', getCurrentShift);
+
+// Pre-close check for uncompleted Pending/KitchenIn orders by Dine-In & Takeaway
+router.get('/uncompleted-orders', getUncompletedOrders);
 
 // Shift lifecycle & movements (Primary Terminal only)
 router.post('/open', openShift);
