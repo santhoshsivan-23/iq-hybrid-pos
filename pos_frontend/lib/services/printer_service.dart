@@ -900,6 +900,56 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     );
   }
 
+  /// Sends raw ESC/POS bytes (e.g. cash drawer kick, custom slips) to all active receipt printers.
+  Future<PrintResult> sendRawBytes(
+    Uint8List rawBytes, {
+    ReceiptRole role = ReceiptRole.orderReceipt,
+  }) async {
+    final printers = await printersForRole(role);
+    final targetPrinters = printers.isNotEmpty
+        ? printers
+        : (await list()).where((p) => p.isEnabled).toList();
+
+    if (targetPrinters.isEmpty) {
+      return const PrintResult(
+        success: false,
+        error: 'No active printer configured for receipt/drawer output.',
+      );
+    }
+
+    final printed = <String>[];
+    final failures = <String>[];
+
+    for (final printer in targetPrinters) {
+      try {
+        if (printer.connectionType == 'lan') {
+          await sendToLanPrinter(printer.ipAddress, printer.port, rawBytes);
+        } else {
+          await sendRawToUsb(
+            deviceName: printer.usbDeviceKey ?? printer.printerName,
+            bytes: rawBytes,
+          );
+        }
+        printed.add(printer.printerName);
+      } catch (err) {
+        failures.add('${printer.printerName}: ${_message(err)}');
+      }
+    }
+
+    if (printed.isEmpty) {
+      return PrintResult(
+        success: false,
+        error: 'Printing failed on ${failures.join('; ')}',
+      );
+    }
+
+    return PrintResult(
+      success: true,
+      printerName: printed.join(', '),
+      error: failures.isEmpty ? null : 'Failed on: ${failures.join('; ')}',
+    );
+  }
+
   // ── SMALL PATH HELPERS (avoids a `path` package dependency) ───
 
   static String _message(Object err) {

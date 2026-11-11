@@ -260,9 +260,26 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
   ]);
 
   // ── Item rows ──
-  for (final item in items) {
-    parts.add(_bytes(
-        '${itemRow('${item.quantity}x', item.name, formatMoney(item.lineTotal), width)}\n'));
+  final displayItems = ReceiptData.partitionItemsForDisplay(items);
+  final priceWidth = (width * 0.25).floor() < 12 ? (width * 0.25).floor() : 12;
+  const qtyWidth = 5;
+  final nameWidth = width - qtyWidth - priceWidth - 1;
+
+  for (final item in displayItems) {
+    if (item.isRefunded) {
+      final labeledName = '${item.name} (Refunded)';
+      if (labeledName.length <= nameWidth) {
+        parts.add(_bytes(
+            '${itemRow('${item.quantity}x', labeledName, formatMoney(item.lineTotal), width)}\n'));
+      } else {
+        parts.add(_bytes(
+            '${itemRow('${item.quantity}x', item.name, formatMoney(item.lineTotal), width)}\n'));
+        parts.add(_bytes('${' ' * qtyWidth}(Refunded)\n'));
+      }
+    } else {
+      parts.add(_bytes(
+          '${itemRow('${item.quantity}x', item.name, formatMoney(item.lineTotal), width)}\n'));
+    }
     for (final combo in item.comboItems) {
       parts.add(_bytes('  > ${combo.name}\n'));
     }
@@ -301,6 +318,21 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
     _boldOn,
     _bytes('${padLine('Total', formatMoney(order.total), width)}\n'),
     _boldOff,
+  ]);
+  if (order.totalRefundedAmount > 0) {
+    parts.add(_bytes(
+        '${padLine('Refunded Amount', '- ${formatMoney(order.totalRefundedAmount)}', width)}\n'));
+    parts.addAll([
+      _boldOn,
+      _bytes('${padLine('Net Amount', formatMoney(order.netAmount), width)}\n'),
+      _boldOff,
+    ]);
+  }
+  if (order.paymentMethod != null && order.paymentMethod!.trim().isNotEmpty) {
+    parts.add(
+        _bytes('${padLine('Payment', order.paymentMethod!.trim(), width)}\n'));
+  }
+  parts.addAll([
     sep,
 
     // ── "Thank You!" centered ──
@@ -488,4 +520,484 @@ String jsNumberToString(num value) {
     if (s.endsWith('.')) s = s.substring(0, s.length - 1);
   }
   return s;
+}
+
+// ══════════════════════════════════════════════════════
+//  CASH DRAWER & CASH FLOAT THERMAL FORMATTING
+// ══════════════════════════════════════════════════════
+
+/// Generates standard ESC/POS pulse command bytes to trigger physical cash drawer kick.
+/// Emits dual pulses (pin 2 and pin 5) to guarantee compatibility across all drawer wiring standards.
+Uint8List buildCashDrawerKick() {
+  final pin2Pulse = Uint8List.fromList([0x1B, 0x70, 0x00, 0x19, 0xFA]);
+  final pin5Pulse = Uint8List.fromList([0x1B, 0x70, 0x01, 0x19, 0xFA]);
+  return _concat([pin2Pulse, pin5Pulse]);
+}
+
+/// Builds an audit slip for manual Cash Movement (Cash In, Cash Out, Safe Drop).
+Uint8List buildCashMovementSlip({
+  required String businessName,
+  String? addrLine1,
+  String? phoneNumber,
+  required String slipType,
+  required String shiftNumber,
+  required String terminalName,
+  required String cashierName,
+  required double amount,
+  required String reason,
+  String? notes,
+  DateTime? timestamp,
+  String paperSize = PaperSize.mm80,
+}) {
+  final width = charsPerLine[paperSize] ?? 48;
+  final sep = _bytes('${'-' * width}\n');
+  final dSep = _bytes('${'=' * width}\n');
+
+  final timeStr = (timestamp ?? DateTime.now()).toString().substring(0, 19);
+
+  final parts = <Uint8List>[
+    _init,
+    _setLeftMarginZero,
+    _alignCenter,
+    if (businessName.isNotEmpty) ...[
+      _boldOn,
+      _bytes('$businessName\n'),
+      _boldOff,
+    ],
+    if (addrLine1 != null && addrLine1.isNotEmpty) _bytes('$addrLine1\n'),
+    if (phoneNumber != null && phoneNumber.isNotEmpty) _bytes('Tel: $phoneNumber\n'),
+    dSep,
+    _boldOn,
+    _sizeDouble,
+    _bytes('*** $slipType ***\n'),
+    _sizeNormal,
+    _bytes('CASH DRAWER VOUCHER\n'),
+    _boldOff,
+    dSep,
+    _alignLeft,
+    _bytes('${padLine('Date & Time:', timeStr, width)}\n'),
+    _bytes('${padLine('Shift #:', shiftNumber, width)}\n'),
+    _bytes('${padLine('Terminal:', terminalName, width)}\n'),
+    _bytes('${padLine('Cashier:', cashierName, width)}\n'),
+    sep,
+    _boldOn,
+    _bytes('${padLine('Amount:', 'Rs ${amount.toStringAsFixed(2)}', width)}\n'),
+    _boldOff,
+    _bytes('${padLine('Reason:', reason, width)}\n'),
+    if (notes != null && notes.trim().isNotEmpty) ...[
+      _bytes('Notes: ${notes.trim()}\n'),
+    ],
+    sep,
+    _bytes('\n\n'),
+    _bytes('${padLine('Cashier Signature', 'Manager Signature', width)}\n'),
+    _bytes('${padLine('_________________', '_________________', width)}\n'),
+    _feed,
+    _cut,
+  ];
+
+  return _concat(parts);
+}
+
+/// Builds the full End-of-Shift Z-Report thermal slip.
+Uint8List buildShiftZReport({
+  required String businessName,
+  String? addrLine1,
+  String? phoneNumber,
+  required Map<String, dynamic> summary,
+  String paperSize = PaperSize.mm80,
+}) {
+  final width = charsPerLine[paperSize] ?? 48;
+  final sep = _bytes('${'-' * width}\n');
+  final dSep = _bytes('${'=' * width}\n');
+
+  String formatRs(num? amt) => 'Rs ${(amt ?? 0).toDouble().toStringAsFixed(2)}';
+  double parseNum(dynamic val) {
+    if (val == null) return 0.0;
+    if (val is num) return val.toDouble();
+    return double.tryParse(val.toString()) ?? 0.0;
+  }
+  double? parseNullableNum(dynamic val) {
+    if (val == null) return null;
+    if (val is num) return val.toDouble();
+    return double.tryParse(val.toString());
+  }
+  int parseCount(dynamic val) {
+    if (val == null) return 0;
+    if (val is int) return val;
+    if (val is num) return val.toInt();
+    return int.tryParse(val.toString()) ?? 0;
+  }
+  String formatShortTs(dynamic raw) {
+    if (raw == null) return '-';
+    final s = raw.toString().trim();
+    if (s.isEmpty) return '-';
+    final hasZone = s.endsWith('Z') || RegExp(r'[+-]\d{2}:?\d{2}$').hasMatch(s);
+    final parsed = DateTime.tryParse(s);
+    if (parsed != null) {
+      final dt = hasZone ? parsed.toLocal() : parsed;
+      final y = dt.year.toString().padLeft(4, '0');
+      final m = dt.month.toString().padLeft(2, '0');
+      final d = dt.day.toString().padLeft(2, '0');
+      final hh = dt.hour.toString().padLeft(2, '0');
+      final mm = dt.minute.toString().padLeft(2, '0');
+      return '$y-$m-$d $hh:$mm';
+    }
+    return s.length >= 16 ? s.substring(0, 16) : s;
+  }
+
+  final shiftNumber = summary['shift_number']?.toString() ?? 'SHIFT-UNKNOWN';
+  final terminalName = summary['terminal_name']?.toString() ?? 'Primary Terminal';
+  final terminalType = summary['terminal_type']?.toString() ?? 'Primary';
+  final isTerminalReport = summary['is_terminal_report'] == true;
+  final isOpenShift = summary['status']?.toString() == 'Open';
+  final openedBy = summary['opened_by']?.toString() ?? 'Staff';
+  final closedBy = summary['closed_by']?.toString() ??
+      (isOpenShift ? 'Active' : 'Staff');
+  final openedAt = formatShortTs(summary['opened_at']);
+  final closedAt = summary['closed_at'] != null
+      ? formatShortTs(summary['closed_at'])
+      : (isOpenShift ? 'In Progress' : '-');
+
+  final openingFloat = parseNum(summary['opening_float']);
+  final cashIn = parseNum(summary['cash_in']);
+  final cashOut = parseNum(summary['cash_out']);
+  final cashSales = parseNum(summary['cash_sales']);
+  final cashOrders = parseCount(summary['cash_order_count']);
+  final cashRefunds = parseNum(summary['cash_refunds']);
+  final cashRefundCnt = parseCount(summary['cash_refund_count']);
+
+  final computedExpectedCash =
+      openingFloat + cashIn - cashOut + cashSales - cashRefunds;
+  final expectedCash =
+      parseNullableNum(summary['expected_cash']) ?? computedExpectedCash;
+  final actualCash = parseNullableNum(summary['actual_cash']);
+  final discrepancy = parseNullableNum(summary['discrepancy']);
+
+  final cardSales = parseNum(summary['card_sales']);
+  final cardOrders = parseCount(summary['card_order_count']);
+  final upiSales = parseNum(summary['upi_sales']);
+  final upiOrders = parseCount(summary['upi_order_count']);
+  final otherSales = parseNum(summary['other_sales']);
+  final otherOrders = parseCount(summary['other_order_count']);
+
+  final breakdownList = <Map<String, dynamic>>[];
+  final rawBreakdown = summary['payment_breakdown'];
+  if (rawBreakdown is List) {
+    for (final entry in rawBreakdown) {
+      if (entry is Map) {
+        breakdownList.add(Map<String, dynamic>.from(entry));
+      }
+    }
+  }
+
+  final grossSales = parseNullableNum(summary['gross_sales']) ??
+      (cashSales + cardSales + upiSales + otherSales);
+  final totalRefunds =
+      parseNullableNum(summary['total_refunds']) ?? cashRefunds;
+  final netSales =
+      parseNullableNum(summary['net_sales']) ?? (grossSales - totalRefunds);
+
+  String discrepancyLabel = '[BALANCED]';
+  if (discrepancy != null) {
+    if (discrepancy > 0.005) {
+      discrepancyLabel = '[OVER +${formatRs(discrepancy)}]';
+    } else if (discrepancy < -0.005) {
+      discrepancyLabel = '[SHORT -${formatRs(discrepancy.abs())}]';
+    }
+  }
+
+  final parts = <Uint8List>[
+    _init,
+    _setLeftMarginZero,
+    _alignCenter,
+    if (businessName.isNotEmpty) ...[
+      _boldOn,
+      _bytes('$businessName\n'),
+      _boldOff,
+    ],
+    if (addrLine1 != null && addrLine1.isNotEmpty) _bytes('$addrLine1\n'),
+    if (phoneNumber != null && phoneNumber.isNotEmpty) _bytes('Tel: $phoneNumber\n'),
+    dSep,
+    _boldOn,
+    _sizeDouble,
+    _bytes(isTerminalReport ? 'TERMINAL Z-REPORT\n' : '*** SHIFT Z-REPORT ***\n'),
+    _sizeNormal,
+    _bytes(isTerminalReport
+        ? 'TERMINAL SHIFT (${terminalType.toUpperCase()})\n'
+        : 'END OF SHIFT RECONCILIATION\n'),
+    _boldOff,
+    dSep,
+    _alignLeft,
+    _bytes('${padLine('Shift #:', shiftNumber, width)}\n'),
+    _bytes('${padLine('Terminal:', isTerminalReport ? '$terminalName ($terminalType)' : terminalName, width)}\n'),
+    _bytes('${padLine('Opened At:', openedAt, width)}\n'),
+    _bytes('${padLine('Closed At:', closedAt, width)}\n'),
+    _bytes('${padLine('Opened By:', openedBy, width)}\n'),
+    _bytes('${padLine('Closed By:', closedBy, width)}\n'),
+    sep,
+    _boldOn,
+    _bytes('--- CASH RECONCILIATION ---\n'),
+    _boldOff,
+    _bytes('${padLine('Opening Float:', formatRs(openingFloat), width)}\n'),
+    _bytes('${padLine('(+) Cash In / Float In:', formatRs(cashIn), width)}\n'),
+    _bytes('${padLine('(-) Cash Out / Payouts:', formatRs(cashOut), width)}\n'),
+    _bytes('${padLine('(+) Cash Sales ($cashOrders orders):', formatRs(cashSales), width)}\n'),
+    _bytes('${padLine('(-) Cash Refunds ($cashRefundCnt refunds):', formatRs(cashRefunds), width)}\n'),
+    sep,
+    _boldOn,
+    _bytes('${padLine('Expected in Drawer:', formatRs(expectedCash), width)}\n'),
+    if (actualCash != null)
+      _bytes('${padLine('Actual Counted Cash:', formatRs(actualCash), width)}\n'),
+    if (discrepancy != null)
+      _bytes('${padLine('Discrepancy (Variance):', discrepancyLabel, width)}\n'),
+    _boldOff,
+    sep,
+  ];
+
+  if (isTerminalReport) {
+    parts.addAll([
+      _boldOn,
+      _bytes('--- PAYMENT DETAILS ---\n'),
+      _boldOff,
+    ]);
+    if (breakdownList.isNotEmpty) {
+      for (final item in breakdownList) {
+        final pmName = item['payment_method']?.toString() ?? 'Cash';
+        final cnt = parseCount(item['order_count']);
+        final amt = parseNum(item['total_amount']);
+        parts.add(_bytes('${padLine('$pmName ($cnt orders):', formatRs(amt), width)}\n'));
+      }
+    } else if (cashOrders > 0 || cardOrders > 0 || upiOrders > 0 || otherOrders > 0 || grossSales > 0) {
+      if (cashSales > 0 || cashOrders > 0) {
+        parts.add(_bytes('${padLine('Cash ($cashOrders orders):', formatRs(cashSales), width)}\n'));
+      }
+      if (cardSales > 0 || cardOrders > 0) {
+        parts.add(_bytes('${padLine('Credit Card ($cardOrders orders):', formatRs(cardSales), width)}\n'));
+      }
+      if (upiSales > 0 || upiOrders > 0) {
+        parts.add(_bytes('${padLine('UPI / QR Pay ($upiOrders orders):', formatRs(upiSales), width)}\n'));
+      }
+      if (otherSales > 0 || otherOrders > 0) {
+        parts.add(_bytes('${padLine(otherOrders > 0 ? 'Other Non-Cash ($otherOrders orders):' : 'Other Non-Cash:', formatRs(otherSales), width)}\n'));
+      }
+    } else {
+      parts.add(_bytes('No payments recorded on terminal\n'));
+    }
+  } else {
+    final customMethods = breakdownList.where((item) {
+      final pm = (item['payment_method']?.toString() ?? '').trim().toLowerCase();
+      return pm != 'cash' && !pm.contains('card') && !pm.contains('upi') && !pm.contains('qr');
+    }).toList();
+
+    parts.addAll([
+      _boldOn,
+      _bytes('--- OTHER PAYMENT METHODS ---\n'),
+      _boldOff,
+      _bytes('${padLine('Credit Card ($cardOrders orders):', formatRs(cardSales), width)}\n'),
+      _bytes('${padLine('UPI / QR Pay ($upiOrders orders):', formatRs(upiSales), width)}\n'),
+      if (customMethods.isNotEmpty)
+        for (final item in customMethods)
+          _bytes('${padLine('${item['payment_method']} (${parseCount(item['order_count'])} orders):', formatRs(parseNum(item['total_amount'])), width)}\n')
+      else if (otherSales > 0 || otherOrders > 0)
+        _bytes('${padLine(otherOrders > 0 ? 'Other Non-Cash ($otherOrders orders):' : 'Other Non-Cash:', formatRs(otherSales), width)}\n'),
+    ]);
+  }
+
+  parts.addAll([
+    sep,
+    _boldOn,
+    _bytes('--- TOTAL SHIFT REVENUE ---\n'),
+    _bytes('${padLine('Gross Sales:', formatRs(grossSales), width)}\n'),
+    _bytes('${padLine('Total Refunds:', formatRs(totalRefunds), width)}\n'),
+    _bytes('${padLine('Net Sales:', formatRs(netSales), width)}\n'),
+    _boldOff,
+  ]);
+
+  // Denominations breakdown if present
+  final denoms = summary['denominations'];
+  if (denoms is Map && denoms.isNotEmpty) {
+    parts.addAll([
+      sep,
+      _boldOn,
+      _bytes('--- DENOMINATION BREAKDOWN ---\n'),
+      _boldOff,
+    ]);
+    denoms.forEach((key, count) {
+      final cnt = int.tryParse(count.toString()) ?? 0;
+      if (cnt > 0) {
+        final dVal = double.tryParse(key.toString()) ?? 0;
+        final subtotal = dVal * cnt;
+        parts.add(_bytes('${padLine('Rs $key x $cnt', formatRs(subtotal), width)}\n'));
+      }
+    });
+  }
+
+  if (summary['closing_notes'] != null && summary['closing_notes'].toString().trim().isNotEmpty) {
+    parts.addAll([
+      sep,
+      _bytes('Notes: ${summary['closing_notes']}\n'),
+    ]);
+  }
+
+  parts.addAll([
+    sep,
+    _bytes('\n\n'),
+    _bytes('${padLine('Cashier Signature', 'Manager Signature', width)}\n'),
+    _bytes('${padLine('_________________', '_________________', width)}\n'),
+    _feed,
+    _cut,
+  ]);
+
+  return _concat(parts);
+}
+
+/// Builds thermal print bytes for Daily Consolidated Cash Report across all shifts for a date.
+Uint8List buildDailyConsolidatedReport({
+  required String businessName,
+  String? addrLine1,
+  String? phoneNumber,
+  required String targetDate,
+  required Map<String, dynamic> summary,
+  required List<dynamic> shifts,
+  String paperSize = PaperSize.mm80,
+}) {
+  final width = charsPerLine[paperSize] ?? 48;
+  final sep = _bytes('${'-' * width}\n');
+  final dSep = _bytes('${'=' * width}\n');
+
+  String formatRs(num? amt) => 'Rs ${(amt ?? 0).toDouble().toStringAsFixed(2)}';
+  double parseNum(dynamic val) {
+    if (val == null) return 0.0;
+    if (val is num) return val.toDouble();
+    return double.tryParse(val.toString()) ?? 0.0;
+  }
+  double? parseNullableNum(dynamic val) {
+    if (val == null) return null;
+    if (val is num) return val.toDouble();
+    return double.tryParse(val.toString());
+  }
+
+  final totalShifts = summary['total_shifts'] ?? shifts.length;
+  final totalOpeningFloat = parseNum(summary['total_opening_float']);
+  final totalCashIn = parseNum(summary['total_cash_in']);
+  final totalCashOut = parseNum(summary['total_cash_out']);
+  final totalCashSales = parseNum(summary['total_cash_sales']);
+  final totalCashRefunds = parseNum(summary['total_cash_refunds']);
+  final totalCardSales = parseNum(summary['total_card_sales']);
+  final totalUpiSales = parseNum(summary['total_upi_sales']);
+  final totalOtherSales = parseNum(summary['total_other_sales']);
+  final totalGrossSales = parseNullableNum(summary['total_gross_sales']) ??
+      (totalCashSales + totalCardSales + totalUpiSales + totalOtherSales);
+  final totalAllRefunds =
+      parseNullableNum(summary['total_refunds']) ?? totalCashRefunds;
+  final totalNetSales = parseNullableNum(summary['total_net_sales']) ??
+      (totalGrossSales - totalAllRefunds);
+  final totalExpectedCash = parseNullableNum(summary['total_expected_cash']) ??
+      (totalOpeningFloat +
+          totalCashIn -
+          totalCashOut +
+          totalCashSales -
+          totalCashRefunds);
+  final totalActualCash = parseNum(summary['total_actual_cash']);
+  final totalDiscrepancy = parseNum(summary['total_discrepancy']);
+
+  String discrepancyLabel = '[BALANCED]';
+  if (totalDiscrepancy > 0.005) {
+    discrepancyLabel = '[OVER +${formatRs(totalDiscrepancy)}]';
+  } else if (totalDiscrepancy < -0.005) {
+    discrepancyLabel = '[SHORT -${formatRs(totalDiscrepancy.abs())}]';
+  }
+
+  final parts = <Uint8List>[
+    _init,
+    _setLeftMarginZero,
+    _alignCenter,
+    if (businessName.isNotEmpty) ...[
+      _boldOn,
+      _bytes('$businessName\n'),
+      _boldOff,
+    ],
+    if (addrLine1 != null && addrLine1.isNotEmpty) _bytes('$addrLine1\n'),
+    if (phoneNumber != null && phoneNumber.isNotEmpty) _bytes('Tel: $phoneNumber\n'),
+    dSep,
+    _boldOn,
+    _sizeDouble,
+    _bytes('DAILY CASH REPORT\n'),
+    _sizeNormal,
+    _bytes('CONSOLIDATED ALL SHIFTS\n'),
+    _boldOff,
+    dSep,
+    _alignLeft,
+    _bytes('${padLine('Business Date:', targetDate, width)}\n'),
+    _bytes('${padLine('Total Shifts:', '$totalShifts', width)}\n'),
+    _bytes('${padLine('Printed At:', DateTime.now().toString().substring(0, 16), width)}\n'),
+    sep,
+    _boldOn,
+    _bytes('--- CONSOLIDATED TOTALS ---\n'),
+    _boldOff,
+    _bytes('${padLine('Total Opening Floats:', formatRs(totalOpeningFloat), width)}\n'),
+    _bytes('${padLine('(+) Total Cash In:', formatRs(totalCashIn), width)}\n'),
+    _bytes('${padLine('(-) Total Cash Out:', formatRs(totalCashOut), width)}\n'),
+    _bytes('${padLine('(+) Total Cash Sales:', formatRs(totalCashSales), width)}\n'),
+    _bytes('${padLine('(-) Total Cash Refunds:', formatRs(totalCashRefunds), width)}\n'),
+    sep,
+    _boldOn,
+    _bytes('${padLine('Net Expected Cash:', formatRs(totalExpectedCash), width)}\n'),
+    _bytes('${padLine('Total Counted Cash:', formatRs(totalActualCash), width)}\n'),
+    _bytes('${padLine('Net Discrepancy:', discrepancyLabel, width)}\n'),
+    _boldOff,
+    sep,
+    _boldOn,
+    _bytes('--- DAILY SALES REVENUE ---\n'),
+    _boldOff,
+    if (totalCardSales > 0)
+      _bytes('${padLine('Total Card Sales:', formatRs(totalCardSales), width)}\n'),
+    if (totalUpiSales > 0)
+      _bytes('${padLine('Total UPI / QR Sales:', formatRs(totalUpiSales), width)}\n'),
+    if (totalOtherSales > 0)
+      _bytes('${padLine('Total Other Non-Cash:', formatRs(totalOtherSales), width)}\n'),
+    _boldOn,
+    _bytes('${padLine('Total Gross Sales:', formatRs(totalGrossSales), width)}\n'),
+    _bytes('${padLine('Total Refunds:', formatRs(totalAllRefunds), width)}\n'),
+    _bytes('${padLine('Total Net Sales:', formatRs(totalNetSales), width)}\n'),
+    _boldOff,
+  ];
+
+  if (shifts.isNotEmpty) {
+    parts.addAll([
+      sep,
+      _boldOn,
+      _bytes('--- SHIFT SUMMARY BREAKDOWN ---\n'),
+      _boldOff,
+    ]);
+    for (final s in shifts) {
+      if (s is! Map) continue;
+      final sNum = s['shift_number']?.toString() ?? '#';
+      final sStatus = s['status']?.toString() ?? '';
+      final exp = parseNum(s['expected_cash']);
+      final act = parseNullableNum(s['actual_cash']);
+      final disc = parseNullableNum(s['discrepancy']);
+
+      String dText = sStatus == 'Open'
+          ? '[ACTIVE]'
+          : (disc != null && disc.abs() < 0.01
+              ? 'BAL'
+              : (disc != null && disc > 0
+                  ? '+${formatRs(disc)}'
+                  : '-${formatRs((disc ?? 0).abs())}'));
+      parts.add(_bytes('${padLine('Shift $sNum ($sStatus):', dText, width)}\n'));
+      parts.add(_bytes('${padLine('  Exp: ${formatRs(exp)}', 'Act: ${act != null ? formatRs(act) : "Pending"}', width)}\n'));
+    }
+  }
+
+  parts.addAll([
+    sep,
+    _bytes('\n\n'),
+    _bytes('${padLine('Manager Signature', 'Auditor Signature', width)}\n'),
+    _bytes('${padLine('_________________', '_________________', width)}\n'),
+    _feed,
+    _cut,
+  ]);
+
+  return _concat(parts);
 }

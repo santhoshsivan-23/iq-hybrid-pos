@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
+import '../models/receipt_model.dart';
 import '../services/order_pdf_service.dart';
 import '../services/order_service.dart';
 import '../services/receipt_service.dart';
@@ -9,7 +10,9 @@ import '../services/report_email_service.dart';
 import '../services/socket_service.dart';
 import '../widgets/app_dropdown.dart';
 import '../widgets/date_range_picker_popup.dart';
+import '../widgets/payment_method_dialog.dart';
 import '../widgets/refund_dialog.dart';
+import '../widgets/cash_float/register_closed_dialog.dart';
 
 // ══════════════════════════════════════════════════════
 //  SALES HISTORY SCREEN
@@ -167,7 +170,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               child: const Icon(Icons.delete_forever_rounded, color: AppConstants.posRed, size: 20),
             ),
             const SizedBox(width: 10),
-            Text('Delete Canceled Orders', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16)),
+            Text('Delete Canceled Orders', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16, color: AppConstants.posTextDark)),
           ],
         ),
         content: Text(
@@ -342,12 +345,41 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               GestureDetector(
                 onTap: () async {
                   Navigator.pop(ctx);
-                  final res = await OrderService.instance.updateOrderStatus(orderId, OrderService.statusCompleted);
+                  if (!mounted) return;
+                  final chosenPayment = await showPaymentMethodSelectionDialog(
+                    context,
+                    orderNumber: orderNum,
+                    subtitle: orderType == OrderService.typeDineIn
+                        ? 'Dine-In · ${tableName ?? ''}'
+                        : 'Quick Sale · Pending Order',
+                    grandTotal: grandTotal,
+                  );
+                  if (chosenPayment == null || !mounted) return;
+                  if (!RegisterClosedDialog.checkCanTransact(
+                    context: context,
+                    paymentMethod: chosenPayment,
+                  )) {
+                    return;
+                  }
+                  final res = await OrderService.instance.updateOrderStatus(
+                    orderId,
+                    OrderService.statusCompleted,
+                    paymentMethod: chosenPayment,
+                  );
                   if (res['success'] == true && mounted) {
-                    _showSnackBar('Order #$orderNum marked as Completed.');
-                    await _printReceiptFor(order);
+                    final completedOrder = Map<String, dynamic>.from(order)
+                      ..['payment_method'] = chosenPayment
+                      ..['order_status'] = OrderService.statusCompleted;
+                    _showSnackBar('Order #$orderNum marked as Completed ($chosenPayment).');
+                    await _printReceiptFor(completedOrder);
                     if (!mounted) return;
                     _fetchData();
+                  } else if (mounted) {
+                    if (res['register_closed'] == true) {
+                      RegisterClosedDialog.show(context, customMessage: res['message'] as String?);
+                    } else {
+                      _showSnackBar(res['message'] as String? ?? 'Failed to complete order.', isError: true);
+                    }
                   }
                 },
                 child: Container(
@@ -431,7 +463,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
           children: [
             const Icon(Icons.print_rounded, color: AppConstants.posGreen, size: 22),
             const SizedBox(width: 10),
-            Text('Print Refund Voucher', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16)),
+            Text('Print Refund Voucher', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16, color: AppConstants.posTextDark)),
           ],
         ),
         content: Text(
@@ -468,6 +500,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
 
     final orderNum      = order['order_number'] as String? ?? 'ORD-0000';
     final items         = order['items'] as List<dynamic>? ?? [];
+    final displayItems  = ReceiptData.partitionRawItemsForDisplay(items);
     final subtotal      = AppConstants.parseDouble(order['subtotal']);
     final discount      = AppConstants.parseDouble(order['discount_amount']);
     final taxAmount     = AppConstants.parseDouble(order['tax_amount']);
@@ -480,6 +513,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     final orderType     = order['order_type'] as String? ?? 'QuickSale';
     final floorName     = order['floor_name'] as String?;
     final tableName     = order['table_name'] as String?;
+    final paymentMethod = order['payment_method'] as String?;
 
     final bool canRefund = (status == OrderService.statusCompleted) && (refundStatus != 'Fully Refunded');
 
@@ -517,11 +551,37 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                 ],
               ),
               const SizedBox(height: 8),
-              Text(
-                orderType == OrderService.typeDineIn
-                    ? 'Dine-In · ${floorName ?? '—'} · ${tableName ?? '—'}'
-                    : 'Quick Sale · Takeaway',
-                style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.black87),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      orderType == OrderService.typeDineIn
+                          ? 'Dine-In · ${floorName ?? '—'} · ${tableName ?? '—'}'
+                          : 'Quick Sale · Takeaway',
+                      style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.black87),
+                    ),
+                  ),
+                  if (paymentMethod != null && paymentMethod.trim().isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF0FDF4),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: AppConstants.posGreen.withValues(alpha: 0.3)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.payments_outlined, size: 13, color: AppConstants.posGreenDark),
+                          const SizedBox(width: 4),
+                          Text(
+                            paymentMethod.trim(),
+                            style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: AppConstants.posGreenDark),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(height: 14),
               Text('Items (${items.length}):', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 13, color: Colors.black)),
@@ -530,17 +590,13 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                 constraints: const BoxConstraints(maxHeight: 220),
                 child: ListView.builder(
                   shrinkWrap: true,
-                  itemCount: items.length,
+                  itemCount: displayItems.length,
                   itemBuilder: (_, i) {
-                    final it      = items[i] as Map<String, dynamic>;
-                    final rawName = it['product_name'] as String? ?? 'Product';
-                    final qty     = AppConstants.parseInt(it['quantity'], 1);
-                    final price   = AppConstants.parseDouble(it['price']);
-                    final total   = price * qty;
-
-                    final nameLines = rawName.split('\n');
-                    final mainName  = nameLines.first;
-                    final subLines  = nameLines.skip(1).toList();
+                    final it        = displayItems[i];
+                    final labelName = it.isRefunded ? '${it.name} (Refunded)' : it.name;
+                    final textColor = it.isRefunded ? const Color(0xFFB45309) : Colors.black;
+                    final qtyColor  = it.isRefunded ? const Color(0xFFB45309) : Colors.black87;
+                    final subLines  = it.rawSubLines;
 
                     return Padding(
                       padding: const EdgeInsets.symmetric(vertical: 4),
@@ -551,13 +607,13 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                             children: [
                               Expanded(
                                 child: Text(
-                                  mainName,
-                                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black),
+                                  labelName,
+                                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: textColor),
                                 ),
                               ),
-                              Text('x$qty', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.black87)),
+                              Text('x${it.quantity}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: qtyColor)),
                               const SizedBox(width: 12),
-                              Text('₹${total.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black)),
+                              Text('₹${it.lineTotal.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: textColor)),
                             ],
                           ),
                           if (subLines.isNotEmpty)
@@ -571,7 +627,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                                     style: GoogleFonts.inter(
                                       fontSize: 11,
                                       fontWeight: FontWeight.w600,
-                                      color: Colors.black87,
+                                      color: it.isRefunded ? const Color(0xFFB45309) : Colors.black87,
                                     ),
                                   );
                                 }).toList(),
@@ -602,7 +658,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               ),
               if (totalRefunded > 0) ...[
                 const SizedBox(height: 4),
-                _summaryRow('Refunded Amount', totalRefunded, prefix: '- ', color: const Color(0xFFF59E0B)),
+                _summaryRow('Refunded Amount', totalRefunded, prefix: '- ', color: const Color(0xFFB45309)),
                 const SizedBox(height: 4),
                 Row(
                   children: [

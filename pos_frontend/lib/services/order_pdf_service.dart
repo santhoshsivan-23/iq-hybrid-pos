@@ -4,6 +4,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import '../constants/app_constants.dart';
+import '../models/receipt_model.dart';
 
 // ══════════════════════════════════════════════════════
 //  ORDER PDF SERVICE
@@ -38,6 +39,7 @@ class OrderPdfService {
     final taxAmount = AppConstants.parseDouble(order['tax_amount']);
     final taxPct = AppConstants.parseDouble(order['tax_percentage']);
     final grandTotal = AppConstants.parseDouble(order['grand_total']);
+    final totalRefunded = AppConstants.parseDouble(order['total_refunded_amount']);
     final status = order['order_status'] as String? ?? 'Completed';
     final createdAt = order['created_at'] as String? ?? '';
     final orderType = order['order_type'] as String? ?? 'QuickSale';
@@ -81,6 +83,7 @@ class OrderPdfService {
                 taxAmount: taxAmount,
                 taxPct: taxPct,
                 grandTotal: grandTotal,
+                totalRefunded: totalRefunded,
               ),
 
               pw.Spacer(),
@@ -263,6 +266,7 @@ class OrderPdfService {
 
   // ── Items Table ──
   pw.Widget _buildItemsTable(List<dynamic> items) {
+    final displayItems = ReceiptData.partitionRawItemsForDisplay(items);
     final headerStyle = pw.TextStyle(
       color: textBlack,
       fontSize: 10,
@@ -300,20 +304,21 @@ class OrderPdfService {
             ),
           ],
         ),
-        // Item Rows
-        ...items.asMap().entries.map((entry) {
+        // Item Rows (non-refunded first, then refunded rows below)
+        ...displayItems.asMap().entries.map((entry) {
           final i = entry.key;
-          final it = entry.value as Map<String, dynamic>;
-          final rawName = it['product_name'] as String? ?? 'Product';
-          final qty = AppConstants.parseInt(it['quantity'], 1);
-          final price = AppConstants.parseDouble(it['price']);
-          final total = price * qty;
-
-          final nameLines = rawName.split('\n');
-          final mainName = nameLines.first;
-          final subLines = nameLines.skip(1).toList();
+          final it = entry.value;
+          final labelName = it.isRefunded ? '${it.name} (Refunded)' : it.name;
+          final qty = it.quantity;
+          final unitPrice = qty > 0 ? (it.lineTotal / qty) : 0.0;
+          final total = it.lineTotal;
+          final subLines = it.rawSubLines;
 
           final rowColor = i.isEven ? PdfColors.white : bgMuted;
+          final itemColor =
+              it.isRefunded ? const PdfColor.fromInt(0xFFB45309) : textBlack;
+          final cellColor =
+              it.isRefunded ? const PdfColor.fromInt(0xFFB45309) : textDark;
 
           return pw.TableRow(
             decoration: pw.BoxDecoration(color: rowColor),
@@ -324,11 +329,11 @@ class OrderPdfService {
                   crossAxisAlignment: pw.CrossAxisAlignment.start,
                   children: [
                     pw.Text(
-                      mainName,
+                      labelName,
                       style: pw.TextStyle(
                         fontSize: 10,
                         fontWeight: pw.FontWeight.bold,
-                        color: textBlack,
+                        color: itemColor,
                       ),
                     ),
                     if (subLines.isNotEmpty)
@@ -348,15 +353,15 @@ class OrderPdfService {
                 padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                 child: pw.Text(
                   'x$qty',
-                  style: const pw.TextStyle(fontSize: 10, color: textDark),
+                  style: pw.TextStyle(fontSize: 10, color: cellColor),
                   textAlign: pw.TextAlign.right,
                 ),
               ),
               pw.Padding(
                 padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                 child: pw.Text(
-                  'Rs. ${price.toStringAsFixed(2)}',
-                  style: const pw.TextStyle(fontSize: 10, color: textDark),
+                  'Rs. ${unitPrice.toStringAsFixed(2)}',
+                  style: pw.TextStyle(fontSize: 10, color: cellColor),
                   textAlign: pw.TextAlign.right,
                 ),
               ),
@@ -367,7 +372,7 @@ class OrderPdfService {
                   style: pw.TextStyle(
                     fontSize: 10,
                     fontWeight: pw.FontWeight.bold,
-                    color: textBlack,
+                    color: itemColor,
                   ),
                   textAlign: pw.TextAlign.right,
                 ),
@@ -386,7 +391,10 @@ class OrderPdfService {
     required double taxAmount,
     required double taxPct,
     required double grandTotal,
+    double totalRefunded = 0.0,
   }) {
+    final netAmount =
+        (grandTotal - totalRefunded).clamp(0.0, double.infinity);
     return pw.Align(
       alignment: pw.Alignment.centerRight,
       child: pw.Container(
@@ -436,13 +444,48 @@ class OrderPdfService {
                 ),
               ],
             ),
+            if (totalRefunded > 0) ...[
+              pw.SizedBox(height: 4),
+              _buildSummaryLine(
+                'Refunded Amount',
+                '- Rs. ${totalRefunded.toStringAsFixed(2)}',
+                valueColor: const PdfColor.fromInt(0xFFB45309),
+              ),
+              pw.SizedBox(height: 4),
+              pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Text(
+                    'Net Amount:',
+                    style: pw.TextStyle(
+                      fontSize: 11,
+                      fontWeight: pw.FontWeight.bold,
+                      color: textBlack,
+                    ),
+                  ),
+                  pw.Text(
+                    'Rs. ${netAmount.toStringAsFixed(2)}',
+                    style: pw.TextStyle(
+                      fontSize: 12,
+                      fontWeight: pw.FontWeight.bold,
+                      color: textBlack,
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
     );
   }
 
-  pw.Widget _buildSummaryLine(String label, String value, {bool isDiscount = false}) {
+  pw.Widget _buildSummaryLine(
+    String label,
+    String value, {
+    bool isDiscount = false,
+    PdfColor? valueColor,
+  }) {
     return pw.Row(
       mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
       children: [
@@ -455,7 +498,8 @@ class OrderPdfService {
           style: pw.TextStyle(
             fontSize: 10,
             fontWeight: pw.FontWeight.bold,
-            color: isDiscount ? const PdfColor.fromInt(0xFFEF4444) : textBlack,
+            color: valueColor ??
+                (isDiscount ? const PdfColor.fromInt(0xFFEF4444) : textBlack),
           ),
         ),
       ],

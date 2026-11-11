@@ -12,11 +12,13 @@ enum PosSection {
   kitchenIn,
   kitchenInT,
   salesHistory,
+  cashShifts,
   inventory,
   categories,
   analysis,
   barcodeScanner,
   printers,
+  closeSale,
   account,
   settings,
   terminals,
@@ -38,6 +40,8 @@ extension PosSectionInfo on PosSection {
         return 'Kitchen In (T)';
       case PosSection.salesHistory:
         return 'Sales History';
+      case PosSection.cashShifts:
+        return 'Cash Register Shifts';
       case PosSection.inventory:
         return 'Inventory';
       case PosSection.categories:
@@ -48,6 +52,8 @@ extension PosSectionInfo on PosSection {
         return 'Barcode Scanner';
       case PosSection.printers:
         return 'Printers';
+      case PosSection.closeSale:
+        return 'Close Sale';
       case PosSection.account:
         return 'Account';
       case PosSection.settings:
@@ -71,6 +77,8 @@ extension PosSectionInfo on PosSection {
         return Icons.tablet_mac_rounded;
       case PosSection.salesHistory:
         return Icons.history_rounded;
+      case PosSection.cashShifts:
+        return Icons.account_balance_wallet_rounded;
       case PosSection.inventory:
         return Icons.inventory_2_rounded;
       case PosSection.categories:
@@ -81,6 +89,8 @@ extension PosSectionInfo on PosSection {
         return Icons.qr_code_scanner_rounded;
       case PosSection.printers:
         return Icons.print_rounded;
+      case PosSection.closeSale:
+        return Icons.lock_clock_rounded;
       case PosSection.account:
         return Icons.manage_accounts_rounded;
       case PosSection.settings:
@@ -107,6 +117,7 @@ const List<PosSection> kSidebarPrimarySections = [
 const List<PosSection> kSidebarBottomSections = [
   PosSection.barcodeScanner,
   PosSection.printers,
+  PosSection.closeSale,
   PosSection.account,
 ];
 
@@ -116,6 +127,7 @@ const List<PosSection> kSidebarBottomSections = [
 /// Primary Terminal only — Sub terminals never see it in the dropdown.
 const List<PosSection> kHeaderSettingsSections = [
   PosSection.terminals,
+  PosSection.cashShifts,
   PosSection.salesHistory,
   PosSection.inventory,
   PosSection.categories,

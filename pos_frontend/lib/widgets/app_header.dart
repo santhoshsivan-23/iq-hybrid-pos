@@ -10,6 +10,7 @@ import '../services/notification_center.dart';
 import '../services/session.dart';
 import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
+import 'cash_float/drawer_status_pill.dart';
 import 'refresh_products_button.dart';
 
 // ══════════════════════════════════════════════════════
@@ -144,6 +145,7 @@ class _AppHeaderState extends State<AppHeader> {
           // so the cluster keeps working down to phone widths.
           final showClock = constraints.maxWidth >= 640;
           final showLabels = constraints.maxWidth >= 460;
+          final gap = showLabels ? 10.0 : 6.0;
 
           return Row(
             children: [
@@ -151,16 +153,18 @@ class _AppHeaderState extends State<AppHeader> {
               const Spacer(),
               if (showClock) ...[
                 _buildClock(),
-                const SizedBox(width: 10),
+                SizedBox(width: gap),
               ],
               RefreshProductsButton(showLabel: showLabels),
-              const SizedBox(width: 10),
+              SizedBox(width: gap),
+              DrawerStatusPill(showLabel: showLabels),
+              SizedBox(width: gap),
               _buildSettingsMenu(showLabel: showLabels),
-              const SizedBox(width: 10),
+              SizedBox(width: gap),
               _buildLogoutButton(showLabel: showLabels),
-              const SizedBox(width: 10),
+              SizedBox(width: gap),
               _buildNotificationBell(),
-              const SizedBox(width: 10),
+              SizedBox(width: gap),
               _buildProfileMenu(),
             ],
           );
@@ -463,39 +467,42 @@ class _AppHeaderState extends State<AppHeader> {
   // ── Date & time ───────────────────────────────────────────
 
   Widget _buildClock() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      decoration: BoxDecoration(
-        color: AppConstants.posGreenLight,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppConstants.posGreenBorder),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(
-            _timeText,
-            style: GoogleFonts.inter(
-              fontSize: 14,
-              fontWeight: FontWeight.w800,
-              color: AppConstants.posGreenDark,
-              letterSpacing: 0.4,
-              // Equal-width digits stop the seconds from jittering the row.
-              fontFeatures: const [FontFeature.tabularFigures()],
+    return Tooltip(
+      message: _live ? 'Live socket connected' : 'Connecting live stream...',
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        decoration: BoxDecoration(
+          color: AppConstants.posGreenLight,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppConstants.posGreenBorder),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              _timeText,
+              style: GoogleFonts.inter(
+                fontSize: 14,
+                fontWeight: FontWeight.w800,
+                color: AppConstants.posGreenDark,
+                letterSpacing: 0.4,
+                // Equal-width digits stop the seconds from jittering the row.
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
-          ),
-          const SizedBox(height: 1),
-          Text(
-            _dateText,
-            style: GoogleFonts.inter(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: AppConstants.posTextMedium,
-              fontFeatures: const [FontFeature.tabularFigures()],
+            const SizedBox(height: 1),
+            Text(
+              _dateText,
+              style: GoogleFonts.inter(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: AppConstants.posTextMedium,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -640,7 +647,7 @@ class _AppHeaderState extends State<AppHeader> {
               ),
             ),
           ],
-          if (trailing != null) ...[
+          if (showLabel && trailing != null) ...[
             const SizedBox(width: 4),
             Icon(trailing, size: 18, color: iconColor),
           ],

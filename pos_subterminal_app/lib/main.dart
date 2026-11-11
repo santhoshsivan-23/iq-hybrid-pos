@@ -25,14 +25,20 @@ Future<void> main() async {
   } else if (terminal == null) {
     initialRoute = '/terminal';
   } else {
-    initialRoute = '/home';
+    final cashStatus = await PosService.instance.checkCashRegisterStatus(terminalId: terminal.id);
+    if (cashStatus['requestSucceeded'] == true && cashStatus['isOpen'] != true) {
+      await PosService.instance.clearTerminal();
+      initialRoute = '/terminal';
+    } else {
+      initialRoute = '/home';
 
-    // Deliberately not awaited. The stored catalogue is read while the first
-    // frame is drawn, so the first table a waiter opens shows a menu instead of
-    // a spinner — but a slow disk, or an empty cache that has to download 5,000
-    // products over the restaurant's wifi, must never stand between a waiter
-    // and a running app.
-    unawaited(ProductCatalog.instance.ensureLoaded());
+      // Deliberately not awaited. The stored catalogue is read while the first
+      // frame is drawn, so the first table a waiter opens shows a menu instead of
+      // a spinner — but a slow disk, or an empty cache that has to download 5,000
+      // products over the restaurant's wifi, must never stand between a waiter
+      // and a running app.
+      unawaited(ProductCatalog.instance.ensureLoaded());
+    }
   }
 
   runApp(MobilePosApp(initialRoute: initialRoute));

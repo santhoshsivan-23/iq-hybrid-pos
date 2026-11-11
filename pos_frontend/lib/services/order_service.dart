@@ -58,17 +58,6 @@ class OrderService {
   static const String terminalTypePrimary = 'Primary';
   static const String terminalTypeSub     = 'Sub';
 
-  // ── Valid payment methods ─────────────────────────────────────
-  /// Shown in the dashboard's Recent Orders table.
-  static const List<String> paymentMethods = [
-    'Cash',
-    'Credit Card',
-    'Debit Card',
-    'UPI',
-    'Wallet',
-    'Other',
-  ];
-
   /// Create an order in backend MySQL database.
   ///
   /// For Quick Sale: orderType = 'QuickSale', orderStatus = 'Pending'.
@@ -220,11 +209,20 @@ class OrderService {
     }
   }
 
+  /// Headers with optional Bearer token for authenticated GET/DELETE calls.
+  Future<Map<String, String>> _authedApiHeaders() async {
+    final token = await AuthService.instance.getToken();
+    return {
+      ...AppConstants.apiHeaders,
+      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+    };
+  }
+
   /// Get order with refundable items, remaining quantities, and refund history.
   Future<Map<String, dynamic>> getRefundableOrder(int orderId) async {
     try {
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/refundable');
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final response = await client.get(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
       final body     = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
     } catch (e) {
@@ -246,21 +244,25 @@ class OrderService {
     int? terminalId,
   }) async {
     try {
-      final uri     = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/refund');
-      final payload = {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/refund');
+      final resolvedTerminalId =
+          terminalId ?? TerminalService.instance.current?.id;
+      final payload = <String, dynamic>{
         'refund_type': refundType,
         'items': items,
         'refund_reason': refundReason,
         'refund_payment_method': refundPaymentMethod,
-        if (notes?.isNotEmpty == true) 'notes': notes,
-        ?terminalId == null ? null : 'terminal_id': terminalId,
+        if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+        'terminal_id': ?resolvedTerminalId,
       };
 
-      final response = await client.post(
-        uri,
-        headers: AppConstants.apiHeaders,
-        body: jsonEncode(payload),
-      ).timeout(const Duration(seconds: 15));
+      final response = await client
+          .post(
+            uri,
+            headers: await _authedJsonHeaders(),
+            body: jsonEncode(payload),
+          )
+          .timeout(const Duration(seconds: 15));
 
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
@@ -276,7 +278,7 @@ class OrderService {
   Future<Map<String, dynamic>> getOrderRefunds(int orderId) async {
     try {
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/refunds');
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final response = await client.get(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
       final body     = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
     } catch (e) {
@@ -517,7 +519,11 @@ class OrderService {
   /// Update order status.
   ///
   /// Valid statuses: 'Pending', 'KitchenIn', 'Completed', 'Cancelled'.
-  Future<Map<String, dynamic>> updateOrderStatus(int orderId, String newStatus) async {
+  Future<Map<String, dynamic>> updateOrderStatus(
+    int orderId,
+    String newStatus, {
+    String? paymentMethod,
+  }) async {
     // If Primary POS is completing this order, pre-mark as printed to prevent socket race duplicates
     if (newStatus == statusCompleted &&
         (TerminalService.instance.current?.isPrimary ?? false) &&
@@ -534,6 +540,8 @@ class OrderService {
             headers: await _authedJsonHeaders(),
             body: jsonEncode({
               'order_status': newStatus,
+              if (paymentMethod != null && paymentMethod.trim().isNotEmpty)
+                'payment_method': paymentMethod.trim(),
               if (currentTerminal != null) 'terminal_id': currentTerminal.id,
             }),
           )

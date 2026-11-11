@@ -133,6 +133,54 @@ void main() {
       final magicHeader = String.fromCharCodes(bytes.sublist(0, 5));
       expect(magicHeader, equals('%PDF-'));
     });
+
+    test('generateOrderPdf creates valid PDF for partially refunded order', () async {
+      final refundedOrder = <String, dynamic>{
+        'order_number': 'ORD-580841',
+        'order_type': 'DineIn',
+        'floor_name': 'Main Hall',
+        'table_name': 'Table 2',
+        'order_status': 'Completed',
+        'refund_status': 'Partially Refunded',
+        'created_at': '2026-11-10T10:30:00.000Z',
+        'subtotal': 147.27,
+        'discount_amount': 0.0,
+        'tax_amount': 14.73,
+        'tax_percentage': 10.0,
+        'grand_total': 162.0,
+        'total_refunded_amount': 54.0,
+        'payment_method': 'Cash',
+        'items': [
+          {
+            'id': 1,
+            'product_name': 'Product 2',
+            'quantity': 9,
+            'refunded_quantity': 3,
+            'price': 12.02,
+            'total': 108.18,
+          },
+          {
+            'id': 2,
+            'product_name': 'Product 3',
+            'quantity': 3,
+            'refunded_quantity': 1,
+            'price': 13.03,
+            'total': 39.09,
+          },
+        ],
+      };
+
+      final pdfFile = await OrderPdfService.instance.generateOrderPdf(refundedOrder);
+
+      expect(pdfFile.existsSync(), isTrue);
+      expect(pdfFile.path, contains('IQ_POS_Order_ORD-580841.pdf'));
+
+      final bytes = await pdfFile.readAsBytes();
+      expect(bytes.length, greaterThan(1000));
+
+      final magicHeader = String.fromCharCodes(bytes.sublist(0, 5));
+      expect(magicHeader, equals('%PDF-'));
+    });
   });
 
   group('ReportEmailService Order PDF Dispatch Tests', () {

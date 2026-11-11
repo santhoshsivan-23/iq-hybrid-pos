@@ -2,6 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/order_service.dart';
+import '../services/settings_service.dart';
+import '../services/terminal_service.dart';
+import 'app_dropdown.dart';
+import 'cash_float/register_closed_dialog.dart';
 
 Future<Map<String, dynamic>?> showRefundDialog(
   BuildContext context, {
@@ -47,13 +51,9 @@ class _RefundDialogState extends State<RefundDialog> {
     'Other',
   ];
 
-  late String _selectedPaymentMethod;
-  final List<String> _paymentMethods = const [
-    'Cash',
-    'UPI / QR Pay',
-    'Credit / Debit Card',
-    'Online Wallet',
-  ];
+  String _selectedPaymentMethod = '';
+  List<String> _paymentMethods = [];
+  bool _loadingMethods = true;
 
   final TextEditingController _notesCtrl = TextEditingController();
   bool _isSubmitting = false;
@@ -61,9 +61,73 @@ class _RefundDialogState extends State<RefundDialog> {
   @override
   void initState() {
     super.initState();
-    final origPayment = widget.rawOrder['payment_method'] as String?;
-    _selectedPaymentMethod = (_paymentMethods.contains(origPayment)) ? origPayment! : 'Cash';
+    _loadPaymentMethods();
     _loadOrderData();
+  }
+
+  static const Color _fieldFill = Color(0xFFF9FAFB);
+  static const Color _fieldBorder = Color(0xFFD1D5DB);
+
+  ThemeData _dialogTheme(BuildContext context) {
+    final base = Theme.of(context);
+    return base.copyWith(
+      brightness: Brightness.light,
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: AppConstants.posGreen,
+        selectionColor: AppConstants.posGreen.withValues(alpha: 0.22),
+        selectionHandleColor: AppConstants.posGreen,
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        isDense: true,
+        filled: true,
+        fillColor: _fieldFill,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: const BorderSide(color: _fieldBorder, width: 1),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: const BorderSide(color: _fieldBorder, width: 1),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.5),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _loadPaymentMethods() async {
+    setState(() => _loadingMethods = true);
+    final rows = await SettingsService.instance.getPaymentMethods(
+      enabledOnly: true,
+      channel: 'pos',
+    );
+    if (!mounted) return;
+
+    final names = rows
+        .map((r) => r['name']?.toString().trim() ?? '')
+        .where((n) => n.isNotEmpty)
+        .toList();
+    final origPayment = (widget.rawOrder['payment_method'] as String?)?.trim() ?? '';
+    final matchedOrig = origPayment.isEmpty
+        ? ''
+        : names.firstWhere(
+            (n) => n.toLowerCase() == origPayment.toLowerCase(),
+            orElse: () => '',
+          );
+
+    setState(() {
+      _paymentMethods = names;
+      _loadingMethods = false;
+      if (names.isEmpty) {
+        _selectedPaymentMethod = '';
+      } else if (matchedOrig.isNotEmpty) {
+        _selectedPaymentMethod = matchedOrig;
+      } else {
+        _selectedPaymentMethod = names.first;
+      }
+    });
   }
 
   @override
@@ -222,6 +286,21 @@ class _RefundDialogState extends State<RefundDialog> {
 
   // ── SUBMIT REFUND ──────────────────────────────────────────────
   Future<void> _handleProcessRefund() async {
+    if (_selectedPaymentMethod.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No enabled POS refund method available. Check Admin Panel → Payment Configuration.'),
+          backgroundColor: AppConstants.posRed,
+        ),
+      );
+      return;
+    }
+
+    // Cash register gating check
+    if (!RegisterClosedDialog.checkCanTransact(context: context, paymentMethod: _selectedPaymentMethod)) {
+      return;
+    }
+
     if (_totalSelectedRefundUnits <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -243,54 +322,8 @@ class _RefundDialogState extends State<RefundDialog> {
     }
 
     // Confirmation dialog
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: [
-            Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFF7ED),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: const Icon(Icons.assignment_return_rounded, color: Color(0xFFF59E0B), size: 20),
-            ),
-            const SizedBox(width: 10),
-            Text(
-              'Confirm Refund',
-              style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16),
-            ),
-          ],
-        ),
-        content: Text(
-          'Are you sure you want to process a refund of ₹${_refundGrandTotal.toStringAsFixed(2)} '
-          'for $_totalSelectedRefundUnits item(s) via $_selectedPaymentMethod?',
-          style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium)),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFF59E0B),
-              elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-            ),
-            child: Text(
-              'Yes, Process Refund',
-              style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700),
-            ),
-          ),
-        ],
-      ),
-    );
+    final orderNum = (_orderData?['order_number'] ?? widget.rawOrder['order_number'] ?? 'ORD-0000').toString();
+    final confirmed = await _showConfirmRefundDialog(orderNum);
 
     if (confirmed != true) return;
 
@@ -315,6 +348,7 @@ class _RefundDialogState extends State<RefundDialog> {
       refundReason: _selectedReason,
       refundPaymentMethod: _selectedPaymentMethod,
       notes: _notesCtrl.text.trim().isNotEmpty ? _notesCtrl.text.trim() : null,
+      terminalId: TerminalService.instance.current?.id,
     );
 
     if (!mounted) return;
@@ -323,55 +357,532 @@ class _RefundDialogState extends State<RefundDialog> {
     if (res['success'] == true) {
       Navigator.pop(context, res);
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(res['message'] as String? ?? 'Refund failed. Please try again.'),
-          backgroundColor: AppConstants.posRed,
-        ),
-      );
+      if (res['register_closed'] == true) {
+        RegisterClosedDialog.show(context, customMessage: res['message'] as String?);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res['message'] as String? ?? 'Refund failed. Please try again.'),
+            backgroundColor: AppConstants.posRed,
+          ),
+        );
+      }
     }
+  }
+
+  Future<bool?> _showConfirmRefundDialog(String orderNum) {
+    final selectedLines = <Map<String, dynamic>>[];
+    for (final it in _items) {
+      final map = it as Map<String, dynamic>;
+      final id = AppConstants.parseInt(map['id']);
+      final qty = _refundQuantities[id] ?? 0;
+      if (qty > 0) {
+        selectedLines.add({
+          'name': (map['product_name'] as String? ?? 'Product').split('\n').first,
+          'qty': qty,
+          'price': AppConstants.parseDouble(map['price']),
+        });
+      }
+    }
+    final notesText = _notesCtrl.text.trim();
+    final isCash = _selectedPaymentMethod.trim().toLowerCase() == 'cash';
+
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => Theme(
+        data: _dialogTheme(ctx),
+        child: Dialog(
+          key: const ValueKey('confirm_refund_dialog'),
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 480,
+              maxHeight: MediaQuery.of(ctx).size.height - 48,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // ── Header ──
+                Container(
+                  padding: const EdgeInsets.fromLTRB(20, 18, 12, 16),
+                  decoration: const BoxDecoration(
+                    color: Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+                    border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0))),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 42,
+                        height: 42,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFF7ED),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: const Color(0xFFFDE68A)),
+                        ),
+                        child: const Icon(
+                          Icons.assignment_return_rounded,
+                          color: Color(0xFFD97706),
+                          size: 22,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Confirm Refund',
+                              style: GoogleFonts.inter(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 17.5,
+                                color: AppConstants.posTextDark,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Order #$orderNum  •  ${_refundMode == 'Full' ? 'Full Refund' : 'Partial Refund'}',
+                              style: GoogleFonts.inter(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: AppConstants.posTextMedium,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        icon: const Icon(Icons.close_rounded, color: Color(0xFF94A3B8)),
+                        tooltip: 'Cancel',
+                      ),
+                    ],
+                  ),
+                ),
+
+                // ── Scrollable Body ──
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // Amount Highlight Card
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFFFBEB),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: const Color(0xFFFDE68A)),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'TOTAL REFUND AMOUNT',
+                                      style: GoogleFonts.inter(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 0.5,
+                                        color: const Color(0xFFB45309),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      '$_totalSelectedRefundUnits unit(s) across ${selectedLines.length} item(s)',
+                                      style: GoogleFonts.inter(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: const Color(0xFF92400E),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Text(
+                                '₹${_refundGrandTotal.toStringAsFixed(2)}',
+                                style: GoogleFonts.inter(
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w800,
+                                  color: const Color(0xFFD97706),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+
+                        // Structured Summary Details Card
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Text(
+                                    'Return Method',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppConstants.posTextMedium,
+                                    ),
+                                  ),
+                                  const Spacer(),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: AppConstants.posGreenLight,
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(color: AppConstants.posGreenBorder),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(
+                                          Icons.payments_outlined,
+                                          size: 14,
+                                          color: AppConstants.posGreenDark,
+                                        ),
+                                        const SizedBox(width: 5),
+                                        Text(
+                                          _selectedPaymentMethod,
+                                          style: GoogleFonts.inter(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppConstants.posGreenDark,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Refund Reason',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppConstants.posTextMedium,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 16),
+                                  Expanded(
+                                    child: Text(
+                                      _selectedReason,
+                                      textAlign: TextAlign.right,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppConstants.posTextDark,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (selectedLines.isNotEmpty) ...[
+                                const Divider(height: 18, color: Color(0xFFE2E8F0)),
+                                Text(
+                                  'ITEMS TO REFUND',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.4,
+                                    color: const Color(0xFF64748B),
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(maxHeight: 130),
+                                  child: ListView.separated(
+                                    shrinkWrap: true,
+                                    itemCount: selectedLines.length,
+                                    separatorBuilder: (_, _) => const SizedBox(height: 5),
+                                    itemBuilder: (_, idx) {
+                                      final line = selectedLines[idx];
+                                      final qty = line['qty'] as int;
+                                      final price = line['price'] as double;
+                                      return Row(
+                                        children: [
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFFFFF7ED),
+                                              borderRadius: BorderRadius.circular(5),
+                                              border: Border.all(color: const Color(0xFFFDE68A)),
+                                            ),
+                                            child: Text(
+                                              '${qty}x',
+                                              style: GoogleFonts.inter(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w800,
+                                                color: const Color(0xFFB45309),
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(
+                                              line['name'] as String,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: GoogleFonts.inter(
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: AppConstants.posTextDark,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            '₹${(qty * price).toStringAsFixed(2)}',
+                                            style: GoogleFonts.inter(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: AppConstants.posTextDark,
+                                            ),
+                                          ),
+                                        ],
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ],
+                              if (notesText.isNotEmpty) ...[
+                                const Divider(height: 18, color: Color(0xFFE2E8F0)),
+                                Text(
+                                  'Staff Notes',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppConstants.posTextMedium,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  notesText,
+                                  style: GoogleFonts.inter(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: AppConstants.posTextDark,
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+
+                        if (isCash) ...[
+                          const SizedBox(height: 12),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: AppConstants.posGreenLight,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: AppConstants.posGreenBorder),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Icon(
+                                  Icons.point_of_sale_rounded,
+                                  size: 16,
+                                  color: AppConstants.posGreenDark,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'This cash refund will be deducted from the active cash register drawer balance.',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppConstants.posGreenDark,
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+
+                // ── Bottom Actions ──
+                Container(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+                  decoration: const BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.vertical(bottom: Radius.circular(20)),
+                    border: Border(top: BorderSide(color: Color(0xFFE2E8F0))),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 44,
+                          child: OutlinedButton(
+                            onPressed: () => Navigator.pop(ctx, false),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppConstants.posTextDark,
+                              side: const BorderSide(color: Color(0xFFD1D5DB)),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            child: Text(
+                              'Cancel',
+                              style: GoogleFonts.inter(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppConstants.posTextDark,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        flex: 2,
+                        child: SizedBox(
+                          height: 44,
+                          child: ElevatedButton.icon(
+                            onPressed: () => Navigator.pop(ctx, true),
+                            icon: const Icon(Icons.check_circle_rounded, size: 18, color: Colors.white),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFFF59E0B),
+                              foregroundColor: Colors.white,
+                              elevation: 0,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            label: Text(
+                              'Yes, Process Refund',
+                              style: GoogleFonts.inter(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final orderNum = widget.rawOrder['order_number'] as String? ?? 'ORD-0000';
 
-    return Dialog(
-      backgroundColor: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 720, maxHeight: 780),
-        child: _isLoading
-            ? const SizedBox(
-                height: 300,
-                child: Center(
-                  child: CircularProgressIndicator(color: AppConstants.posGreen),
-                ),
-              )
-            : _errorMessage != null
-                ? Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.error_outline_rounded, color: AppConstants.posRed, size: 48),
-                        const SizedBox(height: 12),
-                        Text(
-                          _errorMessage!,
-                          textAlign: TextAlign.center,
-                          style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w600),
-                        ),
-                        const SizedBox(height: 18),
-                        ElevatedButton(
-                          onPressed: _loadOrderData,
-                          style: ElevatedButton.styleFrom(backgroundColor: AppConstants.posGreen),
-                          child: Text('Retry', style: GoogleFonts.inter(color: Colors.white)),
-                        ),
-                      ],
-                    ),
-                  )
-                : _buildDialogContent(orderNum),
+    return Theme(
+      data: _dialogTheme(context),
+      child: Dialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720, maxHeight: 780),
+          child: _isLoading
+              ? const SizedBox(
+                  height: 300,
+                  child: Center(
+                    child: CircularProgressIndicator(color: AppConstants.posGreen),
+                  ),
+                )
+              : _errorMessage != null
+                  ? Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 56,
+                            height: 56,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFEF2F2),
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(color: const Color(0xFFFECACA)),
+                            ),
+                            child: const Icon(Icons.error_outline_rounded, color: AppConstants.posRed, size: 32),
+                          ),
+                          const SizedBox(height: 14),
+                          Text(
+                            _errorMessage!,
+                            textAlign: TextAlign.center,
+                            style: GoogleFonts.inter(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: AppConstants.posTextDark,
+                            ),
+                          ),
+                          const SizedBox(height: 18),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              OutlinedButton(
+                                onPressed: () => Navigator.pop(context),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: AppConstants.posTextDark,
+                                  side: const BorderSide(color: Color(0xFFD1D5DB)),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                ),
+                                child: Text(
+                                  'Close',
+                                  style: GoogleFonts.inter(
+                                    fontWeight: FontWeight.w600,
+                                    color: AppConstants.posTextDark,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              ElevatedButton(
+                                onPressed: _loadOrderData,
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppConstants.posGreen,
+                                  foregroundColor: Colors.white,
+                                  elevation: 0,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                ),
+                                child: Text(
+                                  'Retry',
+                                  style: GoogleFonts.inter(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    )
+                  : _buildDialogContent(orderNum),
+        ),
       ),
     );
   }
@@ -468,9 +979,22 @@ class _RefundDialogState extends State<RefundDialog> {
           ),
           child: Row(
             children: [
-              TextButton(
+              OutlinedButton(
                 onPressed: _isSubmitting ? null : () => Navigator.pop(context),
-                child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontWeight: FontWeight.w600)),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppConstants.posTextDark,
+                  side: const BorderSide(color: Color(0xFFD1D5DB)),
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                child: Text(
+                  'Cancel',
+                  style: GoogleFonts.inter(
+                    color: AppConstants.posTextDark,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
+                ),
               ),
               const Spacer(),
               ElevatedButton.icon(
@@ -481,10 +1005,18 @@ class _RefundDialogState extends State<RefundDialog> {
                         height: 16,
                         child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                       )
-                    : const Icon(Icons.check_circle_rounded, size: 18, color: Colors.white),
+                    : Icon(
+                        Icons.check_circle_rounded,
+                        size: 18,
+                        color: (_isSubmitting || _totalSelectedRefundUnits <= 0)
+                            ? const Color(0xFF94A3B8)
+                            : Colors.white,
+                      ),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFFF59E0B),
+                  foregroundColor: Colors.white,
                   disabledBackgroundColor: const Color(0xFFE2E8F0),
+                  disabledForegroundColor: const Color(0xFF94A3B8),
                   padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
                   elevation: 0,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -494,7 +1026,9 @@ class _RefundDialogState extends State<RefundDialog> {
                       ? 'Processing...'
                       : 'Process Refund (₹${_refundGrandTotal.toStringAsFixed(2)})',
                   style: GoogleFonts.inter(
-                    color: Colors.white,
+                    color: (_isSubmitting || _totalSelectedRefundUnits <= 0)
+                        ? const Color(0xFF94A3B8)
+                        : Colors.white,
                     fontWeight: FontWeight.w700,
                     fontSize: 13,
                   ),
@@ -554,6 +1088,9 @@ class _RefundDialogState extends State<RefundDialog> {
         decoration: BoxDecoration(
           color: isSelected ? Colors.white : Colors.transparent,
           borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: isSelected ? const Color(0xFFFDE68A) : Colors.transparent,
+          ),
           boxShadow: isSelected
               ? [
                   BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 4, offset: const Offset(0, 1)),
@@ -623,16 +1160,30 @@ class _RefundDialogState extends State<RefundDialog> {
           const Divider(height: 1, color: Color(0xFFE2E8F0)),
 
           // Item rows
-          ListView.separated(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: _items.length,
-            separatorBuilder: (_, _) => const Divider(height: 1, color: Color(0xFFF1F5F9)),
-            itemBuilder: (_, i) {
-              final it = _items[i] as Map<String, dynamic>;
-              return _buildItemRow(it);
-            },
-          ),
+          if (_items.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 22),
+              child: Center(
+                child: Text(
+                  'No refundable items found for this order.',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    color: AppConstants.posTextMedium,
+                  ),
+                ),
+              ),
+            )
+          else
+            ListView.separated(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: _items.length,
+              separatorBuilder: (_, _) => const Divider(height: 1, color: Color(0xFFF1F5F9)),
+              itemBuilder: (_, i) {
+                final it = _items[i] as Map<String, dynamic>;
+                return _buildItemRow(it);
+              },
+            ),
         ],
       ),
     );
@@ -799,109 +1350,242 @@ class _RefundDialogState extends State<RefundDialog> {
   }
 
   // ── 3. REASON & PAYMENT ──
-  Widget _buildReasonAndPaymentSection() {
+  Widget _buildReasonDropdownField() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Reason Dropdown
-            Expanded(
-              flex: 5,
-              child: Column(
+        Text(
+          'REFUND REASON *',
+          style: GoogleFonts.inter(
+            fontSize: 11,
+            fontWeight: FontWeight.w800,
+            color: const Color(0xFF64748B),
+            letterSpacing: 0.4,
+          ),
+        ),
+        const SizedBox(height: 6),
+        AppDropdown<String>(
+          key: const ValueKey('refund_reason_dropdown'),
+          value: _selectedReason,
+          hint: 'Select refund reason',
+          icon: Icons.assignment_outlined,
+          maxVisibleItems: 6,
+          items: _presetReasons
+              .map((r) => AppDropdownItem<String>(value: r, label: r))
+              .toList(),
+          onChanged: (val) => setState(() => _selectedReason = val),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildReturnMethodDropdownField() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'RETURN METHOD *',
+          style: GoogleFonts.inter(
+            fontSize: 11,
+            fontWeight: FontWeight.w800,
+            color: const Color(0xFF64748B),
+            letterSpacing: 0.4,
+          ),
+        ),
+        const SizedBox(height: 6),
+        if (_loadingMethods)
+          Container(
+            height: 46,
+            padding: const EdgeInsets.symmetric(horizontal: 13),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF3F4F6),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AppConstants.posGreenBorder),
+            ),
+            child: Row(
+              children: [
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: AppConstants.posGreenDark,
+                  ),
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    'Loading payment methods...',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      color: AppConstants.posTextMedium,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else if (_paymentMethods.isEmpty)
+          Container(
+            height: 46,
+            padding: const EdgeInsets.symmetric(horizontal: 13),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFEF2F2),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFFCA5A5)),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.error_outline_rounded,
+                  size: 17,
+                  color: AppConstants.posRed,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'No POS methods enabled in Admin Panel',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppConstants.posRed,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else
+          AppDropdown<String>(
+            key: const ValueKey('return_method_dropdown'),
+            value: _paymentMethods.contains(_selectedPaymentMethod)
+                ? _selectedPaymentMethod
+                : _paymentMethods.first,
+            hint: 'Select return method',
+            icon: Icons.payments_outlined,
+            maxVisibleItems: 5,
+            items: _paymentMethods
+                .map((m) => AppDropdownItem<String>(value: m, label: m))
+                .toList(),
+            onChanged: (val) => setState(() => _selectedPaymentMethod = val),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildReasonAndPaymentSection() {
+    final isNotesRequired = _selectedReason == 'Other';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        LayoutBuilder(
+          builder: (context, constraints) {
+            if (constraints.maxWidth < 500) {
+              return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    'REFUND REASON *',
-                    style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w800, color: const Color(0xFF64748B), letterSpacing: 0.4),
-                  ),
-                  const SizedBox(height: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: const Color(0xFFCBD5E1)),
-                    ),
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<String>(
-                        value: _selectedReason,
-                        isExpanded: true,
-                        style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
-                        items: _presetReasons.map((r) {
-                          return DropdownMenuItem<String>(
-                            value: r,
-                            child: Text(r, overflow: TextOverflow.ellipsis),
-                          );
-                        }).toList(),
-                        onChanged: (val) {
-                          if (val != null) setState(() => _selectedReason = val);
-                        },
-                      ),
-                    ),
-                  ),
+                  _buildReasonDropdownField(),
+                  const SizedBox(height: 12),
+                  _buildReturnMethodDropdownField(),
                 ],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(flex: 5, child: _buildReasonDropdownField()),
+                const SizedBox(width: 14),
+                Expanded(flex: 4, child: _buildReturnMethodDropdownField()),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 14),
+
+        // Staff Notes Input
+        Row(
+          children: [
+            Text(
+              isNotesRequired
+                  ? 'STAFF NOTES / REMARKS *'
+                  : 'STAFF NOTES / REMARKS',
+              style: GoogleFonts.inter(
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                color: const Color(0xFF64748B),
+                letterSpacing: 0.4,
               ),
             ),
-            const SizedBox(width: 14),
-
-            // Refund Payment Method Dropdown
-            Expanded(
-              flex: 4,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'REFUND METHOD *',
-                    style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w800, color: const Color(0xFF64748B), letterSpacing: 0.4),
-                  ),
-                  const SizedBox(height: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: const Color(0xFFCBD5E1)),
-                    ),
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<String>(
-                        value: _selectedPaymentMethod,
-                        isExpanded: true,
-                        style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
-                        items: _paymentMethods.map((m) {
-                          return DropdownMenuItem<String>(
-                            value: m,
-                            child: Text(m),
-                          );
-                        }).toList(),
-                        onChanged: (val) {
-                          if (val != null) setState(() => _selectedPaymentMethod = val);
-                        },
-                      ),
-                    ),
-                  ),
-                ],
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: isNotesRequired
+                    ? const Color(0xFFFFF7ED)
+                    : const Color(0xFFF1F5F9),
+                borderRadius: BorderRadius.circular(5),
+              ),
+              child: Text(
+                isNotesRequired ? 'REQUIRED FOR OTHER' : 'OPTIONAL',
+                style: GoogleFonts.inter(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w700,
+                  color: isNotesRequired
+                      ? const Color(0xFFB45309)
+                      : const Color(0xFF64748B),
+                ),
               ),
             ),
           ],
         ),
-        const SizedBox(height: 12),
-
-        // Staff Notes Input
-        Text(
-          'STAFF NOTES / REMARKS (OPTIONAL)',
-          style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w800, color: const Color(0xFF64748B), letterSpacing: 0.4),
-        ),
         const SizedBox(height: 6),
         TextField(
+          key: const ValueKey('refund_notes_field'),
           controller: _notesCtrl,
-          decoration: InputDecoration(
-            hintText: 'e.g. Customer reported item was overcooked...',
-            hintStyle: GoogleFonts.inter(fontSize: 12, color: const Color(0xFF94A3B8)),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Color(0xFFCBD5E1))),
-            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Color(0xFFCBD5E1))),
+          minLines: 2,
+          maxLines: 3,
+          cursorColor: AppConstants.posGreen,
+          style: GoogleFonts.inter(
+            fontSize: 13,
+            fontWeight: FontWeight.w500,
+            color: AppConstants.posTextDark,
           ),
-          style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextDark),
+          decoration: InputDecoration(
+            hintText: isNotesRequired
+                ? 'Please explain the refund reason...'
+                : 'e.g. Customer reported item was overcooked...',
+            hintStyle: GoogleFonts.inter(
+              fontSize: 12.5,
+              color: AppConstants.posTextLight,
+            ),
+            filled: true,
+            fillColor: _fieldFill,
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 12,
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: _fieldBorder),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: _fieldBorder),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(
+                color: AppConstants.posGreen,
+                width: 1.5,
+              ),
+            ),
+          ),
         ),
       ],
     );

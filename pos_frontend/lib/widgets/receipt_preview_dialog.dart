@@ -9,7 +9,6 @@ import '../models/receipt_model.dart';
 import '../printing/esc_pos.dart';
 import '../services/print_gate.dart';
 import '../services/printer_service.dart';
-import '../services/receipt_auto_print.dart';
 import '../services/terminal_service.dart';
 import '../utils/currency.dart';
 
@@ -168,6 +167,7 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
 
     final taxVal = order.taxAmount ?? 0;
     final discVal = order.discount ?? 0;
+    final displayItems = ReceiptData.partitionItemsForDisplay(widget.items);
 
     return Dialog(
       backgroundColor: Colors.white,
@@ -314,7 +314,7 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                         ],
                       ),
                       const SizedBox(height: 4),
-                      for (final item in widget.items) ...[
+                      for (final item in displayItems) ...[
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -324,20 +324,29 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                                   style: GoogleFonts.robotoMono(
                                       fontSize: 11.5,
                                       fontWeight: FontWeight.w600,
-                                      color: Colors.black87)),
+                                      color: item.isRefunded
+                                          ? const Color(0xFFB45309)
+                                          : Colors.black87)),
                             ),
                             Expanded(
-                              child: Text(item.name,
+                              child: Text(
+                                  item.isRefunded
+                                      ? '${item.name} (Refunded)'
+                                      : item.name,
                                   style: GoogleFonts.robotoMono(
                                       fontSize: 11.5,
                                       fontWeight: FontWeight.w600,
-                                      color: Colors.black)),
+                                      color: item.isRefunded
+                                          ? const Color(0xFFB45309)
+                                          : Colors.black)),
                             ),
                             Text(formatCurrency(item.lineTotal),
                                 style: GoogleFonts.robotoMono(
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w700,
-                                    color: Colors.black)),
+                                    color: item.isRefunded
+                                        ? const Color(0xFFB45309)
+                                        : Colors.black)),
                           ],
                         ),
                         for (final ci in item.comboItems)
@@ -363,6 +372,23 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
 
                       _totalRow('Total', formatCurrency(order.total),
                           bold: true),
+
+                      if (order.totalRefundedAmount > 0) ...[
+                        _totalRow(
+                          'Refunded Amount',
+                          '− ${formatCurrency(order.totalRefundedAmount)}',
+                          color: const Color(0xFFB45309),
+                        ),
+                        _totalRow(
+                          'Net Amount',
+                          formatCurrency(order.netAmount),
+                          bold: true,
+                        ),
+                      ],
+
+                      if (order.paymentMethod != null &&
+                          order.paymentMethod!.trim().isNotEmpty)
+                        _totalRow('Payment', order.paymentMethod!.trim()),
 
                       _sep(),
 
@@ -432,19 +458,19 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                 color: Colors.black87)),
       );
 
-  Widget _totalRow(String label, String value, {bool bold = false}) => Row(
+  Widget _totalRow(String label, String value, {bool bold = false, Color? color}) => Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(label,
               style: GoogleFonts.robotoMono(
                   fontSize: 11.5,
                   fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
-                  color: bold ? Colors.black : Colors.black87)),
+                  color: color ?? (bold ? Colors.black : Colors.black87))),
           Text(value,
               style: GoogleFonts.robotoMono(
                   fontSize: 11.5,
                   fontWeight: bold ? FontWeight.w700 : FontWeight.w600,
-                  color: bold ? Colors.black : Colors.black87)),
+                  color: color ?? (bold ? Colors.black : Colors.black87))),
         ],
       );
 }

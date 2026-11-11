@@ -7,6 +7,8 @@ import '../services/floor_table_service.dart';
 import '../services/order_service.dart';
 import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
+import '../widgets/cash_float/register_closed_dialog.dart';
+import '../widgets/payment_method_dialog.dart';
 import 'kitchen_mode_screen.dart';
 import 'ods_screen.dart';
 
@@ -112,16 +114,38 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
   /// show in Kitchen Mode as Preparing until kitchen staff close it.
   Future<void> _completeOrder(Map<String, dynamic> order) async {
     final orderId = AppConstants.parseInt(order['id']);
+    final orderNum = order['order_number'] as String?;
+    final tableName = order['table_name'] as String?;
+    final grandTotal = AppConstants.parseDouble(order['grand_total']);
     final tableId = order['table_id'] != null
         ? AppConstants.parseInt(order['table_id'])
         : null;
 
     if (_completingIds.contains(orderId)) return;
+
+    final selectedPaymentMethod = await showPaymentMethodSelectionDialog(
+      context,
+      orderNumber: orderNum,
+      subtitle: tableName != null && tableName.isNotEmpty
+          ? 'Dine-In · $tableName'
+          : 'Dine-In · Kitchen In',
+      grandTotal: grandTotal > 0 ? grandTotal : null,
+    );
+    if (selectedPaymentMethod == null || !mounted) return;
+
+    if (!RegisterClosedDialog.checkCanTransact(
+      context: context,
+      paymentMethod: selectedPaymentMethod,
+    )) {
+      return;
+    }
+
     setState(() => _completingIds.add(orderId));
 
     final res = await OrderService.instance.updateOrderStatus(
       orderId,
       OrderService.statusCompleted,
+      paymentMethod: selectedPaymentMethod,
     );
     if (!mounted) return;
 
@@ -132,9 +156,14 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
       }
       if (!mounted) return;
 
-      // Print customer receipt upon completion. The kitchen was already
-      // notified when the order entered Kitchen In.
-      await ReceiptService.printOrderReceipt(context: context, order: order);
+      // Print customer receipt upon completion with selected payment method.
+      final completedOrder = Map<String, dynamic>.from(order)
+        ..['payment_method'] = selectedPaymentMethod
+        ..['order_status'] = OrderService.statusCompleted;
+      await ReceiptService.printOrderReceipt(
+        context: context,
+        order: completedOrder,
+      );
       if (!mounted) return;
 
       setState(() {
@@ -145,14 +174,18 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
         _expandedOrderIds.remove(orderId);
       });
 
-      _showSnackBar('Order completed! Table is now available.');
+      _showSnackBar('Order completed ($selectedPaymentMethod)! Table is now available.');
       _flushQueuedRefresh();
     } else {
       setState(() => _completingIds.remove(orderId));
-      _showSnackBar(
-        res['message'] as String? ?? 'Failed to complete order',
-        isError: true,
-      );
+      if (res['register_closed'] == true) {
+        RegisterClosedDialog.show(context, customMessage: res['message'] as String?);
+      } else {
+        _showSnackBar(
+          res['message'] as String? ?? 'Failed to complete order',
+          isError: true,
+        );
+      }
       _flushQueuedRefresh();
     }
   }

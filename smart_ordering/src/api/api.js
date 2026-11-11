@@ -120,7 +120,7 @@ export async function fetchCategories() {
 }
 
 export async function fetchPaymentMethods() {
-  return apiRequest('/api/payment-methods?enabled_only=true');
+  return apiRequest('/api/payment-methods?enabled_only=true&channel=smart_ordering');
 }
 
 export async function fetchProducts({ page = 1, limit = 20, categoryId = 'all' }) {

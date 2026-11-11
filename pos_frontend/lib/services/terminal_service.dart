@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
@@ -13,6 +14,11 @@ import 'auth_service.dart';
 class TerminalService {
   TerminalService._();
   static final TerminalService instance = TerminalService._();
+
+  /// Overridable HTTP client so widget and unit tests can drive terminal
+  /// selection without a live server.
+  @visibleForTesting
+  http.Client client = http.Client();
 
   static const String _prefTerminalPrintReceiptMap =
       'pref_terminal_print_receipt_map';
@@ -60,7 +66,7 @@ class TerminalService {
       }
       final uri = Uri.parse('${AppConstants.baseUrl}/api/terminals$query');
 
-      final response = await http.get(
+      final response = await client.get(
         uri,
         headers: {
           ...AppConstants.apiHeaders,
@@ -232,7 +238,7 @@ class TerminalService {
         final uri = Uri.parse(
             '${AppConstants.baseUrl}/api/terminals/$terminalId/print-receipt');
 
-        final response = await http
+        final response = await client
             .patch(
               uri,
               headers: {

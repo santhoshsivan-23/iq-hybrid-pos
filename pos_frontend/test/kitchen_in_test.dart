@@ -7,7 +7,14 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_frontend/screens/kitchen_in_screen.dart';
+import 'package:flutter_frontend/services/cash_float_service.dart';
+import 'package:flutter_frontend/services/floor_table_service.dart';
 import 'package:flutter_frontend/services/order_service.dart';
+import 'package:flutter_frontend/services/settings_service.dart';
+
+late List<Map<String, dynamic>> _kitchenStatusWrites;
+late List<String> _kitchenPaymentQueries;
+late bool _completed601;
 
 Map<String, dynamic> _dineInOrder({
   required int id,
@@ -53,14 +60,48 @@ http.Client _client() {
     if (path.startsWith('/api/orders') && request.method == 'GET') {
       return _json({
         'success': true,
-        'orders': [
-          _dineInOrder(id: 601, number: 'ORD-600001'),
-        ],
+        'orders': _completed601
+            ? const []
+            : [
+                _dineInOrder(id: 601, number: 'ORD-600001'),
+              ],
       });
     }
 
     if (path.startsWith('/api/orders') && request.method == 'PUT') {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      _kitchenStatusWrites.add(body);
+      _completed601 = true;
       return http.Response('{"success":true,"message":"ok"}', 200);
+    }
+
+    if (path.startsWith('/api/tables/') && request.method == 'PUT') {
+      return http.Response('{"success":true}', 200);
+    }
+
+    if (path == '/api/payment-methods' && request.method == 'GET') {
+      _kitchenPaymentQueries.add(request.url.query);
+      return _json({
+        'success': true,
+        'payment_methods': [
+          {
+            'id': 1,
+            'name': 'Cash',
+            'code': 'cash',
+            'available_in': 'Both',
+            'is_enabled': 1,
+            'is_permanent': 1,
+          },
+          {
+            'id': 3,
+            'name': 'Credit / Debit Card',
+            'code': 'card',
+            'available_in': 'POS',
+            'is_enabled': 1,
+            'is_permanent': 0,
+          },
+        ],
+      });
     }
 
     return http.Response('{"success":false}', 404);
@@ -81,8 +122,22 @@ Future<void> _pump(WidgetTester tester) async {
 
 void main() {
   setUp(() {
+    _kitchenStatusWrites = [];
+    _kitchenPaymentQueries = [];
+    _completed601 = false;
     SharedPreferences.setMockInitialValues({});
-    OrderService.instance.client = _client();
+    CashFloatService.instance.isOpen.value = true;
+    final mockClient = _client();
+    OrderService.instance.client = mockClient;
+    SettingsService.instance.client = mockClient;
+    FloorTableService.instance.client = mockClient;
+  });
+
+  tearDown(() {
+    CashFloatService.instance.isOpen.value = false;
+    OrderService.instance.client = http.Client();
+    SettingsService.instance.client = http.Client();
+    FloorTableService.instance.client = http.Client();
   });
 
   group('Kitchen In Orders', () {
@@ -127,6 +182,46 @@ void main() {
       // Items are hidden again
       expect(find.text('Special Pizza'), findsNothing);
       expect(find.text('Iced Tea'), findsNothing);
+    });
+
+    testWidgets('Complete Order shows POS payment popup and sends selected method', (tester) async {
+      await _pump(tester);
+
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Complete Order'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Select Payment Type'), findsOneWidget);
+      expect(_kitchenPaymentQueries, ['enabled_only=true&channel=pos']);
+      expect(find.text('Cash'), findsOneWidget);
+      expect(find.text('Credit / Debit Card'), findsOneWidget);
+      expect(_kitchenStatusWrites, isEmpty);
+
+      await tester.tap(find.text('Credit / Debit Card'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm & Complete'));
+      await tester.pumpAndSettle();
+
+      expect(_kitchenStatusWrites, [
+        {
+          'order_status': OrderService.statusCompleted,
+          'payment_method': 'Credit / Debit Card',
+        },
+      ]);
+      expect(find.text('ORD-600001'), findsNothing);
+    });
+
+    testWidgets('Cancelling payment popup leaves Dine-In order in Kitchen In', (tester) async {
+      await _pump(tester);
+
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Complete Order'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Select Payment Type'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+
+      expect(_kitchenStatusWrites, isEmpty);
+      expect(find.text('ORD-600001'), findsOneWidget);
     });
   });
 }

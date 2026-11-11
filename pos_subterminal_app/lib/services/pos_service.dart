@@ -147,6 +147,37 @@ class PosService {
     }
   }
 
+  /// Checks whether an active Cash Register shift is currently open on the Primary Terminal.
+  Future<Map<String, dynamic>> checkCashRegisterStatus({int? terminalId}) async {
+    try {
+      final termQuery = terminalId != null ? '?terminal_id=$terminalId' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/status$termQuery');
+      final response = await client
+          .get(uri, headers: await AuthService.instance.authHeaders())
+          .timeout(const Duration(seconds: 10));
+
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (response.statusCode >= 200 && response.statusCode < 300 && body['success'] == true) {
+        return {
+          'requestSucceeded': true,
+          'isOpen': body['isOpen'] == true,
+        };
+      }
+
+      return {
+        'requestSucceeded': false,
+        'isOpen': false,
+        'message': body['message']?.toString() ?? 'Could not verify Cash Register status.',
+      };
+    } catch (_) {
+      return {
+        'requestSucceeded': false,
+        'isOpen': false,
+        'message': 'Unable to reach the server. Check your connection.',
+      };
+    }
+  }
+
   // ── Catalogue ─────────────────────────────────────
   //
   // Both of these report failure rather than swallowing it into an empty list.

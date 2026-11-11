@@ -1762,14 +1762,21 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
               final count =
                   (data['transaction_count'] as num?)?.toInt() ?? 0;
 
-              // Color map for common payment methods
-              final colorMap = {
-                'Cash': const Color(0xFF10B981),
-                'Card': const Color(0xFF3B82F6),
-                'UPI': const Color(0xFF8B5CF6),
-              };
-              final color =
-                  colorMap[entry.key] ?? const Color(0xFF64748B);
+              // Color mapping for common and custom payment methods
+              final lowerKey = entry.key.trim().toLowerCase();
+              Color color = const Color(0xFF64748B);
+              if (lowerKey.contains('cash')) {
+                color = const Color(0xFF10B981);
+              } else if (lowerKey.contains('card')) {
+                color = const Color(0xFF3B82F6);
+              } else if (lowerKey.contains('upi') ||
+                  lowerKey.contains('qr') ||
+                  lowerKey.contains('gpay') ||
+                  lowerKey.contains('phonepe')) {
+                color = const Color(0xFF8B5CF6);
+              } else if (lowerKey.contains('wallet')) {
+                color = const Color(0xFFF59E0B);
+              }
 
               return Padding(
                 padding: const EdgeInsets.only(bottom: 14),

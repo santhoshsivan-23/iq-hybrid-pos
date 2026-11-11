@@ -23,6 +23,26 @@ async function ensureColumn(table, column, definition) {
   return true;
 }
 
+/** Widen a string column when existing schemas hold a shorter length. */
+async function ensureColumnLength(table, column, targetDefinition, minLength) {
+  const [rows] = await db.execute(
+    `SELECT CHARACTER_MAXIMUM_LENGTH
+       FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME   = ?
+        AND COLUMN_NAME  = ?`,
+    [table, column]
+  );
+
+  if (rows.length === 0) return false;
+  const currentLength = Number(rows[0].CHARACTER_MAXIMUM_LENGTH || 0);
+  if (currentLength >= minLength) return false;
+
+  await db.query(`ALTER TABLE \`${table}\` MODIFY COLUMN \`${column}\` ${targetDefinition}`);
+  console.log(`🛠️  Widened column ${table}.${column} (${currentLength} -> ${minLength})`);
+  return true;
+}
+
 /** Add an index only when it is missing. */
 async function ensureIndex(table, indexName, columns) {
   const [rows] = await db.execute(
@@ -209,7 +229,8 @@ async function ensureTerminalPortalSchema() {
 async function ensureDashboardSchema() {
   try {
     await ensureColumn('orders', 'customer_name', 'VARCHAR(150) NULL');
-    await ensureColumn('orders', 'payment_method', "VARCHAR(50) NOT NULL DEFAULT 'Cash'");
+    await ensureColumn('orders', 'payment_method', "VARCHAR(100) NOT NULL DEFAULT 'Cash'");
+    await ensureColumnLength('orders', 'payment_method', "VARCHAR(100) NOT NULL DEFAULT 'Cash'", 100);
     await ensureIndex('orders', 'idx_orders_created_at', 'created_at');
 
     // When the kitchen's copy of this order was printed, or NULL if it never
@@ -460,29 +481,32 @@ async function ensurePaymentMethodsSchema() {
           code          VARCHAR(50)  NOT NULL UNIQUE,
           is_enabled    TINYINT(1)   NOT NULL DEFAULT 1,
           display_order INT          NOT NULL DEFAULT 0,
+          available_in  VARCHAR(30)  NOT NULL DEFAULT 'Both',
+          is_permanent  TINYINT(1)   NOT NULL DEFAULT 0,
           created_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
           updated_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
           KEY idx_payment_methods_enabled (is_enabled),
-          KEY idx_payment_methods_order (display_order)
+          KEY idx_payment_methods_order (display_order),
+          KEY idx_payment_methods_available (available_in)
         )
       `);
       console.log('🛠️  Created table payment_methods');
 
       // Seed standard payment methods
       const defaultMethods = [
-        ['Cash', 'cash', 1, 1],
-        ['UPI / QR Pay', 'upi', 1, 2],
-        ['Credit / Debit Card', 'card', 1, 3],
-        ['Online Wallet', 'wallet', 1, 4],
-        ['Pay at Counter', 'counter', 1, 5],
+        ['Cash', 'cash', 1, 1, 'Both', 1],
+        ['UPI / QR Pay', 'upi', 1, 2, 'Both', 0],
+        ['Credit / Debit Card', 'card', 1, 3, 'Both', 0],
+        ['Online Wallet', 'wallet', 1, 4, 'Both', 0],
+        ['Pay at Counter', 'counter', 1, 5, 'Smart Ordering', 0],
       ];
 
-      for (const [name, code, enabled, order] of defaultMethods) {
+      for (const [name, code, enabled, order, availableIn, isPermanent] of defaultMethods) {
         await db.execute(
-          `INSERT INTO payment_methods (name, code, is_enabled, display_order)
-           VALUES (?, ?, ?, ?)
+          `INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent)
+           VALUES (?, ?, ?, ?, ?, ?)
            ON DUPLICATE KEY UPDATE name = name`,
-          [name, code, enabled, order]
+          [name, code, enabled, order, availableIn, isPermanent]
         );
       }
       console.log('🛠️  Seeded default payment methods');
@@ -491,6 +515,34 @@ async function ensurePaymentMethodsSchema() {
       await ensureColumn('payment_methods', 'code', 'VARCHAR(50) NOT NULL');
       await ensureColumn('payment_methods', 'is_enabled', 'TINYINT(1) NOT NULL DEFAULT 1');
       await ensureColumn('payment_methods', 'display_order', 'INT NOT NULL DEFAULT 0');
+      await ensureColumn('payment_methods', 'available_in', "VARCHAR(30) NOT NULL DEFAULT 'Both'");
+      await ensureColumn('payment_methods', 'is_permanent', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureIndex('payment_methods', 'idx_payment_methods_available', 'available_in');
+    }
+
+    // Backfill null/empty/unknown channel visibility to 'Both'
+    await db.execute(
+      `UPDATE payment_methods
+          SET available_in = 'Both'
+        WHERE available_in IS NULL
+           OR TRIM(available_in) = ''
+           OR available_in NOT IN ('POS', 'Smart Ordering', 'Both')`
+    );
+
+    // Ensure Cash method permanently exists and is marked non-deletable
+    const [cashRows] = await db.execute(
+      "SELECT id FROM payment_methods WHERE LOWER(code) = 'cash' OR LOWER(TRIM(name)) = 'cash' LIMIT 1"
+    );
+    if (cashRows.length === 0) {
+      await db.execute(
+        `INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent)
+         VALUES ('Cash', 'cash', 1, 1, 'Both', 1)`
+      );
+      console.log('🛠️  Inserted permanent Cash payment method');
+    } else {
+      await db.execute(
+        "UPDATE payment_methods SET is_permanent = 1 WHERE LOWER(code) = 'cash' OR LOWER(TRIM(name)) = 'cash'"
+      );
     }
   } catch (error) {
     console.error('⚠️  ensurePaymentMethodsSchema failed:', error.message);
@@ -733,7 +785,7 @@ async function ensureRefundSchema() {
           refund_tax_amount      DECIMAL(10,2) NOT NULL DEFAULT 0.00,
           refund_total_amount    DECIMAL(10,2) NOT NULL DEFAULT 0.00,
           refund_reason          VARCHAR(255)  NOT NULL,
-          refund_payment_method  VARCHAR(50)   NOT NULL DEFAULT 'Cash',
+          refund_payment_method  VARCHAR(100)  NOT NULL DEFAULT 'Cash',
           refund_status          ENUM('Completed', 'Cancelled') NOT NULL DEFAULT 'Completed',
           terminal_id            INT           NULL,
           terminal_name          VARCHAR(100)  NULL,
@@ -750,9 +802,101 @@ async function ensureRefundSchema() {
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
       console.log('🛠️  Created table order_refunds');
+    } else {
+      await ensureColumnLength('order_refunds', 'refund_payment_method', "VARCHAR(100) NOT NULL DEFAULT 'Cash'", 100);
     }
   } catch (error) {
     console.error('⚠️  ensureRefundSchema failed:', error.message);
+  }
+}
+
+async function ensureCashFloatSchema() {
+  try {
+    // 1. Ensure cash_shifts table exists
+    if (!(await tableExists('cash_shifts'))) {
+      await db.query(`
+        CREATE TABLE cash_shifts (
+          id                     INT AUTO_INCREMENT PRIMARY KEY,
+          shift_number           VARCHAR(50)   NOT NULL UNIQUE,
+          business_id            CHAR(3)       NOT NULL DEFAULT '100',
+          terminal_id            INT           NOT NULL,
+          terminal_name          VARCHAR(100)  NOT NULL,
+          terminal_type          VARCHAR(20)   NOT NULL DEFAULT 'Primary',
+          opened_by_user_id      INT           NOT NULL,
+          opened_by_username     VARCHAR(100)  NOT NULL,
+          closed_by_user_id      INT           NULL,
+          closed_by_username     VARCHAR(100)  NULL,
+          status                 ENUM('Open', 'Closed') NOT NULL DEFAULT 'Open',
+          opened_at              TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          closed_at              TIMESTAMP     NULL,
+          opening_float          DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          total_cash_in          DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          total_cash_out         DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          total_cash_sales       DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          total_cash_refunds     DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          total_card_sales       DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          total_upi_sales        DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          total_other_sales      DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          expected_cash          DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          actual_cash            DECIMAL(10,2) NULL,
+          discrepancy            DECIMAL(10,2) NULL,
+          denominations_json     LONGTEXT      NULL,
+          opening_notes          TEXT          NULL,
+          closing_notes          TEXT          NULL,
+          created_at             TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at             TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          KEY idx_cash_shifts_biz_status (business_id, status),
+          KEY idx_cash_shifts_term_status (terminal_id, status),
+          KEY idx_cash_shifts_dates (business_id, opened_at, closed_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table cash_shifts');
+    }
+
+    // 2. Ensure cash_float_transactions table exists
+    if (!(await tableExists('cash_float_transactions'))) {
+      await db.query(`
+        CREATE TABLE cash_float_transactions (
+          id                     INT AUTO_INCREMENT PRIMARY KEY,
+          shift_id               INT           NOT NULL,
+          business_id            CHAR(3)       NOT NULL DEFAULT '100',
+          terminal_id            INT           NOT NULL,
+          transaction_type       ENUM('Opening Float', 'Cash In', 'Cash Out', 'Safe Drop', 'No Sale', 'Closing Count') NOT NULL,
+          amount                 DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          reason                 VARCHAR(255)  NOT NULL,
+          notes                  TEXT          NULL,
+          user_id                INT           NOT NULL,
+          username               VARCHAR(100)  NOT NULL,
+          created_at             TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          KEY idx_cft_shift (shift_id),
+          KEY idx_cft_biz_date (business_id, created_at),
+          CONSTRAINT fk_cft_shift FOREIGN KEY (shift_id) REFERENCES cash_shifts(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table cash_float_transactions');
+    }
+
+    // 3. Ensure cash_shift_id on orders
+    if (await tableExists('orders')) {
+      await ensureColumn(
+        'orders',
+        'cash_shift_id',
+        'INT NULL'
+      );
+      await ensureIndex('orders', 'idx_orders_cash_shift', 'cash_shift_id');
+    }
+
+    // 4. Ensure cash_shift_id on order_refunds
+    if (await tableExists('order_refunds')) {
+      await ensureColumn(
+        'order_refunds',
+        'cash_shift_id',
+        'INT NULL'
+      );
+      await ensureIndex('order_refunds', 'idx_refunds_cash_shift', 'cash_shift_id');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureCashFloatSchema failed:', error.message);
   }
 }
 
@@ -772,6 +916,7 @@ module.exports = {
   ensureSuperAdminSchema,
   ensureEmailSendersSchema,
   ensureRefundSchema,
+  ensureCashFloatSchema,
 };
 
 

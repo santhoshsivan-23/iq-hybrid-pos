@@ -7,6 +7,8 @@ import '../services/order_service.dart';
 import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
 import '../utils/currency.dart';
+import '../widgets/cash_float/register_closed_dialog.dart';
+import '../widgets/payment_method_dialog.dart';
 import 'kitchen_mode_screen.dart';
 import 'ods_screen.dart';
 
@@ -262,27 +264,55 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
     final orderId = AppConstants.parseInt(order['id']);
     if (_busyIds.contains(orderId)) return;
 
+    final orderNum = order['order_number'] as String?;
+    final grandTotal = AppConstants.parseDouble(order['grand_total']);
+    final statusLabel = _isPending(order) ? 'Direct Complete' : 'Kitchen In';
+
+    final selectedPaymentMethod = await showPaymentMethodSelectionDialog(
+      context,
+      orderNumber: orderNum,
+      subtitle: 'Quick Sale · $statusLabel',
+      grandTotal: grandTotal > 0 ? grandTotal : null,
+    );
+    if (selectedPaymentMethod == null || !mounted) return;
+
+    if (!RegisterClosedDialog.checkCanTransact(
+      context: context,
+      paymentMethod: selectedPaymentMethod,
+    )) {
+      return;
+    }
+
     setState(() => _busyIds.add(orderId));
 
     final res = await OrderService.instance.updateOrderStatus(
       orderId,
       OrderService.statusCompleted,
+      paymentMethod: selectedPaymentMethod,
     );
 
     if (!mounted) return;
 
     if (res['success'] != true) {
       setState(() => _finishWrite(orderId));
-      _showSnackBar(
-        res['message'] as String? ?? 'Could not complete the order.',
-        isError: true,
-      );
+      if (res['register_closed'] == true) {
+        RegisterClosedDialog.show(context, customMessage: res['message'] as String?);
+      } else {
+        _showSnackBar(
+          res['message'] as String? ?? 'Could not complete the order.',
+          isError: true,
+        );
+      }
       return;
     }
 
     // Print kitchen ticket if not claimed/printed yet (Case 4: Complete without Kitchen In)
-    await ReceiptService.printKitchenTicket(order: order);
-    await ReceiptService.printOrderReceipt(context: context, order: order);
+    final completedOrder = Map<String, dynamic>.from(order)
+      ..['payment_method'] = selectedPaymentMethod
+      ..['order_status'] = OrderService.statusCompleted;
+    await ReceiptService.printKitchenTicket(order: completedOrder);
+    if (!mounted) return;
+    await ReceiptService.printOrderReceipt(context: context, order: completedOrder);
     if (!mounted) return;
 
     setState(() {
@@ -292,7 +322,7 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
       _finishWrite(orderId);
       _expandedOrderIds.remove(orderId);
     });
-    _showSnackBar('Order completed and receipt printed.');
+    _showSnackBar('Order completed ($selectedPaymentMethod) and receipt printed.');
   }
 
   /// Marks the kitchen-display ticket for a KitchenIn Quick Sale as Ready.

@@ -33,17 +33,47 @@ class ReceiptItem {
   final String name;
   final int quantity;
   final double lineTotal;
+  final int refundedQuantity;
+  final bool isRefunded;
   final List<ReceiptSubItem> comboItems;
   final List<ReceiptSubItem> selectedModifiers;
+  final List<String> rawSubLines;
 
   const ReceiptItem({
     required this.cartItemId,
     required this.name,
     required this.quantity,
     required this.lineTotal,
+    this.refundedQuantity = 0,
+    this.isRefunded = false,
     this.comboItems = const [],
     this.selectedModifiers = const [],
+    this.rawSubLines = const [],
   });
+
+  ReceiptItem copyWith({
+    int? cartItemId,
+    String? name,
+    int? quantity,
+    double? lineTotal,
+    int? refundedQuantity,
+    bool? isRefunded,
+    List<ReceiptSubItem>? comboItems,
+    List<ReceiptSubItem>? selectedModifiers,
+    List<String>? rawSubLines,
+  }) {
+    return ReceiptItem(
+      cartItemId: cartItemId ?? this.cartItemId,
+      name: name ?? this.name,
+      quantity: quantity ?? this.quantity,
+      lineTotal: lineTotal ?? this.lineTotal,
+      refundedQuantity: refundedQuantity ?? this.refundedQuantity,
+      isRefunded: isRefunded ?? this.isRefunded,
+      comboItems: comboItems ?? this.comboItems,
+      selectedModifiers: selectedModifiers ?? this.selectedModifiers,
+      rawSubLines: rawSubLines ?? this.rawSubLines,
+    );
+  }
 
   /// Builds a receipt line from a backend order item.
   ///
@@ -54,6 +84,8 @@ class ReceiptItem {
   factory ReceiptItem.fromOrderItem(Map<String, dynamic> raw, int index) {
     final rawName = raw['product_name'] as String? ?? 'Product';
     final quantity = AppConstants.parseInt(raw['quantity'], 1);
+    final rawRefunded = AppConstants.parseInt(raw['refunded_quantity'], 0);
+    final refundedQty = rawRefunded.clamp(0, quantity < 0 ? 0 : quantity);
     final unitPrice = AppConstants.parseDouble(raw['price']);
 
     // `line_total` is used when the backend provides it, otherwise it is
@@ -67,9 +99,11 @@ class ReceiptItem {
 
     final combos = <ReceiptSubItem>[];
     final modifiers = <ReceiptSubItem>[];
+    final subLines = <String>[];
     for (var i = 1; i < lines.length; i++) {
       final line = lines[i].trim();
       if (line.isEmpty) continue;
+      subLines.add(line);
       if (line.startsWith('>')) {
         combos.add(ReceiptSubItem(
           id: combos.length,
@@ -90,8 +124,10 @@ class ReceiptItem {
       name: mainName,
       quantity: quantity,
       lineTotal: lineTotal,
+      refundedQuantity: refundedQty,
       comboItems: combos,
       selectedModifiers: modifiers,
+      rawSubLines: subLines,
     );
   }
 }
@@ -105,6 +141,8 @@ class ReceiptOrder {
   final double? taxAmount;
   final double? taxPercentage;
   final double? total;
+  final double totalRefundedAmount;
+  final String? refundStatus;
   final DateTime? createdAt;
 
   /// Context the kitchen ticket prints instead of the money columns: what kind
@@ -114,6 +152,7 @@ class ReceiptOrder {
   final String? tableName;
   final String? customerName;
   final String? terminalName;
+  final String? paymentMethod;
 
   const ReceiptOrder({
     this.orderNumber,
@@ -123,12 +162,20 @@ class ReceiptOrder {
     this.taxAmount,
     this.taxPercentage,
     this.total,
+    this.totalRefundedAmount = 0.0,
+    this.refundStatus,
     this.createdAt,
     this.orderType,
     this.tableName,
     this.customerName,
     this.terminalName,
+    this.paymentMethod,
   });
+
+  bool get hasRefund => totalRefundedAmount > 0;
+
+  double get netAmount =>
+      ((total ?? 0.0) - totalRefundedAmount).clamp(0.0, double.infinity);
 
   /// Maps a backend order row (`/api/orders`) onto the receipt fields the
   /// JavaScript printer expects.
@@ -151,11 +198,15 @@ class ReceiptOrder {
       taxAmount: AppConstants.parseDouble(raw['tax_amount']),
       taxPercentage: AppConstants.parseDouble(raw['tax_percentage']),
       total: AppConstants.parseDouble(raw['grand_total']),
+      totalRefundedAmount:
+          AppConstants.parseDouble(raw['total_refunded_amount']),
+      refundStatus: raw['refund_status'] as String?,
       createdAt: created,
       orderType: raw['order_type'] as String?,
       tableName: raw['table_name'] as String?,
       customerName: raw['customer_name'] as String?,
       terminalName: raw['terminal_name'] as String?,
+      paymentMethod: raw['payment_method'] as String?,
     );
   }
 }
@@ -248,11 +299,76 @@ class ReceiptData {
     final rawItems = raw['items'] as List<dynamic>? ?? [];
     final out = <ReceiptItem>[];
     for (var i = 0; i < rawItems.length; i++) {
-      out.add(ReceiptItem.fromOrderItem(
-        rawItems[i] as Map<String, dynamic>,
-        i,
-      ));
+      final entry = rawItems[i];
+      if (entry is Map) {
+        out.add(ReceiptItem.fromOrderItem(
+          Map<String, dynamic>.from(entry),
+          i,
+        ));
+      }
     }
     return out;
+  }
+
+  /// Splits [items] so non-refunded quantities appear first in original order,
+  /// followed below by any refunded quantities with `isRefunded = true`.
+  static List<ReceiptItem> partitionItemsForDisplay(List<ReceiptItem> items) {
+    final activeItems = <ReceiptItem>[];
+    final refundedItems = <ReceiptItem>[];
+
+    double round2(double v) => double.parse(v.toStringAsFixed(2));
+
+    for (final item in items) {
+      if (item.isRefunded) {
+        if (item.quantity > 0) refundedItems.add(item);
+        continue;
+      }
+
+      final clampedRef = item.refundedQuantity.clamp(
+        0,
+        item.quantity < 0 ? 0 : item.quantity,
+      );
+      if (clampedRef <= 0) {
+        activeItems.add(item);
+        continue;
+      }
+
+      final activeQty = item.quantity - clampedRef;
+      final unitTotal =
+          item.quantity > 0 ? (item.lineTotal / item.quantity) : 0.0;
+      final refundedTotal = activeQty == 0
+          ? round2(item.lineTotal)
+          : round2(unitTotal * clampedRef);
+      final activeTotal =
+          activeQty == 0 ? 0.0 : round2(item.lineTotal - refundedTotal);
+
+      if (activeQty > 0) {
+        activeItems.add(
+          item.copyWith(
+            quantity: activeQty,
+            lineTotal: activeTotal,
+            refundedQuantity: 0,
+            isRefunded: false,
+          ),
+        );
+      }
+
+      refundedItems.add(
+        item.copyWith(
+          quantity: clampedRef,
+          lineTotal: refundedTotal,
+          refundedQuantity: clampedRef,
+          isRefunded: true,
+        ),
+      );
+    }
+
+    return [...activeItems, ...refundedItems];
+  }
+
+  /// Converts a backend `order['items']` list into ordered non-refunded items
+  /// followed by refunded items (`isRefunded = true`).
+  static List<ReceiptItem> partitionRawItemsForDisplay(List<dynamic> rawItems) {
+    return partitionItemsForDisplay(itemsFromOrderMap({'items': rawItems}));
   }
 }

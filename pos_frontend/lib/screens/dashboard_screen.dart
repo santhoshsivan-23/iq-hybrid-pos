@@ -1236,19 +1236,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   IconData _paymentIcon(String method) {
-    switch (method) {
-      case 'Credit Card':
-      case 'Debit Card':
-        return Icons.credit_card_rounded;
-      case 'UPI':
-        return Icons.qr_code_rounded;
-      case 'Wallet':
-        return Icons.account_balance_wallet_rounded;
-      case 'Cash':
-        return Icons.payments_rounded;
-      default:
-        return Icons.receipt_rounded;
+    final lower = method.trim().toLowerCase();
+    if (lower.contains('cash')) return Icons.payments_rounded;
+    if (lower.contains('card') ||
+        lower.contains('credit') ||
+        lower.contains('debit')) {
+      return Icons.credit_card_rounded;
     }
+    if (lower.contains('upi') ||
+        lower.contains('qr') ||
+        lower.contains('gpay') ||
+        lower.contains('phonepe') ||
+        lower.contains('paytm')) {
+      return Icons.qr_code_rounded;
+    }
+    if (lower.contains('wallet')) return Icons.account_balance_wallet_rounded;
+    if (lower.contains('counter')) return Icons.point_of_sale_rounded;
+    return Icons.receipt_rounded;
   }
 
   Widget _statusBadge(String status) {

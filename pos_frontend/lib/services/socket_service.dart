@@ -196,6 +196,9 @@ class SocketService {
   // Terminal-level config changes (e.g. print_receipt toggled by the operator).
   final _terminalUpdatedCtrl = StreamController<Map<String, dynamic>>.broadcast();
 
+  // Cash Float / Cash Drawer events
+  final _cashFloatCtrl = StreamController<Map<String, dynamic>>.broadcast();
+
   /// Orders rung up elsewhere in the business. Events from this device's own
   /// terminal are filtered out — the screen that placed the order already knows.
   Stream<OrderEvent> get onOrderCreated => _orderCreatedCtrl.stream;
@@ -219,6 +222,9 @@ class SocketService {
 
   /// Terminal config changes — e.g. print_receipt toggled on another station.
   Stream<Map<String, dynamic>> get onTerminalUpdated => _terminalUpdatedCtrl.stream;
+
+  /// Live Cash Float / Drawer shift events (opened, transaction, closed)
+  Stream<Map<String, dynamic>> get onCashFloatEvent => _cashFloatCtrl.stream;
 
   // ── Kitchen-ticket streams ────────────────────────────────
 
@@ -377,6 +383,25 @@ class SocketService {
     socket.on('terminal.updated', (data) {
       if (data is Map) {
         _terminalUpdatedCtrl.add(Map<String, dynamic>.from(data));
+      }
+    });
+
+    // ── Cash Float / Cash Drawer events ──────────────────
+    socket.on('cash_float:opened', (data) {
+      if (data is Map) {
+        _cashFloatCtrl.add({'event': 'opened', 'data': Map<String, dynamic>.from(data)});
+      }
+    });
+
+    socket.on('cash_float:transaction', (data) {
+      if (data is Map) {
+        _cashFloatCtrl.add({'event': 'transaction', 'data': Map<String, dynamic>.from(data)});
+      }
+    });
+
+    socket.on('cash_float:closed', (data) {
+      if (data is Map) {
+        _cashFloatCtrl.add({'event': 'closed', 'data': Map<String, dynamic>.from(data)});
       }
     });
 

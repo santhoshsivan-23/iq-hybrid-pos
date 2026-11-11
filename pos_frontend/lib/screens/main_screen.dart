@@ -1,13 +1,18 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../constants/pos_sections.dart';
 import '../models/user_model.dart';
 import '../services/auth_service.dart';
 import '../services/barcode_scanner_service.dart';
+import '../services/cash_float_service.dart';
 import '../services/socket_service.dart';
+import '../services/terminal_service.dart';
 import '../widgets/app_header.dart';
+import '../widgets/cash_float/close_shift_dialog.dart';
+import '../widgets/cash_float/open_shift_dialog.dart';
 import '../widgets/sidebar_widget.dart';
 import '../screens/barcode_scanner_screen.dart';
 import '../screens/quick_sale_screen.dart';
@@ -23,6 +28,7 @@ import '../screens/analytics_dashboard_screen.dart';
 import '../screens/dashboard_screen.dart';
 import '../screens/account_screen.dart';
 import '../screens/terminals_screen.dart';
+import '../screens/cash_shifts_screen.dart';
 
 /// Root POS screen: a fixed header across the top, the sidebar on the left,
 /// and the active section's content filling the rest.
@@ -70,6 +76,13 @@ class _MainScreenState extends State<MainScreen> {
     // because a scan has to reach an open Dine-In or Quick Sale cart whether or
     // not anyone has visited the settings screen this session.
     BarcodeScannerService.instance.start();
+
+    // Refresh cash register status & live balance on screen mount
+    CashFloatService.instance.checkStatus().then((status) {
+      if (status.isOpen) {
+        CashFloatService.instance.fetchCurrentShift();
+      }
+    });
   }
 
   Future<void> _loadUser() async {
@@ -93,8 +106,97 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   void _selectSection(PosSection section) {
+    if (section == PosSection.closeSale) {
+      _handleCloseSale();
+      return;
+    }
     if (_selectedSection == section) return;
     setState(() => _selectedSection = section);
+  }
+
+  Future<void> _handleCloseSale() async {
+    final terminal = TerminalService.instance.current;
+    if (terminal == null || !terminal.isPrimary) {
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              const Icon(Icons.info_outline_rounded, color: Color(0xFFD97706)),
+              const SizedBox(width: 10),
+              Text(
+                'Close Sale Restricted',
+                style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16),
+              ),
+            ],
+          ),
+          content: Text(
+            'Close Sale can only be performed from the Primary Terminal, which owns the physical cash drawer.',
+            style: GoogleFonts.inter(fontSize: 13.5),
+          ),
+          actions: [
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppConstants.posGreen,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    final activeShift = CashFloatService.instance.currentShift.value;
+    if (activeShift == null) {
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              const Icon(Icons.info_outline_rounded, color: AppConstants.posGreen),
+              const SizedBox(width: 10),
+              Text(
+                'No Active Shift',
+                style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16),
+              ),
+            ],
+          ),
+          content: Text(
+            'No cash register shift is currently active to close. Would you like to open a new shift?',
+            style: GoogleFonts.inter(fontSize: 13.5),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium)),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                OpenShiftDialog.show(context);
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppConstants.posGreen,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              child: const Text('Open Register'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    await CloseShiftDialog.show(context);
   }
 
   List<PosSection> get _bottomSections {
@@ -130,6 +232,8 @@ class _MainScreenState extends State<MainScreen> {
           key: ValueKey('history-$_liveOrderRevision'),
           onMenuToggle: _toggleSidebar,
         );
+      case PosSection.cashShifts:
+        return const CashShiftsScreen(showDrawerPill: false);
       case PosSection.inventory:
         return const InventoryScreen();
       case PosSection.categories:
@@ -140,6 +244,8 @@ class _MainScreenState extends State<MainScreen> {
         return BarcodeScannerScreen(onMenuToggle: _toggleSidebar);
       case PosSection.printers:
         return PrintersScreen(onMenuToggle: _toggleSidebar);
+      case PosSection.closeSale:
+        return const QuickSaleScreen();
       case PosSection.account:
         final isAdmin = _currentUser?.isAdmin ?? false;
         if (!isAdmin) {

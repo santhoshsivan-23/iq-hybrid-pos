@@ -419,4 +419,118 @@ class ReceiptService {
     final user = await AuthService.instance.getStoredUser();
     return user?.companyName;
   }
+
+  // ══════════════════════════════════════════════════════
+  //  CASH DRAWER & CASH FLOAT THERMAL PRINTING
+  // ══════════════════════════════════════════════════════
+
+  /// Sends the ESC/POS cash drawer kick pulse to open the physical cash drawer.
+  /// Allowed on the Primary Terminal only.
+  static Future<bool> openCashDrawer() async {
+    if (!canPrintHere) return false;
+    try {
+      final kickBytes = buildCashDrawerKick();
+      final res = await PrinterService.instance.sendRawBytes(kickBytes);
+      return res.success;
+    } catch (e) {
+      debugPrint('openCashDrawer error: $e');
+      return false;
+    }
+  }
+
+  /// Prints an authorization slip for Cash In, Cash Out, or Safe Drop.
+  static Future<bool> printCashMovementSlip({
+    required String slipType,
+    required String shiftNumber,
+    required String terminalName,
+    required String cashierName,
+    required double amount,
+    required String reason,
+    String? notes,
+    DateTime? timestamp,
+  }) async {
+    if (!canPrintHere) return false;
+    try {
+      final bizName = await resolveBusinessName() ?? 'IQ Restaurant POS';
+      final printers = await PrinterService.instance.printersForRole(ReceiptRole.orderReceipt);
+      final primaryPrinter = printers.isNotEmpty ? printers.first : null;
+
+      final slipBytes = buildCashMovementSlip(
+        businessName: bizName,
+        addrLine1: primaryPrinter?.addrLine1,
+        phoneNumber: primaryPrinter?.phoneNumber,
+        slipType: slipType,
+        shiftNumber: shiftNumber,
+        terminalName: terminalName,
+        cashierName: cashierName,
+        amount: amount,
+        reason: reason,
+        notes: notes,
+        timestamp: timestamp,
+        paperSize: primaryPrinter?.paperSize ?? PaperSize.mm80,
+      );
+
+      final res = await PrinterService.instance.sendRawBytes(slipBytes);
+      return res.success;
+    } catch (e) {
+      debugPrint('printCashMovementSlip error: $e');
+      return false;
+    }
+  }
+
+  /// Prints the full End-of-Shift Z-Report on thermal printer.
+  static Future<bool> printShiftZReport({
+    required Map<String, dynamic> summary,
+  }) async {
+    if (!canPrintHere) return false;
+    try {
+      final bizName = await resolveBusinessName() ?? 'IQ Restaurant POS';
+      final printers = await PrinterService.instance.printersForRole(ReceiptRole.orderReceipt);
+      final primaryPrinter = printers.isNotEmpty ? printers.first : null;
+
+      final zReportBytes = buildShiftZReport(
+        businessName: bizName,
+        addrLine1: primaryPrinter?.addrLine1,
+        phoneNumber: primaryPrinter?.phoneNumber,
+        summary: summary,
+        paperSize: primaryPrinter?.paperSize ?? PaperSize.mm80,
+      );
+
+      final res = await PrinterService.instance.sendRawBytes(zReportBytes);
+      return res.success;
+    } catch (e) {
+      debugPrint('printShiftZReport error: $e');
+      return false;
+    }
+  }
+
+  /// Prints the full Daily Consolidated Cash Report on thermal printer.
+  static Future<bool> printDailyConsolidatedReport({
+    required String targetDate,
+    required Map<String, dynamic> summary,
+    required List<dynamic> shifts,
+  }) async {
+    if (!canPrintHere) return false;
+    try {
+      final bizName = await resolveBusinessName() ?? 'IQ Restaurant POS';
+      final printers = await PrinterService.instance.printersForRole(ReceiptRole.orderReceipt);
+      final primaryPrinter = printers.isNotEmpty ? printers.first : null;
+
+      final reportBytes = buildDailyConsolidatedReport(
+        businessName: bizName,
+        addrLine1: primaryPrinter?.addrLine1,
+        phoneNumber: primaryPrinter?.phoneNumber,
+        targetDate: targetDate,
+        summary: summary,
+        shifts: shifts,
+        paperSize: primaryPrinter?.paperSize ?? PaperSize.mm80,
+      );
+
+      final res = await PrinterService.instance.sendRawBytes(reportBytes);
+      return res.success;
+    } catch (e) {
+      debugPrint('printDailyConsolidatedReport error: $e');
+      return false;
+    }
+  }
 }

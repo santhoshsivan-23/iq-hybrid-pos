@@ -24,7 +24,9 @@ import '../utils/cart_signature.dart';
 import '../utils/kitchen_delta.dart';
 import '../widgets/cart_line_total.dart';
 import '../widgets/discount_dialog.dart';
+import '../widgets/payment_method_dialog.dart';
 import '../widgets/receipt_preview_dialog.dart';
+import '../widgets/cash_float/register_closed_dialog.dart';
 
 import '../models/product_modifier_model.dart';
 import '../models/receipt_model.dart';
@@ -1644,6 +1646,25 @@ class _DineInScreenState extends State<DineInScreen>
       return;
     }
 
+    final table = _cartTable!;
+    final cartState = _stateFor(table.id);
+
+    final selectedPaymentMethod = await showPaymentMethodSelectionDialog(
+      context,
+      orderNumber: cartState.activeOrderNumber,
+      subtitle: 'Dine-In · ${table.tableName}',
+      grandTotal: _grandTotal,
+    );
+    if (selectedPaymentMethod == null || !mounted) return;
+
+    // Subterminal cash gating check before checkout
+    if (!RegisterClosedDialog.checkCanTransact(
+      context: context,
+      paymentMethod: selectedPaymentMethod,
+    )) {
+      return;
+    }
+
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -1651,9 +1672,6 @@ class _DineInScreenState extends State<DineInScreen>
         child: CircularProgressIndicator(color: AppConstants.posGreen),
       ),
     );
-
-    final table = _cartTable!;
-    final cartState = _stateFor(table.id);
 
     if (cartState.activeOrderId == null || cartState.activeOrderId! <= 0) {
       final active = await OrderService.instance.getActiveOrderForTable(table.id);
@@ -1682,6 +1700,7 @@ class _DineInScreenState extends State<DineInScreen>
       res = await OrderService.instance.updateOrderStatus(
         finalOrderId,
         OrderService.statusCompleted,
+        paymentMethod: selectedPaymentMethod,
       );
     } else {
       // Direct checkout or table with newly added items: save changes.
@@ -1700,16 +1719,21 @@ class _DineInScreenState extends State<DineInScreen>
         floorName: table.floorName,
         tableId: table.id,
         tableName: table.tableName,
+        paymentMethod: selectedPaymentMethod,
       );
 
       if (!mounted) return;
 
       if (saveRes['success'] != true) {
         Navigator.pop(context);
-        _showSnackBar(
-          saveRes['message'] ?? 'Failed to save the order',
-          isError: true,
-        );
+        if (saveRes['register_closed'] == true) {
+          RegisterClosedDialog.show(context, customMessage: saveRes['message'] as String?);
+        } else {
+          _showSnackBar(
+            saveRes['message'] ?? 'Failed to save the order',
+            isError: true,
+          );
+        }
         return;
       }
 
@@ -1736,6 +1760,7 @@ class _DineInScreenState extends State<DineInScreen>
       res = await OrderService.instance.updateOrderStatus(
         finalOrderId,
         OrderService.statusCompleted,
+        paymentMethod: selectedPaymentMethod,
       );
     }
 
@@ -1768,6 +1793,7 @@ class _DineInScreenState extends State<DineInScreen>
         taxPercentage: _taxPercentage,
         total: _grandTotal,
         createdAt: DateTime.now(),
+        paymentMethod: selectedPaymentMethod,
       );
       final receiptItems = _buildReceiptItems();
 
@@ -1849,6 +1875,15 @@ class _DineInScreenState extends State<DineInScreen>
                   color: Colors.black87,
                 ),
               ),
+              const SizedBox(height: 4),
+              Text(
+                'Payment: $selectedPaymentMethod',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: AppConstants.posTextDark,
+                ),
+              ),
               const SizedBox(height: 8),
               Text(
                 'Total: ${formatCurrency(_grandTotal)}',
@@ -1889,10 +1924,14 @@ class _DineInScreenState extends State<DineInScreen>
         ),
       );
     } else {
-      _showSnackBar(
-        res['message'] ?? 'Failed to complete order',
-        isError: true,
-      );
+      if (res['register_closed'] == true) {
+        RegisterClosedDialog.show(context, customMessage: res['message'] as String?);
+      } else {
+        _showSnackBar(
+          res['message'] ?? 'Failed to complete order',
+          isError: true,
+        );
+      }
     }
   }
 

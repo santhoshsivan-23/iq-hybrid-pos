@@ -585,6 +585,39 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
       // Pop with the response so the caller can refresh its own view — the
       // dining screen repaints the table it just seated, for instance.
       Navigator.of(context).pop(result);
+    } else if (result['register_closed'] == true) {
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              const Icon(Icons.lock_outline_rounded, color: Color(0xFFD97706)),
+              const SizedBox(width: 10),
+              Text(
+                'Cash Register Closed',
+                style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16),
+              ),
+            ],
+          ),
+          content: Text(
+            result['message']?.toString() ??
+                'Cash Register is not opened for today. Please open the Cash Register from the Primary Terminal before proceeding with cash sales.',
+            style: GoogleFonts.inter(fontSize: 13.5),
+          ),
+          actions: [
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppConstants.green,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(

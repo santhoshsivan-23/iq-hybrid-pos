@@ -279,6 +279,27 @@ export default function App() {
     };
   }, [tableId, settings.enable_delivery_module, checkActiveOrder]);
 
+  // Payment Methods (always synced exclusively from Admin Panel Smart Ordering config)
+  const loadPaymentMethods = useCallback(async () => {
+    try {
+      const pmData = await fetchPaymentMethods();
+      if (pmData.success && Array.isArray(pmData.payment_methods)) {
+        const methods = pmData.payment_methods;
+        setPaymentMethods(methods);
+        setSelectedPaymentMethod((prev) => {
+          if (methods.length === 0) return '';
+          const stillValid = methods.some((m) => m.name === prev);
+          return stillValid ? prev : methods[0].name;
+        });
+      } else {
+        setPaymentMethods([]);
+        setSelectedPaymentMethod('');
+      }
+    } catch (err) {
+      console.warn('Payment methods load error:', err);
+    }
+  }, []);
+
   // Categories & Payment Methods
   useEffect(() => {
     async function loadCatalogs() {
@@ -287,20 +308,20 @@ export default function App() {
         if (catData.success && Array.isArray(catData.categories)) {
           setCategories(catData.categories);
         }
-
-        const pmData = await fetchPaymentMethods();
-        if (pmData.success && Array.isArray(pmData.payment_methods)) {
-          setPaymentMethods(pmData.payment_methods);
-          if (pmData.payment_methods.length > 0) {
-            setSelectedPaymentMethod(pmData.payment_methods[0].name);
-          }
-        }
       } catch (err) {
         console.warn('Catalog load error:', err);
       }
     }
     loadCatalogs();
-  }, []);
+    loadPaymentMethods();
+  }, [loadPaymentMethods]);
+
+  // Refresh enabled payment methods whenever CartDrawer opens
+  useEffect(() => {
+    if (showCartDrawer) {
+      loadPaymentMethods();
+    }
+  }, [showCartDrawer, loadPaymentMethods]);
 
   // Products Loader (20 per load)
   const loadProducts = useCallback(async (pageNum = 1, categoryId = 'all', append = false) => {
@@ -465,6 +486,16 @@ export default function App() {
       return;
     }
 
+    const validPayment = paymentMethods.find((m) => m.name === selectedPaymentMethod);
+    if (!validPayment) {
+      setOrderError(
+        paymentMethods.length === 0
+          ? 'No payment methods are currently available for Smart Ordering. Please contact restaurant staff.'
+          : 'Please select a valid payment method before placing your order.'
+      );
+      return;
+    }
+
     setIsPlacingOrder(true);
     setOrderError('');
 
@@ -493,7 +524,7 @@ export default function App() {
         floor_name: tableInfo?.floor_name || 'Ground Floor',
         customer_name: customer.name,
         customer_phone: customer.phone,
-        payment_method: selectedPaymentMethod || 'Cash',
+        payment_method: validPayment.name,
         items: orderItemsPayload,
         subtotal: cartSubtotal,
         tax_percentage: settings.tax_percentage,

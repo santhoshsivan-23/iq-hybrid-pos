@@ -1,0 +1,471 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import '../constants/app_constants.dart';
+import '../models/cash_shift_model.dart';
+import 'auth_service.dart';
+import 'receipt_service.dart';
+import 'socket_service.dart';
+import 'terminal_service.dart';
+
+/// State and API coordinator for physical cash drawer & cash register shifts.
+class CashFloatService {
+  CashFloatService._() {
+    _initSocketListeners();
+  }
+  static final CashFloatService instance = CashFloatService._();
+
+  /// Overridable HTTP client so widget and unit tests can drive API checks
+  /// without a live server.
+  @visibleForTesting
+  http.Client client = http.Client();
+
+  /// Current active cash shift in memory.
+  final ValueNotifier<CashShiftModel?> currentShift = ValueNotifier(null);
+
+  /// True when a register shift is currently open.
+  final ValueNotifier<bool> isOpen = ValueNotifier(false);
+
+  /// True when a status or shift network request is pending.
+  final ValueNotifier<bool> isLoading = ValueNotifier(false);
+
+  StreamSubscription? _socketSub;
+  StreamSubscription? _orderSub;
+
+  void _initSocketListeners() {
+    _socketSub = SocketService.instance.onCashFloatEvent.listen((event) {
+      final evType = event['event']?.toString();
+      if (evType == 'opened' || evType == 'transaction') {
+        fetchCurrentShift();
+      } else if (evType == 'closed') {
+        currentShift.value = null;
+        isOpen.value = false;
+      }
+    });
+
+    // When an order is completed or refunded on any terminal, update our live drawer balance
+    _orderSub = SocketService.instance.onOrderChanged.listen((_) {
+      if (isOpen.value) {
+        fetchCurrentShift();
+      }
+    });
+  }
+
+  /// Clean up subscriptions if needed
+  void dispose() {
+    _socketSub?.cancel();
+    _orderSub?.cancel();
+  }
+
+  Future<Map<String, String>> _headers({bool json = false}) async {
+    final token = await AuthService.instance.getToken();
+    return {
+      ...(json ? AppConstants.jsonHeaders : AppConstants.apiHeaders),
+      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+    };
+  }
+
+  /// Fast status check called at login / terminal selection.
+  Future<CashRegisterStatusModel> checkStatus({int? terminalId}) async {
+    try {
+      isLoading.value = true;
+      final headers = await _headers();
+      final termQuery = terminalId != null ? '?terminal_id=$terminalId' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/status$termQuery');
+
+      final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 10));
+      final Map<String, dynamic> data;
+      try {
+        data = jsonDecode(res.body) as Map<String, dynamic>;
+      } catch (_) {
+        return CashRegisterStatusModel(
+          isOpen: false,
+          requestSucceeded: false,
+          errorMessage: 'Unexpected server response (HTTP ${res.statusCode}).',
+        );
+      }
+
+      if (res.statusCode >= 200 && res.statusCode < 300 && data['success'] == true) {
+        final status = CashRegisterStatusModel.fromJson(data);
+        isOpen.value = status.isOpen;
+        currentShift.value = status.activeShift;
+        return status;
+      }
+
+      isOpen.value = false;
+      currentShift.value = null;
+      return CashRegisterStatusModel(
+        isOpen: false,
+        requestSucceeded: false,
+        errorMessage: data['message']?.toString() ?? 'Failed to check Cash Register status.',
+      );
+    } catch (e) {
+      debugPrint('[CashFloatService] checkStatus error: $e');
+      return const CashRegisterStatusModel(
+        isOpen: false,
+        requestSucceeded: false,
+        errorMessage: 'Unable to reach server to check Cash Register status.',
+      );
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  /// Fetches enriched active shift with dynamically calculated live figures.
+  Future<CashShiftModel?> fetchCurrentShift() async {
+    try {
+      final headers = await _headers();
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/current');
+
+      final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 10));
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        return currentShift.value;
+      }
+
+      final decoded = jsonDecode(res.body);
+      if (decoded is! Map<String, dynamic>) {
+        return currentShift.value;
+      }
+
+      if (decoded['success'] == true) {
+        if (decoded['isOpen'] == true && decoded['shift'] != null) {
+          final shift = CashShiftModel.fromJson(Map<String, dynamic>.from(decoded['shift'] as Map));
+          currentShift.value = shift;
+          isOpen.value = true;
+          return shift;
+        }
+        if (decoded['isOpen'] == false) {
+          currentShift.value = null;
+          isOpen.value = false;
+          return null;
+        }
+      }
+
+      return currentShift.value;
+    } catch (e) {
+      debugPrint('[CashFloatService] fetchCurrentShift error: $e');
+      return currentShift.value;
+    }
+  }
+
+  /// Opens a new cash register shift on the Primary Terminal.
+  Future<Map<String, dynamic>> openShift({
+    required int terminalId,
+    required double openingFloat,
+    String? notes,
+    Map<String, int>? denominations,
+  }) async {
+    try {
+      isLoading.value = true;
+      final headers = await _headers(json: true);
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/open');
+
+      final body = jsonEncode({
+        'terminal_id': terminalId,
+        'opening_float': openingFloat,
+        if (notes != null && notes.isNotEmpty) 'opening_notes': notes,
+        if (denominations != null && denominations.isNotEmpty) 'denominations': denominations,
+      });
+
+      final res = await client.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 15));
+      final Map<String, dynamic> data;
+      try {
+        data = jsonDecode(res.body) as Map<String, dynamic>;
+      } catch (_) {
+        return {
+          'success': false,
+          'message': 'Unexpected server response (HTTP ${res.statusCode}).',
+        };
+      }
+
+      if (data['success'] == true) {
+        // Refresh state immediately so isOpen and currentShift reflect the new shift
+        isOpen.value = true;
+        await fetchCurrentShift();
+
+        // Kick drawer open on Primary Terminal (non-fatal if no printer is paired yet)
+        try {
+          await ReceiptService.openCashDrawer();
+        } catch (e) {
+          debugPrint('[CashFloatService] openCashDrawer error: $e');
+        }
+
+        return {'success': true, 'shift_number': data['shift_number']};
+      }
+
+      return {
+        'success': false,
+        'message': data['message'] ?? 'Failed to open Cash Register.',
+      };
+    } catch (e) {
+      return {'success': false, 'message': 'Network error: $e'};
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  /// Records mid-shift cash movements: 'Cash In', 'Cash Out', 'Safe Drop', 'No Sale'.
+  Future<Map<String, dynamic>> addTransaction({
+    required String type, // 'Cash In', 'Cash Out', 'Safe Drop', 'No Sale'
+    required double amount,
+    required String reason,
+    String? notes,
+    bool printSlip = true,
+  }) async {
+    try {
+      final headers = await _headers(json: true);
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/transaction');
+
+      final active = currentShift.value;
+      final termId = TerminalService.instance.current?.id ?? active?.terminalId ?? 1;
+
+      final body = jsonEncode({
+        'shift_id': active?.id,
+        'terminal_id': termId,
+        'transaction_type': type,
+        'amount': amount,
+        'reason': reason,
+        if (notes != null && notes.isNotEmpty) 'notes': notes,
+      });
+
+      final res = await client.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 15));
+      final Map<String, dynamic> data;
+      try {
+        data = jsonDecode(res.body) as Map<String, dynamic>;
+      } catch (_) {
+        return {
+          'success': false,
+          'message': 'Unexpected server response (HTTP ${res.statusCode}).',
+        };
+      }
+
+      if (data['success'] == true) {
+        // Always pop cash drawer for physical cash additions or removals
+        await ReceiptService.openCashDrawer();
+
+        // Print authorization voucher slip if requested (skip for No Sale)
+        if (printSlip && type != 'No Sale') {
+          final user = await AuthService.instance.getStoredUser();
+          await ReceiptService.printCashMovementSlip(
+            slipType: type.toUpperCase(),
+            shiftNumber: active?.shiftNumber ?? 'SHIFT',
+            terminalName: active?.terminalName ?? 'Primary Terminal',
+            cashierName: user?.username ?? 'Cashier',
+            amount: amount,
+            reason: reason,
+            notes: notes,
+          );
+        }
+
+        // Refresh shift figures
+        await fetchCurrentShift();
+        return {'success': true, 'message': data['message']};
+      }
+
+      return {'success': false, 'message': data['message'] ?? 'Failed to record transaction.'};
+    } catch (e) {
+      return {'success': false, 'message': 'Network error: $e'};
+    }
+  }
+
+  /// Reconciles and closes the active shift, kicks the drawer, and prints the Z-Report.
+  Future<Map<String, dynamic>> closeShift({
+    required double actualCash,
+    Map<String, dynamic>? denominations,
+    String? closingNotes,
+    bool printZReport = true,
+  }) async {
+    try {
+      isLoading.value = true;
+      final headers = await _headers(json: true);
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/close');
+
+      final active = currentShift.value;
+      final termId = TerminalService.instance.current?.id ?? active?.terminalId;
+
+      final body = jsonEncode({
+        'shift_id': active?.id,
+        'terminal_id': termId,
+        'actual_cash': actualCash,
+        if (denominations != null && denominations.isNotEmpty) 'denominations_json': denominations,
+        if (closingNotes != null && closingNotes.isNotEmpty) 'closing_notes': closingNotes,
+      });
+
+      final res = await client.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 20));
+      final Map<String, dynamic> data;
+      try {
+        data = jsonDecode(res.body) as Map<String, dynamic>;
+      } catch (_) {
+        return {
+          'success': false,
+          'message': 'Unexpected server response (HTTP ${res.statusCode}).',
+        };
+      }
+
+      if (data['success'] == true) {
+        // Kick cash drawer open for final counting and banking
+        await ReceiptService.openCashDrawer();
+
+        final shiftId = active?.id ?? data['shift']?['id'];
+
+        // Print Z-Report
+        if (printZReport && shiftId != null) {
+          final summaryData = await fetchShiftSummary(shiftId);
+          if (summaryData != null) {
+            await ReceiptService.printShiftZReport(summary: summaryData);
+          }
+        }
+
+        currentShift.value = null;
+        isOpen.value = false;
+        return {
+          'success': true,
+          'message': data['message'],
+          'shift': data['shift'],
+        };
+      }
+
+      return {'success': false, 'message': data['message'] ?? 'Failed to close shift.'};
+    } catch (e) {
+      return {'success': false, 'message': 'Network error: $e'};
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  /// Fetches structured summary ready for Z-Report printing.
+  Future<Map<String, dynamic>?> fetchShiftSummary(int shiftId, {int? terminalId}) async {
+    try {
+      final headers = await _headers();
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/summary/$shiftId')
+          .replace(queryParameters: terminalId != null ? {'terminalId': terminalId.toString()} : null);
+
+      final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 10));
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+
+      if (data['success'] == true && data['summary'] != null) {
+        return Map<String, dynamic>.from(data['summary']);
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[CashFloatService] fetchShiftSummary error: $e');
+      return null;
+    }
+  }
+
+  /// Fetches full breakdown for a single shift: transactions, orders, refunds.
+  Future<Map<String, dynamic>?> fetchShiftDetails(int shiftId, {int? terminalId}) async {
+    try {
+      final headers = await _headers();
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/shifts/$shiftId')
+          .replace(queryParameters: terminalId != null ? {'terminalId': terminalId.toString()} : null);
+
+      final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+
+      if (data['success'] == true) {
+        return data;
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[CashFloatService] fetchShiftDetails error: $e');
+      return null;
+    }
+  }
+
+  /// Fetches historical shifts list with filters.
+  Future<Map<String, dynamic>> fetchShifts({
+    String? startDate,
+    String? endDate,
+    String? status,
+    int? terminalId,
+    int page = 1,
+    int limit = 20,
+  }) async {
+    try {
+      final headers = await _headers();
+      final queryParams = <String, String>{
+        'page': page.toString(),
+        'limit': limit.toString(),
+        if (startDate != null && startDate.isNotEmpty) 'startDate': startDate,
+        if (endDate != null && endDate.isNotEmpty) 'endDate': endDate,
+        if (status != null && status.isNotEmpty && status != 'All') 'status': status,
+        if (terminalId != null) 'terminalId': terminalId.toString(),
+      };
+
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/shifts')
+          .replace(queryParameters: queryParams);
+
+      final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+
+      if (data['success'] == true) {
+        final list = (data['shifts'] as List<dynamic>? ?? [])
+            .map((e) => CashShiftModel.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+        return {
+          'success': true,
+          'total': data['total'] ?? list.length,
+          'page': data['page'] ?? page,
+          'limit': data['limit'] ?? limit,
+          'shifts': list,
+        };
+      }
+      return {'success': false, 'shifts': <CashShiftModel>[]};
+    } catch (e) {
+      return {'success': false, 'message': 'Network error: $e', 'shifts': <CashShiftModel>[]};
+    }
+  }
+
+  /// Fetches daily consolidated financial totals across all shifts for [date].
+  Future<Map<String, dynamic>> fetchDailyConsolidated({String? date}) async {
+    try {
+      final headers = await _headers();
+      final now = DateTime.now();
+      final localDate =
+          '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+      final d = date ?? localDate;
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/daily-consolidated?date=$d');
+
+      final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      return jsonDecode(res.body) as Map<String, dynamic>;
+    } catch (e) {
+      return {'success': false, 'message': 'Network error: $e'};
+    }
+  }
+
+  /// Fetches terminal-wise shift reports for all Primary and Subterminals, and
+  /// when [terminalId] is specified, the filtered transactions/orders/refunds
+  /// belonging strictly to that terminal.
+  Future<Map<String, dynamic>> fetchTerminalShiftReport({
+    String? date,
+    String? startDate,
+    String? endDate,
+    int? terminalId,
+  }) async {
+    try {
+      final headers = await _headers();
+      final now = DateTime.now();
+      final localDate =
+          '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+
+      final queryParams = <String, String>{
+        if (date != null && date.isNotEmpty) 'date': date,
+        if (startDate != null && startDate.isNotEmpty) 'startDate': startDate,
+        if (endDate != null && endDate.isNotEmpty) 'endDate': endDate,
+        if (date == null && startDate == null && endDate == null) 'date': localDate,
+        if (terminalId != null) 'terminalId': terminalId.toString(),
+      };
+
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/terminal-report')
+          .replace(queryParameters: queryParams);
+
+      final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      return data;
+    } catch (e) {
+      return {'success': false, 'message': 'Network error: $e'};
+    }
+  }
+}

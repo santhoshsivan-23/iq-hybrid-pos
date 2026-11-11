@@ -102,20 +102,34 @@ export default function CartDrawer({
                 <div style={{ fontWeight: 700, fontSize: '14px', color: 'var(--text-main)' }}>
                   Select Payment Method:
                 </div>
-                <div className="payment-methods-grid">
-                  {paymentMethods.map((pm) => (
-                    <div
-                      key={pm.id}
-                      className={`payment-method-chip ${selectedPaymentMethod === pm.name ? 'selected' : ''}`}
-                      onClick={() => onSelectPaymentMethod(pm.name)}
-                    >
-                      <span style={{ fontSize: '16px' }}>
-                        {pm.code.includes('cash') ? '💵' : pm.code.includes('upi') ? '📱' : pm.code.includes('card') ? '💳' : '🏦'}
-                      </span>
-                      <span>{pm.name}</span>
-                    </div>
-                  ))}
-                </div>
+                {paymentMethods.length === 0 ? (
+                  <div className="auth-alert error" style={{ marginTop: '8px' }}>
+                    ⚠️ No payment methods are currently enabled for Smart Ordering. Please contact restaurant staff.
+                  </div>
+                ) : (
+                  <div className="payment-methods-grid">
+                    {paymentMethods.map((pm) => {
+                      const code = String(pm.code || '').toLowerCase();
+                      const icon = code.includes('cash')
+                        ? '💵'
+                        : code.includes('upi') || code.includes('qr')
+                          ? '📱'
+                          : code.includes('card')
+                            ? '💳'
+                            : '🏦';
+                      return (
+                        <div
+                          key={pm.id}
+                          className={`payment-method-chip ${selectedPaymentMethod === pm.name ? 'selected' : ''}`}
+                          onClick={() => onSelectPaymentMethod(pm.name)}
+                        >
+                          <span style={{ fontSize: '16px' }}>{icon}</span>
+                          <span>{pm.name}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -124,7 +138,7 @@ export default function CartDrawer({
         <div className="modal-sheet-footer">
           <button
             className="submit-btn"
-            disabled={cart.length === 0 || isPlacingOrder}
+            disabled={cart.length === 0 || isPlacingOrder || paymentMethods.length === 0 || !selectedPaymentMethod}
             onClick={onPlaceOrder}
           >
             {isPlacingOrder ? (

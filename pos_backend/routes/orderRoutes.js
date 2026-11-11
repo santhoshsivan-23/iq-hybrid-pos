@@ -39,7 +39,7 @@ router.post('/:id/kitchen-print',     claimKitchenPrint);
 
 // Refund routes
 router.get('/:id/refundable',         getRefundableOrder);
-router.post('/:id/refund',            processRefund);
+router.post('/:id/refund',            express.text({ type: 'text/*' }), processRefund);
 router.get('/:id/refunds',            getOrderRefunds);
 
 // Incremental Kitchen In. Registered before the bare '/:id' patterns would

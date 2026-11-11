@@ -11,6 +11,9 @@ import '../services/kitchen_auto_print.dart';
 import '../services/receipt_auto_print.dart';
 import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
+import '../services/cash_float_service.dart';
+import '../widgets/cash_float/open_shift_dialog.dart';
+import '../widgets/cash_float/register_closed_dialog.dart';
 import '../state/floor_plan_state.dart';
 
 /// Sits between sign-in and the POS: the cashier says which station this
@@ -71,7 +74,71 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
       _pendingId = terminal.id;
     });
 
+    // Check Cash Register status BEFORE finalizing terminal session / sockets.
+    // Primary Terminal requires an active (or newly opened) Cash Register before
+    // allowing access to /main.
+    final cashStatus = await CashFloatService.instance.checkStatus(terminalId: terminal.id);
+    if (!mounted) return;
+
+    if (!cashStatus.requestSucceeded) {
+      setState(() {
+        _isSelecting = false;
+        _pendingId = null;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            cashStatus.errorMessage ?? 'Unable to verify Cash Register status. Please check your connection.',
+            style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+          ),
+          backgroundColor: AppConstants.posRed,
+        ),
+      );
+      return;
+    }
+
+    if (terminal.isSub && !cashStatus.isOpen) {
+      await TerminalService.instance.clearTerminal();
+      if (!mounted) return;
+      setState(() {
+        _isSelecting = false;
+        _pendingId = null;
+      });
+      await RegisterClosedDialog.show(context);
+      return;
+    }
+
     await TerminalService.instance.selectTerminal(terminal);
+    if (!mounted) return;
+
+    if (terminal.isPrimary && !cashStatus.isOpen) {
+      setState(() {
+        _isSelecting = false;
+        _pendingId = null;
+      });
+      final opened = await OpenShiftDialog.show(context, barrierDismissible: false);
+      if (opened != true || !CashFloatService.instance.isOpen.value) {
+        // User canceled or failed to open the Cash Register: roll back terminal
+        // selection and block login into the POS app.
+        await TerminalService.instance.clearTerminal();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Cash Register must be opened before logging into the POS.',
+              style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+            ),
+            backgroundColor: AppConstants.posOrange,
+          ),
+        );
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _isSelecting = true;
+        _pendingId = terminal.id;
+      });
+    }
 
     // Connect now rather than on the dashboard, so a Primary terminal is
     // already in the business room before the first order can arrive.

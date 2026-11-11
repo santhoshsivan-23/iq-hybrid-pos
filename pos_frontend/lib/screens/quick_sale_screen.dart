@@ -19,6 +19,8 @@ import '../services/receipt_service.dart';
 import '../models/receipt_model.dart';
 import '../widgets/receipt_preview_dialog.dart';
 import '../widgets/discount_dialog.dart';
+import '../widgets/payment_method_dialog.dart';
+import '../widgets/cash_float/register_closed_dialog.dart';
 
 // ══════════════════════════════════════════════════════
 //  CART ITEM MODEL
@@ -2014,6 +2016,25 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     if (mode == null || !mounted) return;
     final isComplete = mode == 'complete';
 
+    String selectedPaymentMethod = 'Cash';
+    if (isComplete) {
+      final chosen = await showPaymentMethodSelectionDialog(
+        context,
+        subtitle: 'Quick Sale · Complete Order',
+        grandTotal: _grandTotal,
+      );
+      if (chosen == null || !mounted) return;
+      selectedPaymentMethod = chosen;
+    }
+
+    // Subterminal cash gating check before initiating transaction
+    if (!RegisterClosedDialog.checkCanTransact(
+      context: context,
+      paymentMethod: selectedPaymentMethod,
+    )) {
+      return;
+    }
+
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -2060,6 +2081,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
           ? OrderService.statusCompleted
           : OrderService.statusPending,
       orderType: OrderService.typeQuickSale,
+      paymentMethod: selectedPaymentMethod,
     );
 
     if (!mounted) return;
@@ -2081,6 +2103,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         taxPercentage: _taxPercentage,
         total: _grandTotal,
         createdAt: DateTime.now(),
+        paymentMethod: isComplete ? selectedPaymentMethod : null,
       );
       final receiptItems = _buildReceiptItems();
 
@@ -2182,6 +2205,17 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                   color: Colors.black87,
                 ),
               ),
+              if (isComplete) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'Payment: $selectedPaymentMethod',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+              ],
               const SizedBox(height: 8),
               Text(
                 'Grand Total: ${formatCurrency(paidTotal)}',
@@ -2222,12 +2256,16 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         ),
       );
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(res['message'] ?? 'Failed to place order'),
-          backgroundColor: AppConstants.posRed,
-        ),
-      );
+      if (res['register_closed'] == true) {
+        RegisterClosedDialog.show(context, customMessage: res['message'] as String?);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res['message'] ?? 'Failed to place order'),
+            backgroundColor: AppConstants.posRed,
+          ),
+        );
+      }
     }
   }
 }

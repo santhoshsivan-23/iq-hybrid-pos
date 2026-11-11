@@ -1,0 +1,276 @@
+import 'dart:convert';
+
+/// Represents a cash register shift session for a physical cash drawer.
+class CashShiftModel {
+  final int id;
+  final String shiftNumber;
+  final String businessId;
+  final int terminalId;
+  final String terminalName;
+  final String terminalType;
+  final int openedByUserId;
+  final String openedByUsername;
+  final int? closedByUserId;
+  final String? closedByUsername;
+  final String status; // 'Open' or 'Closed'
+  final DateTime openedAt;
+  final DateTime? closedAt;
+
+  // Running cash & financial metrics
+  final double openingFloat;
+  final double totalCashIn;
+  final double totalCashOut;
+  final double totalCashSales;
+  final double totalCashRefunds;
+  final double totalCardSales;
+  final double totalUpiSales;
+  final double totalOtherSales;
+  final double expectedCash;
+  final double? actualCash;
+  final double? discrepancy;
+
+  final Map<String, dynamic>? denominations;
+  final String? openingNotes;
+  final String? closingNotes;
+
+  // Live enriched counters (if available from getCurrentShift)
+  final int liveCashOrderCount;
+  final int liveCashRefundCount;
+
+  const CashShiftModel({
+    required this.id,
+    required this.shiftNumber,
+    required this.businessId,
+    required this.terminalId,
+    required this.terminalName,
+    required this.terminalType,
+    required this.openedByUserId,
+    required this.openedByUsername,
+    this.closedByUserId,
+    this.closedByUsername,
+    required this.status,
+    required this.openedAt,
+    this.closedAt,
+    required this.openingFloat,
+    this.totalCashIn = 0.0,
+    this.totalCashOut = 0.0,
+    this.totalCashSales = 0.0,
+    this.totalCashRefunds = 0.0,
+    this.totalCardSales = 0.0,
+    this.totalUpiSales = 0.0,
+    this.totalOtherSales = 0.0,
+    required this.expectedCash,
+    this.actualCash,
+    this.discrepancy,
+    this.denominations,
+    this.openingNotes,
+    this.closingNotes,
+    this.liveCashOrderCount = 0,
+    this.liveCashRefundCount = 0,
+  });
+
+  bool get isOpen => status == 'Open';
+  bool get isClosed => status == 'Closed';
+
+  bool get isBalanced => discrepancy != null && discrepancy!.abs() <= 0.005;
+  bool get isOver => discrepancy != null && discrepancy! > 0.005;
+  bool get isShort => discrepancy != null && discrepancy! < -0.005;
+
+  factory CashShiftModel.fromJson(Map<String, dynamic> json) {
+    double parseDouble(dynamic v, [double fallback = 0.0]) {
+      if (v == null) return fallback;
+      if (v is num) return v.toDouble();
+      return double.tryParse(v.toString()) ?? fallback;
+    }
+
+    int parseInt(dynamic v, [int fallback = 0]) {
+      if (v == null) return fallback;
+      if (v is int) return v;
+      return int.tryParse(v.toString()) ?? fallback;
+    }
+
+    DateTime parseDate(dynamic v) {
+      if (v == null) return DateTime.now();
+      if (v is DateTime) return v;
+      try {
+        return DateTime.parse(v.toString()).toLocal();
+      } catch (_) {
+        return DateTime.now();
+      }
+    }
+
+    Map<String, dynamic>? parseDenoms(dynamic v) {
+      if (v == null) return null;
+      if (v is Map) return Map<String, dynamic>.from(v);
+      if (v is String && v.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(v);
+          if (decoded is Map) return Map<String, dynamic>.from(decoded);
+        } catch (_) {}
+      }
+      return null;
+    }
+
+    // Merge live fields if present
+    final cashSales = json.containsKey('live_cash_sales')
+        ? parseDouble(json['live_cash_sales'])
+        : parseDouble(json['total_cash_sales']);
+    final cashRefunds = json.containsKey('live_cash_refunds')
+        ? parseDouble(json['live_cash_refunds'])
+        : parseDouble(json['total_cash_refunds']);
+    final cashIn = json.containsKey('live_cash_in')
+        ? parseDouble(json['live_cash_in'])
+        : parseDouble(json['total_cash_in']);
+    final cashOut = json.containsKey('live_cash_out')
+        ? parseDouble(json['live_cash_out'])
+        : parseDouble(json['total_cash_out']);
+
+    return CashShiftModel(
+      id: parseInt(json['id']),
+      shiftNumber: json['shift_number']?.toString() ?? '',
+      businessId: json['business_id']?.toString() ?? '100',
+      terminalId: parseInt(json['terminal_id']),
+      terminalName: json['terminal_name']?.toString() ?? '',
+      terminalType: json['terminal_type']?.toString() ?? 'Primary',
+      openedByUserId: parseInt(json['opened_by_user_id']),
+      openedByUsername: json['opened_by_username']?.toString() ?? 'Staff',
+      closedByUserId: json['closed_by_user_id'] != null
+          ? parseInt(json['closed_by_user_id'])
+          : null,
+      closedByUsername: json['closed_by_username']?.toString(),
+      status: json['status']?.toString() ?? 'Open',
+      openedAt: parseDate(json['opened_at']),
+      closedAt: json['closed_at'] != null ? parseDate(json['closed_at']) : null,
+      openingFloat: parseDouble(json['opening_float']),
+      totalCashIn: cashIn,
+      totalCashOut: cashOut,
+      totalCashSales: cashSales,
+      totalCashRefunds: cashRefunds,
+      totalCardSales: parseDouble(json['total_card_sales'] ?? json['live_card_sales']),
+      totalUpiSales: parseDouble(json['total_upi_sales'] ?? json['live_upi_sales']),
+      totalOtherSales: parseDouble(json['total_other_sales'] ?? json['live_other_sales']),
+      expectedCash: parseDouble(json['expected_cash']),
+      actualCash: json['actual_cash'] != null ? parseDouble(json['actual_cash']) : null,
+      discrepancy: json['discrepancy'] != null ? parseDouble(json['discrepancy']) : null,
+      denominations: parseDenoms(json['denominations_json'] ?? json['denominations']),
+      openingNotes: json['opening_notes']?.toString(),
+      closingNotes: json['closing_notes']?.toString(),
+      liveCashOrderCount: parseInt(json['live_cash_order_count']),
+      liveCashRefundCount: parseInt(json['live_cash_refund_count']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'shift_number': shiftNumber,
+    'business_id': businessId,
+    'terminal_id': terminalId,
+    'terminal_name': terminalName,
+    'terminal_type': terminalType,
+    'opened_by_user_id': openedByUserId,
+    'opened_by_username': openedByUsername,
+    'closed_by_user_id': closedByUserId,
+    'closed_by_username': closedByUsername,
+    'status': status,
+    'opened_at': openedAt.toIso8601String(),
+    'closed_at': closedAt?.toIso8601String(),
+    'opening_float': openingFloat,
+    'total_cash_in': totalCashIn,
+    'total_cash_out': totalCashOut,
+    'total_cash_sales': totalCashSales,
+    'total_cash_refunds': totalCashRefunds,
+    'total_card_sales': totalCardSales,
+    'total_upi_sales': totalUpiSales,
+    'total_other_sales': totalOtherSales,
+    'expected_cash': expectedCash,
+    'actual_cash': actualCash,
+    'discrepancy': discrepancy,
+    'denominations': denominations,
+    'opening_notes': openingNotes,
+    'closing_notes': closingNotes,
+  };
+}
+
+/// A mid-shift cash movement ledger row.
+class CashFloatTransactionModel {
+  final int id;
+  final int shiftId;
+  final String businessId;
+  final int terminalId;
+  final String transactionType; // 'Opening Float', 'Cash In', 'Cash Out', 'Safe Drop', 'No Sale', 'Closing Count'
+  final double amount;
+  final String reason;
+  final String? notes;
+  final int userId;
+  final String username;
+  final DateTime createdAt;
+
+  const CashFloatTransactionModel({
+    required this.id,
+    required this.shiftId,
+    required this.businessId,
+    required this.terminalId,
+    required this.transactionType,
+    required this.amount,
+    required this.reason,
+    this.notes,
+    required this.userId,
+    required this.username,
+    required this.createdAt,
+  });
+
+  factory CashFloatTransactionModel.fromJson(Map<String, dynamic> json) {
+    final rawAmount = json['amount'];
+    final parsedAmount = rawAmount is num
+        ? rawAmount.toDouble()
+        : double.tryParse(rawAmount?.toString() ?? '') ?? 0.0;
+    final parsedDate = json['created_at'] != null
+        ? (DateTime.tryParse(json['created_at'].toString())?.toLocal() ?? DateTime.now())
+        : DateTime.now();
+
+    return CashFloatTransactionModel(
+      id: json['id'] is int ? json['id'] as int : int.tryParse('${json['id']}') ?? 0,
+      shiftId: json['shift_id'] is int ? json['shift_id'] as int : int.tryParse('${json['shift_id']}') ?? 0,
+      businessId: json['business_id']?.toString() ?? '100',
+      terminalId: json['terminal_id'] is int ? json['terminal_id'] as int : int.tryParse('${json['terminal_id']}') ?? 0,
+      transactionType: json['transaction_type']?.toString() ?? 'Cash In',
+      amount: parsedAmount,
+      reason: json['reason']?.toString() ?? '',
+      notes: json['notes']?.toString(),
+      userId: json['user_id'] is int ? json['user_id'] as int : int.tryParse('${json['user_id']}') ?? 0,
+      username: json['username']?.toString() ?? 'Staff',
+      createdAt: parsedDate,
+    );
+  }
+}
+
+/// Status payload returned from GET /api/cash-float/status
+class CashRegisterStatusModel {
+  final bool isOpen;
+  final CashShiftModel? activeShift;
+  final Map<String, dynamic>? primaryTerminal;
+  final bool requestSucceeded;
+  final String? errorMessage;
+
+  const CashRegisterStatusModel({
+    required this.isOpen,
+    this.activeShift,
+    this.primaryTerminal,
+    this.requestSucceeded = true,
+    this.errorMessage,
+  });
+
+  factory CashRegisterStatusModel.fromJson(Map<String, dynamic> json) {
+    return CashRegisterStatusModel(
+      isOpen: json['isOpen'] == true,
+      activeShift: json['activeShift'] != null
+          ? CashShiftModel.fromJson(Map<String, dynamic>.from(json['activeShift']))
+          : null,
+      primaryTerminal: json['primaryTerminal'] != null
+          ? Map<String, dynamic>.from(json['primaryTerminal'])
+          : null,
+      requestSucceeded: true,
+    );
+  }
+}
+

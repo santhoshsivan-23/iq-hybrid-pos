@@ -1,20 +1,73 @@
 const db = require('../config/db');
 
+const VALID_CHANNELS = ['POS', 'Smart Ordering', 'Both'];
+
+function normalizeChannel(raw) {
+  if (raw === undefined || raw === null) return null;
+  const v = String(raw).trim().toLowerCase();
+  if (!v) return null;
+  if (v === 'pos') return 'POS';
+  if (v === 'smart_ordering' || v === 'smart ordering' || v === 'smartordering') {
+    return 'Smart Ordering';
+  }
+  if (v === 'both' || v === 'all') return 'Both';
+  return null;
+}
+
+function parseEnabledFlag(val) {
+  return (val === false || val === 0 || val === '0' || String(val).trim().toLowerCase() === 'false')
+    ? 0
+    : 1;
+}
+
+function isPermanentCashRow(row) {
+  if (!row) return false;
+  return (
+    Number(row.is_permanent) === 1 ||
+    String(row.code || '').trim().toLowerCase() === 'cash' ||
+    String(row.name || '').trim().toLowerCase() === 'cash'
+  );
+}
+
 /**
  * GET /api/payment-methods
- * Retrieve payment methods. Supports ?enabled_only=true for customer app.
+ * Retrieve payment methods.
+ * Supports:
+ *   ?enabled_only=true|1
+ *   ?channel=pos|smart_ordering|both (case-insensitive)
  */
 async function getPaymentMethods(req, res) {
   try {
-    const { enabled_only } = req.query;
+    const { enabled_only, channel } = req.query;
 
-    let sql = 'SELECT * FROM payment_methods';
+    const conditions = [];
     const params = [];
 
     if (enabled_only === 'true' || enabled_only === '1') {
-      sql += ' WHERE is_enabled = 1';
+      conditions.push('is_enabled = 1');
     }
 
+    if (channel !== undefined && String(channel).trim() !== '') {
+      const normalized = normalizeChannel(channel);
+      if (!normalized) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid channel filter "${channel}". Allowed values: POS, Smart Ordering, Both.`,
+        });
+      }
+      if (normalized === 'POS') {
+        conditions.push("available_in IN ('POS', 'Both')");
+      } else if (normalized === 'Smart Ordering') {
+        conditions.push("available_in IN ('Smart Ordering', 'Both')");
+      } else {
+        conditions.push("available_in = 'Both'");
+      }
+    }
+
+    let sql = 'SELECT * FROM payment_methods';
+    if (conditions.length > 0) {
+      sql += ' WHERE ' + conditions.join(' AND ');
+    }
     sql += ' ORDER BY display_order ASC, id ASC';
 
     const [rows] = await db.execute(sql, params);
@@ -38,7 +91,13 @@ async function getPaymentMethods(req, res) {
  */
 async function addPaymentMethod(req, res) {
   try {
-    const { name, code, is_enabled = 1, display_order = 0 } = req.body;
+    const {
+      name,
+      code,
+      is_enabled = 1,
+      display_order = 0,
+      available_in = 'Both',
+    } = req.body;
 
     if (!name || String(name).trim() === '') {
       return res.status(400).json({
@@ -47,13 +106,33 @@ async function addPaymentMethod(req, res) {
       });
     }
 
+    const normalizedChannel = normalizeChannel(available_in);
+    if (!normalizedChannel || !VALID_CHANNELS.includes(normalizedChannel)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid selection option (POS, Smart Ordering, or Both) is required.',
+      });
+    }
+
     const trimmedName = String(name).trim();
-    const cleanCode = (code ? String(code).trim().toLowerCase() : trimmedName.toLowerCase().replace(/[^a-z0-9]/g, '_'));
-    const enabledVal = is_enabled === false || is_enabled === 0 || is_enabled === '0' ? 0 : 1;
+    const cleanCode = (
+      code
+        ? String(code).trim().toLowerCase().replace(/[^a-z0-9_]/g, '_')
+        : trimmedName.toLowerCase().replace(/[^a-z0-9]/g, '_')
+    ).replace(/_+/g, '_').replace(/^_|_$/g, '') || 'payment_method';
+
+    const enabledVal = parseEnabledFlag(is_enabled);
     const orderVal = parseInt(display_order, 10) || 0;
 
+    if (trimmedName.toLowerCase() === 'cash' || cleanCode === 'cash') {
+      return res.status(409).json({
+        success: false,
+        message: 'Cash is already configured as a permanent payment method.',
+      });
+    }
+
     const [existing] = await db.execute(
-      'SELECT id FROM payment_methods WHERE name = ? OR code = ? LIMIT 1',
+      'SELECT id FROM payment_methods WHERE LOWER(name) = LOWER(?) OR LOWER(code) = LOWER(?) LIMIT 1',
       [trimmedName, cleanCode]
     );
 
@@ -65,8 +144,8 @@ async function addPaymentMethod(req, res) {
     }
 
     const [result] = await db.execute(
-      'INSERT INTO payment_methods (name, code, is_enabled, display_order) VALUES (?, ?, ?, ?)',
-      [trimmedName, cleanCode, enabledVal, orderVal]
+      'INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent) VALUES (?, ?, ?, ?, ?, 0)',
+      [trimmedName, cleanCode, enabledVal, orderVal, normalizedChannel]
     );
 
     const [newRow] = await db.execute(
@@ -95,7 +174,7 @@ async function addPaymentMethod(req, res) {
 async function updatePaymentMethod(req, res) {
   try {
     const { id } = req.params;
-    const { name, code, is_enabled, display_order } = req.body;
+    const { name, code, is_enabled, display_order, available_in } = req.body;
 
     const [existing] = await db.execute('SELECT * FROM payment_methods WHERE id = ?', [id]);
     if (existing.length === 0) {
@@ -103,14 +182,76 @@ async function updatePaymentMethod(req, res) {
     }
 
     const current = existing[0];
+    const permanentCash = isPermanentCashRow(current);
+
     const updatedName = name !== undefined ? String(name).trim() : current.name;
-    const updatedCode = code !== undefined ? String(code).trim().toLowerCase() : current.code;
-    const updatedEnabled = is_enabled !== undefined ? (is_enabled ? 1 : 0) : current.is_enabled;
-    const updatedOrder = display_order !== undefined ? parseInt(display_order, 10) || 0 : current.display_order;
+    const updatedCode = code !== undefined
+      ? String(code).trim().toLowerCase().replace(/[^a-z0-9_]/g, '_')
+      : current.code;
+
+    if (!updatedName) {
+      return res.status(400).json({
+        success: false,
+        message: 'Payment method name cannot be empty.',
+      });
+    }
+    if (!updatedCode) {
+      return res.status(400).json({
+        success: false,
+        message: 'Payment method code cannot be empty.',
+      });
+    }
+
+    if (permanentCash) {
+      if (
+        updatedName.toLowerCase() !== 'cash' ||
+        updatedCode.toLowerCase() !== 'cash'
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: 'Cash is a permanent payment method and its name or code cannot be changed.',
+        });
+      }
+    }
+
+    let updatedAvailableIn = current.available_in || 'Both';
+    if (available_in !== undefined) {
+      const normalizedChannel = normalizeChannel(available_in);
+      if (!normalizedChannel || !VALID_CHANNELS.includes(normalizedChannel)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Valid selection option (POS, Smart Ordering, or Both) is required.',
+        });
+      }
+      updatedAvailableIn = normalizedChannel;
+    }
+
+    const [conflicts] = await db.execute(
+      'SELECT id FROM payment_methods WHERE (LOWER(name) = LOWER(?) OR LOWER(code) = LOWER(?)) AND id <> ? LIMIT 1',
+      [updatedName, updatedCode, id]
+    );
+    if (conflicts.length > 0) {
+      return res.status(409).json({
+        success: false,
+        message: 'Another payment method with this name or code already exists.',
+      });
+    }
+
+    const updatedEnabled = is_enabled !== undefined ? parseEnabledFlag(is_enabled) : current.is_enabled;
+    const updatedOrder = display_order !== undefined
+      ? (parseInt(display_order, 10) || 0)
+      : current.display_order;
 
     await db.execute(
-      'UPDATE payment_methods SET name = ?, code = ?, is_enabled = ?, display_order = ? WHERE id = ?',
-      [updatedName, updatedCode, updatedEnabled, updatedOrder, id]
+      'UPDATE payment_methods SET name = ?, code = ?, is_enabled = ?, display_order = ?, available_in = ? WHERE id = ?',
+      [
+        permanentCash ? 'Cash' : updatedName,
+        permanentCash ? 'cash' : updatedCode,
+        updatedEnabled,
+        updatedOrder,
+        updatedAvailableIn,
+        id,
+      ]
     );
 
     const [updatedRow] = await db.execute('SELECT * FROM payment_methods WHERE id = ?', [id]);
@@ -145,7 +286,7 @@ async function togglePaymentMethod(req, res) {
 
     let nextState;
     if (is_enabled !== undefined) {
-      nextState = (is_enabled === true || is_enabled === 1 || is_enabled === '1') ? 1 : 0;
+      nextState = parseEnabledFlag(is_enabled);
     } else {
       nextState = existing[0].is_enabled === 1 ? 0 : 1;
     }
@@ -169,15 +310,22 @@ async function togglePaymentMethod(req, res) {
 
 /**
  * DELETE /api/payment-methods/:id
- * Admin endpoint: Delete a payment method.
+ * Admin endpoint: Delete a payment method (Permanent Cash cannot be deleted).
  */
 async function deletePaymentMethod(req, res) {
   try {
     const { id } = req.params;
 
-    const [existing] = await db.execute('SELECT id FROM payment_methods WHERE id = ?', [id]);
+    const [existing] = await db.execute('SELECT * FROM payment_methods WHERE id = ?', [id]);
     if (existing.length === 0) {
       return res.status(404).json({ success: false, message: 'Payment method not found.' });
+    }
+
+    if (isPermanentCashRow(existing[0])) {
+      return res.status(403).json({
+        success: false,
+        message: 'Cash is a permanent payment method and cannot be deleted.',
+      });
     }
 
     await db.execute('DELETE FROM payment_methods WHERE id = ?', [id]);

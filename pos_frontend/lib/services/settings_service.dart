@@ -591,19 +591,64 @@ class SettingsService {
     return null;
   }
 
-  /// Get list of payment methods
-  Future<List<Map<String, dynamic>>> getPaymentMethods({bool enabledOnly = false}) async {
+  /// Get list of payment methods (optionally filtered by channel: 'pos' | 'smart_ordering' | 'both')
+  Future<List<Map<String, dynamic>>> getPaymentMethods({
+    bool enabledOnly = false,
+    String? channel,
+  }) async {
+    final res = await fetchPaymentMethodsWithStatus(
+      enabledOnly: enabledOnly,
+      channel: channel,
+    );
+    return res['payment_methods'] as List<Map<String, dynamic>>;
+  }
+
+  /// Fetches payment methods along with explicit success/error metadata so UI
+  /// dialogs can distinguish network failures from empty Admin Panel configs.
+  Future<Map<String, dynamic>> fetchPaymentMethodsWithStatus({
+    bool enabledOnly = false,
+    String? channel,
+  }) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/payment-methods${enabledOnly ? "?enabled_only=true" : ""}');
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
+      final params = <String>[
+        if (enabledOnly) 'enabled_only=true',
+        if (channel != null && channel.trim().isNotEmpty)
+          'channel=${Uri.encodeQueryComponent(channel.trim())}',
+      ];
+      final query = params.isEmpty ? '' : '?${params.join('&')}';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/payment-methods$query');
+      final response = await client
+          .get(uri, headers: AppConstants.apiHeaders)
+          .timeout(const Duration(seconds: 10));
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body) as Map<String, dynamic>;
         if (body['success'] == true && body['payment_methods'] is List) {
-          return List<Map<String, dynamic>>.from(body['payment_methods'] as List);
+          return {
+            'success': true,
+            'payment_methods': List<Map<String, dynamic>>.from(
+              body['payment_methods'] as List,
+            ),
+          };
         }
+        return {
+          'success': false,
+          'payment_methods': <Map<String, dynamic>>[],
+          'message': body['message']?.toString() ??
+              'Invalid response from payment methods endpoint.',
+        };
       }
-    } catch (_) {}
-    return [];
+      return {
+        'success': false,
+        'payment_methods': <Map<String, dynamic>>[],
+        'message': 'Server returned HTTP ${response.statusCode}.',
+      };
+    } catch (e) {
+      return {
+        'success': false,
+        'payment_methods': <Map<String, dynamic>>[],
+        'message': 'Connection error: $e',
+      };
+    }
   }
 
   /// Toggle payment method enable/disable

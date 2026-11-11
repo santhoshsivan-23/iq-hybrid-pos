@@ -23,10 +23,72 @@ async function generateOrderNumber() {
 // ── Valid statuses & types ──────────────────────────────────────
 const VALID_STATUSES = ['Pending', 'KitchenIn', 'Completed', 'Cancelled', 'Canceled'];
 const VALID_TYPES = ['QuickSale', 'DineIn'];
-const VALID_PAYMENTS = ['Cash', 'Credit Card', 'Debit Card', 'UPI', 'Wallet', 'Other'];
 // Mirrors terminals.terminal_type. Whitelisted rather than interpolated so the
 // filter cannot be used to smuggle SQL through the query string.
 const VALID_TERMINAL_TYPES = ['Primary', 'Sub'];
+
+/**
+ * Resolve a payment method against the Admin Panel `payment_methods` table.
+ *
+ * POS and Smart Ordering always source payment options exclusively from
+ * `payment_methods`. When `strict` is true (completed orders and customer
+ * Smart Ordering checkouts), only enabled methods allowed for that channel
+ * are accepted. When `strict` is false (uncompleted Pending / KitchenIn
+ * placeholders created before final tender selection), an unresolved placeholder
+ * passes through cleanly until order completion.
+ */
+async function resolvePaymentMethod(rawMethod, { channel = 'POS', strict = true } = {}) {
+  const raw = rawMethod !== undefined && rawMethod !== null ? String(rawMethod).trim() : '';
+
+  let sql = 'SELECT id, name, code, available_in FROM payment_methods WHERE is_enabled = 1';
+  if (channel === 'POS') {
+    sql += " AND available_in IN ('POS', 'Both')";
+  } else if (channel === 'Smart Ordering') {
+    sql += " AND available_in IN ('Smart Ordering', 'Both')";
+  }
+  sql += ' ORDER BY display_order ASC, id ASC';
+
+  const [rows] = await db.execute(sql);
+
+  if (!raw) {
+    if (strict) {
+      return {
+        ok: false,
+        message: rows.length === 0
+          ? `No enabled payment methods configured for ${channel}. Please enable one in Admin Panel.`
+          : `Payment method is required for ${channel}.`,
+      };
+    }
+    return { ok: true, name: 'Cash', code: 'cash' };
+  }
+
+  const target = raw.toLowerCase();
+  const match = rows.find(
+    (r) =>
+      String(r.name || '').trim().toLowerCase() === target ||
+      String(r.code || '').trim().toLowerCase() === target
+  );
+
+  if (match) {
+    return {
+      ok: true,
+      name: String(match.name).trim(),
+      code: match.code,
+      method: match,
+    };
+  }
+
+  if (!strict) {
+    return { ok: true, name: raw.substring(0, 100), code: target };
+  }
+
+  return {
+    ok: false,
+    message: rows.length === 0
+      ? `No enabled payment methods configured for ${channel}. Please enable one in Admin Panel.`
+      : `Payment method "${raw}" is not available or enabled for ${channel}.`,
+  };
+}
 
 /**
  * Resolve the terminal an order claims to come from.
@@ -123,7 +185,20 @@ async function createOrder(req, res) {
 
     // Customer + payment method surface on the dashboard's Recent Orders table.
     const customerVal = customer_name ? String(customer_name).trim().substring(0, 150) : (req.customer?.name ?? null);
-    const paymentVal = VALID_PAYMENTS.includes(payment_method) ? payment_method : 'Cash';
+    const paymentChannel = req._paymentChannel || 'POS';
+    const strictPayment = statusVal === 'Completed' || paymentChannel === 'Smart Ordering';
+    const rawPaymentInput = req.body.payment_method !== undefined ? req.body.payment_method : (strictPayment ? null : payment_method);
+    const resolvedPayment = await resolvePaymentMethod(rawPaymentInput, {
+      channel: paymentChannel,
+      strict: strictPayment,
+    });
+    if (!resolvedPayment.ok) {
+      return res.status(400).json({
+        success: false,
+        message: resolvedPayment.message,
+      });
+    }
+    const paymentVal = resolvedPayment.name;
 
     // For QuickSale, floor/table must always be NULL
     const fId = (typeVal === 'DineIn' && floor_id != null) ? parseInt(floor_id, 10) : null;
@@ -139,6 +214,25 @@ async function createOrder(req, res) {
     const termType = terminal?.terminal_type ?? null;
     const userId = req.user?.id ?? null;
     const userName = req.user?.username ?? null;
+
+    // Cash Shift linkage: find active Primary shift for this business
+    let cashShiftId = null;
+    const [openShifts] = await db.execute(
+      `SELECT id FROM cash_shifts WHERE business_id = ? AND status = 'Open' LIMIT 1`,
+      [businessId]
+    );
+    if (openShifts.length > 0) {
+      cashShiftId = openShifts[0].id;
+    }
+
+    // Subterminal cash restriction: if Subterminal attempts cash sale when register is closed
+    if (String(paymentVal || '').trim().toLowerCase() === 'cash' && termType === 'Sub' && !cashShiftId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Cash Register is not opened for today. Please open the Cash Register from the Primary Terminal before proceeding with cash sales.',
+        register_closed: true,
+      });
+    }
 
     // Check if an active KitchenIn order already exists for this DineIn table
     let orderId = null;
@@ -168,11 +262,13 @@ async function createOrder(req, res) {
             customer_name = COALESCE(?, customer_name), payment_method = ?,
             terminal_id = COALESCE(terminal_id, ?), terminal_name = COALESCE(terminal_name, ?),
             terminal_type = COALESCE(terminal_type, ?),
-            user_id = COALESCE(user_id, ?), username = COALESCE(username, ?)
+            user_id = COALESCE(user_id, ?), username = COALESCE(username, ?),
+            cash_shift_id = COALESCE(cash_shift_id, ?)
            WHERE id = ?`,
           [subtotalVal, discountTypeVal, discountVal, discountAmt, taxPct, taxAmt, totalVal,
             customerVal, paymentVal,
             termId, termName, termType, userId, userName,
+            cashShiftId,
             orderId]
         );
 
@@ -189,8 +285,8 @@ async function createOrder(req, res) {
            tax_percentage, tax_amount, grand_total, payment_status, order_status,
            floor_id, floor_name, table_id, table_name, order_type,
            customer_name, payment_method,
-           terminal_id, terminal_name, terminal_type, user_id, username)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           terminal_id, terminal_name, terminal_type, user_id, username, cash_shift_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           finalOrderNum,
           businessId,
@@ -214,6 +310,7 @@ async function createOrder(req, res) {
           termType,
           userId,
           userName,
+          cashShiftId,
         ]
       );
       orderId = result.insertId;
@@ -327,6 +424,7 @@ async function createOrder(req, res) {
         username: userName,
         order_type: typeVal,
         order_status: statusVal,
+        payment_method: paymentVal,
         table_id: tId,
         table_name: tName,
         customer_name: customerVal,
@@ -454,7 +552,7 @@ async function getOrders(req, res) {
     // Fetch line items for each order
     for (const ord of orders) {
       const [items] = await db.execute(
-        'SELECT * FROM order_items WHERE order_id = ?',
+        'SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC',
         [ord.id]
       );
       ord.items = items;
@@ -548,7 +646,7 @@ async function deleteCancelledOrders(req, res) {
 async function updateOrderStatus(req, res) {
   try {
     const { id } = req.params;
-    let { order_status } = req.body;
+    let { order_status, payment_method } = req.body;
 
     if (!order_status || !VALID_STATUSES.includes(order_status)) {
       return res.status(400).json({
@@ -559,7 +657,10 @@ async function updateOrderStatus(req, res) {
 
     if (order_status === 'Canceled') order_status = 'Cancelled';
 
-    const [existing] = await db.execute('SELECT id FROM orders WHERE id = ?', [id]);
+    const [existing] = await db.execute(
+      'SELECT id, business_id, order_status, payment_method, cash_shift_id, terminal_id, terminal_name, terminal_type FROM orders WHERE id = ?',
+      [id]
+    );
     if (existing.length === 0) {
       return res.status(404).json({
         success: false,
@@ -567,13 +668,86 @@ async function updateOrderStatus(req, res) {
       });
     }
 
-    await db.execute('UPDATE orders SET order_status = ? WHERE id = ?', [order_status, id]);
+    const orderRow = existing[0];
+    let nextPaymentMethod = null;
+    if (payment_method !== undefined && String(payment_method).trim() !== '') {
+      const resolvedPayment = await resolvePaymentMethod(payment_method, {
+        channel: 'POS',
+        strict: order_status === 'Completed',
+      });
+      if (!resolvedPayment.ok) {
+        return res.status(400).json({
+          success: false,
+          message: resolvedPayment.message,
+        });
+      }
+      nextPaymentMethod = resolvedPayment.name;
+    }
+
+    const effectivePaymentMethod = nextPaymentMethod || orderRow.payment_method || 'Cash';
+
+    const reqTermIdRaw = req.body?.terminal_id || req.headers['x-terminal-id'];
+    const reqTermIdParsed = reqTermIdRaw ? parseInt(reqTermIdRaw, 10) : null;
+    const actingTermOnUpdate = (reqTermIdParsed && !isNaN(reqTermIdParsed))
+      ? await resolveTerminal(reqTermIdParsed, orderRow.business_id || '100')
+      : null;
+
+    let attachShiftId = orderRow.cash_shift_id;
+    if (order_status === 'Completed' && orderRow.order_status !== 'Completed') {
+      let needsActiveShift = !attachShiftId;
+      if (attachShiftId) {
+        const [linkedShifts] = await db.execute(
+          'SELECT status FROM cash_shifts WHERE id = ? LIMIT 1',
+          [attachShiftId]
+        );
+        if (linkedShifts.length === 0 || linkedShifts[0].status !== 'Open') {
+          needsActiveShift = true;
+        }
+      }
+      if (needsActiveShift) {
+        const [openShifts] = await db.execute(
+          `SELECT id FROM cash_shifts WHERE business_id = ? AND status = 'Open' LIMIT 1`,
+          [orderRow.business_id || '100']
+        );
+        if (openShifts.length > 0) {
+          attachShiftId = openShifts[0].id;
+        } else if (String(effectivePaymentMethod).trim().toLowerCase() === 'cash') {
+          if (actingTermOnUpdate && actingTermOnUpdate.terminal_type === 'Sub') {
+            return res.status(400).json({
+              success: false,
+              register_closed: true,
+              message: 'Cash Register is not opened for today. Please open the Cash Register from the Primary Terminal before proceeding with cash sales.'
+            });
+          }
+        }
+      }
+    }
+
+    await db.execute(
+      `UPDATE orders
+          SET order_status = ?,
+              payment_method = COALESCE(?, payment_method),
+              cash_shift_id = COALESCE(?, cash_shift_id),
+              terminal_id = COALESCE(terminal_id, ?),
+              terminal_name = COALESCE(terminal_name, ?),
+              terminal_type = COALESCE(terminal_type, ?)
+        WHERE id = ?`,
+      [
+        order_status,
+        nextPaymentMethod,
+        attachShiftId,
+        actingTermOnUpdate?.id ?? null,
+        actingTermOnUpdate?.terminal_name ?? null,
+        actingTermOnUpdate?.terminal_type ?? null,
+        id,
+      ]
+    );
 
     // Fetch order details for table status reset and socket broadcast
     try {
       const [existingRows] = await db.execute(
         `SELECT o.id, o.order_type, o.order_number, o.business_id, o.table_id, o.table_name,
-                o.customer_name, o.terminal_id, o.terminal_type,
+                o.customer_name, o.payment_method, o.terminal_id, o.terminal_type,
                 t.print_receipt AS terminal_print_receipt
            FROM orders o
            LEFT JOIN terminals t ON t.id = o.terminal_id
@@ -641,32 +815,34 @@ async function updateOrderStatus(req, res) {
 
         // Real-time notification to all terminals and smart ordering web apps
         emitToBusiness(bId, 'order.updated', {
-          order_id:      parseInt(id, 10),
-          order_number:  ord.order_number,
-          table_id:      ord.table_id,
-          table_name:    ord.table_name,
-          customer_name: ord.customer_name,
-          order_type:    ord.order_type,
-          order_status:  order_status,
-          terminal_id:   broadcastTermId,
-          terminal_name: broadcastTermName,
-          terminal_type: broadcastTermType,
-          print_receipt: broadcastPrintReceipt,
+          order_id:       parseInt(id, 10),
+          order_number:   ord.order_number,
+          table_id:       ord.table_id,
+          table_name:     ord.table_name,
+          customer_name:  ord.customer_name,
+          payment_method: ord.payment_method,
+          order_type:     ord.order_type,
+          order_status:   order_status,
+          terminal_id:    broadcastTermId,
+          terminal_name:  broadcastTermName,
+          terminal_type:  broadcastTermType,
+          print_receipt:  broadcastPrintReceipt,
         });
 
         if (order_status === 'Completed' || order_status === 'Cancelled') {
           emitToBusiness(bId, 'order.completed', {
-            order_id:      parseInt(id, 10),
-            order_number:  ord.order_number,
-            table_id:      ord.table_id,
-            table_name:    ord.table_name,
-            customer_name: ord.customer_name,
-            order_type:    ord.order_type,
-            order_status:  order_status,
-            terminal_id:   broadcastTermId,
-            terminal_name: broadcastTermName,
-            terminal_type: broadcastTermType,
-            print_receipt: broadcastPrintReceipt,
+            order_id:       parseInt(id, 10),
+            order_number:   ord.order_number,
+            table_id:       ord.table_id,
+            table_name:     ord.table_name,
+            customer_name:  ord.customer_name,
+            payment_method: ord.payment_method,
+            order_type:     ord.order_type,
+            order_status:   order_status,
+            terminal_id:    broadcastTermId,
+            terminal_name:  broadcastTermName,
+            terminal_type:  broadcastTermType,
+            print_receipt:  broadcastPrintReceipt,
           });
 
           // Notify patron's Smart Ordering device — table is now free.
@@ -677,6 +853,7 @@ async function updateOrderStatus(req, res) {
               order_number: ord.order_number,
               table_id: ord.table_id,
               order_status: order_status,
+              payment_method: ord.payment_method,
             });
           }
         }
@@ -688,6 +865,7 @@ async function updateOrderStatus(req, res) {
     return res.status(200).json({
       success: true,
       message: `Order status updated to ${order_status}.`,
+      payment_method: effectivePaymentMethod,
     });
   } catch (error) {
     console.error('updateOrderStatus error:', error);
@@ -1190,7 +1368,7 @@ async function getOrderById(req, res) {
     }
 
     const order = rows[0];
-    const [items] = await db.execute('SELECT * FROM order_items WHERE order_id = ?', [id]);
+    const [items] = await db.execute('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC', [id]);
     order.items = items;
     await attachKitchenSentItems([order]);
 
@@ -1299,11 +1477,24 @@ async function appendItemsToTableOrder(req, res) {
         req.body.order_type = 'DineIn';
         req.body.order_status = 'KitchenIn';
       }
+      req._paymentChannel = 'Smart Ordering';
       return createOrder(req, res);
     }
 
     const order = existingOrders[0];
     const orderId = order.id;
+
+    // Validate selected payment method against Smart Ordering channel configuration
+    const resolvedAppendPayment = await resolvePaymentMethod(req.body.payment_method, {
+      channel: 'Smart Ordering',
+      strict: true,
+    });
+    if (!resolvedAppendPayment.ok) {
+      return res.status(400).json({
+        success: false,
+        message: resolvedAppendPayment.message,
+      });
+    }
 
     // Retrieve existing items
     const [existingItems] = await db.execute(
@@ -1363,7 +1554,7 @@ async function appendItemsToTableOrder(req, res) {
     const taxAmt = parseFloat(((newSubtotal * taxPct) / 100).toFixed(2));
     const grandTotal = parseFloat((newSubtotal + taxAmt).toFixed(2));
     const customerVal = customer_name ? String(customer_name).trim().substring(0, 150) : order.customer_name;
-    const paymentVal = payment_method || order.payment_method;
+    const paymentVal = resolvedAppendPayment.name;
 
     await db.execute(
       `UPDATE orders SET
@@ -1426,6 +1617,7 @@ async function appendItemsToTableOrder(req, res) {
       table_id: tId,
       table_name: order.table_name,
       customer_name: customerVal,
+      payment_method: paymentVal,
       item_count: existingItems.length,
       items_added: items.length,
       grand_total: grandTotal,
@@ -1563,14 +1755,35 @@ async function processRefund(req, res) {
       return res.status(400).json({ success: false, message: 'Invalid order ID.' });
     }
 
+    let rawBody = req.body;
+    if (typeof rawBody === 'string') {
+      try {
+        rawBody = JSON.parse(rawBody);
+      } catch (_) {
+        return res.status(400).json({ success: false, message: 'Invalid JSON request body.' });
+      }
+    }
+    const safeBody = (rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody))
+      ? rawBody
+      : {};
+
     const {
-      refund_type = 'Partial',
+      refund_type: rawRefundType,
+      return_type: rawReturnType,
       items = [],
       refund_reason,
       refund_payment_method = 'Cash',
       notes = '',
       terminal_id = null,
-    } = req.body;
+    } = safeBody;
+
+    const refund_type = String(rawRefundType ?? rawReturnType ?? 'Partial').trim() || 'Partial';
+    if (refund_type !== 'Partial' && refund_type !== 'Full') {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid refund_type. Must be Partial or Full.',
+      });
+    }
 
     if (!refund_reason || !String(refund_reason).trim()) {
       return res.status(400).json({ success: false, message: 'Refund reason is required.' });
@@ -1649,6 +1862,7 @@ async function processRefund(req, res) {
       }
 
       for (const reqItem of items) {
+        if (!reqItem || typeof reqItem !== 'object') continue;
         const itemId = parseInt(reqItem.order_item_id, 10);
         const reqQty = parseInt(reqItem.refund_quantity, 10);
 
@@ -1790,14 +2004,31 @@ async function processRefund(req, res) {
     const userId = req.user?.id ?? null;
     const userName = req.user?.username ?? null;
 
+    // Look up active Primary cash shift for this business
+    let cashShiftId = null;
+    const [openShifts] = await conn.execute(
+      `SELECT id FROM cash_shifts WHERE business_id = ? AND status = 'Open' LIMIT 1`,
+      [businessId]
+    );
+    if (openShifts.length > 0) {
+      cashShiftId = openShifts[0].id;
+    } else if (termType === 'Sub' && String(refund_payment_method || 'Cash').trim().toLowerCase() === 'cash') {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        register_closed: true,
+        message: 'Cash Register is not opened for today. Please open the Cash Register from the Primary Terminal before proceeding with cash refunds.'
+      });
+    }
+
     // 7. Insert into order_refunds
     const [refundResult] = await conn.execute(
       `INSERT INTO order_refunds
         (refund_number, order_id, business_id, refund_type, refund_subtotal,
          refund_discount_amount, refund_tax_amount, refund_total_amount,
          refund_reason, refund_payment_method, refund_status,
-         terminal_id, terminal_name, terminal_type, user_id, username, notes, items)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed', ?, ?, ?, ?, ?, ?, ?)`,
+         terminal_id, terminal_name, terminal_type, user_id, username, notes, items, cash_shift_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed', ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         refundNumber,
         orderId,
@@ -1816,6 +2047,7 @@ async function processRefund(req, res) {
         userName,
         notes ? String(notes).trim() : null,
         JSON.stringify(refundedLines),
+        cashShiftId,
       ]
     );
 

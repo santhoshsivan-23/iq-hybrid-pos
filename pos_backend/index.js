@@ -42,6 +42,7 @@ const {
   ensureSuperAdminSchema,
   ensureEmailSendersSchema,
   ensureRefundSchema,
+  ensureCashFloatSchema,
 } = require('./config/ensureSchema');
 const cryptoUtil = require('./utils/cryptoUtil');
 const { requireAuth } = require('./middleware/requireAuth');
@@ -133,6 +134,8 @@ app.use('/api/kitchen-tickets', kitchenTicketRoutes);
 app.use('/api/customer', customerRoutes);
 app.use('/api/customers', customerRoutes);
 app.use('/api/payment-methods', paymentMethodRoutes);
+const cashFloatRoutes = require('./routes/cashFloatRoutes');
+app.use('/api/cash-float', cashFloatRoutes);
 
 // ── Report Email Sending (Protected & Multi-part upload) ──────
 const reportUpload = multer({
@@ -190,6 +193,8 @@ server.listen(PORT, async () => {
   await ensureEmailSendersSchema();
   // Order refunds schema
   await ensureRefundSchema();
+  // Cash register shifts & float schema
+  await ensureCashFloatSchema();
 });
 
 

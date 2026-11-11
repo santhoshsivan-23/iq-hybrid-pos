@@ -8,7 +8,7 @@ const {
   deletePaymentMethod,
 } = require('../controllers/paymentMethodController');
 
-// Public & Customer endpoint: fetches payment methods (supports ?enabled_only=true)
+// Public & Customer endpoint: fetches payment methods (supports ?enabled_only=true&channel=pos|smart_ordering)
 router.get('/', getPaymentMethods);
 
 // Admin endpoints
