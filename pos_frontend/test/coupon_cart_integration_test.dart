@@ -446,6 +446,136 @@ void main() {
       expect(picked!.couponCode, 'SECRET15');
       expect(picked!.couponType, 'Promo Code');
     });
+
+    testWidgets(
+      'when reopening with an applied coupon under dark theme: disables re-apply on Applied card/button, guards duplicate manual code, supports Remove, and avoids overflow on compact height',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({AppConstants.prefToken: 't'});
+        final validateRequests = <Map<String, dynamic>>[];
+
+        final discount100 = _couponJson(
+          id: 1,
+          name: 'Diwali Offer',
+          code: 'DIWALI100',
+          couponType: 'Discount',
+          discountValue: 100.0,
+          minPurchaseAmount: 100.0,
+          minQuantity: 1,
+        );
+        final promo100 = _couponJson(
+          id: 2,
+          name: 'Festival Promo',
+          code: 'PROMO100',
+          couponType: 'Promo Code',
+          discountValue: 100.0,
+          minPurchaseAmount: 100.0,
+          minQuantity: 1,
+        );
+
+        CouponService.instance.client = MockClient((request) async {
+          if (request.url.path.endsWith('/api/coupons/available')) {
+            return _json({
+              'success': true,
+              'coupons': [discount100, promo100],
+            });
+          }
+          if (request.url.path.endsWith('/api/coupons/validate')) {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            validateRequests.add(body);
+            return _json({'success': true, 'coupon': promo100});
+          }
+          return _json({'success': false}, statusCode: 404);
+        });
+
+        CouponModel? activeCoupon = CouponModel.fromJson(discount100);
+        CouponModel? picked;
+
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(1024, 520);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.dark().copyWith(
+              inputDecorationTheme: const InputDecorationTheme(
+                filled: true,
+                fillColor: AppConstants.inputFill,
+              ),
+            ),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => ElevatedButton(
+                  onPressed: () async {
+                    picked = await showApplyCouponDialog(
+                      context,
+                      subtotal: 1000.0,
+                      totalQuantity: 1,
+                      normalDiscountType: 'none',
+                      normalDiscountValue: 0.0,
+                      normalDiscountAmount: 0.0,
+                      taxPercentage: 5.0,
+                      currentlyAppliedCoupon: activeCoupon,
+                      onRemoveCoupon: () => activeCoupon = null,
+                    );
+                  },
+                  child: const Text('Change Coupon'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Change Coupon'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.descendant(
+            of: find.byType(Dialog),
+            matching: find.text('Change Coupon'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Currently Applied: Diwali Offer (DIWALI100)'),
+          findsOneWidget,
+        );
+        expect(find.text('Applied'), findsOneWidget);
+
+        // Tapping the already-applied card or "Applied" button must NOT re-apply or close
+        await tester.ensureVisible(find.text('Applied'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Applied'));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Diwali Offer'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Diwali Offer'));
+        await tester.pumpAndSettle();
+        expect(find.byType(Dialog), findsOneWidget);
+        expect(validateRequests, isEmpty);
+        expect(picked, isNull);
+
+        // Typing the same applied code manually informs the cashier cleanly
+        await tester.ensureVisible(find.byType(TextField));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'diwali100');
+        await tester.tap(find.text('Apply Code'));
+        await tester.pumpAndSettle();
+        expect(find.text('Coupon Already Applied'), findsOneWidget);
+        expect(validateRequests, isEmpty);
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+
+        // Tapping Remove inside the popup clears the applied coupon and closes
+        await tester.ensureVisible(find.text('Remove'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Remove'));
+        await tester.pumpAndSettle();
+        expect(find.byType(Dialog), findsNothing);
+        expect(activeCoupon, isNull);
+        expect(picked, isNull);
+      },
+    );
   });
 
   group('QuickSaleScreen Coupon Integration', () {
@@ -1357,6 +1487,143 @@ void main() {
           find.text('Coupon removed because items were modified after Kitchen In.'),
           findsOneWidget,
         );
+      },
+    );
+
+    testWidgets(
+      'reopening coupon popup after applying a coupon in QuickSale and DineIn handles Applied state and Remove cleanly',
+      (tester) async {
+        final dinePromo = _couponJson(
+          id: 21,
+          name: 'Dine Promo',
+          code: 'DINE100',
+          couponType: 'Discount',
+          discountValue: 100.0,
+          minPurchaseAmount: 100.0,
+          minQuantity: 1,
+        );
+        final secondPromo = _couponJson(
+          id: 22,
+          name: 'Festival Promo',
+          code: 'PROMO50',
+          couponType: 'Promo Code',
+          discountValue: 50.0,
+          minPurchaseAmount: 100.0,
+          minQuantity: 1,
+        );
+        var validateCount = 0;
+
+        final client = MockClient((request) async {
+          final path = request.url.path;
+          if (path.startsWith('/api/settings')) {
+            return _json({
+              'success': true,
+              'settings': {
+                'tax_percentage': '5.0',
+                'product_grid_columns': 4,
+                'show_product_images': true,
+              },
+            });
+          }
+          if (path.endsWith('/api/coupons/available')) {
+            return _json({
+              'success': true,
+              'coupons': [dinePromo, secondPromo],
+            });
+          }
+          if (path.endsWith('/api/coupons/validate')) {
+            validateCount++;
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            final code = (body['coupon_code'] ?? '').toString().toUpperCase();
+            return _json({
+              'success': true,
+              'coupon': code == 'PROMO50' ? secondPromo : dinePromo,
+            });
+          }
+          if (path == '/api/orders' && request.method == 'GET') {
+            return _json({'success': true, 'orders': []});
+          }
+          return _json({'success': true});
+        });
+
+        await _setupPosEnvironment(client: client);
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(1500, 950);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        // QuickSale check
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.dark(),
+            home: const Scaffold(body: QuickSaleScreen()),
+          ),
+        );
+        await _settle(tester);
+
+        await tester.tap(find.text('Royal Platter').first);
+        await _settle(tester);
+        await tester.tap(find.text('Apply Coupon'));
+        await _settle(tester);
+        await tester.tap(find.text('Dine Promo'));
+        await _settle(tester);
+        expect(validateCount, 1);
+        expect(find.text('Change Coupon'), findsOneWidget);
+
+        // Click coupon button again ("Change Coupon")
+        await tester.tap(find.text('Change Coupon').first);
+        await _settle(tester);
+        expect(
+          find.text('Currently Applied: Dine Promo (DINE100)'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Applied'));
+        await _settle(tester);
+        expect(find.byType(Dialog), findsOneWidget);
+        expect(validateCount, 1);
+
+        await tester.tap(find.text('Remove'));
+        await _settle(tester);
+        expect(find.byType(Dialog), findsNothing);
+        expect(find.text('Apply Coupon'), findsOneWidget);
+
+        // DineIn check
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.dark(),
+            home: const Scaffold(body: DineInScreen()),
+          ),
+        );
+        await _settle(tester);
+
+        await tester.tap(find.text('Table 1'));
+        await _settle(tester);
+        await tester.tap(find.text('Royal Platter').first);
+        await _settle(tester);
+        await tester.tap(find.text('Apply Coupon'));
+        await _settle(tester);
+        await tester.tap(find.text('Dine Promo'));
+        await _settle(tester);
+        expect(validateCount, 2);
+
+        // Click coupon button again ("Change Coupon")
+        await tester.tap(find.text('Change Coupon').first);
+        await _settle(tester);
+        expect(
+          find.text('Currently Applied: Dine Promo (DINE100)'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Applied'));
+        await _settle(tester);
+        expect(find.byType(Dialog), findsOneWidget);
+        expect(validateCount, 2);
+
+        // Switch to another coupon cleanly
+        await tester.tap(find.text('Festival Promo'));
+        await _settle(tester);
+        expect(find.byType(Dialog), findsNothing);
+        expect(validateCount, 3);
+        expect(find.text('Festival Promo (PROMO50)'), findsOneWidget);
       },
     );
   });

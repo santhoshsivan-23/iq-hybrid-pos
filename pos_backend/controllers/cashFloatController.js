@@ -1707,18 +1707,26 @@ async function getShiftSummary(req, res) {
 async function getDailyConsolidated(req, res) {
   try {
     const businessId = req.user?.business_id || '100';
-    const { date } = req.query;
+    const { date, startDate, endDate } = req.query;
 
     const now = new Date();
     const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    const targetDate = date || localToday;
+    const targetStart = String(startDate || date || localToday).trim();
+    const targetEnd = String(endDate || date || localToday).trim();
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(targetStart) || !/^\d{4}-\d{2}-\d{2}$/.test(targetEnd)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Date parameters must use YYYY-MM-DD format.',
+      });
+    }
 
     const [rawShifts] = await db.execute(
       `SELECT * FROM cash_shifts 
         WHERE business_id = ? 
           AND opened_at >= ? AND opened_at <= ?
         ORDER BY id ASC`,
-      [businessId, `${targetDate} 00:00:00`, `${targetDate} 23:59:59`]
+      [businessId, `${targetStart} 00:00:00`, `${targetEnd} 23:59:59`]
     );
 
     const shifts = await Promise.all(rawShifts.map((s) => enrichShiftRow(db, s)));
@@ -1761,7 +1769,9 @@ async function getDailyConsolidated(req, res) {
 
     return res.status(200).json({
       success: true,
-      date: targetDate,
+      date: targetStart,
+      start_date: targetStart,
+      end_date: targetEnd,
       total_shifts: shifts.length,
       closed_shifts_count: closedShiftsCount,
       summary: {

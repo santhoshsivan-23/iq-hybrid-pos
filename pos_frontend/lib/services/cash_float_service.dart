@@ -477,15 +477,29 @@ class CashFloatService {
     }
   }
 
-  /// Fetches daily consolidated financial totals across all shifts for [date].
-  Future<Map<String, dynamic>> fetchDailyConsolidated({String? date}) async {
+  /// Fetches daily consolidated financial totals across all shifts for [date]
+  /// or [startDate]..[endDate].
+  Future<Map<String, dynamic>> fetchDailyConsolidated({
+    String? date,
+    String? startDate,
+    String? endDate,
+  }) async {
     try {
       final headers = await _headers();
       final now = DateTime.now();
       final localDate =
           '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-      final d = date ?? localDate;
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/daily-consolidated?date=$d');
+
+      final queryParams = <String, String>{
+        if (date != null && date.isNotEmpty) 'date': date,
+        if (startDate != null && startDate.isNotEmpty) 'startDate': startDate,
+        if (endDate != null && endDate.isNotEmpty) 'endDate': endDate,
+        if (date == null && startDate == null && endDate == null)
+          'date': localDate,
+      };
+
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/daily-consolidated')
+          .replace(queryParameters: queryParams);
 
       final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 15));
       return jsonDecode(res.body) as Map<String, dynamic>;

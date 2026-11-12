@@ -3521,7 +3521,14 @@ void main() {
     final termQueriesBeforeDailyChange = recordedTerminalQueries.length;
     await tester.tap(find.text('Daily Consolidated Report'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Previous Day'));
+    final dailyRangeField = find.byKey(const ValueKey('daily_consolidated_date_range_field'));
+    expect(dailyRangeField, findsOneWidget);
+    await tester.tap(dailyRangeField);
+    await tester.pumpAndSettle();
+    expect(find.byType(CompactDateRangePickerPopup), findsOneWidget);
+    await tester.tap(find.text('7 Days'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply'));
     await tester.pumpAndSettle();
     expect(recordedDailyQueries.length, greaterThanOrEqualTo(2));
     expect(recordedTerminalQueries.length, termQueriesBeforeDailyChange);
@@ -3849,5 +3856,222 @@ void main() {
     expect(summaryCalls, 1);
     expect(find.byType(CloseShiftDialog), findsNothing);
     expect(CashFloatService.instance.isOpen.value, isFalse);
+  });
+
+  testWidgets(
+      'Enhancement: Daily Consolidated Report uses CompactDateRangePickerPopup calendar selector and filters by startDate/endDate',
+      (tester) async {
+    await _setupServices(expectedCash: 2500.0);
+
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    String fmt(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+    final todayStr = fmt(today);
+    final custom14Start = fmt(today.subtract(const Duration(days: 13)));
+    final firstOfMonthStr = fmt(DateTime(today.year, today.month, 1));
+    final secondOfMonthStr = fmt(DateTime(today.year, today.month, 2));
+
+    final recordedDailyQueries = <Map<String, String>>[];
+
+    final mockClient = MockClient((request) async {
+      final path = request.url.path;
+      final qp = request.url.queryParameters;
+
+      if (path.endsWith('/api/terminals')) {
+        return http.Response(jsonEncode({'success': true, 'terminals': []}), 200);
+      }
+
+      if (path.endsWith('/api/cash-float/shifts')) {
+        return http.Response(jsonEncode({'success': true, 'total': 0, 'shifts': []}), 200);
+      }
+
+      if (path.endsWith('/api/cash-float/terminal-report')) {
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'terminals': [],
+            'shifts': [],
+            'transactions': [],
+            'orders': [],
+            'refunds': [],
+          }),
+          200,
+        );
+      }
+
+      if (path.endsWith('/api/cash-float/daily-consolidated')) {
+        recordedDailyQueries.add(Map<String, String>.from(qp));
+        final start = qp['startDate'] ?? qp['date'] ?? todayStr;
+        final end = qp['endDate'] ?? qp['date'] ?? todayStr;
+        final isEmptyDay = start == firstOfMonthStr && end == firstOfMonthStr;
+        final isSecondDay = start == secondOfMonthStr && end == secondOfMonthStr;
+        final isMultiDay = start != end;
+
+        if (isEmptyDay || isSecondDay) {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'date': start,
+              'start_date': start,
+              'end_date': end,
+              'total_shifts': 0,
+              'closed_shifts_count': 0,
+              'summary': {
+                'total_opening_float': 0.0,
+                'total_cash_in': 0.0,
+                'total_cash_out': 0.0,
+                'total_cash_sales': 0.0,
+                'total_cash_refunds': 0.0,
+                'total_expected_cash': 0.0,
+                'total_actual_cash': 0.0,
+                'total_discrepancy': 0.0,
+              },
+              'shifts': [],
+            }),
+            200,
+          );
+        }
+
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'date': start,
+            'start_date': start,
+            'end_date': end,
+            'total_shifts': isMultiDay ? 2 : 1,
+            'closed_shifts_count': isMultiDay ? 2 : 1,
+            'summary': {
+              'total_opening_float': isMultiDay ? 2000.0 : 1000.0,
+              'total_cash_in': 0.0,
+              'total_cash_out': 0.0,
+              'total_cash_sales': isMultiDay ? 3500.0 : 1200.0,
+              'total_cash_refunds': 0.0,
+              'total_expected_cash': isMultiDay ? 5500.0 : 2200.0,
+              'total_actual_cash': isMultiDay ? 5500.0 : 2200.0,
+              'total_discrepancy': 0.0,
+            },
+            'shifts': [
+              {
+                'id': 101,
+                'shift_number': 'SHIFT-DC-001',
+                'terminal_name': 'Primary Terminal',
+                'opened_by_username': 'cashier1',
+                'closed_by_username': 'cashier1',
+                'status': 'Closed',
+                'expected_cash': 2200.0,
+                'actual_cash': 2200.0,
+                'discrepancy': 0.0,
+              },
+              if (isMultiDay)
+                {
+                  'id': 102,
+                  'shift_number': 'SHIFT-DC-002',
+                  'terminal_name': 'Sub Terminal',
+                  'opened_by_username': 'cashier2',
+                  'closed_by_username': 'cashier2',
+                  'status': 'Closed',
+                  'expected_cash': 3300.0,
+                  'actual_cash': 3300.0,
+                  'discrepancy': 0.0,
+                },
+            ],
+          }),
+          200,
+        );
+      }
+
+      return http.Response('{"success":false}', 404);
+    });
+
+    CashFloatService.instance.client = mockClient;
+    TerminalService.instance.client = mockClient;
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 800);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(const MaterialApp(home: CashShiftsScreen()));
+    await tester.pumpAndSettle();
+
+    // Initial request sends startDate & endDate for today (no legacy single 'date')
+    expect(recordedDailyQueries, isNotEmpty);
+    expect(recordedDailyQueries.last['startDate'], todayStr);
+    expect(recordedDailyQueries.last['endDate'], todayStr);
+    expect(recordedDailyQueries.last.containsKey('date'), isFalse);
+
+    // Switch to Daily Consolidated Report tab
+    await tester.tap(find.text('Daily Consolidated Report'));
+    await tester.pumpAndSettle();
+    _assertNoException(tester, 'Switch to Daily Consolidated Report tab');
+
+    // Old single-day stepper controls must NOT appear
+    expect(find.byTooltip('Previous Day'), findsNothing);
+    expect(find.byTooltip('Next Day'), findsNothing);
+    expect(find.text('Today'), findsNothing);
+
+    final dailyRangeField = find.byKey(const ValueKey('daily_consolidated_date_range_field'));
+    expect(dailyRangeField, findsOneWidget);
+    expect(
+      find.descendant(of: dailyRangeField, matching: find.text('$todayStr  →  $todayStr')),
+      findsOneWidget,
+    );
+    expect(find.text('Shift Breakdown for $todayStr'), findsOneWidget);
+    expect(find.text('SHIFT-DC-001'), findsOneWidget);
+
+    // 1. Open calendar popup -> must be CompactDateRangePickerPopup
+    await tester.tap(dailyRangeField);
+    await tester.pumpAndSettle();
+    _assertNoException(tester, 'Open CompactDateRangePickerPopup in Daily Consolidated Report');
+    expect(find.byType(CompactDateRangePickerPopup), findsOneWidget);
+    expect(find.text('Select Date Range'), findsOneWidget);
+
+    // Select '14 Days' preset + Apply -> queries range and updates header + rows
+    await tester.tap(find.text('14 Days'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply'));
+    await tester.pumpAndSettle();
+    _assertNoException(tester, 'Apply 14 Days range in Daily Consolidated Report');
+
+    expect(recordedDailyQueries.last['startDate'], custom14Start);
+    expect(recordedDailyQueries.last['endDate'], todayStr);
+    expect(
+      find.descendant(of: dailyRangeField, matching: find.text('$custom14Start  →  $todayStr')),
+      findsOneWidget,
+    );
+    expect(find.text('Shift Breakdown for $custom14Start  →  $todayStr'), findsOneWidget);
+    expect(find.text('SHIFT-DC-002'), findsOneWidget);
+
+    // 2. Select an empty single calendar day (day 1 or day 2 of current month; use day 1 if today!=1 else day 2?
+    // Wait: if today is already the 1st of the month and day 1 shows empty, both single-day and range empty copy work.)
+    final targetDayLabel = today.day == 1 ? '2' : '1';
+    final targetSingleStr = today.day == 1 ? secondOfMonthStr : firstOfMonthStr;
+    await tester.ensureVisible(dailyRangeField);
+    await tester.tap(dailyRangeField);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: find.byType(CompactDateRangePickerPopup), matching: find.text(targetDayLabel)).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply'));
+    await tester.pumpAndSettle();
+    _assertNoException(tester, 'Select single calendar day in Daily Consolidated Report');
+
+    expect(recordedDailyQueries.last['startDate'], targetSingleStr);
+    expect(recordedDailyQueries.last['endDate'], targetSingleStr);
+    expect(
+      find.descendant(of: dailyRangeField, matching: find.text('$targetSingleStr  →  $targetSingleStr')),
+      findsOneWidget,
+    );
+    expect(find.text('No cash shift records found for this date.'), findsOneWidget);
+
+    // 3. Verify responsive layout across desktop viewports
+    for (final viewport in const [Size(1024, 768), Size(1280, 800), Size(1400, 900)]) {
+      tester.view.physicalSize = viewport;
+      await tester.pumpAndSettle();
+      _assertNoException(tester, 'Daily Consolidated Report date range layout at $viewport');
+    }
   });
 }

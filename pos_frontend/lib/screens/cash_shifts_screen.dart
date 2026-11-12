@@ -59,7 +59,8 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
 
   // ── Tab 2: Daily Consolidated Report State ──
   bool _isLoadingDaily = false;
-  DateTime _selectedReportDate = DateTime.now();
+  DateTime _dailyStartDate = DateTime.now();
+  DateTime _dailyEndDate = DateTime.now();
   Map<String, dynamic>? _dailySummary;
   List<dynamic> _dailyShifts = [];
 
@@ -125,6 +126,17 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
     return '${_formatDate(dt)} $hh:$mm';
   }
 
+  String get _dailyStartDateStr => _formatDate(_dailyStartDate);
+  String get _dailyEndDateStr => _formatDate(_dailyEndDate);
+  bool get _isDailySingleDay => _dailyStartDateStr == _dailyEndDateStr;
+  String get _dailyDateRangeLabel => _isDailySingleDay
+      ? _dailyStartDateStr
+      : '$_dailyStartDateStr  →  $_dailyEndDateStr';
+  bool get _isDailyTodayOnly {
+    final todayStr = _formatDate(DateTime.now());
+    return _dailyStartDateStr == todayStr && _dailyEndDateStr == todayStr;
+  }
+
   String get _terminalStartDateStr => _formatDate(_terminalStartDate);
   String get _terminalEndDateStr => _formatDate(_terminalEndDate);
   bool get _isTerminalSingleDay => _terminalStartDateStr == _terminalEndDateStr;
@@ -176,8 +188,10 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
     if (!mounted) return;
     setState(() => _isLoadingDaily = true);
 
-    final dateStr = _formatDate(_selectedReportDate);
-    final res = await CashFloatService.instance.fetchDailyConsolidated(date: dateStr);
+    final res = await CashFloatService.instance.fetchDailyConsolidated(
+      startDate: _dailyStartDateStr,
+      endDate: _dailyEndDateStr,
+    );
 
     if (!mounted) return;
     setState(() {
@@ -261,13 +275,6 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
     _fetchTerminalShiftReport();
   }
 
-  void _updateReportDate(DateTime nextDate) {
-    setState(() {
-      _selectedReportDate = nextDate;
-    });
-    _fetchDailyConsolidated();
-  }
-
   void _applyQuickRange(ShiftQuickRange range) {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
@@ -335,6 +342,21 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
     }
   }
 
+  Future<void> _pickDailyConsolidatedDateRange() async {
+    final range = await _showCompactDateRangeDialog(
+      initialStart: _dailyStartDate,
+      initialEnd: _dailyEndDate,
+    );
+
+    if (range != null && mounted) {
+      setState(() {
+        _dailyStartDate = range.start;
+        _dailyEndDate = range.end;
+      });
+      _fetchDailyConsolidated();
+    }
+  }
+
   Future<void> _pickTerminalReportDateRange() async {
     final range = await _showCompactDateRangeDialog(
       initialStart: _terminalStartDate,
@@ -396,9 +418,11 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
 
   Future<void> _handlePrintDailyConsolidated() async {
     if (_dailySummary == null) return;
-    final dateStr = _formatDate(_selectedReportDate);
+    final targetLabel = _isDailySingleDay
+        ? _dailyStartDateStr
+        : '$_dailyStartDateStr to $_dailyEndDateStr';
     final success = await ReceiptService.printDailyConsolidatedReport(
-      targetDate: dateStr,
+      targetDate: targetLabel,
       summary: _dailySummary!,
       shifts: _dailyShifts,
     );
@@ -839,6 +863,15 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
       label: label,
       highlighted: isCustom,
       onTap: _pickCustomDateRange,
+    );
+  }
+
+  Widget _buildDailyDateRangeField() {
+    return _buildCompactDateRangeTrigger(
+      key: const ValueKey('daily_consolidated_date_range_field'),
+      label: '$_dailyStartDateStr  →  $_dailyEndDateStr',
+      highlighted: !_isDailyTodayOnly,
+      onTap: _pickDailyConsolidatedDateRange,
     );
   }
 
@@ -1310,7 +1343,11 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
               child: Center(child: CircularProgressIndicator(color: AppConstants.posGreen)),
             )
           else if (_dailySummary == null || _dailyShifts.isEmpty)
-            _buildEmptyState('No cash shift records found for this date.')
+            _buildEmptyState(
+              _isDailySingleDay
+                  ? 'No cash shift records found for this date.'
+                  : 'No cash shift records found in this date range.',
+            )
           else ...[
             _buildDailyKpiGrid(),
             const SizedBox(height: 24),
@@ -1318,118 +1355,6 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
           ],
         ],
       ),
-    );
-  }
-
-  Widget _buildReportDateStepper({double height = 46}) {
-    final dateStr = _formatDate(_selectedReportDate);
-    final isToday = _formatDate(DateTime.now()) == dateStr;
-
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Tooltip(
-          message: 'Previous Day',
-          child: InkWell(
-            onTap: () => _updateReportDate(_selectedReportDate.subtract(const Duration(days: 1))),
-            borderRadius: BorderRadius.circular(10),
-            child: Container(
-              width: height,
-              height: height,
-              decoration: BoxDecoration(
-                color: AppConstants.posSurface,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: const Color(0xFFD1D5DB)),
-              ),
-              child: const Icon(Icons.chevron_left_rounded, size: 22, color: AppConstants.posTextDark),
-            ),
-          ),
-        ),
-        InkWell(
-          onTap: () async {
-            final picked = await showDatePicker(
-              context: context,
-              initialDate: _selectedReportDate,
-              firstDate: DateTime(2025),
-              lastDate: DateTime.now(),
-            );
-            if (picked != null) {
-              _updateReportDate(picked);
-            }
-          },
-          borderRadius: BorderRadius.circular(10),
-          child: Container(
-            height: height,
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            decoration: BoxDecoration(
-              color: AppConstants.posGreenLight,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: AppConstants.posGreenBorder),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.calendar_today_rounded, size: 16, color: AppConstants.posGreenDark),
-                const SizedBox(width: 9),
-                Text(
-                  dateStr,
-                  style: GoogleFonts.inter(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13.5,
-                    color: AppConstants.posTextDark,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                const Icon(Icons.keyboard_arrow_down_rounded, size: 19, color: AppConstants.posGreenDark),
-              ],
-            ),
-          ),
-        ),
-        Tooltip(
-          message: 'Next Day',
-          child: InkWell(
-            onTap: isToday
-                ? null
-                : () => _updateReportDate(_selectedReportDate.add(const Duration(days: 1))),
-            borderRadius: BorderRadius.circular(10),
-            child: Container(
-              width: height,
-              height: height,
-              decoration: BoxDecoration(
-                color: isToday ? const Color(0xFFF3F4F6) : AppConstants.posSurface,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: isToday ? const Color(0xFFE5E7EB) : const Color(0xFFD1D5DB)),
-              ),
-              child: Icon(
-                Icons.chevron_right_rounded,
-                size: 22,
-                color: isToday ? const Color(0xFF9CA3AF) : AppConstants.posTextDark,
-              ),
-            ),
-          ),
-        ),
-        if (!isToday)
-          SizedBox(
-            height: height,
-            child: OutlinedButton(
-              onPressed: () => _updateReportDate(DateTime.now()),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppConstants.posGreenDark,
-                side: const BorderSide(color: AppConstants.posGreenBorder),
-                backgroundColor: AppConstants.posGreenLight,
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              ),
-              child: Text(
-                'Today',
-                style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700),
-              ),
-            ),
-          ),
-      ],
     );
   }
 
@@ -1450,7 +1375,7 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
           spacing: 12,
           runSpacing: 12,
           children: [
-            _buildReportDateStepper(height: 46),
+            _buildDailyDateRangeField(),
             SizedBox(
               height: 46,
               child: ElevatedButton.icon(
@@ -1667,7 +1592,7 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
               children: [
                 Expanded(
                   child: Text(
-                    'Shift Breakdown for ${_formatDate(_selectedReportDate)}',
+                    'Shift Breakdown for $_dailyDateRangeLabel',
                     style: GoogleFonts.inter(
                       fontSize: 16,
                       fontWeight: FontWeight.w800,

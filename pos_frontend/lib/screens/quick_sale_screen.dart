@@ -260,6 +260,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       normalDiscountAmount: _discountAmount,
       taxPercentage: _taxPercentage,
       currentlyAppliedCoupon: _appliedCoupon,
+      onRemoveCoupon: _appliedCoupon == null ? null : _removeCoupon,
     );
     if (chosen != null && mounted) {
       setState(() => _appliedCoupon = chosen);
@@ -1937,17 +1938,20 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
             ),
           ),
           const SizedBox(width: 6),
-          InkWell(
-            onTap: onRemove,
-            borderRadius: BorderRadius.circular(6),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-              child: Text(
-                'Remove Coupon',
-                style: GoogleFonts.inter(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: AppConstants.posRed,
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: onRemove,
+              borderRadius: BorderRadius.circular(6),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                child: Text(
+                  'Remove Coupon',
+                  style: GoogleFonts.inter(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posRed,
+                  ),
                 ),
               ),
             ),

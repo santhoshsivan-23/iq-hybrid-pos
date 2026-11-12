@@ -25,6 +25,7 @@ import '../services/socket_service.dart';
 import '../utils/cart_signature.dart';
 import '../utils/kitchen_delta.dart';
 import '../utils/order_pricing.dart';
+
 import '../widgets/cart_line_total.dart';
 import '../widgets/discount_dialog.dart';
 import '../widgets/payment_method_dialog.dart';
@@ -523,6 +524,9 @@ class _DineInScreenState extends State<DineInScreen>
       normalDiscountAmount: normAmt,
       taxPercentage: _taxPercentage,
       currentlyAppliedCoupon: cartState.appliedCoupon,
+      onRemoveCoupon: cartState.appliedCoupon == null
+          ? null
+          : () => _removeCoupon(cartState),
     );
     if (chosen != null && mounted) {
       setState(() {
@@ -4061,17 +4065,20 @@ class _DineInScreenState extends State<DineInScreen>
             ),
           ),
           const SizedBox(width: 6),
-          InkWell(
-            onTap: onRemove,
-            borderRadius: BorderRadius.circular(6),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-              child: Text(
-                'Remove Coupon',
-                style: GoogleFonts.inter(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: AppConstants.posRed,
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: onRemove,
+              borderRadius: BorderRadius.circular(6),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                child: Text(
+                  'Remove Coupon',
+                  style: GoogleFonts.inter(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posRed,
+                  ),
                 ),
               ),
             ),
