@@ -704,17 +704,79 @@ Uint8List buildCashMovementSlip({
   return _concat(parts);
 }
 
-/// Builds the full End-of-Shift Z-Report thermal slip.
-Uint8List buildShiftZReport({
+enum ThermalLineAlign { left, center }
+
+/// Single formatted line shared identically between on-screen receipt preview
+/// and ESC/POS thermal printing.
+class ThermalReceiptLine {
+  final String text;
+  final ThermalLineAlign align;
+  final bool bold;
+  final bool doubleSize;
+  final bool isSeparator;
+
+  const ThermalReceiptLine(
+    this.text, {
+    this.align = ThermalLineAlign.left,
+    this.bold = false,
+    this.doubleSize = false,
+    this.isSeparator = false,
+  });
+}
+
+/// Converts [lines] into raw ESC/POS thermal printer bytes.
+Uint8List encodeThermalReceiptLines(List<ThermalReceiptLine> lines) {
+  final parts = <Uint8List>[
+    _init,
+    _setLeftMarginZero,
+  ];
+  ThermalLineAlign? currentAlign;
+
+  for (final line in lines) {
+    if (currentAlign != line.align) {
+      parts.add(
+          line.align == ThermalLineAlign.center ? _alignCenter : _alignLeft);
+      currentAlign = line.align;
+    }
+    if (line.bold) parts.add(_boldOn);
+    if (line.doubleSize) parts.add(_sizeDouble);
+    parts.add(_bytes('${line.text}\n'));
+    if (line.doubleSize) parts.add(_sizeNormal);
+    if (line.bold) parts.add(_boldOff);
+  }
+
+  parts.addAll([_feed, _cut]);
+  return _concat(parts);
+}
+
+List<String> _wrapThermalText(String text, int width) {
+  final trimmed = text.trimRight();
+  if (trimmed.isEmpty) return [''];
+  if (trimmed.length <= width) return [trimmed];
+  final out = <String>[];
+  var remaining = trimmed;
+  while (remaining.length > width) {
+    var split = remaining.lastIndexOf(' ', width);
+    if (split <= 0) split = width;
+    out.add(remaining.substring(0, split).trimRight());
+    remaining = remaining.substring(split).trimLeft();
+  }
+  if (remaining.isNotEmpty) out.add(remaining);
+  return out;
+}
+
+/// Builds the formatted line list for End-of-Shift / Terminal / Today's Z-Report.
+List<ThermalReceiptLine> buildShiftZReportLines({
   required String businessName,
   String? addrLine1,
   String? phoneNumber,
   required Map<String, dynamic> summary,
   String paperSize = PaperSize.mm80,
+  bool includeDetailedRevenue = false,
 }) {
   final width = charsPerLine[paperSize] ?? 48;
-  final sep = _bytes('${'-' * width}\n');
-  final dSep = _bytes('${'=' * width}\n');
+  final sep = '-' * width;
+  final dSep = '=' * width;
 
   String formatRs(num? amt) => 'Rs ${(amt ?? 0).toDouble().toStringAsFixed(2)}';
   double parseNum(dynamic val) {
@@ -812,82 +874,82 @@ Uint8List buildShiftZReport({
     }
   }
 
-  final parts = <Uint8List>[
-    _init,
-    _setLeftMarginZero,
-    _alignCenter,
-    if (businessName.isNotEmpty) ...[
-      _boldOn,
-      _bytes('$businessName\n'),
-      _boldOff,
-    ],
-    if (addrLine1 != null && addrLine1.isNotEmpty) _bytes('$addrLine1\n'),
-    if (phoneNumber != null && phoneNumber.isNotEmpty) _bytes('Tel: $phoneNumber\n'),
-    dSep,
-    _boldOn,
-    _sizeDouble,
-    _bytes(isTerminalReport ? 'TERMINAL Z-REPORT\n' : '*** SHIFT Z-REPORT ***\n'),
-    _sizeNormal,
-    _bytes(isTerminalReport
-        ? 'TERMINAL SHIFT (${terminalType.toUpperCase()})\n'
-        : 'END OF SHIFT RECONCILIATION\n'),
-    _boldOff,
-    dSep,
-    _alignLeft,
-    _bytes('${padLine('Shift #:', shiftNumber, width)}\n'),
-    _bytes('${padLine('Terminal:', isTerminalReport ? '$terminalName ($terminalType)' : terminalName, width)}\n'),
-    _bytes('${padLine('Opened At:', openedAt, width)}\n'),
-    _bytes('${padLine('Closed At:', closedAt, width)}\n'),
-    _bytes('${padLine('Opened By:', openedBy, width)}\n'),
-    _bytes('${padLine('Closed By:', closedBy, width)}\n'),
-    sep,
-    _boldOn,
-    _bytes('--- CASH RECONCILIATION ---\n'),
-    _boldOff,
-    _bytes('${padLine('Opening Float:', formatRs(openingFloat), width)}\n'),
-    _bytes('${padLine('(+) Cash In / Float In:', formatRs(cashIn), width)}\n'),
-    _bytes('${padLine('(-) Cash Out / Payouts:', formatRs(cashOut), width)}\n'),
-    _bytes('${padLine('(+) Cash Sales ($cashOrders orders):', formatRs(cashSales), width)}\n'),
-    _bytes('${padLine('(-) Cash Refunds ($cashRefundCnt refunds):', formatRs(cashRefunds), width)}\n'),
-    sep,
-    _boldOn,
-    _bytes('${padLine('Expected in Drawer:', formatRs(expectedCash), width)}\n'),
+  final lines = <ThermalReceiptLine>[
+    if (businessName.isNotEmpty)
+      ThermalReceiptLine(businessName, align: ThermalLineAlign.center, bold: true),
+    if (addrLine1 != null && addrLine1.isNotEmpty)
+      ThermalReceiptLine(addrLine1, align: ThermalLineAlign.center),
+    if (phoneNumber != null && phoneNumber.isNotEmpty)
+      ThermalReceiptLine('Tel: $phoneNumber', align: ThermalLineAlign.center),
+    ThermalReceiptLine(dSep, align: ThermalLineAlign.center, isSeparator: true),
+    ThermalReceiptLine(
+      isTerminalReport ? 'TERMINAL Z-REPORT' : '*** SHIFT Z-REPORT ***',
+      align: ThermalLineAlign.center,
+      bold: true,
+      doubleSize: true,
+    ),
+    ThermalReceiptLine(
+      isTerminalReport
+          ? 'TERMINAL SHIFT (${terminalType.toUpperCase()})'
+          : 'END OF SHIFT RECONCILIATION',
+      align: ThermalLineAlign.center,
+      bold: true,
+    ),
+    ThermalReceiptLine(dSep, align: ThermalLineAlign.center, isSeparator: true),
+    ThermalReceiptLine(padLine('Shift #:', shiftNumber, width)),
+    ThermalReceiptLine(padLine(
+      'Terminal:',
+      isTerminalReport ? '$terminalName ($terminalType)' : terminalName,
+      width,
+    )),
+    ThermalReceiptLine(padLine('Opened At:', openedAt, width)),
+    ThermalReceiptLine(padLine('Closed At:', closedAt, width)),
+    ThermalReceiptLine(padLine('Opened By:', openedBy, width)),
+    ThermalReceiptLine(padLine('Closed By:', closedBy, width)),
+    ThermalReceiptLine(sep, isSeparator: true),
+    ThermalReceiptLine('--- CASH RECONCILIATION ---', bold: true),
+    ThermalReceiptLine(padLine('Opening Float:', formatRs(openingFloat), width)),
+    ThermalReceiptLine(padLine('(+) Cash In / Float In:', formatRs(cashIn), width)),
+    ThermalReceiptLine(padLine('(-) Cash Out / Payouts:', formatRs(cashOut), width)),
+    ThermalReceiptLine(padLine('(+) Cash Sales ($cashOrders orders):', formatRs(cashSales), width)),
+    ThermalReceiptLine(padLine('(-) Cash Refunds ($cashRefundCnt refunds):', formatRs(cashRefunds), width)),
+    ThermalReceiptLine(sep, isSeparator: true),
+    ThermalReceiptLine(padLine('Expected in Drawer:', formatRs(expectedCash), width), bold: true),
     if (actualCash != null)
-      _bytes('${padLine('Actual Counted Cash:', formatRs(actualCash), width)}\n'),
+      ThermalReceiptLine(padLine('Actual Counted Cash:', formatRs(actualCash), width), bold: true),
     if (discrepancy != null)
-      _bytes('${padLine('Discrepancy (Variance):', discrepancyLabel, width)}\n'),
-    _boldOff,
-    sep,
+      ThermalReceiptLine(padLine('Discrepancy (Variance):', discrepancyLabel, width), bold: true),
+    ThermalReceiptLine(sep, isSeparator: true),
   ];
 
   if (isTerminalReport) {
-    parts.addAll([
-      _boldOn,
-      _bytes('--- PAYMENT DETAILS ---\n'),
-      _boldOff,
-    ]);
+    lines.add(const ThermalReceiptLine('--- PAYMENT DETAILS ---', bold: true));
     if (breakdownList.isNotEmpty) {
       for (final item in breakdownList) {
         final pmName = item['payment_method']?.toString() ?? 'Cash';
         final cnt = parseCount(item['order_count']);
         final amt = parseNum(item['total_amount']);
-        parts.add(_bytes('${padLine('$pmName ($cnt orders):', formatRs(amt), width)}\n'));
+        lines.add(ThermalReceiptLine(padLine('$pmName ($cnt orders):', formatRs(amt), width)));
       }
     } else if (cashOrders > 0 || cardOrders > 0 || upiOrders > 0 || otherOrders > 0 || grossSales > 0) {
       if (cashSales > 0 || cashOrders > 0) {
-        parts.add(_bytes('${padLine('Cash ($cashOrders orders):', formatRs(cashSales), width)}\n'));
+        lines.add(ThermalReceiptLine(padLine('Cash ($cashOrders orders):', formatRs(cashSales), width)));
       }
       if (cardSales > 0 || cardOrders > 0) {
-        parts.add(_bytes('${padLine('Credit Card ($cardOrders orders):', formatRs(cardSales), width)}\n'));
+        lines.add(ThermalReceiptLine(padLine('Credit Card ($cardOrders orders):', formatRs(cardSales), width)));
       }
       if (upiSales > 0 || upiOrders > 0) {
-        parts.add(_bytes('${padLine('UPI / QR Pay ($upiOrders orders):', formatRs(upiSales), width)}\n'));
+        lines.add(ThermalReceiptLine(padLine('UPI / QR Pay ($upiOrders orders):', formatRs(upiSales), width)));
       }
       if (otherSales > 0 || otherOrders > 0) {
-        parts.add(_bytes('${padLine(otherOrders > 0 ? 'Other Non-Cash ($otherOrders orders):' : 'Other Non-Cash:', formatRs(otherSales), width)}\n'));
+        lines.add(ThermalReceiptLine(padLine(
+          otherOrders > 0 ? 'Other Non-Cash ($otherOrders orders):' : 'Other Non-Cash:',
+          formatRs(otherSales),
+          width,
+        )));
       }
     } else {
-      parts.add(_bytes('No payments recorded on terminal\n'));
+      lines.add(const ThermalReceiptLine('No payments recorded on terminal'));
     }
   } else {
     final customMethods = breakdownList.where((item) {
@@ -895,66 +957,536 @@ Uint8List buildShiftZReport({
       return pm != 'cash' && !pm.contains('card') && !pm.contains('upi') && !pm.contains('qr');
     }).toList();
 
-    parts.addAll([
-      _boldOn,
-      _bytes('--- OTHER PAYMENT METHODS ---\n'),
-      _boldOff,
-      _bytes('${padLine('Credit Card ($cardOrders orders):', formatRs(cardSales), width)}\n'),
-      _bytes('${padLine('UPI / QR Pay ($upiOrders orders):', formatRs(upiSales), width)}\n'),
-      if (customMethods.isNotEmpty)
-        for (final item in customMethods)
-          _bytes('${padLine('${item['payment_method']} (${parseCount(item['order_count'])} orders):', formatRs(parseNum(item['total_amount'])), width)}\n')
-      else if (otherSales > 0 || otherOrders > 0)
-        _bytes('${padLine(otherOrders > 0 ? 'Other Non-Cash ($otherOrders orders):' : 'Other Non-Cash:', formatRs(otherSales), width)}\n'),
+    lines.add(const ThermalReceiptLine('--- OTHER PAYMENT METHODS ---', bold: true));
+    lines.add(ThermalReceiptLine(padLine('Credit Card ($cardOrders orders):', formatRs(cardSales), width)));
+    lines.add(ThermalReceiptLine(padLine('UPI / QR Pay ($upiOrders orders):', formatRs(upiSales), width)));
+    if (customMethods.isNotEmpty) {
+      for (final item in customMethods) {
+        lines.add(ThermalReceiptLine(padLine(
+          '${item['payment_method']} (${parseCount(item['order_count'])} orders):',
+          formatRs(parseNum(item['total_amount'])),
+          width,
+        )));
+      }
+    } else if (otherSales > 0 || otherOrders > 0) {
+      lines.add(ThermalReceiptLine(padLine(
+        otherOrders > 0 ? 'Other Non-Cash ($otherOrders orders):' : 'Other Non-Cash:',
+        formatRs(otherSales),
+        width,
+      )));
+    }
+  }
+
+  if (includeDetailedRevenue) {
+    final rawZRev = summary['z_report_revenue'];
+    final rev = rawZRev is Map
+        ? Map<String, dynamic>.from(rawZRev)
+        : <String, dynamic>{};
+    final hasRev = rev.isNotEmpty;
+
+    final revGrossSales = hasRev ? parseNum(rev['gross_sales']) : grossSales;
+    final revDiscount =
+        hasRev ? parseNum(rev['discount']) : parseNum(summary['discount']);
+    final revGst = hasRev ? parseNum(rev['gst']) : parseNum(summary['gst']);
+
+    final rawCb = rev['coupon_breakdown'] ?? summary['coupon_breakdown'];
+    final cb = rawCb is Map
+        ? Map<String, dynamic>.from(rawCb)
+        : <String, dynamic>{};
+
+    List<Map<String, dynamic>> parseCouponItems(dynamic raw) {
+      if (raw is! List) return const [];
+      return raw
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    }
+
+    final discountItems = parseCouponItems(cb['discount_items']);
+    final promoItems = parseCouponItems(cb['promo_code_items']);
+    final voucherItems = parseCouponItems(cb['voucher_items']);
+
+    final totalCouponDiscount = cb.containsKey('total_coupon_discount')
+        ? parseNum(cb['total_coupon_discount'])
+        : discountItems.fold<double>(0.0, (s, e) => s + parseNum(e['amount']));
+    final totalCouponPromoCode = cb.containsKey('total_coupon_promo_code')
+        ? parseNum(cb['total_coupon_promo_code'])
+        : promoItems.fold<double>(0.0, (s, e) => s + parseNum(e['amount']));
+    final totalCouponVoucher = cb.containsKey('total_coupon_voucher')
+        ? parseNum(cb['total_coupon_voucher'])
+        : voucherItems.fold<double>(0.0, (s, e) => s + parseNum(e['amount']));
+
+    final computedTotalCoupons =
+        totalCouponDiscount + totalCouponPromoCode + totalCouponVoucher;
+    final totalCoupons = cb.containsKey('total_coupons')
+        ? parseNum(cb['total_coupons'])
+        : (hasRev ? parseNum(rev['coupons']) : computedTotalCoupons);
+    final revCoupons = hasRev ? parseNum(rev['coupons']) : totalCoupons;
+
+    final revNetSales = hasRev && rev.containsKey('net_sales')
+        ? parseNum(rev['net_sales'])
+        : (revGrossSales - revDiscount - revCoupons - revGst);
+    final revTotalCollection = hasRev && rev.containsKey('total_collection')
+        ? parseNum(rev['total_collection'])
+        : revNetSales;
+
+    void addLabelAmountRow(
+      String label,
+      double amount, {
+      bool bold = false,
+      int indent = 0,
+    }) {
+      final prefix = indent > 0 ? (' ' * indent) : '';
+      final amtStr = formatRs(amount);
+      final maxLeft = width - amtStr.length - 1;
+      final fullLeft = '$prefix$label';
+      if (fullLeft.length <= maxLeft) {
+        lines.add(
+            ThermalReceiptLine(padLine(fullLeft, amtStr, width), bold: bold));
+      } else {
+        final wrapped =
+            _wrapThermalText(label, (width - indent).clamp(8, width));
+        for (var i = 0; i < wrapped.length - 1; i++) {
+          lines.add(ThermalReceiptLine('$prefix${wrapped[i]}', bold: bold));
+        }
+        final lastLeft = '$prefix${wrapped.last}';
+        if (lastLeft.length <= maxLeft) {
+          lines.add(
+              ThermalReceiptLine(padLine(lastLeft, amtStr, width), bold: bold));
+        } else {
+          lines.add(ThermalReceiptLine(lastLeft, bold: bold));
+          lines.add(ThermalReceiptLine(amtStr.padLeft(width), bold: bold));
+        }
+      }
+    }
+
+    // A. DISCOUNT
+    lines.addAll([
+      ThermalReceiptLine(sep, isSeparator: true),
+      const ThermalReceiptLine('--- DISCOUNT ---', bold: true),
+      ThermalReceiptLine(padLine('DISCOUNT:', formatRs(revDiscount), width),
+          bold: true),
+    ]);
+
+    // B. COUPONS
+    lines.addAll([
+      ThermalReceiptLine(sep, isSeparator: true),
+      const ThermalReceiptLine('--- COUPONS ---', bold: true),
+    ]);
+
+    // 1. COUPON DISCOUNT
+    lines.add(const ThermalReceiptLine('1. COUPON DISCOUNT', bold: true));
+    for (final item in discountItems) {
+      addLabelAmountRow(
+        item['title']?.toString() ?? 'Coupon Discount',
+        parseNum(item['amount']),
+        indent: 2,
+      );
+    }
+    addLabelAmountRow('Total Coupon Discount:', totalCouponDiscount,
+        bold: true, indent: 2);
+
+    // 2. COUPON PROMO CODE
+    lines.add(const ThermalReceiptLine('2. COUPON PROMO CODE', bold: true));
+    for (final item in promoItems) {
+      addLabelAmountRow(
+        item['title']?.toString() ?? 'Promo Code',
+        parseNum(item['amount']),
+        indent: 2,
+      );
+    }
+    addLabelAmountRow('Total Coupon Promo Code:', totalCouponPromoCode,
+        bold: true, indent: 2);
+
+    // 3. COUPON VOUCHER
+    lines.add(const ThermalReceiptLine('3. COUPON VOUCHER', bold: true));
+    for (final item in voucherItems) {
+      addLabelAmountRow(
+        item['title']?.toString() ?? 'Voucher',
+        parseNum(item['amount']),
+        indent: 2,
+      );
+    }
+    addLabelAmountRow('Total Coupon Voucher:', totalCouponVoucher,
+        bold: true, indent: 2);
+
+    lines.add(ThermalReceiptLine(sep, isSeparator: true));
+    lines.add(ThermalReceiptLine(
+        padLine('TOTAL COUPONS:', formatRs(totalCoupons), width),
+        bold: true));
+
+    // 3. TOTAL SHIFT REVENUE
+    lines.addAll([
+      ThermalReceiptLine(sep, isSeparator: true),
+      const ThermalReceiptLine('--- TOTAL SHIFT REVENUE ---', bold: true),
+      ThermalReceiptLine(
+          padLine('GROSS SALES:', formatRs(revGrossSales), width),
+          bold: true),
+      ThermalReceiptLine(padLine('DISCOUNT:', formatRs(revDiscount), width)),
+      ThermalReceiptLine(padLine('COUPONS:', formatRs(revCoupons), width)),
+      ThermalReceiptLine(padLine('GST:', formatRs(revGst), width)),
+      ThermalReceiptLine(sep, isSeparator: true),
+      ThermalReceiptLine(padLine('NET SALES:', formatRs(revNetSales), width),
+          bold: true),
+      ThermalReceiptLine(
+          padLine('TOTAL COLLECTION:', formatRs(revTotalCollection), width),
+          bold: true),
+    ]);
+  } else {
+    lines.addAll([
+      ThermalReceiptLine(sep, isSeparator: true),
+      const ThermalReceiptLine('--- TOTAL SHIFT REVENUE ---', bold: true),
+      ThermalReceiptLine(padLine('Gross Sales:', formatRs(grossSales), width),
+          bold: true),
+      ThermalReceiptLine(
+          padLine('Total Refunds:', formatRs(totalRefunds), width),
+          bold: true),
+      ThermalReceiptLine(padLine('Net Sales:', formatRs(netSales), width),
+          bold: true),
     ]);
   }
 
-  parts.addAll([
-    sep,
-    _boldOn,
-    _bytes('--- TOTAL SHIFT REVENUE ---\n'),
-    _bytes('${padLine('Gross Sales:', formatRs(grossSales), width)}\n'),
-    _bytes('${padLine('Total Refunds:', formatRs(totalRefunds), width)}\n'),
-    _bytes('${padLine('Net Sales:', formatRs(netSales), width)}\n'),
-    _boldOff,
-  ]);
-
-  // Denominations breakdown if present
   final denoms = summary['denominations'];
   if (denoms is Map && denoms.isNotEmpty) {
-    parts.addAll([
-      sep,
-      _boldOn,
-      _bytes('--- DENOMINATION BREAKDOWN ---\n'),
-      _boldOff,
+    lines.addAll([
+      ThermalReceiptLine(sep, isSeparator: true),
+      const ThermalReceiptLine('--- DENOMINATION BREAKDOWN ---', bold: true),
     ]);
     denoms.forEach((key, count) {
       final cnt = int.tryParse(count.toString()) ?? 0;
       if (cnt > 0) {
         final dVal = double.tryParse(key.toString()) ?? 0;
         final subtotal = dVal * cnt;
-        parts.add(_bytes('${padLine('Rs $key x $cnt', formatRs(subtotal), width)}\n'));
+        lines.add(ThermalReceiptLine(padLine('Rs $key x $cnt', formatRs(subtotal), width)));
       }
     });
   }
 
   if (summary['closing_notes'] != null && summary['closing_notes'].toString().trim().isNotEmpty) {
-    parts.addAll([
-      sep,
-      _bytes('Notes: ${summary['closing_notes']}\n'),
+    lines.addAll([
+      ThermalReceiptLine(sep, isSeparator: true),
+      ThermalReceiptLine('Notes: ${summary['closing_notes']}'),
     ]);
   }
 
-  parts.addAll([
-    sep,
-    _bytes('\n\n'),
-    _bytes('${padLine('Cashier Signature', 'Manager Signature', width)}\n'),
-    _bytes('${padLine('_________________', '_________________', width)}\n'),
-    _feed,
-    _cut,
+  lines.addAll([
+    ThermalReceiptLine(sep, isSeparator: true),
+    const ThermalReceiptLine(''),
+    const ThermalReceiptLine(''),
+    ThermalReceiptLine(padLine('Cashier Signature', 'Manager Signature', width)),
+    ThermalReceiptLine(padLine('_________________', '_________________', width)),
   ]);
 
-  return _concat(parts);
+  return lines;
+}
+
+/// Builds the full End-of-Shift Z-Report thermal slip.
+Uint8List buildShiftZReport({
+  required String businessName,
+  String? addrLine1,
+  String? phoneNumber,
+  required Map<String, dynamic> summary,
+  String paperSize = PaperSize.mm80,
+  bool includeDetailedRevenue = false,
+}) {
+  return encodeThermalReceiptLines(
+    buildShiftZReportLines(
+      businessName: businessName,
+      addrLine1: addrLine1,
+      phoneNumber: phoneNumber,
+      summary: summary,
+      paperSize: paperSize,
+      includeDetailedRevenue: includeDetailedRevenue,
+    ),
+  );
+}
+
+/// Builds formatted lines for Product Report grouped by category.
+List<ThermalReceiptLine> buildProductReportLines({
+  required String businessName,
+  String? addrLine1,
+  String? phoneNumber,
+  required String targetDate,
+  required List<Map<String, dynamic>> categories,
+  required Map<String, dynamic> summary,
+  String paperSize = PaperSize.mm80,
+  String? printedAt,
+}) {
+  final width = charsPerLine[paperSize] ?? 48;
+  final sep = '-' * width;
+  final dSep = '=' * width;
+
+  String formatRs(num? amt) => 'Rs ${(amt ?? 0).toDouble().toStringAsFixed(2)}';
+  double parseNum(dynamic val) {
+    if (val == null) return 0.0;
+    if (val is num) return val.toDouble();
+    return double.tryParse(val.toString()) ?? 0.0;
+  }
+  int parseIntVal(dynamic val) {
+    if (val == null) return 0;
+    if (val is int) return val;
+    if (val is num) return val.toInt();
+    return int.tryParse(val.toString()) ?? 0;
+  }
+
+  final nowStr = printedAt ?? DateTime.now().toString().substring(0, 16);
+  final totalProductSales = parseNum(summary['total_product_sales']);
+
+  final lines = <ThermalReceiptLine>[
+    if (businessName.isNotEmpty)
+      ThermalReceiptLine(businessName, align: ThermalLineAlign.center, bold: true),
+    if (addrLine1 != null && addrLine1.isNotEmpty)
+      ThermalReceiptLine(addrLine1, align: ThermalLineAlign.center),
+    if (phoneNumber != null && phoneNumber.isNotEmpty)
+      ThermalReceiptLine('Tel: $phoneNumber', align: ThermalLineAlign.center),
+    ThermalReceiptLine(dSep, align: ThermalLineAlign.center, isSeparator: true),
+    const ThermalReceiptLine(
+      'PRODUCT REPORT',
+      align: ThermalLineAlign.center,
+      bold: true,
+      doubleSize: true,
+    ),
+    const ThermalReceiptLine(
+      "TODAY'S CATEGORY & PRODUCT SALES",
+      align: ThermalLineAlign.center,
+      bold: true,
+    ),
+    ThermalReceiptLine(dSep, align: ThermalLineAlign.center, isSeparator: true),
+    ThermalReceiptLine(padLine('Date:', targetDate, width)),
+    ThermalReceiptLine(padLine('Printed At:', nowStr, width)),
+    ThermalReceiptLine(dSep, isSeparator: true),
+  ];
+
+  if (categories.isEmpty) {
+    lines.addAll([
+      const ThermalReceiptLine(
+        'No product sales recorded for today.',
+        align: ThermalLineAlign.center,
+      ),
+      ThermalReceiptLine(sep, isSeparator: true),
+    ]);
+  } else {
+    final metricCol = width >= 48 ? 22 : 12;
+    final metricIndent = ' ' * metricCol;
+
+    for (var cIdx = 0; cIdx < categories.length; cIdx++) {
+      final cat = categories[cIdx];
+      final catName = cat['category_name']?.toString() ?? 'General';
+      final rawProducts = cat['products'] as List? ?? [];
+      final products = rawProducts
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+
+      if (cIdx > 0) {
+        lines.add(const ThermalReceiptLine(''));
+      }
+      lines.add(ThermalReceiptLine('Category: $catName', bold: true));
+      lines.add(ThermalReceiptLine(sep, isSeparator: true));
+
+      for (var pIdx = 0; pIdx < products.length; pIdx++) {
+        final prod = products[pIdx];
+        final prodName = prod['product_name']?.toString() ?? 'Product';
+        final qtySold = parseIntVal(prod['qty_sold']);
+        final refundQty = parseIntVal(prod['refund_qty']);
+        final netQty = parseIntVal(prod['net_qty']);
+        final netAmount = parseNum(prod['net_amount']);
+
+        if (prodName.length < metricCol) {
+          lines.add(ThermalReceiptLine(
+            '${prodName.padRight(metricCol)}Qty: $qtySold',
+            bold: true,
+          ));
+        } else {
+          for (final wLine in _wrapThermalText(prodName, width)) {
+            lines.add(ThermalReceiptLine(wLine, bold: true));
+          }
+          lines.add(ThermalReceiptLine('${metricIndent}Qty: $qtySold'));
+        }
+        lines.add(ThermalReceiptLine('${metricIndent}Refund Qty: $refundQty'));
+        lines.add(ThermalReceiptLine('${metricIndent}Net Qty: $netQty'));
+        lines.add(ThermalReceiptLine(
+          '${metricIndent}Amount: ${formatRs(netAmount)}',
+          bold: true,
+        ));
+        if (pIdx < products.length - 1) {
+          lines.add(const ThermalReceiptLine(''));
+        }
+      }
+
+      lines.add(ThermalReceiptLine(sep, isSeparator: true));
+    }
+  }
+
+  lines.addAll([
+    ThermalReceiptLine(dSep, isSeparator: true),
+    ThermalReceiptLine(
+      padLine('Total Product Sales:', formatRs(totalProductSales), width),
+      bold: true,
+    ),
+    ThermalReceiptLine(dSep, isSeparator: true),
+  ]);
+
+  return lines;
+}
+
+/// Builds ESC/POS thermal print bytes for Product Report.
+Uint8List buildProductReport({
+  required String businessName,
+  String? addrLine1,
+  String? phoneNumber,
+  required String targetDate,
+  required List<Map<String, dynamic>> categories,
+  required Map<String, dynamic> summary,
+  String paperSize = PaperSize.mm80,
+  String? printedAt,
+}) {
+  return encodeThermalReceiptLines(
+    buildProductReportLines(
+      businessName: businessName,
+      addrLine1: addrLine1,
+      phoneNumber: phoneNumber,
+      targetDate: targetDate,
+      categories: categories,
+      summary: summary,
+      paperSize: paperSize,
+      printedAt: printedAt,
+    ),
+  );
+}
+
+/// Builds formatted lines for Hourly Report (only hours with recorded sales).
+List<ThermalReceiptLine> buildHourlyReportLines({
+  required String businessName,
+  String? addrLine1,
+  String? phoneNumber,
+  required String targetDate,
+  required List<Map<String, dynamic>> hours,
+  required Map<String, dynamic> summary,
+  String paperSize = PaperSize.mm80,
+  String? printedAt,
+}) {
+  final width = charsPerLine[paperSize] ?? 48;
+  final sep = '-' * width;
+  final dSep = '=' * width;
+
+  String formatRs(num? amt) => 'Rs ${(amt ?? 0).toDouble().toStringAsFixed(2)}';
+  double parseNum(dynamic val) {
+    if (val == null) return 0.0;
+    if (val is num) return val.toDouble();
+    return double.tryParse(val.toString()) ?? 0.0;
+  }
+  int parseIntVal(dynamic val) {
+    if (val == null) return 0;
+    if (val is int) return val;
+    if (val is num) return val.toInt();
+    return int.tryParse(val.toString()) ?? 0;
+  }
+
+  final nowStr = printedAt ?? DateTime.now().toString().substring(0, 16);
+
+  final lines = <ThermalReceiptLine>[
+    if (businessName.isNotEmpty)
+      ThermalReceiptLine(businessName, align: ThermalLineAlign.center, bold: true),
+    if (addrLine1 != null && addrLine1.isNotEmpty)
+      ThermalReceiptLine(addrLine1, align: ThermalLineAlign.center),
+    if (phoneNumber != null && phoneNumber.isNotEmpty)
+      ThermalReceiptLine('Tel: $phoneNumber', align: ThermalLineAlign.center),
+    ThermalReceiptLine(dSep, align: ThermalLineAlign.center, isSeparator: true),
+    const ThermalReceiptLine(
+      'HOURLY REPORT',
+      align: ThermalLineAlign.center,
+      bold: true,
+      doubleSize: true,
+    ),
+    const ThermalReceiptLine(
+      "TODAY'S HOURLY SALES BREAKDOWN",
+      align: ThermalLineAlign.center,
+      bold: true,
+    ),
+    ThermalReceiptLine(dSep, align: ThermalLineAlign.center, isSeparator: true),
+    ThermalReceiptLine(padLine('Date:', targetDate, width)),
+    ThermalReceiptLine(padLine('Active Hours:', '${hours.length}', width)),
+    ThermalReceiptLine(padLine('Printed At:', nowStr, width)),
+    ThermalReceiptLine(sep, isSeparator: true),
+  ];
+
+  if (hours.isEmpty) {
+    lines.addAll([
+      const ThermalReceiptLine(
+        'No sales recorded for today.',
+        align: ThermalLineAlign.center,
+      ),
+      ThermalReceiptLine(sep, isSeparator: true),
+    ]);
+  } else {
+    for (final h in hours) {
+      final label = h['label']?.toString() ?? '${h['hour']}:00';
+      final orderCount = parseIntVal(h['order_count']);
+      final grossSales = parseNum(h['gross_sales']);
+      final gst = parseNum(h['gst']);
+      final discount = parseNum(h['discount']);
+      final coupon = parseNum(h['coupon']);
+      final netSales = parseNum(h['net_sales']);
+
+      lines.add(ThermalReceiptLine(
+        padLine(label, '($orderCount ${orderCount == 1 ? 'order' : 'orders'})', width),
+        bold: true,
+      ));
+      lines.add(ThermalReceiptLine(padLine('  Gross Sales:', formatRs(grossSales), width)));
+      lines.add(ThermalReceiptLine(padLine('  GST:', formatRs(gst), width)));
+      lines.add(ThermalReceiptLine(padLine('  Discount:', formatRs(discount), width)));
+      lines.add(ThermalReceiptLine(padLine('  Coupon:', formatRs(coupon), width)));
+      lines.add(ThermalReceiptLine(padLine('  Net Sales:', formatRs(netSales), width), bold: true));
+      lines.add(ThermalReceiptLine(sep, isSeparator: true));
+    }
+  }
+
+  final totalOrders = parseIntVal(summary['total_orders']);
+  final totalGross = parseNum(summary['gross_sales']);
+  final totalGst = parseNum(summary['gst']);
+  final totalDiscount = parseNum(summary['discount']);
+  final totalCoupon = parseNum(summary['coupon']);
+  final totalNet = parseNum(summary['net_sales']);
+
+  lines.addAll([
+    ThermalReceiptLine(dSep, isSeparator: true),
+    const ThermalReceiptLine('--- DAILY TOTALS ---', bold: true),
+    ThermalReceiptLine(padLine('Total Orders:', '$totalOrders', width)),
+    ThermalReceiptLine(padLine('Total Gross Sales:', formatRs(totalGross), width)),
+    ThermalReceiptLine(padLine('Total GST:', formatRs(totalGst), width)),
+    ThermalReceiptLine(padLine('Total Discount:', formatRs(totalDiscount), width)),
+    ThermalReceiptLine(padLine('Total Coupon:', formatRs(totalCoupon), width)),
+    ThermalReceiptLine(padLine('Total Net Sales:', formatRs(totalNet), width), bold: true),
+    ThermalReceiptLine(dSep, isSeparator: true),
+  ]);
+
+  return lines;
+}
+
+/// Builds ESC/POS thermal print bytes for Hourly Report.
+Uint8List buildHourlyReport({
+  required String businessName,
+  String? addrLine1,
+  String? phoneNumber,
+  required String targetDate,
+  required List<Map<String, dynamic>> hours,
+  required Map<String, dynamic> summary,
+  String paperSize = PaperSize.mm80,
+  String? printedAt,
+}) {
+  return encodeThermalReceiptLines(
+    buildHourlyReportLines(
+      businessName: businessName,
+      addrLine1: addrLine1,
+      phoneNumber: phoneNumber,
+      targetDate: targetDate,
+      hours: hours,
+      summary: summary,
+      paperSize: paperSize,
+      printedAt: printedAt,
+    ),
+  );
 }
 
 /// Builds thermal print bytes for Daily Consolidated Cash Report across all shifts for a date.

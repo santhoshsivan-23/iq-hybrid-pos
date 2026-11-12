@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import '../constants/app_constants.dart';
@@ -75,6 +77,24 @@ class KitchenDeltaResult {
 
   /// Whether the press was skipped rather than attempted.
   bool get skipped => skippedNotPrimary || skippedNoPrinter;
+}
+
+/// Resolved store header branding & paper width shared identically between
+/// on-screen report previews and ESC/POS thermal prints.
+class ReportHeaderInfo {
+  final String businessName;
+  final String? addrLine1;
+  final String? phoneNumber;
+  final String paperSize;
+  final Uint8List? logoBytes;
+
+  const ReportHeaderInfo({
+    required this.businessName,
+    this.addrLine1,
+    this.phoneNumber,
+    this.paperSize = PaperSize.mm80,
+    this.logoBytes,
+  });
 }
 
 // ══════════════════════════════════════════════════════
@@ -496,27 +516,173 @@ class ReceiptService {
   /// Prints the full End-of-Shift Z-Report on thermal printer.
   static Future<bool> printShiftZReport({
     required Map<String, dynamic> summary,
+    bool includeDetailedRevenue = false,
   }) async {
-    if (!canPrintHere) return false;
+    final res = await printShiftZReportResult(
+      summary: summary,
+      includeDetailedRevenue: includeDetailedRevenue,
+    );
+    return res.success;
+  }
+
+  /// Resolves header branding and paper size consistently for report previews
+  /// and thermal print output.
+  static Future<ReportHeaderInfo> resolveReportHeaderInfo() async {
+    final resolvedUserBiz = await resolveBusinessName();
+    final printers =
+        await PrinterService.instance.printersForRole(ReceiptRole.orderReceipt);
+    final primaryPrinter = printers.isNotEmpty ? printers.first : null;
+    final bizName = (resolvedUserBiz != null && resolvedUserBiz.trim().isNotEmpty)
+        ? resolvedUserBiz.trim()
+        : ((primaryPrinter != null && primaryPrinter.businessName.trim().isNotEmpty)
+            ? primaryPrinter.businessName.trim()
+            : 'IQ Restaurant POS');
+
+    Uint8List? logoBytes;
     try {
-      final bizName = await resolveBusinessName() ?? 'IQ Restaurant POS';
-      final printers = await PrinterService.instance.printersForRole(ReceiptRole.orderReceipt);
-      final primaryPrinter = printers.isNotEmpty ? printers.first : null;
+      logoBytes = await PrinterService.instance
+          .readLogoBytes(primaryPrinter?.storeLogoPath);
+    } catch (_) {
+      logoBytes = null;
+    }
 
+    return ReportHeaderInfo(
+      businessName: bizName,
+      addrLine1: primaryPrinter?.addrLine1,
+      phoneNumber: primaryPrinter?.phoneNumber,
+      paperSize: primaryPrinter?.paperSize ?? PaperSize.mm80,
+      logoBytes: logoBytes,
+    );
+  }
+
+  /// Prints formatted thermal report lines and returns the full [PrintResult].
+  static Future<PrintResult> printThermalLines(
+      List<ThermalReceiptLine> lines) async {
+    if (!canPrintHere) {
+      return PrintResult(success: false, error: PrintGate.reason);
+    }
+    try {
+      final rawBytes = encodeThermalReceiptLines(lines);
+      return await PrinterService.instance.sendRawBytes(rawBytes);
+    } catch (e) {
+      debugPrint('printThermalLines error: $e');
+      return PrintResult(success: false, error: e.toString());
+    }
+  }
+
+  /// Prints Shift / Today's / Terminal Z-Report and returns the detailed [PrintResult].
+  static Future<PrintResult> printShiftZReportResult({
+    required Map<String, dynamic> summary,
+    bool includeDetailedRevenue = false,
+  }) async {
+    if (!canPrintHere) {
+      return PrintResult(success: false, error: PrintGate.reason);
+    }
+    try {
+      final header = await resolveReportHeaderInfo();
       final zReportBytes = buildShiftZReport(
-        businessName: bizName,
-        addrLine1: primaryPrinter?.addrLine1,
-        phoneNumber: primaryPrinter?.phoneNumber,
+        businessName: header.businessName,
+        addrLine1: header.addrLine1,
+        phoneNumber: header.phoneNumber,
         summary: summary,
-        paperSize: primaryPrinter?.paperSize ?? PaperSize.mm80,
+        paperSize: header.paperSize,
+        includeDetailedRevenue: includeDetailedRevenue,
       );
-
-      final res = await PrinterService.instance.sendRawBytes(zReportBytes);
-      return res.success;
+      return await PrinterService.instance.sendRawBytes(zReportBytes);
     } catch (e) {
       debugPrint('printShiftZReport error: $e');
-      return false;
+      return PrintResult(success: false, error: e.toString());
     }
+  }
+
+  /// Prints Product Report (grouped by category) and returns the [PrintResult].
+  static Future<PrintResult> printProductReportResult({
+    required String targetDate,
+    required List<Map<String, dynamic>> categories,
+    required Map<String, dynamic> summary,
+    String? printedAt,
+  }) async {
+    if (!canPrintHere) {
+      return PrintResult(success: false, error: PrintGate.reason);
+    }
+    try {
+      final header = await resolveReportHeaderInfo();
+      final reportBytes = buildProductReport(
+        businessName: header.businessName,
+        addrLine1: header.addrLine1,
+        phoneNumber: header.phoneNumber,
+        targetDate: targetDate,
+        categories: categories,
+        summary: summary,
+        paperSize: header.paperSize,
+        printedAt: printedAt,
+      );
+      return await PrinterService.instance.sendRawBytes(reportBytes);
+    } catch (e) {
+      debugPrint('printProductReport error: $e');
+      return PrintResult(success: false, error: e.toString());
+    }
+  }
+
+  /// Prints Product Report on thermal printer.
+  static Future<bool> printProductReport({
+    required String targetDate,
+    required List<Map<String, dynamic>> categories,
+    required Map<String, dynamic> summary,
+    String? printedAt,
+  }) async {
+    final res = await printProductReportResult(
+      targetDate: targetDate,
+      categories: categories,
+      summary: summary,
+      printedAt: printedAt,
+    );
+    return res.success;
+  }
+
+  /// Prints Hourly Sales Report and returns the [PrintResult].
+  static Future<PrintResult> printHourlyReportResult({
+    required String targetDate,
+    required List<Map<String, dynamic>> hours,
+    required Map<String, dynamic> summary,
+    String? printedAt,
+  }) async {
+    if (!canPrintHere) {
+      return PrintResult(success: false, error: PrintGate.reason);
+    }
+    try {
+      final header = await resolveReportHeaderInfo();
+      final reportBytes = buildHourlyReport(
+        businessName: header.businessName,
+        addrLine1: header.addrLine1,
+        phoneNumber: header.phoneNumber,
+        targetDate: targetDate,
+        hours: hours,
+        summary: summary,
+        paperSize: header.paperSize,
+        printedAt: printedAt,
+      );
+      return await PrinterService.instance.sendRawBytes(reportBytes);
+    } catch (e) {
+      debugPrint('printHourlyReport error: $e');
+      return PrintResult(success: false, error: e.toString());
+    }
+  }
+
+  /// Prints Hourly Sales Report on thermal printer.
+  static Future<bool> printHourlyReport({
+    required String targetDate,
+    required List<Map<String, dynamic>> hours,
+    required Map<String, dynamic> summary,
+    String? printedAt,
+  }) async {
+    final res = await printHourlyReportResult(
+      targetDate: targetDate,
+      hours: hours,
+      summary: summary,
+      printedAt: printedAt,
+    );
+    return res.success;
   }
 
   /// Prints the full Daily Consolidated Cash Report on thermal printer.

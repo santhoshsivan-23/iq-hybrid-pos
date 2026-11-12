@@ -1,0 +1,585 @@
+const db = require('../config/db');
+const { computeZReportRevenueFromOrders } = require('./cashFloatController');
+
+const round2 = (num) =>
+  Math.round(((Number(num) || 0) + Number.EPSILON) * 100) / 100;
+
+function formatLocalDate(d = new Date()) {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function resolveTargetDate(rawDate) {
+  const target = rawDate ? String(rawDate).trim() : formatLocalDate(new Date());
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(target)) {
+    return null;
+  }
+  return target;
+}
+
+/**
+ * GET /api/reports/today
+ *
+ * Returns Today's Report in the exact Shift History Z-Report summary payload format,
+ * aggregating all completed sales, completed refunds, and cash float movements
+ * for the current system date across all terminals and shifts WITHOUT shift-based filtering.
+ */
+async function getTodaysReport(req, res) {
+  try {
+    const businessId = String(req.user?.business_id || '100').trim();
+    const targetDate = resolveTargetDate(req.query.date);
+    if (!targetDate) {
+      return res.status(400).json({
+        success: false,
+        message: 'Date parameter must use YYYY-MM-DD format.',
+      });
+    }
+
+    const startDt = `${targetDate} 00:00:00`;
+    const endDt = `${targetDate} 23:59:59`;
+
+    // 1. All Completed orders on targetDate across all terminals/shifts
+    const [orderRows] = await db.execute(
+      `SELECT COALESCE(NULLIF(TRIM(payment_method), ''), 'Cash') AS pm,
+              COUNT(*) AS order_count,
+              COALESCE(SUM(grand_total), 0) AS total_amount
+         FROM orders
+        WHERE business_id = ?
+          AND order_status = 'Completed'
+          AND created_at >= ? AND created_at <= ?
+        GROUP BY COALESCE(NULLIF(TRIM(payment_method), ''), 'Cash')`,
+      [businessId, startDt, endDt]
+    );
+
+    let cashSales = 0;
+    let cashOrderCount = 0;
+    let cardSales = 0;
+    let cardOrderCount = 0;
+    let upiSales = 0;
+    let upiOrderCount = 0;
+    let otherSales = 0;
+    let otherOrderCount = 0;
+    const paymentBreakdown = [];
+
+    for (const row of orderRows) {
+      const methodName = String(row.pm || 'Cash').trim();
+      const pm = methodName.toLowerCase();
+      const amt = round2(row.total_amount);
+      const cnt = Number(row.order_count || 0);
+
+      paymentBreakdown.push({
+        payment_method: methodName,
+        order_count: cnt,
+        total_amount: amt,
+      });
+
+      if (pm === 'cash') {
+        cashSales = round2(cashSales + amt);
+        cashOrderCount += cnt;
+      } else if (pm.includes('card')) {
+        cardSales = round2(cardSales + amt);
+        cardOrderCount += cnt;
+      } else if (pm.includes('upi') || pm.includes('qr')) {
+        upiSales = round2(upiSales + amt);
+        upiOrderCount += cnt;
+      } else {
+        otherSales = round2(otherSales + amt);
+        otherOrderCount += cnt;
+      }
+    }
+
+    // 2. All Completed refunds on targetDate across all terminals/shifts
+    const [refundRows] = await db.execute(
+      `SELECT LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash'))) AS pm,
+              COUNT(*) AS refund_count,
+              COALESCE(SUM(refund_total_amount), 0) AS total_amount
+         FROM order_refunds
+        WHERE business_id = ?
+          AND refund_status = 'Completed'
+          AND created_at >= ? AND created_at <= ?
+        GROUP BY LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash')))`,
+      [businessId, startDt, endDt]
+    );
+
+    let cashRefunds = 0;
+    let cashRefundCount = 0;
+    let nonCashRefunds = 0;
+    let nonCashRefundCount = 0;
+
+    for (const row of refundRows) {
+      const pm = String(row.pm || 'cash').toLowerCase();
+      const amt = round2(row.total_amount);
+      const cnt = Number(row.refund_count || 0);
+      if (pm === 'cash') {
+        cashRefunds = round2(cashRefunds + amt);
+        cashRefundCount += cnt;
+      } else {
+        nonCashRefunds = round2(nonCashRefunds + amt);
+        nonCashRefundCount += cnt;
+      }
+    }
+
+    const totalRefunds = round2(cashRefunds + nonCashRefunds);
+    const totalRefundCount = cashRefundCount + nonCashRefundCount;
+
+    // 3. Cash float transactions recorded on targetDate (no shift filtering)
+    const [txRows] = await db.execute(
+      `SELECT transaction_type,
+              COALESCE(SUM(amount), 0) AS total_amount,
+              COUNT(*) AS tx_count
+         FROM cash_float_transactions
+        WHERE business_id = ?
+          AND created_at >= ? AND created_at <= ?
+        GROUP BY transaction_type`,
+      [businessId, startDt, endDt]
+    );
+
+    let openingFloat = 0;
+    let cashIn = 0;
+    let cashOut = 0;
+    let closingCountSum = 0;
+    let closingCountTx = 0;
+
+    for (const row of txRows) {
+      const amt = round2(row.total_amount);
+      const cnt = Number(row.tx_count || 0);
+      if (row.transaction_type === 'Opening Float') {
+        openingFloat = round2(openingFloat + amt);
+      } else if (row.transaction_type === 'Cash In') {
+        cashIn = round2(cashIn + amt);
+      } else if (row.transaction_type === 'Cash Out' || row.transaction_type === 'Safe Drop') {
+        cashOut = round2(cashOut + amt);
+      } else if (row.transaction_type === 'Closing Count') {
+        closingCountSum = round2(closingCountSum + amt);
+        closingCountTx += cnt;
+      }
+    }
+
+    // Determine whether register has an open shift so Actual/Variance mirror Shift History accurately
+    const [openShiftRows] = await db.execute(
+      `SELECT COUNT(*) AS cnt FROM cash_shifts WHERE business_id = ? AND status = 'Open'`,
+      [businessId]
+    );
+    const hasOpenShift = Number(openShiftRows[0]?.cnt || 0) > 0;
+
+    const expectedCash = round2(
+      openingFloat + cashIn - cashOut + cashSales - cashRefunds
+    );
+
+    const actualCash = !hasOpenShift && closingCountTx > 0 ? closingCountSum : null;
+    const discrepancy = actualCash !== null ? round2(actualCash - expectedCash) : null;
+
+    const grossSales = round2(cashSales + cardSales + upiSales + otherSales);
+    const netSales = round2(grossSales - totalRefunds);
+    const totalOrderCount =
+      cashOrderCount + cardOrderCount + upiOrderCount + otherOrderCount;
+
+    // 4. Discount, Coupon Breakdown & Total Revenue metrics across all completed orders on targetDate
+    const [revenueRows] = await db.execute(
+      `SELECT ord.id,
+              ord.subtotal,
+              ord.discount_amount,
+              ord.coupon_discount_amount,
+              ord.tax_amount,
+              ord.tax_percentage,
+              ord.grand_total,
+              ord.refund_status,
+              ord.refunded_subtotal,
+              ord.refunded_discount_amount,
+              ord.refunded_coupon_amount,
+              ord.refunded_tax_amount,
+              ord.applied_coupon_id,
+              ord.applied_coupon_code,
+              ord.coupon_deduction_mode,
+              scd.coupon_name AS scd_coupon_name,
+              scd.coupon_code AS scd_coupon_code,
+              scd.coupon_type AS scd_coupon_type,
+              c.coupon_name AS c_coupon_name,
+              c.coupon_code AS c_coupon_code,
+              c.coupon_type AS c_coupon_type
+         FROM (
+           SELECT id,
+                  subtotal,
+                  discount_amount,
+                  coupon_discount_amount,
+                  tax_amount,
+                  tax_percentage,
+                  grand_total,
+                  refund_status,
+                  refunded_subtotal,
+                  refunded_discount_amount,
+                  refunded_coupon_amount,
+                  refunded_tax_amount,
+                  applied_coupon_id,
+                  applied_coupon_code,
+                  coupon_deduction_mode
+             FROM orders
+            WHERE business_id = ?
+              AND order_status = 'Completed'
+              AND created_at >= ? AND created_at <= ?
+         ) ord
+         LEFT JOIN sales_coupon_details scd ON scd.sale_id = ord.id
+         LEFT JOIN coupons c ON c.id = COALESCE(scd.coupon_id, ord.applied_coupon_id)`,
+      [businessId, startDt, endDt]
+    );
+    const zReportRevenue = computeZReportRevenueFromOrders(revenueRows);
+
+    return res.status(200).json({
+      success: true,
+      date: targetDate,
+      summary: {
+        shift_id: null,
+        shift_number: `TODAY (${targetDate})`,
+        terminal_id: null,
+        terminal_name: 'All Terminals',
+        terminal_type: 'All',
+        is_terminal_report: false,
+        status: hasOpenShift ? 'Open' : 'Closed',
+        opened_at: startDt,
+        closed_at: hasOpenShift ? null : endDt,
+        opened_by: 'All Staff',
+        closed_by: hasOpenShift ? 'Active' : 'All Staff',
+        opening_float: openingFloat,
+        cash_in: cashIn,
+        cash_out: cashOut,
+        cash_sales: cashSales,
+        cash_order_count: cashOrderCount,
+        cash_refunds: cashRefunds,
+        cash_refund_count: cashRefundCount,
+        non_cash_refunds: nonCashRefunds,
+        non_cash_refund_count: nonCashRefundCount,
+        total_refunds: totalRefunds,
+        total_refund_count: totalRefundCount,
+        card_sales: cardSales,
+        card_order_count: cardOrderCount,
+        upi_sales: upiSales,
+        upi_order_count: upiOrderCount,
+        other_sales: otherSales,
+        other_order_count: otherOrderCount,
+        total_order_count: totalOrderCount,
+        payment_breakdown: paymentBreakdown,
+        gross_sales: grossSales,
+        net_sales: netSales,
+        z_report_revenue: zReportRevenue,
+        expected_cash: expectedCash,
+        actual_cash: actualCash,
+        discrepancy,
+        denominations: {},
+        closing_notes: null,
+      },
+    });
+  } catch (error) {
+    console.error('getTodaysReport error:', error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to generate Today's Report.",
+      error: error.message,
+    });
+  }
+}
+
+/**
+ * GET /api/reports/products
+ *
+ * Returns today's product-wise sales grouped by category, including:
+ * - Product Name
+ * - Quantity Sold
+ * - Refunded Quantity
+ * - Net Quantity
+ * - Total Sales Amount (excluding refunded amount)
+ */
+async function getProductReport(req, res) {
+  try {
+    const businessId = String(req.user?.business_id || '100').trim();
+    const targetDate = resolveTargetDate(req.query.date);
+    if (!targetDate) {
+      return res.status(400).json({
+        success: false,
+        message: 'Date parameter must use YYYY-MM-DD format.',
+      });
+    }
+
+    const startDt = `${targetDate} 00:00:00`;
+    const endDt = `${targetDate} 23:59:59`;
+
+    // Preload product->category dictionary to prevent duplicate rows from OR joins
+    const [catalogRows] = await db.execute(
+      `SELECT p.id,
+              p.name,
+              p.category_id,
+              COALESCE(NULLIF(TRIM(c.name), ''), 'General') AS category_name
+         FROM products p
+         LEFT JOIN categories c ON p.category_id = c.id`
+    );
+
+    const productById = new Map();
+    const productByName = new Map();
+    for (const p of catalogRows) {
+      productById.set(Number(p.id), p);
+      const nameKey = String(p.name || '').trim().toLowerCase();
+      if (nameKey && !productByName.has(nameKey)) {
+        productByName.set(nameKey, p);
+      }
+    }
+
+    // Fetch completed order item rows for targetDate
+    const [itemRows] = await db.execute(
+      `SELECT oi.id,
+              oi.order_id,
+              oi.product_id,
+              oi.product_name,
+              oi.quantity,
+              COALESCE(oi.refunded_quantity, 0) AS refunded_quantity,
+              oi.price,
+              oi.total
+         FROM order_items oi
+         JOIN orders o ON o.id = oi.order_id
+        WHERE o.business_id = ?
+          AND o.order_status = 'Completed'
+          AND o.created_at >= ? AND o.created_at <= ?
+        ORDER BY oi.id ASC`,
+      [businessId, startDt, endDt]
+    );
+
+    const categoryMap = new Map();
+    let totalQtySold = 0;
+    let totalRefundQty = 0;
+    let totalNetQty = 0;
+    let totalProductSales = 0;
+    let totalProducts = 0;
+
+    for (const row of itemRows) {
+      const pid = row.product_id != null ? Number(row.product_id) : null;
+      const rawName = String(row.product_name || 'Product');
+      const baseName = rawName.split('\n')[0].trim() || 'Product';
+      const baseNameLower = baseName.toLowerCase();
+
+      const matchedProd =
+        (pid && productById.get(pid)) || productByName.get(baseNameLower) || null;
+
+      const catId = matchedProd?.category_id != null ? Number(matchedProd.category_id) : 0;
+      const catName = matchedProd?.category_name
+        ? String(matchedProd.category_name).trim()
+        : 'General';
+      const displayName = matchedProd?.name
+        ? String(matchedProd.name).trim()
+        : baseName;
+
+      const qty = Math.max(0, parseInt(row.quantity, 10) || 0);
+      const refQty = Math.min(qty, Math.max(0, parseInt(row.refunded_quantity, 10) || 0));
+      const netQty = Math.max(0, qty - refQty);
+      const price = Number(row.price) || 0;
+      const lineGross = row.total != null ? Number(row.total) : qty * price;
+      const lineNet = round2(Math.max(0, lineGross - refQty * price));
+
+      if (!categoryMap.has(catName)) {
+        categoryMap.set(catName, {
+          category_id: catId,
+          category_name: catName,
+          total_qty: 0,
+          total_refund_qty: 0,
+          total_net_qty: 0,
+          total_amount: 0,
+          productsMap: new Map(),
+        });
+      }
+      const catEntry = categoryMap.get(catName);
+      const prodKey = pid && pid > 0 ? `id:${pid}` : `name:${displayName.toLowerCase()}`;
+
+      if (!catEntry.productsMap.has(prodKey)) {
+        catEntry.productsMap.set(prodKey, {
+          product_id: pid,
+          product_name: displayName,
+          qty_sold: 0,
+          refund_qty: 0,
+          net_qty: 0,
+          net_amount: 0,
+        });
+        totalProducts += 1;
+      }
+
+      const prodEntry = catEntry.productsMap.get(prodKey);
+      prodEntry.qty_sold += qty;
+      prodEntry.refund_qty += refQty;
+      prodEntry.net_qty += netQty;
+      prodEntry.net_amount = round2(prodEntry.net_amount + lineNet);
+
+      catEntry.total_qty += qty;
+      catEntry.total_refund_qty += refQty;
+      catEntry.total_net_qty += netQty;
+      catEntry.total_amount = round2(catEntry.total_amount + lineNet);
+
+      totalQtySold += qty;
+      totalRefundQty += refQty;
+      totalNetQty += netQty;
+      totalProductSales = round2(totalProductSales + lineNet);
+    }
+
+    const categories = Array.from(categoryMap.values())
+      .map((c) => {
+        const products = Array.from(c.productsMap.values()).sort((a, b) =>
+          a.product_name.localeCompare(b.product_name)
+        );
+        return {
+          category_id: c.category_id,
+          category_name: c.category_name,
+          total_qty: c.total_qty,
+          total_refund_qty: c.total_refund_qty,
+          total_net_qty: c.total_net_qty,
+          total_amount: round2(c.total_amount),
+          products,
+        };
+      })
+      .sort((a, b) => {
+        if (a.category_name === 'General' && b.category_name !== 'General') return 1;
+        if (b.category_name === 'General' && a.category_name !== 'General') return -1;
+        return a.category_name.localeCompare(b.category_name);
+      });
+
+    return res.status(200).json({
+      success: true,
+      date: targetDate,
+      categories,
+      summary: {
+        total_categories: categories.length,
+        total_products: totalProducts,
+        total_qty: totalQtySold,
+        total_refund_qty: totalRefundQty,
+        total_net_qty: totalNetQty,
+        total_product_sales: round2(totalProductSales),
+      },
+    });
+  } catch (error) {
+    console.error('getProductReport error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to generate Product Report.',
+      error: error.message,
+    });
+  }
+}
+
+/**
+ * GET /api/reports/hourly
+ *
+ * Returns hourly sales breakdown for the current system date:
+ * - Gross Sales
+ * - GST
+ * - Discount
+ * - Coupon
+ * - Net Sales
+ * Only hours with recorded sales activity are returned.
+ */
+async function getHourlyReport(req, res) {
+  try {
+    const businessId = String(req.user?.business_id || '100').trim();
+    const targetDate = resolveTargetDate(req.query.date);
+    if (!targetDate) {
+      return res.status(400).json({
+        success: false,
+        message: 'Date parameter must use YYYY-MM-DD format.',
+      });
+    }
+
+    const startDt = `${targetDate} 00:00:00`;
+    const endDt = `${targetDate} 23:59:59`;
+
+    const [rows] = await db.execute(
+      `SELECT
+         HOUR(created_at) AS hour_num,
+         COUNT(*) AS order_count,
+         COALESCE(SUM(GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0))), 0) AS gross_sales,
+         COALESCE(SUM(
+           GREATEST(0,
+             (CASE
+               WHEN tax_amount IS NOT NULL AND tax_amount > 0 THEN tax_amount
+               WHEN applied_coupon_id IS NOT NULL OR COALESCE(coupon_discount_amount, 0) > 0 THEN COALESCE(tax_amount, 0)
+               WHEN tax_percentage IS NOT NULL AND tax_percentage > 0 THEN ROUND(GREATEST(0, subtotal - COALESCE(discount_amount, 0)) * (tax_percentage / 100.0), 2)
+               WHEN grand_total > GREATEST(0, subtotal - COALESCE(discount_amount, 0)) THEN ROUND(grand_total - GREATEST(0, subtotal - COALESCE(discount_amount, 0)), 2)
+               ELSE 0
+             END) - COALESCE(refunded_tax_amount, 0)
+           )
+         ), 0) AS gst,
+         COALESCE(SUM(GREATEST(0, COALESCE(discount_amount, 0) - COALESCE(refunded_discount_amount, 0))), 0) AS discount,
+         COALESCE(SUM(GREATEST(0, COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0))), 0) AS coupon,
+         COALESCE(SUM(GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0))), 0) AS net_sales
+       FROM orders
+      WHERE business_id = ?
+        AND order_status = 'Completed'
+        AND created_at >= ? AND created_at <= ?
+      GROUP BY HOUR(created_at)
+     HAVING COUNT(*) > 0
+      ORDER BY hour_num ASC`,
+      [businessId, startDt, endDt]
+    );
+
+    let totalOrders = 0;
+    let totalGross = 0;
+    let totalGst = 0;
+    let totalDiscount = 0;
+    let totalCoupon = 0;
+    let totalNet = 0;
+
+    const hours = rows.map((r) => {
+      const hour = Number(r.hour_num);
+      const nextHour = (hour + 1) % 24;
+      const startLabel = `${String(hour).padStart(2, '0')}:00`;
+      const endLabel = `${String(nextHour).padStart(2, '0')}:00`;
+      const orderCount = Number(r.order_count || 0);
+      const grossSales = round2(r.gross_sales);
+      const gst = round2(r.gst);
+      const discount = round2(r.discount);
+      const coupon = round2(r.coupon);
+      const netSales = round2(r.net_sales);
+
+      totalOrders += orderCount;
+      totalGross = round2(totalGross + grossSales);
+      totalGst = round2(totalGst + gst);
+      totalDiscount = round2(totalDiscount + discount);
+      totalCoupon = round2(totalCoupon + coupon);
+      totalNet = round2(totalNet + netSales);
+
+      return {
+        hour,
+        label: `${startLabel} - ${endLabel}`,
+        order_count: orderCount,
+        gross_sales: grossSales,
+        gst,
+        discount,
+        coupon,
+        net_sales: netSales,
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      date: targetDate,
+      hours,
+      summary: {
+        active_hours: hours.length,
+        total_orders: totalOrders,
+        gross_sales: totalGross,
+        gst: totalGst,
+        discount: totalDiscount,
+        coupon: totalCoupon,
+        net_sales: totalNet,
+      },
+    });
+  } catch (error) {
+    console.error('getHourlyReport error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to generate Hourly Report.',
+      error: error.message,
+    });
+  }
+}
+
+module.exports = {
+  getTodaysReport,
+  getProductReport,
+  getHourlyReport,
+};
+

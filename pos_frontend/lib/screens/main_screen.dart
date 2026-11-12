@@ -25,6 +25,7 @@ import '../screens/kitchen_in_screen.dart';
 import '../screens/kitchen_in_t_screen.dart';
 import '../screens/sales_history_screen.dart';
 import '../screens/printers_screen.dart';
+import '../screens/reports_screen.dart';
 import '../screens/analytics_dashboard_screen.dart';
 import '../screens/dashboard_screen.dart';
 import '../screens/account_screen.dart';
@@ -205,6 +206,8 @@ class _MainScreenState extends State<MainScreen> {
         return const InventoryScreen();
       case PosSection.categories:
         return const CategoryScreen();
+      case PosSection.reports:
+        return const ReportsScreen();
       case PosSection.analysis:
         return const AnalyticsDashboardScreen();
       case PosSection.barcodeScanner:

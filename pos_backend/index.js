@@ -139,6 +139,8 @@ const cashFloatRoutes = require('./routes/cashFloatRoutes');
 app.use('/api/cash-float', cashFloatRoutes);
 const couponRoutes = require('./routes/couponRoutes');
 app.use('/api/coupons', couponRoutes);
+const reportRoutes = require('./routes/reportRoutes');
+app.use('/api/reports', reportRoutes);
 
 // ── Report Email Sending (Protected & Multi-part upload) ──────
 const reportUpload = multer({

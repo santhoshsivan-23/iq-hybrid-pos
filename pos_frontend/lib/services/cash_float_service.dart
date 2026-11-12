@@ -355,7 +355,10 @@ class CashFloatService {
         if (printZReport && shiftId != null) {
           final summaryData = await fetchShiftSummary(shiftId);
           if (summaryData != null) {
-            await ReceiptService.printShiftZReport(summary: summaryData);
+            await ReceiptService.printShiftZReport(
+              summary: summaryData,
+              includeDetailedRevenue: true,
+            );
           }
         }
 

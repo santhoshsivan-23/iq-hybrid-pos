@@ -134,6 +134,8 @@ class _TableCartState {
   String?
   activeOrderNumber; // Order number of that order — printed on the receipt
 
+  bool get isMovedToKitchenIn => activeOrderId != null && activeOrderId! > 0;
+
   /// Whether this cart holds changes the server has not seen.
   ///
   /// Set by every edit made on this screen and cleared when the cart is loaded
@@ -433,6 +435,43 @@ class _DineInScreenState extends State<DineInScreen>
 
   // ── COUPON REVALIDATION & ACTIONS ────────────────────────────
 
+  /// Clears any Normal Discount and Coupon when products are added or removed
+  /// in a Dine-In cart whose order has already been moved to Kitchen In.
+  String? _clearDiscountsOnKitchenInCartEdit(_TableCartState cartState) {
+    if (!cartState.isMovedToKitchenIn) return null;
+
+    final hadNormalDiscount =
+        cartState.discountType != 'none' || cartState.discountValue > 0;
+    final hadCoupon = cartState.appliedCoupon != null;
+    if (!hadNormalDiscount && !hadCoupon) return null;
+
+    cartState.discountType = 'none';
+    cartState.discountValue = 0.0;
+    cartState.appliedCoupon = null;
+    cartState.hasLocalEdits = true;
+
+    if (hadNormalDiscount && hadCoupon) {
+      return 'Discount and coupon removed because items were modified after Kitchen In.';
+    } else if (hadNormalDiscount) {
+      return 'Discount removed because items were modified after Kitchen In.';
+    }
+    return 'Coupon removed because items were modified after Kitchen In.';
+  }
+
+  void _handlePostItemMutation(
+    _TableCartState cartState,
+    String? removedMsg,
+  ) {
+    if (removedMsg != null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        _showSnackBar(removedMsg);
+      }
+    } else {
+      _revalidateTableCoupon(cartState);
+    }
+  }
+
   bool _revalidateTableCoupon(
     _TableCartState cartState, {
     bool showPopupOnInvalid = true,
@@ -724,6 +763,7 @@ class _DineInScreenState extends State<DineInScreen>
     // dish that sells out while an order is open cannot be topped up.
     if (!product.isSellable) return;
     final state = _stateFor(_cartTable!.id);
+    String? removedMsg;
     setState(() {
       state.hasLocalEdits = true;
       final items = state.items;
@@ -747,8 +787,9 @@ class _DineInScreenState extends State<DineInScreen>
       } else {
         items.add(incoming);
       }
+      removedMsg = _clearDiscountsOnKitchenInCartEdit(state);
     });
-    _revalidateTableCoupon(state);
+    _handlePostItemMutation(state, removedMsg);
   }
 
   void _openModifierCustomizationPopup(ProductModel product) {
@@ -1378,16 +1419,19 @@ class _DineInScreenState extends State<DineInScreen>
     if (_cartTable == null) return;
     if (!item.product.isSellable) return;
     final state = _stateFor(_cartTable!.id);
+    String? removedMsg;
     setState(() {
       state.hasLocalEdits = true;
       item.quantity++;
+      removedMsg = _clearDiscountsOnKitchenInCartEdit(state);
     });
-    _revalidateTableCoupon(state);
+    _handlePostItemMutation(state, removedMsg);
   }
 
   void _decrementLine(_DineInCartItem item) {
     if (_cartTable == null) return;
     final state = _stateFor(_cartTable!.id);
+    String? removedMsg;
     setState(() {
       state.hasLocalEdits = true;
       if (item.quantity > 1) {
@@ -1395,18 +1439,21 @@ class _DineInScreenState extends State<DineInScreen>
       } else {
         state.items.remove(item);
       }
+      removedMsg = _clearDiscountsOnKitchenInCartEdit(state);
     });
-    _revalidateTableCoupon(state);
+    _handlePostItemMutation(state, removedMsg);
   }
 
   void _removeLine(_DineInCartItem item) {
     if (_cartTable == null) return;
     final state = _stateFor(_cartTable!.id);
+    String? removedMsg;
     setState(() {
       state.hasLocalEdits = true;
       state.items.remove(item);
+      removedMsg = _clearDiscountsOnKitchenInCartEdit(state);
     });
-    _revalidateTableCoupon(state);
+    _handlePostItemMutation(state, removedMsg);
   }
 
   /// Quantity badge on a product card: the total across every configuration of

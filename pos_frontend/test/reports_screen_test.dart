@@ -1,0 +1,758 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:flutter_frontend/constants/app_constants.dart';
+import 'package:flutter_frontend/constants/pos_sections.dart';
+import 'package:flutter_frontend/models/terminal_model.dart';
+import 'package:flutter_frontend/models/user_model.dart';
+import 'package:flutter_frontend/printing/esc_pos.dart';
+import 'package:flutter_frontend/screens/reports_screen.dart';
+import 'package:flutter_frontend/services/cash_float_service.dart';
+import 'package:flutter_frontend/services/printer_service.dart';
+import 'package:flutter_frontend/services/report_service.dart';
+import 'package:flutter_frontend/services/terminal_service.dart';
+import 'package:flutter_frontend/widgets/app_header.dart';
+import 'package:flutter_frontend/widgets/thermal_receipt_preview.dart';
+
+const _testUser = UserModel(
+  id: 1,
+  businessId: '100',
+  companyName: 'IQ Bistro Test',
+  username: 'admin',
+  email: 'admin@iq.test',
+  phone: '9876543210',
+  industry: 'Restaurant',
+  role: 'Admin',
+);
+
+const _primaryTerminal = TerminalModel(
+  id: 1,
+  businessId: '100',
+  terminalName: 'Front Counter POS',
+  terminalCode: 'POS-01',
+  terminalType: 'Primary',
+  status: 'Active',
+  printReceipt: true,
+);
+
+const _subTerminal = TerminalModel(
+  id: 2,
+  businessId: '100',
+  terminalName: 'Patio Handheld',
+  terminalCode: 'SUB-01',
+  terminalType: 'Sub',
+  status: 'Active',
+  printReceipt: false,
+);
+
+Map<String, dynamic> _sampleTodaysPayload() {
+  final today = ReportService.formatLocalDate(DateTime.now());
+  return {
+    'success': true,
+    'date': today,
+    'summary': {
+      'shift_id': null,
+      'shift_number': 'TODAY-$today',
+      'terminal_id': null,
+      'terminal_name': 'All Terminals (Consolidated)',
+      'terminal_type': 'All',
+      'is_terminal_report': false,
+      'is_todays_report': true,
+      'status': 'Closed',
+      'opened_at': '$today 09:00:00',
+      'closed_at': '$today 22:00:00',
+      'opened_by': 'All Shifts',
+      'closed_by': 'System Date',
+      'opening_float': 1000.0,
+      'cash_in': 250.0,
+      'cash_out': 100.0,
+      'cash_sales': 3200.0,
+      'cash_order_count': 4,
+      'cash_refunds': 200.0,
+      'cash_refund_count': 1,
+      'non_cash_refunds': 0.0,
+      'non_cash_refund_count': 0,
+      'total_refunds': 200.0,
+      'total_refund_count': 1,
+      'card_sales': 1500.0,
+      'card_order_count': 2,
+      'upi_sales': 800.0,
+      'upi_order_count': 1,
+      'other_sales': 0.0,
+      'other_order_count': 0,
+      'total_order_count': 7,
+      'payment_breakdown': [
+        {'payment_method': 'Cash', 'order_count': 4, 'total_amount': 3200.0},
+        {'payment_method': 'Card', 'order_count': 2, 'total_amount': 1500.0},
+        {'payment_method': 'UPI', 'order_count': 1, 'total_amount': 800.0},
+      ],
+      'gross_sales': 5500.0,
+      'net_sales': 5300.0,
+      'z_report_revenue': {
+        'gross_sales': 5500.0,
+        'discount': 150.0,
+        'coupons': 250.0,
+        'gst': 255.0,
+        'net_sales': 4845.0,
+        'total_collection': 4845.0,
+        'coupon_breakdown': {
+          'discount_items': [
+            {'title': 'Lunch Deal', 'amount': 100.0},
+          ],
+          'total_coupon_discount': 100.0,
+          'promo_code_items': [
+            {'title': 'SAVE50', 'amount': 50.0},
+          ],
+          'total_coupon_promo_code': 50.0,
+          'voucher_items': [
+            {'title': 'VIP Voucher', 'amount': 100.0},
+          ],
+          'total_coupon_voucher': 100.0,
+          'total_coupons': 250.0,
+        },
+      },
+      'expected_cash': 4150.0,
+      'actual_cash': 4150.0,
+      'discrepancy': 0.0,
+    },
+  };
+}
+
+Map<String, dynamic> _sampleProductPayload() {
+  final today = ReportService.formatLocalDate(DateTime.now());
+  return {
+    'success': true,
+    'date': today,
+    'categories': [
+      {
+        'category_name': 'Pizza',
+        'total_sales': 1200.0,
+        'products': [
+          {
+            'product_id': 11,
+            'product_name': 'Margherita',
+            'qty_sold': 10,
+            'refund_qty': 2,
+            'net_qty': 8,
+            'net_amount': 800.0,
+          },
+          {
+            'product_id': 12,
+            'product_name': 'Pepperoni Feast',
+            'qty_sold': 5,
+            'refund_qty': 1,
+            'net_qty': 4,
+            'net_amount': 400.0,
+          },
+        ],
+      },
+      {
+        'category_name': 'Beverages',
+        'total_sales': 640.0,
+        'products': [
+          {
+            'product_id': 21,
+            'product_name': 'Cold Coffee',
+            'qty_sold': 8,
+            'refund_qty': 0,
+            'net_qty': 8,
+            'net_amount': 640.0,
+          },
+        ],
+      },
+    ],
+    'summary': {
+      'total_categories': 2,
+      'total_products': 3,
+      'total_qty_sold': 23,
+      'total_refund_qty': 3,
+      'total_net_qty': 20,
+      'total_product_sales': 1840.0,
+    },
+  };
+}
+
+Map<String, dynamic> _sampleHourlyPayload() {
+  final today = ReportService.formatLocalDate(DateTime.now());
+  return {
+    'success': true,
+    'date': today,
+    'hours': [
+      {
+        'hour': 12,
+        'label': '12:00 - 12:59',
+        'order_count': 3,
+        'gross_sales': 1000.0,
+        'gst': 45.0,
+        'discount': 50.0,
+        'coupon': 50.0,
+        'net_sales': 945.0,
+      },
+      {
+        'hour': 14,
+        'label': '14:00 - 14:59',
+        'order_count': 2,
+        'gross_sales': 600.0,
+        'gst': 30.0,
+        'discount': 0.0,
+        'coupon': 0.0,
+        'net_sales': 630.0,
+      },
+    ],
+    'summary': {
+      'active_hours': 2,
+      'total_orders': 5,
+      'gross_sales': 1600.0,
+      'gst': 75.0,
+      'discount': 50.0,
+      'coupon': 50.0,
+      'net_sales': 1575.0,
+    },
+  };
+}
+
+void _installMockClients({
+  required List<String> recordedRequests,
+  bool includeProductCategoriesLong = false,
+}) {
+  final today = ReportService.formatLocalDate(DateTime.now());
+
+  final mockClient = MockClient((req) async {
+    recordedRequests.add('${req.method} ${req.url.path}');
+    if (req.url.path == '/api/reports/today') {
+      return http.Response(jsonEncode(_sampleTodaysPayload()), 200);
+    }
+    if (req.url.path == '/api/reports/products') {
+      final payload = _sampleProductPayload();
+      if (includeProductCategoriesLong) {
+        final extraProducts = List.generate(
+          20,
+          (i) => {
+            'product_id': 100 + i,
+            'product_name': 'Item Row $i',
+            'qty_sold': 3,
+            'refund_qty': 0,
+            'net_qty': 3,
+            'net_amount': 300.0,
+          },
+        );
+        (payload['categories'] as List).add({
+          'category_name': 'Main Course',
+          'total_sales': 6000.0,
+          'products': extraProducts,
+        });
+      }
+      return http.Response(jsonEncode(payload), 200);
+    }
+    if (req.url.path == '/api/reports/hourly') {
+      return http.Response(jsonEncode(_sampleHourlyPayload()), 200);
+    }
+    if (req.url.path == '/api/terminals') {
+      return http.Response(
+        jsonEncode({
+          'success': true,
+          'terminals': [_primaryTerminal.toJson(), _subTerminal.toJson()],
+        }),
+        200,
+      );
+    }
+    if (req.url.path == '/api/cash-float/terminal-report') {
+      final tid = int.tryParse(req.url.queryParameters['terminalId'] ?? '') ?? 1;
+      final isSub = tid == 2;
+      return http.Response(
+        jsonEncode({
+          'success': true,
+          'date': today,
+          'selected_terminal': {
+            'terminal_id': tid,
+            'terminal_name':
+                isSub ? _subTerminal.terminalName : _primaryTerminal.terminalName,
+            'terminal_type': isSub ? 'Sub' : 'Primary',
+            'summary': {
+              'shift_count': 1,
+              'order_count': 4,
+              'cash_sales': isSub ? 400.0 : 1200.0,
+              'gross_sales': isSub ? 400.0 : 2000.0,
+              'net_sales': isSub ? 400.0 : 2000.0,
+              'z_report_revenue': {
+                'gross_sales': isSub ? 400.0 : 2000.0,
+                'discount': isSub ? 20.0 : 50.0,
+                'coupons': isSub ? 30.0 : 75.0,
+                'gst': isSub ? 17.5 : 93.75,
+                'net_sales': isSub ? 332.5 : 1781.25,
+                'total_collection': isSub ? 332.5 : 1781.25,
+                'coupon_breakdown': {
+                  'discount_items': [
+                    {'title': 'Sub Deal', 'amount': isSub ? 10.0 : 25.0},
+                  ],
+                  'total_coupon_discount': isSub ? 10.0 : 25.0,
+                  'promo_code_items': [
+                    {'title': 'TERM10', 'amount': isSub ? 10.0 : 25.0},
+                  ],
+                  'total_coupon_promo_code': isSub ? 10.0 : 25.0,
+                  'voucher_items': [
+                    {'title': 'Gift Card', 'amount': isSub ? 10.0 : 25.0},
+                  ],
+                  'total_coupon_voucher': isSub ? 10.0 : 25.0,
+                  'total_coupons': isSub ? 30.0 : 75.0,
+                },
+              },
+            },
+          },
+          'shifts': [
+            {'id': 55, 'shift_number': 'SHIFT-55', 'status': 'Closed'},
+          ],
+        }),
+        200,
+      );
+    }
+    if (req.url.path == '/api/cash-float/summary/55') {
+      final tid = int.tryParse(req.url.queryParameters['terminalId'] ?? '') ?? 1;
+      final isSub = tid == 2;
+      return http.Response(
+        jsonEncode({
+          'success': true,
+          'summary': {
+            'shift_id': 55,
+            'shift_number': 'SHIFT-55',
+            'terminal_id': tid,
+            'terminal_name':
+                isSub ? _subTerminal.terminalName : _primaryTerminal.terminalName,
+            'terminal_type': isSub ? 'Sub' : 'Primary',
+            'is_terminal_report': true,
+            'status': 'Closed',
+            'opened_at': '$today 09:00:00',
+            'closed_at': '$today 21:00:00',
+            'opened_by': 'admin',
+            'closed_by': 'admin',
+            'opening_float': isSub ? 0.0 : 500.0,
+            'cash_in': 0.0,
+            'cash_out': 0.0,
+            'cash_sales': isSub ? 400.0 : 1200.0,
+            'cash_order_count': isSub ? 1 : 2,
+            'cash_refunds': 0.0,
+            'cash_refund_count': 0,
+            'total_refunds': 0.0,
+            'card_sales': isSub ? 0.0 : 800.0,
+            'card_order_count': isSub ? 0 : 2,
+            'upi_sales': 0.0,
+            'upi_order_count': 0,
+            'other_sales': 0.0,
+            'other_order_count': 0,
+            'payment_breakdown': [
+              {
+                'payment_method': 'Cash',
+                'order_count': isSub ? 1 : 2,
+                'total_amount': isSub ? 400.0 : 1200.0,
+              },
+              if (!isSub)
+                {'payment_method': 'Card', 'order_count': 2, 'total_amount': 800.0},
+            ],
+            'gross_sales': isSub ? 400.0 : 2000.0,
+            'net_sales': isSub ? 400.0 : 2000.0,
+            'z_report_revenue': {
+              'gross_sales': isSub ? 400.0 : 2000.0,
+              'discount': isSub ? 20.0 : 50.0,
+              'coupons': isSub ? 30.0 : 75.0,
+              'gst': isSub ? 17.5 : 93.75,
+              'net_sales': isSub ? 332.5 : 1781.25,
+              'total_collection': isSub ? 332.5 : 1781.25,
+              'coupon_breakdown': {
+                'discount_items': [
+                  {'title': 'Sub Deal', 'amount': isSub ? 10.0 : 25.0},
+                ],
+                'total_coupon_discount': isSub ? 10.0 : 25.0,
+                'promo_code_items': [
+                  {'title': 'TERM10', 'amount': isSub ? 10.0 : 25.0},
+                ],
+                'total_coupon_promo_code': isSub ? 10.0 : 25.0,
+                'voucher_items': [
+                  {'title': 'Gift Card', 'amount': isSub ? 10.0 : 25.0},
+                ],
+                'total_coupon_voucher': isSub ? 10.0 : 25.0,
+                'total_coupons': isSub ? 30.0 : 75.0,
+              },
+            },
+            'expected_cash': isSub ? 400.0 : 1700.0,
+            'actual_cash': isSub ? null : 1700.0,
+            'discrepancy': isSub ? null : 0.0,
+          },
+        }),
+        200,
+      );
+    }
+    return http.Response('{"success":false,"message":"Not found"}', 404);
+  });
+
+  ReportService.instance.client = mockClient;
+  TerminalService.instance.client = mockClient;
+  CashFloatService.instance.client = mockClient;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  GoogleFonts.config.allowRuntimeFetching = false;
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({
+      AppConstants.prefToken: 'test-token',
+      AppConstants.prefUser: _testUser.toJsonString(),
+      AppConstants.prefTerminal: _primaryTerminal.toJsonString(),
+    });
+    PrinterService.instance.resetMigrationCache();
+    await TerminalService.instance.loadStoredTerminal();
+  });
+
+  group('ESC/POS Thermal Line Builders', () {
+    test('buildShiftZReport matches encodeThermalReceiptLines(buildShiftZReportLines)', () {
+      final summary = Map<String, dynamic>.from(
+        _sampleTodaysPayload()['summary'] as Map,
+      );
+
+      final directBytes = buildShiftZReport(
+        businessName: 'IQ Bistro Test',
+        addrLine1: '100 Main Road',
+        phoneNumber: '9876543210',
+        summary: summary,
+        paperSize: PaperSize.mm80,
+      );
+      final lineBytes = encodeThermalReceiptLines(
+        buildShiftZReportLines(
+          businessName: 'IQ Bistro Test',
+          addrLine1: '100 Main Road',
+          phoneNumber: '9876543210',
+          summary: summary,
+          paperSize: PaperSize.mm80,
+        ),
+      );
+
+      expect(directBytes, equals(lineBytes));
+    });
+
+    test('buildProductReportLines formats category headers, separators, refund quantities, and total sales', () {
+      final payload = _sampleProductPayload();
+      final lines = buildProductReportLines(
+        businessName: 'IQ Bistro Test',
+        targetDate: payload['date'] as String,
+        categories: (payload['categories'] as List)
+            .cast<Map<String, dynamic>>(),
+        summary: payload['summary'] as Map<String, dynamic>,
+        paperSize: PaperSize.mm80,
+        printedAt: '2026-11-12 18:00',
+      );
+      final joined = lines.map((l) => l.text).join('\n');
+
+      expect(joined, contains('PRODUCT REPORT'));
+      expect(joined, contains('Category: Pizza'));
+      expect(joined, contains('Margherita'));
+      expect(joined, contains('Qty: 10'));
+      expect(joined, contains('Refund Qty: 2'));
+      expect(joined, contains('Net Qty: 8'));
+      expect(joined, contains('Amount: Rs 800.00'));
+      expect(joined, contains('Category: Beverages'));
+      expect(joined, contains('Total Product Sales:'));
+      expect(joined, contains('Rs 1840.00'));
+
+      // 58mm narrow build should also produce identical bytes helper cleanly
+      final bytes58 = buildProductReport(
+        businessName: 'IQ Bistro Test',
+        targetDate: payload['date'] as String,
+        categories: (payload['categories'] as List)
+            .cast<Map<String, dynamic>>(),
+        summary: payload['summary'] as Map<String, dynamic>,
+        paperSize: PaperSize.mm58,
+        printedAt: '2026-11-12 18:00',
+      );
+      expect(bytes58, isNotEmpty);
+    });
+
+    test('buildHourlyReportLines prints active hours with Gross Sales, GST, Discount, Coupon, Net Sales and daily totals', () {
+      final payload = _sampleHourlyPayload();
+      final lines = buildHourlyReportLines(
+        businessName: 'IQ Bistro Test',
+        targetDate: payload['date'] as String,
+        hours: (payload['hours'] as List).cast<Map<String, dynamic>>(),
+        summary: payload['summary'] as Map<String, dynamic>,
+        paperSize: PaperSize.mm80,
+        printedAt: '2026-11-12 18:00',
+      );
+      final joined = lines.map((l) => l.text).join('\n');
+
+      expect(joined, contains('HOURLY REPORT'));
+      expect(joined, contains('12:00 - 12:59'));
+      expect(joined, contains('Gross Sales:'));
+      expect(joined, contains('GST:'));
+      expect(joined, contains('Discount:'));
+      expect(joined, contains('Coupon:'));
+      expect(joined, contains('Net Sales:'));
+      expect(joined, contains('--- DAILY TOTALS ---'));
+      expect(joined, contains('Total Net Sales:'));
+      expect(joined, contains('Rs 1575.00'));
+    });
+  });
+
+  group('Header Settings Dropdown & Reports Navigation', () {
+    testWidgets('Settings dropdown displays Reports directly above Analysis and selects PosSection.reports', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1400, 800);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      PosSection? chosen;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                AppHeader(
+                  activeSection: PosSection.quickSale,
+                  onSectionSelected: (s) => chosen = s,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+
+      final reportsFinder = find.text('Reports');
+      final analysisFinder = find.text('Analysis');
+      expect(reportsFinder, findsOneWidget);
+      expect(analysisFinder, findsOneWidget);
+
+      final reportsRect = tester.getRect(reportsFinder);
+      final analysisRect = tester.getRect(analysisFinder);
+      expect(reportsRect.bottom, lessThanOrEqualTo(analysisRect.top));
+
+      await tester.tap(reportsFinder);
+      await tester.pumpAndSettle();
+      expect(chosen, PosSection.reports);
+    });
+  });
+
+  group('ReportsScreen Widget Behaviour', () {
+    testWidgets("defaults to Today's Report with left/right layout and switches cleanly between Product, Hourly, and Terminal Shift reports", (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1366, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final requests = <String>[];
+      _installMockClients(
+        recordedRequests: requests,
+        includeProductCategoriesLong: true,
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(body: ReportsScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Default selection = Today's Report, NO Dropdown on Reports screen.
+      expect(find.byType(DropdownButton<Object>), findsNothing);
+      expect(find.text("Today's Report"), findsWidgets);
+
+      final leftHeaderFinder = find.byKey(const Key('reports_left_header'));
+      final rightHeaderFinder = find.byKey(const Key('reports_right_header'));
+      expect(leftHeaderFinder, findsOneWidget);
+      expect(rightHeaderFinder, findsOneWidget);
+      expect(
+        find.descendant(of: leftHeaderFinder, matching: find.text('Reports')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: rightHeaderFinder,
+          matching: find.text("Today's Report"),
+        ),
+        findsOneWidget,
+      );
+
+      final leftRect = tester.getRect(leftHeaderFinder);
+      final rightRect = tester.getRect(rightHeaderFinder);
+      expect(leftRect.top, equals(rightRect.top));
+      expect(leftRect.bottom, equals(rightRect.bottom));
+      expect(leftRect.height, equals(rightRect.height));
+
+      expect(find.byType(ThermalReceiptPreview), findsOneWidget);
+      expect(find.textContaining('*** SHIFT Z-REPORT ***'), findsOneWidget);
+      expect(find.textContaining('All Terminals (Consolidated)'), findsOneWidget);
+      expect(find.textContaining('Expected in Drawer:'), findsOneWidget);
+      expect(find.textContaining('Rs 4150.00'), findsWidgets);
+      expect(find.textContaining('--- DISCOUNT ---'), findsOneWidget);
+      expect(find.textContaining('--- COUPONS ---'), findsOneWidget);
+      expect(find.textContaining('1. COUPON DISCOUNT'), findsOneWidget);
+      expect(find.textContaining('Lunch Deal'), findsOneWidget);
+      expect(find.textContaining('2. COUPON PROMO CODE'), findsOneWidget);
+      expect(find.textContaining('SAVE50'), findsOneWidget);
+      expect(find.textContaining('3. COUPON VOUCHER'), findsOneWidget);
+      expect(find.textContaining('VIP Voucher'), findsOneWidget);
+      expect(find.textContaining('TOTAL COUPONS:'), findsOneWidget);
+      expect(find.textContaining('--- TOTAL SHIFT REVENUE ---'), findsOneWidget);
+      expect(find.textContaining('GROSS SALES:'), findsOneWidget);
+      expect(find.textContaining('Rs 5500.00'), findsWidgets);
+      expect(find.textContaining('GST:'), findsOneWidget);
+      expect(find.textContaining('NET SALES:'), findsOneWidget);
+      expect(find.textContaining('TOTAL COLLECTION:'), findsOneWidget);
+      expect(find.textContaining('Rs 4845.00'), findsWidgets);
+      expect(requests, contains('GET /api/reports/today'));
+
+      // Switch to Product Report
+      await tester.tap(find.text('Product Report').first);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('PRODUCT REPORT'), findsOneWidget);
+      expect(find.textContaining('Category: Pizza'), findsOneWidget);
+      expect(find.textContaining('Category: Beverages'), findsOneWidget);
+      expect(find.textContaining('Margherita'), findsOneWidget);
+      expect(find.textContaining('Refund Qty: 2'), findsOneWidget);
+      expect(find.textContaining('Rs 1840.00'), findsOneWidget);
+      expect(requests, contains('GET /api/reports/products'));
+
+      // Verify vertical scrolling works on lengthy Product Report preview
+      final previewFinder = find.byType(ThermalReceiptPreview);
+      final scrollable = find.descendant(
+        of: previewFinder,
+        matching: find.byType(SingleChildScrollView),
+      );
+      expect(scrollable, findsOneWidget);
+      await tester.drag(scrollable, const Offset(0, -400));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // Switch to Hourly Report
+      await tester.tap(find.text('Hourly Report').first);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('HOURLY REPORT'), findsOneWidget);
+      expect(find.textContaining('12:00 - 12:59'), findsOneWidget);
+      expect(find.textContaining('14:00 - 14:59'), findsOneWidget);
+      expect(find.textContaining('Gross Sales:'), findsWidgets);
+      expect(find.textContaining('GST:'), findsWidgets);
+      expect(find.textContaining('Discount:'), findsWidgets);
+      expect(find.textContaining('Coupon:'), findsWidgets);
+      expect(find.textContaining('Net Sales:'), findsWidgets);
+      expect(requests, contains('GET /api/reports/hourly'));
+
+      // Click Terminal Shift Report -> opens Select Terminal dialog
+      await tester.tap(find.text('Terminal Shift Report').first);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(Dialog), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.text('Select Terminal'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Front Counter POS'), findsOneWidget);
+      expect(find.text('Patio Handheld'), findsOneWidget);
+
+      // Pick Patio Handheld (Sub terminal)
+      await tester.tap(find.text('Patio Handheld'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('TERMINAL Z-REPORT'), findsOneWidget);
+      expect(find.textContaining('Patio Handheld (Sub)'), findsWidgets);
+      expect(find.textContaining('SHIFT-55'), findsWidgets);
+      expect(find.textContaining('Expected in Drawer:'), findsOneWidget);
+      expect(find.textContaining('--- DISCOUNT ---'), findsOneWidget);
+      expect(find.textContaining('--- COUPONS ---'), findsOneWidget);
+      expect(find.textContaining('1. COUPON DISCOUNT'), findsOneWidget);
+      expect(find.textContaining('Sub Deal'), findsOneWidget);
+      expect(find.textContaining('2. COUPON PROMO CODE'), findsOneWidget);
+      expect(find.textContaining('TERM10'), findsOneWidget);
+      expect(find.textContaining('3. COUPON VOUCHER'), findsOneWidget);
+      expect(find.textContaining('Gift Card'), findsOneWidget);
+      expect(find.textContaining('TOTAL COUPONS:'), findsOneWidget);
+      expect(find.textContaining('--- TOTAL SHIFT REVENUE ---'), findsOneWidget);
+      expect(find.textContaining('GROSS SALES:'), findsOneWidget);
+      expect(find.textContaining('GST:'), findsOneWidget);
+      expect(find.textContaining('NET SALES:'), findsOneWidget);
+      expect(find.textContaining('TOTAL COLLECTION:'), findsOneWidget);
+      expect(find.textContaining('Rs 332.50'), findsWidgets);
+      expect(requests, contains('GET /api/cash-float/terminal-report'));
+      expect(requests, contains('GET /api/cash-float/summary/55'));
+    });
+
+    testWidgets('Print Report respects PrintGate on Sub terminal and reports missing printer cleanly on Primary', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1366, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      _installMockClients(recordedRequests: []);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(body: ReportsScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Primary terminal with no printer configured -> clear SnackBar error
+      await tester.tap(find.text('Print Report'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.textContaining('No active printer'), findsOneWidget);
+
+      // Dismiss/expire first snackbar cleanly
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+
+      // Switch active device to Sub terminal -> PrintGate snackbar explains rule
+      SharedPreferences.setMockInitialValues({
+        AppConstants.prefToken: 'test-token',
+        AppConstants.prefUser: _testUser.toJsonString(),
+        AppConstants.prefTerminal: _subTerminal.toJsonString(),
+      });
+      await TerminalService.instance.loadStoredTerminal();
+
+      await tester.tap(find.text('Print Report'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.textContaining('Sub terminal'), findsOneWidget);
+    });
+
+    testWidgets("keeps left Reports header and right Today's Report header aligned across medium-wide viewports and renders cleanly on compact width", (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(820, 720);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      _installMockClients(recordedRequests: []);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(body: ReportsScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final leftRect = tester.getRect(find.byKey(const Key('reports_left_header')));
+      final rightRect = tester.getRect(find.byKey(const Key('reports_right_header')));
+      expect(leftRect.top, equals(rightRect.top));
+      expect(leftRect.bottom, equals(rightRect.bottom));
+      expect(leftRect.height, equals(rightRect.height));
+      expect(tester.takeException(), isNull);
+
+      // Compact (<720) switches cleanly without errors
+      tester.view.physicalSize = const Size(640, 800);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('reports_right_header')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
+}

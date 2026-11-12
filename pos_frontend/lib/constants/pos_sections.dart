@@ -15,6 +15,7 @@ enum PosSection {
   cashShifts,
   inventory,
   categories,
+  reports,
   analysis,
   barcodeScanner,
   printers,
@@ -47,6 +48,8 @@ extension PosSectionInfo on PosSection {
         return 'Inventory';
       case PosSection.categories:
         return 'Category';
+      case PosSection.reports:
+        return 'Reports';
       case PosSection.analysis:
         return 'Analysis';
       case PosSection.barcodeScanner:
@@ -86,6 +89,8 @@ extension PosSectionInfo on PosSection {
         return Icons.inventory_2_rounded;
       case PosSection.categories:
         return Icons.category_rounded;
+      case PosSection.reports:
+        return Icons.summarize_rounded;
       case PosSection.analysis:
         return Icons.analytics_rounded;
       case PosSection.barcodeScanner:
@@ -138,6 +143,7 @@ const List<PosSection> kHeaderSettingsSections = [
   PosSection.salesHistory,
   PosSection.inventory,
   PosSection.categories,
+  PosSection.reports,
   PosSection.analysis,
   PosSection.settings,
 ];

@@ -932,6 +932,433 @@ void main() {
       await tester.tap(find.text('Done'));
       await _settle(tester);
     });
+
+    testWidgets(
+      'keeps Normal Discount and Coupon before Kitchen In, but clears both when products are added or removed after Kitchen In',
+      (tester) async {
+        final postedOrders = <Map<String, dynamic>>[];
+        final statusUpdates = <Map<String, dynamic>>[];
+        Map<String, dynamic>? savedTable1Order;
+        var table2Scenario = 1;
+
+        final dinePromo = _couponJson(
+          id: 21,
+          name: 'Dine Promo',
+          code: 'DINE100',
+          couponType: 'Discount',
+          discountValue: 100.0,
+          minPurchaseAmount: 500.0,
+          minQuantity: 1,
+        );
+
+        final client = MockClient((request) async {
+          final path = request.url.path;
+          final query = request.url.queryParameters;
+
+          if (path.startsWith('/api/settings')) {
+            return _json({
+              'success': true,
+              'settings': {
+                'tax_percentage': '5.0',
+                'product_grid_columns': 4,
+                'show_product_images': true,
+              },
+            });
+          }
+          if (path.endsWith('/api/coupons/available')) {
+            return _json({
+              'success': true,
+              'coupons': [dinePromo],
+            });
+          }
+          if (path.endsWith('/api/coupons/validate')) {
+            return _json({'success': true, 'coupon': dinePromo});
+          }
+          if (path == '/api/orders' && request.method == 'GET') {
+            if (query['table_id'] == '1') {
+              return _json({
+                'success': true,
+                'orders': savedTable1Order == null ? [] : [savedTable1Order],
+              });
+            }
+            if (query['table_id'] == '2') {
+              if (table2Scenario == 1) {
+                // Reopened KitchenIn order with BOTH fixed discount ₹50 + DINE100
+                return _json({
+                  'success': true,
+                  'orders': [
+                    {
+                      'id': 888,
+                      'order_number': 'ORD-888',
+                      'order_type': 'DineIn',
+                      'order_status': 'KitchenIn',
+                      'discount_type': 'fixed',
+                      'discount_value': 50.0,
+                      'discount_amount': 50.0,
+                      'applied_coupon_id': 21,
+                      'applied_coupon_code': 'DINE100',
+                      'coupon_deduction_mode': 'before_gst',
+                      'coupon_details': {
+                        'coupon_id': 21,
+                        'coupon_name': 'Dine Promo',
+                        'coupon_code': 'DINE100',
+                        'coupon_type': 'Discount',
+                        'discount_type': 'fixed',
+                        'coupon_value': 100.0,
+                        'deduction_mode': 'before_gst',
+                        'coupon': dinePromo,
+                      },
+                      'items': [
+                        {
+                          'product_id': 1,
+                          'product_name': 'Royal Platter',
+                          'quantity': 1,
+                          'price': 1000.0,
+                        },
+                      ],
+                    },
+                  ],
+                });
+              } else if (table2Scenario == 2) {
+                // Reopened KitchenIn order with % discount 10% + DINE100 and 2 items (remaining subtotal still satisfies coupon!)
+                return _json({
+                  'success': true,
+                  'orders': [
+                    {
+                      'id': 888,
+                      'order_number': 'ORD-888',
+                      'order_type': 'DineIn',
+                      'order_status': 'KitchenIn',
+                      'discount_type': 'percentage',
+                      'discount_value': 10.0,
+                      'discount_amount': 210.0,
+                      'applied_coupon_id': 21,
+                      'applied_coupon_code': 'DINE100',
+                      'coupon_deduction_mode': 'before_gst',
+                      'coupon_details': {
+                        'coupon_id': 21,
+                        'coupon_name': 'Dine Promo',
+                        'coupon_code': 'DINE100',
+                        'coupon_type': 'Discount',
+                        'discount_type': 'fixed',
+                        'coupon_value': 100.0,
+                        'deduction_mode': 'before_gst',
+                        'coupon': dinePromo,
+                      },
+                      'items': [
+                        {
+                          'product_id': 1,
+                          'product_name': 'Royal Platter',
+                          'quantity': 2,
+                          'price': 1000.0,
+                        },
+                        {
+                          'product_id': 3,
+                          'product_name': 'Pasta Dish',
+                          'quantity': 1,
+                          'price': 100.0,
+                        },
+                      ],
+                    },
+                  ],
+                });
+              } else if (table2Scenario == 3) {
+                // Only Normal Discount applied
+                return _json({
+                  'success': true,
+                  'orders': [
+                    {
+                      'id': 888,
+                      'order_number': 'ORD-888',
+                      'order_type': 'DineIn',
+                      'order_status': 'KitchenIn',
+                      'discount_type': 'fixed',
+                      'discount_value': 50.0,
+                      'discount_amount': 50.0,
+                      'items': [
+                        {
+                          'product_id': 1,
+                          'product_name': 'Royal Platter',
+                          'quantity': 1,
+                          'price': 1000.0,
+                        },
+                        {
+                          'product_id': 3,
+                          'product_name': 'Pasta Dish',
+                          'quantity': 1,
+                          'price': 100.0,
+                        },
+                      ],
+                    },
+                  ],
+                });
+              } else {
+                // Scenario 4: Only Coupon applied (DINE100)
+                return _json({
+                  'success': true,
+                  'orders': [
+                    {
+                      'id': 888,
+                      'order_number': 'ORD-888',
+                      'order_type': 'DineIn',
+                      'order_status': 'KitchenIn',
+                      'discount_type': 'none',
+                      'discount_value': 0.0,
+                      'applied_coupon_id': 21,
+                      'applied_coupon_code': 'DINE100',
+                      'coupon_deduction_mode': 'before_gst',
+                      'coupon_details': {
+                        'coupon_id': 21,
+                        'coupon_name': 'Dine Promo',
+                        'coupon_code': 'DINE100',
+                        'coupon_type': 'Discount',
+                        'discount_type': 'fixed',
+                        'coupon_value': 100.0,
+                        'deduction_mode': 'before_gst',
+                        'coupon': dinePromo,
+                      },
+                      'items': [
+                        {
+                          'product_id': 1,
+                          'product_name': 'Royal Platter',
+                          'quantity': 1,
+                          'price': 1000.0,
+                        },
+                      ],
+                    },
+                  ],
+                });
+              }
+            }
+            return _json({'success': true, 'orders': []});
+          }
+          if (path == '/api/orders' && request.method == 'POST') {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            postedOrders.add(body);
+            if (body['table_id'] == 1) {
+              savedTable1Order = {
+                'id': 890,
+                'order_number': 'ORD-890',
+                'order_type': 'DineIn',
+                'order_status': 'KitchenIn',
+                'discount_type': body['discount_type'],
+                'discount_value': body['discount_value'],
+                'discount_amount': body['discount_amount'],
+                'applied_coupon_id': body['coupon_id'],
+                'applied_coupon_code': body['coupon_code'],
+                'coupon_deduction_mode': body['coupon_id'] != null ? 'before_gst' : null,
+                if (body['coupon_id'] != null)
+                  'coupon_details': {
+                    'coupon_id': 21,
+                    'coupon_name': 'Dine Promo',
+                    'coupon_code': 'DINE100',
+                    'coupon_type': 'Discount',
+                    'discount_type': 'fixed',
+                    'coupon_value': 100.0,
+                    'deduction_mode': 'before_gst',
+                    'coupon': dinePromo,
+                  },
+                'items': body['items'],
+              };
+            }
+            return _json({
+              'success': true,
+              'order_id': body['table_id'] == 1 ? 890 : 888,
+              'order_number': body['table_id'] == 1 ? 'ORD-890' : 'ORD-888',
+              'grand_total': body['grand_total'] ?? 0.0,
+              'tax_amount': body['tax_amount'] ?? 0.0,
+            });
+          }
+          if (path.contains('/kitchen-pending')) {
+            return _json({
+              'success': true,
+              'kitchen_sent': <String, int>{},
+            });
+          }
+          if (path.startsWith('/api/orders/') && path.endsWith('/status') && request.method == 'PUT') {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            statusUpdates.add(body);
+            return _json({
+              'success': true,
+              'grand_total': 1050.0,
+              'tax_amount': 50.0,
+            });
+          }
+          if (path.startsWith('/api/tables/') && request.method == 'PUT') {
+            return _json({'success': true});
+          }
+          if (path.startsWith('/api/payment-methods')) {
+            return _json({
+              'success': true,
+              'payment_methods': [
+                {'id': 1, 'name': 'Cash', 'code': 'cash', 'available_in': 'Both', 'is_enabled': 1},
+              ],
+            });
+          }
+          return _json({'success': true});
+        });
+
+        await _setupPosEnvironment(client: client);
+
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(1500, 950);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(const MaterialApp(home: Scaffold(body: DineInScreen())));
+        await _settle(tester);
+
+        // 1. BEFORE Kitchen In on Table 1: adding/removing items keeps BOTH Normal Discount & Coupon
+        await tester.tap(find.text('Table 1'));
+        await _settle(tester);
+        await tester.tap(find.text('Royal Platter').first);
+        await _settle(tester);
+
+        await tester.tap(find.text('Add Discount'));
+        await _settle(tester);
+        await tester.tap(find.text('₹50'));
+        await _settle(tester);
+        await tester.tap(find.text('Apply'));
+        await _settle(tester);
+        expect(find.text('Discount: ₹50.0'), findsOneWidget);
+
+        await tester.tap(find.text('Apply Coupon'));
+        await _settle(tester);
+        await tester.tap(find.text('Dine Promo'));
+        await _settle(tester);
+        expect(find.text('Dine Promo (DINE100)'), findsOneWidget);
+
+        // Add Pasta Dish before Kitchen In -> discount and coupon remain
+        await tester.tap(find.text('Pasta Dish').first);
+        await _settle(tester);
+        expect(find.text('Discount: ₹50.0'), findsOneWidget);
+        expect(find.text('Dine Promo (DINE100)'), findsOneWidget);
+
+        // Remove Pasta Dish before Kitchen In -> discount and coupon remain
+        await tester.tap(find.byIcon(Icons.delete_outline_rounded).last);
+        await _settle(tester);
+        expect(find.text('Discount: ₹50.0'), findsOneWidget);
+        expect(find.text('Dine Promo (DINE100)'), findsOneWidget);
+
+        // Move Table 1 to Kitchen In with both Normal Discount & Coupon applied
+        await tester.tap(find.text('Kitchen In'));
+        await _settle(tester);
+        expect(postedOrders.length, 1);
+        expect(postedOrders[0]['discount_type'], 'fixed');
+        expect(postedOrders[0]['discount_value'], 50.0);
+        expect(postedOrders[0]['coupon_id'], 21);
+        await tester.tap(find.text('Done'));
+        await _settle(tester);
+
+        // Reopen Table 1 (same-session flow) -> increment quantity via '+' stepper -> BOTH removed
+        await tester.tap(find.text('Table 1'));
+        await _settle(tester);
+        expect(find.text('Discount: ₹50.0'), findsOneWidget);
+        expect(find.text('Dine Promo (DINE100)'), findsOneWidget);
+
+        await tester.tap(find.byIcon(Icons.add).first);
+        await _settle(tester);
+        expect(find.text('Discount: ₹50.0'), findsNothing);
+        expect(find.text('Add Discount'), findsOneWidget);
+        expect(find.text('Dine Promo (DINE100)'), findsNothing);
+        expect(find.text('Apply Coupon'), findsOneWidget);
+        expect(
+          find.text('Discount and coupon removed because items were modified after Kitchen In.'),
+          findsOneWidget,
+        );
+        await tester.pump(const Duration(seconds: 3));
+        await _settle(tester);
+
+        await tester.tap(find.text('Kitchen In'));
+        await _settle(tester);
+        expect(postedOrders.length, 2);
+        expect(postedOrders[1]['discount_type'], 'none');
+        expect(postedOrders[1]['discount_value'], 0.0);
+        expect(postedOrders[1]['discount_amount'], 0.0);
+        expect(postedOrders[1].containsKey('coupon_id'), isFalse);
+        await tester.tap(find.text('Done'));
+        await _settle(tester);
+
+        // 2. Reopened KitchenIn order on Table 2 -> add product card, then remove back to alreadySentToKitchen == true -> Complete sends remove_coupon + none
+        table2Scenario = 1;
+        await tester.tap(find.text('Table 2'));
+        await _settle(tester);
+        expect(find.text('Discount: ₹50.0'), findsOneWidget);
+        expect(find.text('Dine Promo (DINE100)'), findsOneWidget);
+
+        // Tap Small Bowl card -> removes BOTH discount & coupon
+        await tester.tap(find.text('Small Bowl').first);
+        await _settle(tester);
+        expect(find.text('Add Discount'), findsOneWidget);
+        expect(find.text('Dine Promo (DINE100)'), findsNothing);
+        expect(find.text('Apply Coupon'), findsOneWidget);
+
+        // Decrement Small Bowl back to 0 (so cart matches kitchenSent again -> alreadySentToKitchen == true)
+        await tester.tap(find.byIcon(Icons.remove).last);
+        await _settle(tester);
+        expect(find.text('₹1050.00'), findsOneWidget);
+        await tester.pump(const Duration(seconds: 3));
+        await _settle(tester);
+
+        await tester.tap(find.text('Complete'));
+        await _settle(tester);
+        await tester.tap(find.text('Cash'));
+        await _settle(tester);
+        await tester.tap(find.text('Confirm & Complete'));
+        await _settle(tester);
+        expect(statusUpdates.length, 1);
+        expect(statusUpdates[0]['discount_type'], 'none');
+        expect(statusUpdates[0]['discount_value'], 0.0);
+        expect(statusUpdates[0]['remove_coupon'], isTrue);
+        await tester.tap(find.text('Done'));
+        await _settle(tester);
+
+        // 3. Reopened KitchenIn order on Table 2 (Scenario 2: 10% discount + DINE100) -> '-' stepper removes BOTH even though remaining subtotal satisfies coupon!
+        table2Scenario = 2;
+        await tester.tap(find.text('Table 2'));
+        await _settle(tester);
+        expect(find.text('Discount: 10.0%'), findsOneWidget);
+        expect(find.text('Dine Promo (DINE100)'), findsOneWidget);
+
+        await tester.tap(find.byIcon(Icons.remove).first);
+        await _settle(tester);
+        expect(find.text('Discount: 10.0%'), findsNothing);
+        expect(find.text('Add Discount'), findsOneWidget);
+        expect(find.text('Dine Promo (DINE100)'), findsNothing);
+        expect(find.text('Apply Coupon'), findsOneWidget);
+        await tester.tap(find.byTooltip('Back to tables'));
+        await _settle(tester);
+
+        // 4. Only Normal Discount on KitchenIn order -> delete line removes discount with specific snackbar
+        table2Scenario = 3;
+        await tester.tap(find.text('Table 2'));
+        await _settle(tester);
+        expect(find.text('Discount: ₹50.0'), findsOneWidget);
+        await tester.tap(find.byIcon(Icons.delete_outline_rounded).last);
+        await _settle(tester);
+        expect(find.text('Add Discount'), findsOneWidget);
+        expect(
+          find.text('Discount removed because items were modified after Kitchen In.'),
+          findsOneWidget,
+        );
+        await tester.tap(find.byTooltip('Back to tables'));
+        await _settle(tester);
+
+        // 5. Only Coupon on KitchenIn order -> add item removes coupon with specific snackbar
+        table2Scenario = 4;
+        await tester.tap(find.text('Table 2'));
+        await _settle(tester);
+        expect(find.text('Dine Promo (DINE100)'), findsOneWidget);
+        await tester.tap(find.text('Small Bowl').first);
+        await _settle(tester);
+        expect(find.text('Dine Promo (DINE100)'), findsNothing);
+        expect(find.text('Apply Coupon'), findsOneWidget);
+        expect(
+          find.text('Coupon removed because items were modified after Kitchen In.'),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }
 

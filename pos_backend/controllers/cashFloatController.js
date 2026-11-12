@@ -214,6 +214,56 @@ async function computeShiftMetrics(runner, shift, options = {}) {
   const netSales = round2(grossSales - totalRefunds);
   const totalOrderCount = cashOrderCount + cardOrderCount + upiOrderCount + otherOrderCount;
 
+  // 4. Discount, Coupon Breakdown & Z-Report Revenue Metrics (refund-adjusted)
+  const [revenueRows] = await runner.execute(
+    `SELECT ord.id,
+            ord.subtotal,
+            ord.discount_amount,
+            ord.coupon_discount_amount,
+            ord.tax_amount,
+            ord.tax_percentage,
+            ord.grand_total,
+            ord.refund_status,
+            ord.refunded_subtotal,
+            ord.refunded_discount_amount,
+            ord.refunded_coupon_amount,
+            ord.refunded_tax_amount,
+            ord.applied_coupon_id,
+            ord.applied_coupon_code,
+            ord.coupon_deduction_mode,
+            scd.coupon_name AS scd_coupon_name,
+            scd.coupon_code AS scd_coupon_code,
+            scd.coupon_type AS scd_coupon_type,
+            c.coupon_name AS c_coupon_name,
+            c.coupon_code AS c_coupon_code,
+            c.coupon_type AS c_coupon_type
+       FROM (
+         SELECT id,
+                subtotal,
+                discount_amount,
+                coupon_discount_amount,
+                tax_amount,
+                tax_percentage,
+                grand_total,
+                refund_status,
+                refunded_subtotal,
+                refunded_discount_amount,
+                refunded_coupon_amount,
+                refunded_tax_amount,
+                applied_coupon_id,
+                applied_coupon_code,
+                coupon_deduction_mode
+           FROM orders
+          WHERE ${scope.clause}
+            AND order_status = 'Completed'
+       ) ord
+       LEFT JOIN sales_coupon_details scd ON scd.sale_id = ord.id
+       LEFT JOIN coupons c ON c.id = COALESCE(scd.coupon_id, ord.applied_coupon_id)`,
+    scope.params
+  );
+
+  const zReportRevenue = computeZReportRevenueFromOrders(revenueRows);
+
   return {
     opening_float: openingFloat,
     total_cash_in: cashIn,
@@ -240,6 +290,217 @@ async function computeShiftMetrics(runner, shift, options = {}) {
     payment_breakdown: paymentBreakdown,
     gross_sales: grossSales,
     net_sales: netSales,
+    z_report_revenue: zReportRevenue,
+  };
+}
+
+/**
+ * Computes refund-adjusted Discount, Categorized Coupon Breakdown (without double counting),
+ * GST, Gross Sales, Net Sales (= Gross Sales - Discount - Coupons - GST),
+ * and Total Collection (= Net Sales) from completed order rows.
+ */
+function computeZReportRevenueFromOrders(orderRows = []) {
+  const seenOrderIds = new Set();
+  let revGrossSales = 0;
+  let revDiscount = 0;
+  let revGst = 0;
+
+  const discountBucket = new Map();
+  const promoBucket = new Map();
+  const voucherBucket = new Map();
+
+  const addToBucket = (bucketMap, rawTitle, amount) => {
+    const title = String(rawTitle || '').trim() || 'Coupon';
+    const key = title.toLowerCase();
+    const existing = bucketMap.get(key) || { title, amount: 0 };
+    existing.amount = round2(existing.amount + amount);
+    bucketMap.set(key, existing);
+  };
+
+  for (const ord of orderRows) {
+    if (ord.id != null) {
+      if (seenOrderIds.has(ord.id)) continue;
+      seenOrderIds.add(ord.id);
+    }
+
+    const origSub = Math.max(0, Number(ord.subtotal || 0));
+    const refSub = Math.max(0, Number(ord.refunded_subtotal || 0));
+    const isFullyRefunded =
+      String(ord.refund_status || '').trim() === 'Fully Refunded' ||
+      (origSub > 0 && refSub >= origSub - 0.001);
+
+    const remGross = isFullyRefunded ? 0 : round2(Math.max(0, origSub - refSub));
+
+    const origDiscount = Math.max(0, Number(ord.discount_amount || 0));
+    const refDiscount = Math.max(0, Number(ord.refunded_discount_amount || 0));
+    const remDiscount = isFullyRefunded ? 0 : round2(Math.max(0, origDiscount - refDiscount));
+
+    const origCoupon = Math.max(0, Number(ord.coupon_discount_amount || 0));
+    const refCoupon = Math.max(0, Number(ord.refunded_coupon_amount || 0));
+    const remCoupon = isFullyRefunded ? 0 : round2(Math.max(0, origCoupon - refCoupon));
+
+    let origTax = 0;
+    const rawTax = ord.tax_amount != null ? Number(ord.tax_amount) : null;
+    const taxPct = ord.tax_percentage != null ? Number(ord.tax_percentage) : null;
+    const grandTotal = Number(ord.grand_total || 0);
+    const hasCoupon = ord.applied_coupon_id != null || origCoupon > 0;
+    const baseAfterDiscount = Math.max(0, origSub - origDiscount);
+
+    if (rawTax != null && rawTax > 0) {
+      origTax = rawTax;
+    } else if (hasCoupon) {
+      origTax = rawTax != null ? Math.max(0, rawTax) : 0;
+    } else if (taxPct != null && taxPct > 0) {
+      origTax = round2(baseAfterDiscount * (taxPct / 100.0));
+    } else if (grandTotal > baseAfterDiscount) {
+      origTax = round2(grandTotal - baseAfterDiscount);
+    }
+
+    const refTax = Math.max(0, Number(ord.refunded_tax_amount || 0));
+    const remTax = isFullyRefunded ? 0 : round2(Math.max(0, origTax - refTax));
+
+    revGrossSales = round2(revGrossSales + remGross);
+    revDiscount = round2(revDiscount + remDiscount);
+    revGst = round2(revGst + remTax);
+
+    if (remCoupon > 0) {
+      const explicitType = String(ord.scd_coupon_type || ord.c_coupon_type || '').trim();
+      let couponCategory = explicitType;
+      if (
+        couponCategory !== 'Discount' &&
+        couponCategory !== 'Promo Code' &&
+        couponCategory !== 'Voucher'
+      ) {
+        if (String(ord.coupon_deduction_mode || '').trim() === 'before_gst') {
+          couponCategory = 'Discount';
+        } else if (ord.applied_coupon_code && String(ord.applied_coupon_code).trim()) {
+          couponCategory = 'Promo Code';
+        } else {
+          couponCategory = 'Voucher';
+        }
+      }
+
+      const nameCandidate = String(
+        ord.scd_coupon_name ||
+          ord.c_coupon_name ||
+          ord.scd_coupon_code ||
+          ord.c_coupon_code ||
+          ord.applied_coupon_code ||
+          ''
+      ).trim();
+      const codeCandidate = String(
+        ord.scd_coupon_code ||
+          ord.c_coupon_code ||
+          ord.applied_coupon_code ||
+          ord.scd_coupon_name ||
+          ord.c_coupon_name ||
+          ''
+      ).trim();
+
+      if (couponCategory === 'Discount') {
+        addToBucket(discountBucket, nameCandidate || 'Coupon Discount', remCoupon);
+      } else if (couponCategory === 'Promo Code') {
+        addToBucket(promoBucket, codeCandidate || 'Promo Code', remCoupon);
+      } else {
+        addToBucket(voucherBucket, nameCandidate || 'Voucher', remCoupon);
+      }
+    }
+  }
+
+  const toSortedList = (map) =>
+    Array.from(map.values())
+      .filter((item) => item.amount > 0)
+      .sort((a, b) => a.title.localeCompare(b.title));
+
+  const discountItems = toSortedList(discountBucket);
+  const promoCodeItems = toSortedList(promoBucket);
+  const voucherItems = toSortedList(voucherBucket);
+
+  const totalCouponDiscount = round2(discountItems.reduce((s, item) => s + item.amount, 0));
+  const totalCouponPromoCode = round2(promoCodeItems.reduce((s, item) => s + item.amount, 0));
+  const totalCouponVoucher = round2(voucherItems.reduce((s, item) => s + item.amount, 0));
+  const totalCoupons = round2(totalCouponDiscount + totalCouponPromoCode + totalCouponVoucher);
+
+  const revNetSales = round2(revGrossSales - revDiscount - totalCoupons - revGst);
+  const totalCollection = revNetSales;
+
+  return {
+    gross_sales: revGrossSales,
+    discount: revDiscount,
+    coupons: totalCoupons,
+    gst: revGst,
+    net_sales: revNetSales,
+    total_collection: totalCollection,
+    coupon_breakdown: {
+      discount_items: discountItems,
+      total_coupon_discount: totalCouponDiscount,
+      promo_code_items: promoCodeItems,
+      total_coupon_promo_code: totalCouponPromoCode,
+      voucher_items: voucherItems,
+      total_coupon_voucher: totalCouponVoucher,
+      total_coupons: totalCoupons,
+    },
+  };
+}
+
+function mergeZReportRevenues(revenues = []) {
+  let grossSales = 0;
+  let discount = 0;
+  let gst = 0;
+  const discountBucket = new Map();
+  const promoBucket = new Map();
+  const voucherBucket = new Map();
+
+  const mergeItems = (bucketMap, items) => {
+    for (const item of items || []) {
+      const title = String(item.title || '').trim();
+      const amt = round2(item.amount);
+      if (!title || amt <= 0) continue;
+      const key = title.toLowerCase();
+      const existing = bucketMap.get(key) || { title, amount: 0 };
+      existing.amount = round2(existing.amount + amt);
+      bucketMap.set(key, existing);
+    }
+  };
+
+  for (const rev of revenues) {
+    if (!rev) continue;
+    grossSales = round2(grossSales + round2(rev.gross_sales));
+    discount = round2(discount + round2(rev.discount));
+    gst = round2(gst + round2(rev.gst));
+    const cb = rev.coupon_breakdown || {};
+    mergeItems(discountBucket, cb.discount_items);
+    mergeItems(promoBucket, cb.promo_code_items);
+    mergeItems(voucherBucket, cb.voucher_items);
+  }
+
+  const toSorted = (m) => Array.from(m.values()).sort((a, b) => a.title.localeCompare(b.title));
+  const discountItems = toSorted(discountBucket);
+  const promoItems = toSorted(promoBucket);
+  const voucherItems = toSorted(voucherBucket);
+
+  const totalCouponDiscount = round2(discountItems.reduce((s, i) => s + i.amount, 0));
+  const totalCouponPromoCode = round2(promoItems.reduce((s, i) => s + i.amount, 0));
+  const totalCouponVoucher = round2(voucherItems.reduce((s, i) => s + i.amount, 0));
+  const totalCoupons = round2(totalCouponDiscount + totalCouponPromoCode + totalCouponVoucher);
+  const netSales = round2(grossSales - discount - totalCoupons - gst);
+
+  return {
+    gross_sales: grossSales,
+    discount,
+    coupons: totalCoupons,
+    gst,
+    net_sales: netSales,
+    total_collection: netSales,
+    coupon_breakdown: {
+      discount_items: discountItems,
+      total_coupon_discount: totalCouponDiscount,
+      promo_code_items: promoItems,
+      total_coupon_promo_code: totalCouponPromoCode,
+      voucher_items: voucherItems,
+      total_coupon_voucher: totalCouponVoucher,
+      total_coupons: totalCoupons,
+    },
   };
 }
 
@@ -277,6 +538,7 @@ function formatEnrichedShiftRow(shift, m, selectedTerminal = null) {
     total_refunds: m.total_refunds,
     movement_count: m.movement_count,
     payment_breakdown: m.payment_breakdown,
+    z_report_revenue: m.z_report_revenue,
   };
 }
 
@@ -1321,6 +1583,7 @@ async function getShiftDetails(req, res) {
         payment_breakdown: m.payment_breakdown,
         gross_sales: m.gross_sales,
         net_sales: m.net_sales,
+        z_report_revenue: m.z_report_revenue,
         expected_cash: m.expected_cash,
         actual_cash: m.actual_cash,
         discrepancy: m.discrepancy,
@@ -1416,6 +1679,7 @@ async function getShiftSummary(req, res) {
         payment_breakdown: m.payment_breakdown,
         gross_sales: m.gross_sales,
         net_sales: m.net_sales,
+        z_report_revenue: m.z_report_revenue,
         expected_cash: m.expected_cash,
         actual_cash: m.actual_cash,
         discrepancy: m.discrepancy,
@@ -1600,6 +1864,7 @@ async function getTerminalShiftReport(req, res) {
       let movementCount = 0;
       let activeShiftCount = 0;
       const shiftBreakdowns = [];
+      const shiftZRevenues = [];
 
       for (const rawShift of rawShifts) {
         const m = await computeShiftMetrics(db, rawShift, { terminalId: term.id });
@@ -1637,6 +1902,7 @@ async function getTerminalShiftReport(req, res) {
         orderCount += m.total_order_count;
         movementCount += m.movement_count;
         shiftBreakdowns.push(m.payment_breakdown);
+        if (m.z_report_revenue) shiftZRevenues.push(m.z_report_revenue);
 
         termShifts.push({
           ...enriched,
@@ -1652,6 +1918,7 @@ async function getTerminalShiftReport(req, res) {
       const nonCashSales = round2(cardSales + upiSales + otherSales);
       const nonCashOrderCount = cardOrderCount + upiOrderCount + otherOrderCount;
       const mergedBreakdown = mergePaymentBreakdowns(shiftBreakdowns);
+      const mergedZRevenue = mergeZReportRevenues(shiftZRevenues);
 
       terminalReports.push({
         terminal_id: term.id,
@@ -1686,6 +1953,7 @@ async function getTerminalShiftReport(req, res) {
           total_refunds: totalRefunds,
           gross_sales: grossSales,
           net_sales: netSales,
+          z_report_revenue: mergedZRevenue,
           expected_cash: expectedCash,
           payment_breakdown: mergedBreakdown,
         },
@@ -1808,5 +2076,9 @@ module.exports = {
   getShiftSummary,
   getDailyConsolidated,
   getTerminalShiftReport,
+  computeShiftMetrics,
+  computeZReportRevenueFromOrders,
+  mergeZReportRevenues,
+  buildShiftScope,
 };
 
