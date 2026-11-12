@@ -1,5 +1,34 @@
 import 'dart:convert';
 
+/// Per-payment-method collected sales total for a cash register shift.
+class ShiftPaymentMethodTotal {
+  final String paymentMethod;
+  final int orderCount;
+  final double totalAmount;
+
+  const ShiftPaymentMethodTotal({
+    required this.paymentMethod,
+    this.orderCount = 0,
+    required this.totalAmount,
+  });
+
+  factory ShiftPaymentMethodTotal.fromJson(Map<String, dynamic> json) {
+    final rawCount = json['order_count'];
+    final rawTotal = json['total_amount'];
+    return ShiftPaymentMethodTotal(
+      paymentMethod: json['payment_method']?.toString() ?? 'Cash',
+      orderCount: rawCount is int ? rawCount : int.tryParse('${rawCount ?? 0}') ?? 0,
+      totalAmount: rawTotal is num ? rawTotal.toDouble() : double.tryParse('${rawTotal ?? 0}') ?? 0.0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'payment_method': paymentMethod,
+    'order_count': orderCount,
+    'total_amount': totalAmount,
+  };
+}
+
 /// Represents a cash register shift session for a physical cash drawer.
 class CashShiftModel {
   final int id;
@@ -36,6 +65,7 @@ class CashShiftModel {
   // Live enriched counters (if available from getCurrentShift)
   final int liveCashOrderCount;
   final int liveCashRefundCount;
+  final List<ShiftPaymentMethodTotal> paymentBreakdown;
 
   const CashShiftModel({
     required this.id,
@@ -67,6 +97,7 @@ class CashShiftModel {
     this.closingNotes,
     this.liveCashOrderCount = 0,
     this.liveCashRefundCount = 0,
+    this.paymentBreakdown = const [],
   });
 
   bool get isOpen => status == 'Open';
@@ -157,6 +188,12 @@ class CashShiftModel {
       closingNotes: json['closing_notes']?.toString(),
       liveCashOrderCount: parseInt(json['live_cash_order_count']),
       liveCashRefundCount: parseInt(json['live_cash_refund_count']),
+      paymentBreakdown: (json['payment_breakdown'] is List)
+          ? (json['payment_breakdown'] as List)
+              .whereType<Map>()
+              .map((e) => ShiftPaymentMethodTotal.fromJson(Map<String, dynamic>.from(e)))
+              .toList()
+          : const [],
     );
   }
 
@@ -188,6 +225,7 @@ class CashShiftModel {
     'denominations': denominations,
     'opening_notes': openingNotes,
     'closing_notes': closingNotes,
+    'payment_breakdown': paymentBreakdown.map((e) => e.toJson()).toList(),
   };
 }
 

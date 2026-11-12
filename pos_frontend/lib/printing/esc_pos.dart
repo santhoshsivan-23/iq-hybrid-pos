@@ -290,27 +290,105 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
 
   parts.add(sep);
 
-  // ── Subtotal ──
-  if (order.subtotal != null) {
-    parts.add(
-        _bytes('${padLine('Subtotal', formatMoney(order.subtotal), width)}\n'));
-  }
-
-  // ── Tax (printed above discount section) ──
   final taxVal = order.taxAmount ?? 0;
-  if (taxVal > 0) {
-    final taxLabel = (order.taxPercentage != null && order.taxPercentage != 0)
-        ? 'Tax (${jsNumberToString(order.taxPercentage!)}%)'
-        : 'Tax';
-    parts.add(_bytes(
-        '${padLine(taxLabel, '+ ${formatMoney(taxVal)}', width)}\n'));
-  }
-
-  // ── Discount (only when > 0) ──
   final discVal = order.discount ?? 0;
-  if (discVal > 0) {
-    parts.add(_bytes(
-        '${padLine('Discount', '- ${formatMoney(discVal)}', width)}\n'));
+  final taxLabel = (order.taxPercentage != null && order.taxPercentage != 0)
+      ? 'Tax (${jsNumberToString(order.taxPercentage!)}%)'
+      : 'Tax';
+
+  if (!order.hasCoupon) {
+    // ── Subtotal ──
+    if (order.subtotal != null) {
+      parts.add(
+          _bytes('${padLine('Subtotal', formatMoney(order.subtotal), width)}\n'));
+    }
+
+    // ── Tax (printed above discount section) ──
+    if (taxVal > 0) {
+      parts.add(_bytes(
+          '${padLine(taxLabel, '+ ${formatMoney(taxVal)}', width)}\n'));
+    }
+
+    // ── Discount (only when > 0) ──
+    if (discVal > 0) {
+      parts.add(_bytes(
+          '${padLine('Discount', '- ${formatMoney(discVal)}', width)}\n'));
+    }
+  } else {
+    final subVal = order.subtotal ?? 0;
+    final couponDisc = order.couponDiscount;
+    final typeLabel = (order.couponType != null && order.couponType!.trim().isNotEmpty)
+        ? order.couponType!.trim()
+        : (order.isAfterGstCoupon ? 'Voucher' : 'Discount');
+    final couponLineLabel = 'Coupon ($typeLabel)';
+
+    void emitIndentedWrapped(String text) {
+      final trimmed = text.trim();
+      if (trimmed.isEmpty) return;
+      final avail = (width - 2).clamp(8, width);
+      var i = 0;
+      while (i < trimmed.length) {
+        final end = (i + avail) > trimmed.length ? trimmed.length : (i + avail);
+        parts.add(_bytes('  ${trimmed.substring(i, end)}\n'));
+        i = end;
+      }
+    }
+
+    void emitCouponLines() {
+      parts.add(_bytes(
+          '${padLine(couponLineLabel, '- ${formatMoney(couponDisc)}', width)}\n'));
+      final name = order.couponName?.trim() ?? '';
+      final code = order.couponCode?.trim() ?? '';
+      if (name.isNotEmpty) {
+        emitIndentedWrapped(name);
+      }
+      if (code.isNotEmpty) {
+        emitIndentedWrapped('Code: $code [$typeLabel]');
+      } else if (order.couponType != null && order.couponType!.trim().isNotEmpty) {
+        emitIndentedWrapped('Type: $typeLabel');
+      }
+    }
+
+    if (order.subtotal != null) {
+      parts.add(
+          _bytes('${padLine('Subtotal', formatMoney(subVal), width)}\n'));
+    }
+
+    if (discVal > 0) {
+      parts.add(_bytes(
+          '${padLine('Discount', '- ${formatMoney(discVal)}', width)}\n'));
+    }
+
+    if (order.isAfterGstCoupon) {
+      if (discVal > 0 && order.subtotal != null) {
+        final taxableAfterNorm = (subVal - discVal).clamp(0.0, double.infinity);
+        parts.add(_bytes(
+            '${padLine('Taxable Subtotal', formatMoney(taxableAfterNorm), width)}\n'));
+      }
+      if (taxVal > 0) {
+        parts.add(_bytes(
+            '${padLine(taxLabel, '+ ${formatMoney(taxVal)}', width)}\n'));
+      }
+      if (order.subtotal != null) {
+        final totalInclGst =
+            ((subVal - discVal).clamp(0.0, double.infinity)) + taxVal;
+        parts.add(_bytes(
+            '${padLine('Total Incl. GST', formatMoney(totalInclGst), width)}\n'));
+      }
+      emitCouponLines();
+    } else {
+      emitCouponLines();
+      if (order.subtotal != null) {
+        final taxableSubtotal =
+            (subVal - discVal - couponDisc).clamp(0.0, double.infinity);
+        parts.add(_bytes(
+            '${padLine('Taxable Subtotal', formatMoney(taxableSubtotal), width)}\n'));
+      }
+      if (taxVal > 0) {
+        parts.add(_bytes(
+            '${padLine(taxLabel, '+ ${formatMoney(taxVal)}', width)}\n'));
+      }
+    }
   }
 
   // ── Total ──
@@ -327,6 +405,34 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
       _bytes('${padLine('Net Amount', formatMoney(order.netAmount), width)}\n'),
       _boldOff,
     ]);
+    if (order.hasProportionalRefundDetails) {
+      final rem = order.remainingSummary;
+      parts.add(sep);
+      parts.add(_bytes('Remaining After Refund:\n'));
+      parts.add(_bytes(
+          '${padLine('Rem. Subtotal', formatMoney(rem.subtotal), width)}\n'));
+      if ((order.discount ?? 0) > 0) {
+        parts.add(_bytes(
+            '${padLine('Rem. Discount', '- ${formatMoney(rem.discountAmount)}', width)}\n'));
+      }
+      if (order.isBeforeGstCoupon && order.couponDiscount > 0) {
+        parts.add(_bytes(
+            '${padLine('Rem. Coupon', '- ${formatMoney(rem.couponAmount)}', width)}\n'));
+      }
+      if ((order.taxAmount ?? 0) > 0) {
+        parts.add(_bytes(
+            '${padLine('Rem. Tax', '+ ${formatMoney(rem.taxAmount)}', width)}\n'));
+      }
+      if (order.isAfterGstCoupon && order.couponDiscount > 0) {
+        parts.add(_bytes(
+            '${padLine('Rem. Coupon', '- ${formatMoney(rem.couponAmount)}', width)}\n'));
+      }
+      parts.addAll([
+        _boldOn,
+        _bytes('${padLine('Rem. Final Total', formatMoney(rem.finalTotal), width)}\n'),
+        _boldOff,
+      ]);
+    }
   }
   if (order.paymentMethod != null && order.paymentMethod!.trim().isNotEmpty) {
     parts.add(

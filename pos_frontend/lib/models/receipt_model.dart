@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import '../constants/app_constants.dart';
+import '../utils/refund_calculator.dart';
 
 // ══════════════════════════════════════════════════════
 //  RECEIPT MODELS
@@ -142,6 +143,10 @@ class ReceiptOrder {
   final double? taxPercentage;
   final double? total;
   final double totalRefundedAmount;
+  final double refundedSubtotal;
+  final double refundedDiscountAmount;
+  final double refundedCouponAmount;
+  final double refundedTaxAmount;
   final String? refundStatus;
   final DateTime? createdAt;
 
@@ -154,6 +159,15 @@ class ReceiptOrder {
   final String? terminalName;
   final String? paymentMethod;
 
+  /// Coupon snapshot fields (populated from `sales_coupon_details` or active
+  /// order checkout snapshot).
+  final String? couponName;
+  final String? couponCode;
+  final String? couponType;
+  final double couponDiscount;
+  final String? couponDeductionMode;
+  final String? couponAppliedAt;
+
   const ReceiptOrder({
     this.orderNumber,
     this.status,
@@ -163,6 +177,10 @@ class ReceiptOrder {
     this.taxPercentage,
     this.total,
     this.totalRefundedAmount = 0.0,
+    this.refundedSubtotal = 0.0,
+    this.refundedDiscountAmount = 0.0,
+    this.refundedCouponAmount = 0.0,
+    this.refundedTaxAmount = 0.0,
     this.refundStatus,
     this.createdAt,
     this.orderType,
@@ -170,12 +188,78 @@ class ReceiptOrder {
     this.customerName,
     this.terminalName,
     this.paymentMethod,
+    this.couponName,
+    this.couponCode,
+    this.couponType,
+    this.couponDiscount = 0.0,
+    this.couponDeductionMode,
+    this.couponAppliedAt,
   });
 
   bool get hasRefund => totalRefundedAmount > 0;
 
+  bool get hasProportionalRefundDetails =>
+      hasRefund &&
+      (refundedSubtotal > 0 ||
+          refundedDiscountAmount > 0 ||
+          refundedCouponAmount > 0 ||
+          refundedTaxAmount > 0);
+
+  RefundSummaryValues get remainingSummary {
+    final s0 = RefundCalculator.round2((subtotal ?? 0.0).clamp(0.0, double.infinity));
+    final d0 = RefundCalculator.round2((discount ?? 0.0).clamp(0.0, double.infinity));
+    final c0 = RefundCalculator.round2(couponDiscount.clamp(0.0, double.infinity));
+    final tax0 = RefundCalculator.round2((taxAmount ?? 0.0).clamp(0.0, double.infinity));
+    final g0 = RefundCalculator.round2((total ?? 0.0).clamp(0.0, double.infinity));
+
+    final isAllRefunded =
+        refundStatus == 'Fully Refunded' || (s0 > 0 && refundedSubtotal >= s0 - 0.001);
+    if (isAllRefunded) return RefundSummaryValues.zero;
+
+    final remSub = RefundCalculator.round2((s0 - refundedSubtotal).clamp(0.0, double.infinity));
+    final remDisc = RefundCalculator.round2((d0 - refundedDiscountAmount).clamp(0.0, double.infinity));
+    final remCoup = RefundCalculator.round2((c0 - refundedCouponAmount).clamp(0.0, double.infinity));
+    final remTax = RefundCalculator.round2((tax0 - refundedTaxAmount).clamp(0.0, double.infinity));
+    final remTaxable = isBeforeGstCoupon
+        ? RefundCalculator.round2((remSub - remDisc - remCoup).clamp(0.0, double.infinity))
+        : RefundCalculator.round2((remSub - remDisc).clamp(0.0, double.infinity));
+    final remTotalIncl = RefundCalculator.round2(remTaxable + remTax);
+    final remFinal = RefundCalculator.round2((g0 - totalRefundedAmount).clamp(0.0, double.infinity));
+
+    return RefundSummaryValues(
+      subtotal: remSub,
+      discountAmount: remDisc,
+      couponAmount: remCoup,
+      taxableSubtotal: remTaxable,
+      taxAmount: remTax,
+      totalInclGst: remTotalIncl,
+      finalTotal: remFinal,
+    );
+  }
+
+  bool get hasCoupon =>
+      couponDiscount > 0 ||
+      (couponCode != null && couponCode!.trim().isNotEmpty) ||
+      (couponName != null && couponName!.trim().isNotEmpty);
+
+  bool get isAfterGstCoupon {
+    final mode = couponDeductionMode?.trim().toLowerCase();
+    if (mode == 'after_gst') return true;
+    if (mode == 'before_gst') return false;
+    final type = couponType?.trim().toLowerCase();
+    return type == 'voucher' || type == 'promo code' || type == 'promo_code' || type == 'promocode';
+  }
+
+  bool get isBeforeGstCoupon => hasCoupon && !isAfterGstCoupon;
+
   double get netAmount =>
       ((total ?? 0.0) - totalRefundedAmount).clamp(0.0, double.infinity);
+
+  static String? _nonEmptyString(dynamic v) {
+    if (v == null) return null;
+    final s = v.toString().trim();
+    return s.isEmpty ? null : s;
+  }
 
   /// Maps a backend order row (`/api/orders`) onto the receipt fields the
   /// JavaScript printer expects.
@@ -187,6 +271,34 @@ class ReceiptOrder {
     } else if (rawCreated is DateTime) {
       created = rawCreated.toLocal();
     }
+
+    final rawDetails = raw['coupon_details'];
+    final details = rawDetails is Map ? Map<String, dynamic>.from(rawDetails) : null;
+
+    final cName = _nonEmptyString(details?['coupon_name']) ??
+        _nonEmptyString(raw['coupon_name']) ??
+        _nonEmptyString(raw['applied_coupon_name']);
+    final cCode = _nonEmptyString(details?['coupon_code']) ??
+        _nonEmptyString(raw['applied_coupon_code']) ??
+        _nonEmptyString(raw['coupon_code']);
+    final cType = _nonEmptyString(details?['coupon_type']) ??
+        _nonEmptyString(raw['coupon_type']);
+    final cDiscount = details?['actual_discount_amount'] != null
+        ? AppConstants.parseDouble(details!['actual_discount_amount'])
+        : AppConstants.parseDouble(raw['coupon_discount_amount']);
+    var cMode = _nonEmptyString(details?['deduction_mode']) ??
+        _nonEmptyString(raw['coupon_deduction_mode']);
+    if (cMode == null && cType != null) {
+      final lower = cType.toLowerCase();
+      cMode = (lower == 'voucher' ||
+              lower == 'promo code' ||
+              lower == 'promo_code' ||
+              lower == 'promocode')
+          ? 'after_gst'
+          : 'before_gst';
+    }
+    final cAppliedAt = _nonEmptyString(details?['applied_at']) ??
+        _nonEmptyString(raw['applied_at']);
 
     return ReceiptOrder(
       orderNumber: raw['order_number'] as String?,
@@ -200,6 +312,14 @@ class ReceiptOrder {
       total: AppConstants.parseDouble(raw['grand_total']),
       totalRefundedAmount:
           AppConstants.parseDouble(raw['total_refunded_amount']),
+      refundedSubtotal:
+          AppConstants.parseDouble(raw['refunded_subtotal']),
+      refundedDiscountAmount:
+          AppConstants.parseDouble(raw['refunded_discount_amount']),
+      refundedCouponAmount:
+          AppConstants.parseDouble(raw['refunded_coupon_amount']),
+      refundedTaxAmount:
+          AppConstants.parseDouble(raw['refunded_tax_amount']),
       refundStatus: raw['refund_status'] as String?,
       createdAt: created,
       orderType: raw['order_type'] as String?,
@@ -207,6 +327,12 @@ class ReceiptOrder {
       customerName: raw['customer_name'] as String?,
       terminalName: raw['terminal_name'] as String?,
       paymentMethod: raw['payment_method'] as String?,
+      couponName: cName,
+      couponCode: cCode,
+      couponType: cType,
+      couponDiscount: cDiscount,
+      couponDeductionMode: cMode,
+      couponAppliedAt: cAppliedAt,
     );
   }
 }

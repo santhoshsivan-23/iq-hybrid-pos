@@ -31,6 +31,7 @@ class OrderPdfService {
   /// Generates a PDF file for the given [order] data and saves it to a temporary file.
   Future<File> generateOrderPdf(Map<String, dynamic> order) async {
     final pdf = pw.Document();
+    final receiptOrder = ReceiptOrder.fromOrderMap(order);
 
     final orderNum = order['order_number'] as String? ?? 'ORD-0000';
     final items = order['items'] as List<dynamic>? ?? [];
@@ -69,6 +70,7 @@ class OrderPdfService {
                 customerName: customerName,
                 customerPhone: customerPhone,
                 paymentMethod: paymentMethod,
+                receiptOrder: receiptOrder,
               ),
               pw.SizedBox(height: 18),
 
@@ -84,6 +86,7 @@ class OrderPdfService {
                 taxPct: taxPct,
                 grandTotal: grandTotal,
                 totalRefunded: totalRefunded,
+                receiptOrder: receiptOrder,
               ),
 
               pw.Spacer(),
@@ -214,10 +217,20 @@ class OrderPdfService {
     String? customerName,
     String? customerPhone,
     String? paymentMethod,
+    ReceiptOrder? receiptOrder,
   }) {
     final typeLabel = orderType == 'DineIn'
         ? 'Dine-In | ${floorName ?? 'Floor'} | ${tableName ?? 'Table'}'
         : 'Quick Sale / Takeaway';
+
+    final hasCoupon = receiptOrder != null && receiptOrder.hasCoupon;
+    final couponSummaryParts = <String>[
+      if (receiptOrder?.couponName != null) receiptOrder!.couponName!,
+      if (receiptOrder?.couponCode != null) 'Code: ${receiptOrder!.couponCode!}',
+      if (receiptOrder?.couponType != null) '[${receiptOrder!.couponType!}]',
+      if (receiptOrder?.couponAppliedAt != null)
+        'Applied: ${_formatDate(receiptOrder!.couponAppliedAt!)}',
+    ];
 
     return pw.Container(
       padding: const pw.EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -228,29 +241,43 @@ class OrderPdfService {
       ),
       child: pw.Row(
         mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
         children: [
-          pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              pw.Row(
-                children: [
-                  pw.Text('Service Type: ', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10, color: textDark)),
-                  pw.Text(typeLabel, style: const pw.TextStyle(fontSize: 10, color: textBlack)),
-                ],
-              ),
-              if (customerName != null && customerName.isNotEmpty) ...[
-                pw.SizedBox(height: 4),
+          pw.Expanded(
+            child: pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
                 pw.Row(
                   children: [
-                    pw.Text('Customer: ', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10, color: textDark)),
-                    pw.Text(
-                      '$customerName${customerPhone != null && customerPhone.isNotEmpty ? ' ($customerPhone)' : ''}',
-                      style: const pw.TextStyle(fontSize: 10, color: textBlack),
-                    ),
+                    pw.Text('Service Type: ', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10, color: textDark)),
+                    pw.Text(typeLabel, style: const pw.TextStyle(fontSize: 10, color: textBlack)),
                   ],
                 ),
+                if (customerName != null && customerName.isNotEmpty) ...[
+                  pw.SizedBox(height: 4),
+                  pw.Row(
+                    children: [
+                      pw.Text('Customer: ', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10, color: textDark)),
+                      pw.Text(
+                        '$customerName${customerPhone != null && customerPhone.isNotEmpty ? ' ($customerPhone)' : ''}',
+                        style: const pw.TextStyle(fontSize: 10, color: textBlack),
+                      ),
+                    ],
+                  ),
+                ],
+                if (hasCoupon && couponSummaryParts.isNotEmpty) ...[
+                  pw.SizedBox(height: 4),
+                  pw.Text(
+                    'Coupon Applied: ${couponSummaryParts.join(' | ')}',
+                    style: pw.TextStyle(
+                      fontWeight: pw.FontWeight.bold,
+                      fontSize: 9.5,
+                      color: darkGreen,
+                    ),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
           if (paymentMethod != null && paymentMethod.isNotEmpty)
             pw.Row(
@@ -392,13 +419,111 @@ class OrderPdfService {
     required double taxPct,
     required double grandTotal,
     double totalRefunded = 0.0,
+    ReceiptOrder? receiptOrder,
   }) {
     final netAmount =
         (grandTotal - totalRefunded).clamp(0.0, double.infinity);
+    final hasCoupon = receiptOrder != null && receiptOrder.hasCoupon;
+    final couponDisc = receiptOrder?.couponDiscount ?? 0.0;
+    final isAfterGst = receiptOrder?.isAfterGstCoupon ?? false;
+    final typeLabel = (receiptOrder?.couponType != null &&
+            receiptOrder!.couponType!.trim().isNotEmpty)
+        ? receiptOrder.couponType!.trim()
+        : (isAfterGst ? 'Voucher' : 'Discount');
+    final couponMeta = <String>[
+      if (receiptOrder?.couponName != null) receiptOrder!.couponName!,
+      if (receiptOrder?.couponCode != null) receiptOrder!.couponCode!,
+      '[$typeLabel]',
+    ].join(' | ');
+
+    final taxLabel = taxPct > 0 ? 'Tax (${taxPct.toStringAsFixed(1)}%)' : 'Tax';
+
+    final List<pw.Widget> lines = [
+      _buildSummaryLine('Subtotal', 'Rs. ${subtotal.toStringAsFixed(2)}'),
+    ];
+
+    if (discount > 0) {
+      lines.add(pw.SizedBox(height: 4));
+      lines.add(_buildSummaryLine(
+        'Discount',
+        '- Rs. ${discount.toStringAsFixed(2)}',
+        isDiscount: true,
+      ));
+    }
+
+    if (!hasCoupon) {
+      if (taxAmount > 0) {
+        lines.add(pw.SizedBox(height: 4));
+        lines.add(_buildSummaryLine(taxLabel, '+ Rs. ${taxAmount.toStringAsFixed(2)}'));
+      }
+    } else if (!isAfterGst) {
+      lines.add(pw.SizedBox(height: 4));
+      lines.add(_buildSummaryLine(
+        'Coupon ($typeLabel)',
+        '- Rs. ${couponDisc.toStringAsFixed(2)}',
+        valueColor: darkGreen,
+      ));
+      if (couponMeta.isNotEmpty) {
+        lines.add(pw.Align(
+          alignment: pw.Alignment.centerLeft,
+          child: pw.Text(
+            couponMeta,
+            style: const pw.TextStyle(fontSize: 8.5, color: textMuted),
+          ),
+        ));
+      }
+      final taxableSubtotal =
+          (subtotal - discount - couponDisc).clamp(0.0, double.infinity);
+      lines.add(pw.SizedBox(height: 4));
+      lines.add(_buildSummaryLine(
+        'Taxable Subtotal',
+        'Rs. ${taxableSubtotal.toStringAsFixed(2)}',
+      ));
+      if (taxAmount > 0) {
+        lines.add(pw.SizedBox(height: 4));
+        lines.add(_buildSummaryLine(taxLabel, '+ Rs. ${taxAmount.toStringAsFixed(2)}'));
+      }
+    } else {
+      if (discount > 0) {
+        final taxableAfterNorm = (subtotal - discount).clamp(0.0, double.infinity);
+        lines.add(pw.SizedBox(height: 4));
+        lines.add(_buildSummaryLine(
+          'Taxable Subtotal',
+          'Rs. ${taxableAfterNorm.toStringAsFixed(2)}',
+        ));
+      }
+      if (taxAmount > 0) {
+        lines.add(pw.SizedBox(height: 4));
+        lines.add(_buildSummaryLine(taxLabel, '+ Rs. ${taxAmount.toStringAsFixed(2)}'));
+      }
+      final totalInclGst =
+          ((subtotal - discount).clamp(0.0, double.infinity)) + taxAmount;
+      lines.add(pw.SizedBox(height: 4));
+      lines.add(_buildSummaryLine(
+        'Total Incl. GST',
+        'Rs. ${totalInclGst.toStringAsFixed(2)}',
+      ));
+      lines.add(pw.SizedBox(height: 4));
+      lines.add(_buildSummaryLine(
+        'Coupon ($typeLabel)',
+        '- Rs. ${couponDisc.toStringAsFixed(2)}',
+        valueColor: darkGreen,
+      ));
+      if (couponMeta.isNotEmpty) {
+        lines.add(pw.Align(
+          alignment: pw.Alignment.centerLeft,
+          child: pw.Text(
+            couponMeta,
+            style: const pw.TextStyle(fontSize: 8.5, color: textMuted),
+          ),
+        ));
+      }
+    }
+
     return pw.Align(
       alignment: pw.Alignment.centerRight,
       child: pw.Container(
-        width: 240,
+        width: 265,
         padding: const pw.EdgeInsets.all(12),
         decoration: pw.BoxDecoration(
           color: bgMuted,
@@ -407,18 +532,7 @@ class OrderPdfService {
         ),
         child: pw.Column(
           children: [
-            _buildSummaryLine('Subtotal', 'Rs. ${subtotal.toStringAsFixed(2)}'),
-            if (discount > 0) ...[
-              pw.SizedBox(height: 4),
-              _buildSummaryLine('Discount', '- Rs. ${discount.toStringAsFixed(2)}', isDiscount: true),
-            ],
-            if (taxAmount > 0) ...[
-              pw.SizedBox(height: 4),
-              _buildSummaryLine(
-                taxPct > 0 ? 'Tax (${taxPct.toStringAsFixed(1)}%)' : 'Tax',
-                '+ Rs. ${taxAmount.toStringAsFixed(2)}',
-              ),
-            ],
+            ...lines,
             pw.Padding(
               padding: const pw.EdgeInsets.symmetric(vertical: 6),
               child: pw.Divider(color: borderGreen, thickness: 1),
@@ -473,6 +587,57 @@ class OrderPdfService {
                   ),
                 ],
               ),
+              if (receiptOrder != null && receiptOrder.hasProportionalRefundDetails) ...[
+                pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(vertical: 4),
+                  child: pw.Divider(color: borderGreen, thickness: 0.6),
+                ),
+                pw.Align(
+                  alignment: pw.Alignment.centerLeft,
+                  child: pw.Text(
+                    'Remaining After Refund:',
+                    style: pw.TextStyle(
+                      fontSize: 9,
+                      fontWeight: pw.FontWeight.bold,
+                      color: textMuted,
+                    ),
+                  ),
+                ),
+                pw.SizedBox(height: 3),
+                _buildSummaryLine(
+                  'Rem. Subtotal',
+                  'Rs. ${receiptOrder.remainingSummary.subtotal.toStringAsFixed(2)}',
+                ),
+                if (discount > 0) ...[
+                  pw.SizedBox(height: 2),
+                  _buildSummaryLine(
+                    'Rem. Discount',
+                    '- Rs. ${receiptOrder.remainingSummary.discountAmount.toStringAsFixed(2)}',
+                    isDiscount: true,
+                  ),
+                ],
+                if (taxAmount > 0) ...[
+                  pw.SizedBox(height: 2),
+                  _buildSummaryLine(
+                    'Rem. Tax',
+                    '+ Rs. ${receiptOrder.remainingSummary.taxAmount.toStringAsFixed(2)}',
+                  ),
+                ],
+                if (couponDisc > 0) ...[
+                  pw.SizedBox(height: 2),
+                  _buildSummaryLine(
+                    'Rem. Coupon',
+                    '- Rs. ${receiptOrder.remainingSummary.couponAmount.toStringAsFixed(2)}',
+                    valueColor: darkGreen,
+                  ),
+                ],
+                pw.SizedBox(height: 2),
+                _buildSummaryLine(
+                  'Rem. Final Total',
+                  'Rs. ${receiptOrder.remainingSummary.finalTotal.toStringAsFixed(2)}',
+                  valueColor: darkGreen,
+                ),
+              ],
             ],
           ],
         ),

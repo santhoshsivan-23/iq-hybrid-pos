@@ -4,6 +4,7 @@ import '../constants/app_constants.dart';
 import '../services/order_service.dart';
 import '../services/settings_service.dart';
 import '../services/terminal_service.dart';
+import '../utils/refund_calculator.dart';
 import 'app_dropdown.dart';
 import 'cash_float/register_closed_dialog.dart';
 
@@ -208,15 +209,8 @@ class _RefundDialogState extends State<RefundDialog> {
   }
 
   // ── LIVE FINANCIAL CALCULATIONS ────────────────────────────────
-  double get _subtotalOrig => AppConstants.parseDouble(_orderData?['subtotal']);
-  double get _discountOrig => AppConstants.parseDouble(_orderData?['discount_amount']);
   double get _taxPct => AppConstants.parseDouble(_orderData?['tax_percentage']);
-  double get _taxOrig => AppConstants.parseDouble(_orderData?['tax_amount']);
   double get _grandTotalOrig => AppConstants.parseDouble(_orderData?['grand_total']);
-
-  double get _subtotalPrevRef => AppConstants.parseDouble(_orderData?['refunded_subtotal']);
-  double get _discountPrevRef => AppConstants.parseDouble(_orderData?['refunded_discount_amount']);
-  double get _taxPrevRef => AppConstants.parseDouble(_orderData?['refunded_tax_amount']);
   double get _totalPrevRef => AppConstants.parseDouble(_orderData?['total_refunded_amount']);
 
   bool get _isFinishingAllItems {
@@ -237,10 +231,8 @@ class _RefundDialogState extends State<RefundDialog> {
     return _refundQuantities.values.fold(0, (sum, q) => sum + q);
   }
 
-  double get _refundGrossSubtotal {
-    if (_isFinishingAllItems) {
-      return (_subtotalOrig - _subtotalPrevRef).clamp(0.0, double.infinity);
-    }
+  double get _selectedRefundSubtotal {
+    if (_totalSelectedRefundUnits <= 0) return 0.0;
     double total = 0.0;
     for (final it in _items) {
       final id = AppConstants.parseInt(it['id']);
@@ -248,41 +240,20 @@ class _RefundDialogState extends State<RefundDialog> {
       final price = AppConstants.parseDouble(it['price']);
       total += qty * price;
     }
-    return double.parse(total.toStringAsFixed(2));
+    return RefundCalculator.round2(total);
   }
 
-  double get _refundAllocatedDiscount {
-    if (_subtotalOrig <= 0) return 0.0;
-    if (_isFinishingAllItems) {
-      return (_discountOrig - _discountPrevRef).clamp(0.0, double.infinity);
-    }
-    final ratio = _discountOrig / _subtotalOrig;
-    final disc = _refundGrossSubtotal * ratio;
-    final maxAllowed = (_discountOrig - _discountPrevRef).clamp(0.0, double.infinity);
-    return double.parse(disc.clamp(0.0, maxAllowed).toStringAsFixed(2));
-  }
+  RefundCalculationSnapshot get _snapshot => RefundCalculator.computeSnapshot(
+        _orderData ?? const <String, dynamic>{},
+        currentRefundSubtotal: _selectedRefundSubtotal,
+        isAllRefunded: _isFinishingAllItems,
+      );
 
-  double get _refundNetTaxable {
-    return (_refundGrossSubtotal - _refundAllocatedDiscount).clamp(0.0, double.infinity);
-  }
-
-  double get _refundAllocatedTax {
-    if (_isFinishingAllItems) {
-      return (_taxOrig - _taxPrevRef).clamp(0.0, double.infinity);
-    }
-    final tax = _refundNetTaxable * (_taxPct / 100);
-    final maxAllowed = (_taxOrig - _taxPrevRef).clamp(0.0, double.infinity);
-    return double.parse(tax.clamp(0.0, maxAllowed).toStringAsFixed(2));
-  }
-
-  double get _refundGrandTotal {
-    if (_isFinishingAllItems) {
-      return (_grandTotalOrig - _totalPrevRef).clamp(0.0, double.infinity);
-    }
-    final calc = _refundNetTaxable + _refundAllocatedTax;
-    final maxAllowed = (_grandTotalOrig - _totalPrevRef).clamp(0.0, double.infinity);
-    return double.parse(calc.clamp(0.0, maxAllowed).toStringAsFixed(2));
-  }
+  double get _refundGrossSubtotal => _snapshot.currentReduction.subtotal;
+  double get _refundAllocatedDiscount => _snapshot.currentReduction.discountAmount;
+  double get _refundAllocatedCoupon => _snapshot.currentReduction.couponAmount;
+  double get _refundAllocatedTax => _snapshot.currentReduction.taxAmount;
+  double get _refundGrandTotal => _snapshot.currentReduction.finalTotal;
 
   // ── SUBMIT REFUND ──────────────────────────────────────────────
   Future<void> _handleProcessRefund() async {
@@ -666,6 +637,36 @@ class _RefundDialogState extends State<RefundDialog> {
                                       );
                                     },
                                   ),
+                                ),
+                              ],
+                              if (_refundGrossSubtotal > 0) ...[
+                                const Divider(height: 18, color: Color(0xFFE2E8F0)),
+                                Text(
+                                  'PROPORTIONAL BREAKDOWN',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.4,
+                                    color: const Color(0xFF64748B),
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                _confirmRow('Refund Subtotal', _refundGrossSubtotal),
+                                if (_refundAllocatedDiscount > 0)
+                                  _confirmRow('Discount Reduction', _refundAllocatedDiscount, prefix: '- ', valueColor: AppConstants.posRed),
+                                if (_refundAllocatedTax > 0)
+                                  _confirmRow(
+                                    _taxPct > 0 ? 'Tax Reduction (${_trimPct(_taxPct)}%)' : 'Tax Reduction',
+                                    _refundAllocatedTax,
+                                    prefix: '+ ',
+                                  ),
+                                if (_refundAllocatedCoupon > 0)
+                                  _confirmRow('Coupon Reduction', _refundAllocatedCoupon, prefix: '- ', valueColor: AppConstants.posGreenDark),
+                                _confirmRow(
+                                  'Remaining Order Total',
+                                  _snapshot.newRemaining.finalTotal,
+                                  valueColor: AppConstants.posTextDark,
+                                  bold: true,
                                 ),
                               ],
                               if (notesText.isNotEmpty) ...[
@@ -1594,9 +1595,66 @@ class _RefundDialogState extends State<RefundDialog> {
     );
   }
 
+  String _trimPct(double pct) =>
+      pct == pct.roundToDouble() ? pct.toInt().toString() : pct.toStringAsFixed(1);
+
+  Widget _confirmRow(
+    String label,
+    double amount, {
+    String prefix = '',
+    Color? valueColor,
+    bool bold = false,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: GoogleFonts.inter(
+                fontSize: 12,
+                fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
+                color: bold ? AppConstants.posTextDark : AppConstants.posTextMedium,
+              ),
+            ),
+          ),
+          Text(
+            '$prefix₹${amount.toStringAsFixed(2)}',
+            style: GoogleFonts.inter(
+              fontSize: 12,
+              fontWeight: bold ? FontWeight.w800 : FontWeight.w700,
+              color: valueColor ?? AppConstants.posTextDark,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   // ── 4. LIVE SUMMARY CARD ──
   Widget _buildLiveSummaryCard() {
+    final snap = _snapshot;
+    final orig = snap.original;
+    final red = snap.currentReduction;
+    final rem = snap.newRemaining;
+    final prevRef = snap.alreadyRefunded;
+    final hasCoupon = orig.couponAmount > 0;
+    final hasDiscount = orig.discountAmount > 0;
+    final taxLabel = _taxPct > 0 ? 'Tax (${_trimPct(_taxPct)}%)' : 'Tax';
+
+    final couponType = (_orderData?['coupon_type'] ??
+            (_orderData?['coupon_details'] is Map
+                ? (_orderData!['coupon_details'] as Map)['coupon_type']
+                : null))
+        ?.toString()
+        .trim();
+    final couponLabel = (couponType != null && couponType.isNotEmpty)
+        ? 'Coupon ($couponType)'
+        : 'Coupon (Voucher)';
+
     return Container(
+      key: const ValueKey('refund_live_summary_card'),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: const Color(0xFFF8FAFC),
@@ -1604,18 +1662,157 @@ class _RefundDialogState extends State<RefundDialog> {
         border: Border.all(color: const Color(0xFFE2E8F0)),
       ),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _sumRow('Refund Gross Subtotal', _refundGrossSubtotal),
-          if (_refundAllocatedDiscount > 0)
-            _sumRow('Allocated Discount', _refundAllocatedDiscount, prefix: '- ', color: AppConstants.posRed),
-          _sumRow('Net Taxable Refund', _refundNetTaxable),
-          if (_refundAllocatedTax > 0)
-            _sumRow(
-              _taxPct > 0 ? 'Allocated GST (${_taxPct.toStringAsFixed(1)}%)' : 'Allocated GST',
-              _refundAllocatedTax,
-              prefix: '+ ',
-              color: const Color(0xFF10B981),
+          if (prevRef.subtotal > 0) ...[
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFFBEB),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0xFFFDE68A)),
+              ),
+              child: Text(
+                'Prior Refunds Applied: ₹${prevRef.subtotal.toStringAsFixed(2)} subtotal '
+                '(₹${prevRef.finalTotal.toStringAsFixed(2)} refunded) · '
+                'Remaining before selection: ₹${snap.previousRemaining.finalTotal.toStringAsFixed(2)}',
+                style: GoogleFonts.inter(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFF92400E),
+                ),
+              ),
             ),
+          ],
+
+          // 4-Column Breakdown Header: Description | Original | Refund Reduction | Remaining
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Row(
+              children: [
+                Expanded(
+                  flex: 4,
+                  child: Text(
+                    'DESCRIPTION',
+                    style: GoogleFonts.inter(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      color: const Color(0xFF64748B),
+                      letterSpacing: 0.4,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: Text(
+                    'ORIGINAL',
+                    textAlign: TextAlign.right,
+                    style: GoogleFonts.inter(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      color: const Color(0xFF64748B),
+                      letterSpacing: 0.4,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: Text(
+                    'REDUCTION',
+                    textAlign: TextAlign.right,
+                    style: GoogleFonts.inter(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      color: const Color(0xFFD97706),
+                      letterSpacing: 0.4,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: Text(
+                    'REMAINING',
+                    textAlign: TextAlign.right,
+                    style: GoogleFonts.inter(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      color: AppConstants.posGreenDark,
+                      letterSpacing: 0.4,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: Color(0xFFE2E8F0)),
+          const SizedBox(height: 4),
+
+          _breakdownRow('Subtotal', orig.subtotal, red.subtotal, rem.subtotal),
+
+          if (hasDiscount)
+            _breakdownRow(
+              'Discount',
+              orig.discountAmount,
+              red.discountAmount,
+              rem.discountAmount,
+              redColor: AppConstants.posRed,
+            ),
+
+          if (snap.isBeforeGst && hasCoupon)
+            _breakdownRow(
+              couponLabel,
+              orig.couponAmount,
+              red.couponAmount,
+              rem.couponAmount,
+              redColor: AppConstants.posGreenDark,
+            ),
+
+          if (hasDiscount || (snap.isBeforeGst && hasCoupon))
+            _breakdownRow(
+              'Taxable Subtotal',
+              orig.taxableSubtotal,
+              red.taxableSubtotal,
+              rem.taxableSubtotal,
+            ),
+
+          if (orig.taxAmount > 0 || red.taxAmount > 0 || _taxPct > 0)
+            _breakdownRow(
+              taxLabel,
+              orig.taxAmount,
+              red.taxAmount,
+              rem.taxAmount,
+              redColor: const Color(0xFF059669),
+            ),
+
+          if (snap.isAfterGst && hasCoupon) ...[
+            _breakdownRow(
+              'Total Incl. GST',
+              orig.totalInclGst,
+              red.totalInclGst,
+              rem.totalInclGst,
+            ),
+            _breakdownRow(
+              couponLabel,
+              orig.couponAmount,
+              red.couponAmount,
+              rem.couponAmount,
+              redColor: AppConstants.posGreenDark,
+            ),
+          ],
+
+          const Divider(height: 12, color: Color(0xFFCBD5E1)),
+          _breakdownRow(
+            'Final Total',
+            orig.finalTotal,
+            red.finalTotal,
+            rem.finalTotal,
+            isBold: true,
+            redColor: const Color(0xFFD97706),
+            remColor: AppConstants.posGreenDark,
+          ),
+
           const Divider(height: 16, color: Color(0xFFE2E8F0)),
           Row(
             children: [
@@ -1635,19 +1832,65 @@ class _RefundDialogState extends State<RefundDialog> {
     );
   }
 
-  Widget _sumRow(String label, double value, {String prefix = '', Color? color}) {
+  Widget _breakdownRow(
+    String label,
+    double origVal,
+    double redVal,
+    double remVal, {
+    bool isBold = false,
+    Color? redColor,
+    Color? remColor,
+  }) {
+    final fw = isBold ? FontWeight.w800 : FontWeight.w600;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
+      padding: const EdgeInsets.symmetric(vertical: 3),
       child: Row(
         children: [
-          Text(label, style: GoogleFonts.inter(fontSize: 12, color: const Color(0xFF64748B))),
-          const Spacer(),
-          Text(
-            '$prefix₹${value.toStringAsFixed(2)}',
-            style: GoogleFonts.inter(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: color ?? AppConstants.posTextDark,
+          Expanded(
+            flex: 4,
+            child: Text(
+              label,
+              style: GoogleFonts.inter(
+                fontSize: isBold ? 12.5 : 11.5,
+                fontWeight: isBold ? FontWeight.w800 : FontWeight.w600,
+                color: isBold ? AppConstants.posTextDark : const Color(0xFF475569),
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(
+              '₹${origVal.toStringAsFixed(2)}',
+              textAlign: TextAlign.right,
+              style: GoogleFonts.inter(
+                fontSize: isBold ? 12.5 : 11.5,
+                fontWeight: fw,
+                color: AppConstants.posTextDark,
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(
+              '₹${redVal.toStringAsFixed(2)}',
+              textAlign: TextAlign.right,
+              style: GoogleFonts.inter(
+                fontSize: isBold ? 12.5 : 11.5,
+                fontWeight: fw,
+                color: redVal > 0 ? (redColor ?? const Color(0xFFD97706)) : const Color(0xFF94A3B8),
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(
+              '₹${remVal.toStringAsFixed(2)}',
+              textAlign: TextAlign.right,
+              style: GoogleFonts.inter(
+                fontSize: isBold ? 12.5 : 11.5,
+                fontWeight: fw,
+                color: remColor ?? AppConstants.posTextDark,
+              ),
             ),
           ),
         ],

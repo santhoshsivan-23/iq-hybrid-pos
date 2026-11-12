@@ -64,29 +64,32 @@ async function fetchReportData(startDate, endDate) {
   const startDateTime = `${startDate} 00:00:00`;
   const endDateTime = `${endDate} 23:59:59`;
 
-  // 1. Combined summary — single efficient query
+  // 1. Combined summary — single efficient query (adjusted for refunds)
   const [statsRows] = await db.execute(
     `SELECT
       COUNT(*) as total_orders,
       COUNT(CASE WHEN order_status = 'Completed' THEN 1 END) as completed_orders,
       COUNT(CASE WHEN order_status IN ('Pending', 'KitchenIn') THEN 1 END) as pending_orders,
       COUNT(CASE WHEN order_status IN ('Cancelled', 'Canceled') THEN 1 END) as cancelled_orders,
-      COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN subtotal ELSE 0 END), 0) as gross_sales,
-      COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN discount_amount ELSE 0 END), 0) as total_discount,
+      COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) ELSE 0 END), 0) as gross_sales,
+      COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0)) ELSE 0 END), 0) as total_discount,
       COALESCE(SUM(
         CASE 
           WHEN order_status = 'Completed' THEN 
-            CASE 
-              WHEN tax_amount IS NOT NULL AND tax_amount > 0 THEN tax_amount
-              WHEN tax_percentage IS NOT NULL AND tax_percentage > 0 THEN ROUND((subtotal - COALESCE(discount_amount, 0)) * (tax_percentage / 100.0), 2)
-              WHEN grand_total > (subtotal - COALESCE(discount_amount, 0)) THEN ROUND(grand_total - (subtotal - COALESCE(discount_amount, 0)), 2)
-              ELSE 0
-            END
+            GREATEST(0,
+              (CASE 
+                WHEN tax_amount IS NOT NULL AND tax_amount > 0 THEN tax_amount
+                WHEN applied_coupon_id IS NOT NULL OR COALESCE(coupon_discount_amount, 0) > 0 THEN COALESCE(tax_amount, 0)
+                WHEN tax_percentage IS NOT NULL AND tax_percentage > 0 THEN ROUND(GREATEST(0, subtotal - COALESCE(discount_amount, 0)) * (tax_percentage / 100.0), 2)
+                WHEN grand_total > GREATEST(0, subtotal - COALESCE(discount_amount, 0)) THEN ROUND(grand_total - GREATEST(0, subtotal - COALESCE(discount_amount, 0)), 2)
+                ELSE 0
+              END) - COALESCE(refunded_tax_amount, 0)
+            )
           ELSE 0 
         END
       ), 0) as total_tax,
-      COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN (subtotal - COALESCE(discount_amount, 0)) ELSE 0 END), 0) as net_sales,
-      COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN grand_total ELSE 0 END), 0) as total_revenue
+      COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) - GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0))) ELSE 0 END), 0) as net_sales,
+      COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) as total_revenue
     FROM orders
     WHERE created_at >= ? AND created_at <= ?`,
     [startDateTime, endDateTime]
@@ -104,7 +107,7 @@ async function fetchReportData(startDate, endDate) {
       `SELECT
         COALESCE(payment_method, 'Cash') as payment_method,
         COUNT(*) as transaction_count,
-        COALESCE(SUM(grand_total), 0) as total_amount
+        COALESCE(SUM(GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0))), 0) as total_amount
       FROM orders
       WHERE created_at >= ? AND created_at <= ?
         AND order_status = 'Completed'
@@ -116,7 +119,7 @@ async function fetchReportData(startDate, endDate) {
       `SELECT
         COALESCE(order_type, 'QuickSale') as order_type,
         COUNT(*) as order_count,
-        COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN grand_total ELSE 0 END), 0) as revenue
+        COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) as revenue
       FROM orders
       WHERE created_at >= ? AND created_at <= ?
       GROUP BY COALESCE(order_type, 'QuickSale')`,
@@ -125,13 +128,14 @@ async function fetchReportData(startDate, endDate) {
     db.execute(
       `SELECT
         oi.product_name,
-        SUM(oi.quantity) as total_quantity,
-        COALESCE(SUM(oi.total), 0) as total_sales
+        SUM(GREATEST(0, oi.quantity - COALESCE(oi.refunded_quantity, 0))) as total_quantity,
+        COALESCE(SUM(GREATEST(0, COALESCE(oi.total, oi.quantity * oi.price) - (COALESCE(oi.refunded_quantity, 0) * oi.price))), 0) as total_sales
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
       WHERE o.created_at >= ? AND o.created_at <= ?
         AND o.order_status = 'Completed'
       GROUP BY oi.product_name
+      HAVING total_quantity > 0
       ORDER BY total_sales DESC
       LIMIT 5`,
       [startDateTime, endDateTime]
@@ -140,7 +144,7 @@ async function fetchReportData(startDate, endDate) {
       `SELECT
         COALESCE(c.name, 'General') as category_name,
         COUNT(DISTINCT o.id) as order_count,
-        COALESCE(SUM(oi.total), 0) as total_sales
+        COALESCE(SUM(GREATEST(0, COALESCE(oi.total, oi.quantity * oi.price) - (COALESCE(oi.refunded_quantity, 0) * oi.price))), 0) as total_sales
       FROM orders o
       JOIN order_items oi ON o.id = oi.order_id
       LEFT JOIN products p ON oi.product_id = p.id
@@ -148,12 +152,13 @@ async function fetchReportData(startDate, endDate) {
       WHERE o.created_at >= ? AND o.created_at <= ?
         AND o.order_status = 'Completed'
       GROUP BY COALESCE(c.name, 'General')
+      HAVING total_sales > 0
       ORDER BY total_sales DESC
       LIMIT 5`,
       [startDateTime, endDateTime]
     ),
     db.execute(
-      `SELECT COALESCE(SUM(oi.quantity), 0) as total_units_sold
+      `SELECT COALESCE(SUM(GREATEST(0, oi.quantity - COALESCE(oi.refunded_quantity, 0))), 0) as total_units_sold
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
       WHERE o.created_at >= ? AND o.created_at <= ?
@@ -170,7 +175,7 @@ async function fetchReportData(startDate, endDate) {
   const grossSales = parseFloat(stats.gross_sales) || 0;
   const totalDiscount = parseFloat(stats.total_discount) || 0;
   const totalTax = parseFloat(stats.total_tax) || 0;
-  const netSales = parseFloat((grossSales - totalDiscount).toFixed(2));
+  const netSales = parseFloat(Math.max(0, grossSales - totalDiscount).toFixed(2));
   const totalRevenue = parseFloat(stats.total_revenue) || 0;
   const totalUnitsSold = parseInt(unitsResult[0]?.total_units_sold, 10) || 0;
   const avgOrderValue = completedOrders > 0

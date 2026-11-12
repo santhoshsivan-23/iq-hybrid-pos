@@ -60,18 +60,21 @@ async function fetchTotals(startDateTime, endDateTime) {
        COUNT(*)                                                                  AS total_orders,
        COUNT(CASE WHEN order_status IN ('Cancelled', 'Canceled') THEN 1 END)     AS cancelled_orders,
        COUNT(CASE WHEN order_status = ? THEN 1 END)                              AS completed_orders,
-       COALESCE(SUM(CASE WHEN order_status = ? THEN subtotal        ELSE 0 END), 0) AS total_sales,
-       COALESCE(SUM(CASE WHEN order_status = ? THEN grand_total     ELSE 0 END), 0) AS total_revenue,
-       COALESCE(SUM(CASE WHEN order_status = ? THEN discount_amount ELSE 0 END), 0) AS total_discount,
+       COALESCE(SUM(CASE WHEN order_status = ? THEN GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) ELSE 0 END), 0) AS total_sales,
+       COALESCE(SUM(CASE WHEN order_status = ? THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) AS total_revenue,
+       COALESCE(SUM(CASE WHEN order_status = ? THEN GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0)) ELSE 0 END), 0) AS total_discount,
        COALESCE(SUM(
          CASE 
            WHEN order_status = ? THEN 
-             CASE 
-               WHEN tax_amount IS NOT NULL AND tax_amount > 0 THEN tax_amount
-               WHEN tax_percentage IS NOT NULL AND tax_percentage > 0 THEN ROUND((subtotal - COALESCE(discount_amount, 0)) * (tax_percentage / 100.0), 2)
-               WHEN grand_total > (subtotal - COALESCE(discount_amount, 0)) THEN ROUND(grand_total - (subtotal - COALESCE(discount_amount, 0)), 2)
-               ELSE 0
-             END
+             GREATEST(0,
+               (CASE 
+                 WHEN tax_amount IS NOT NULL AND tax_amount > 0 THEN tax_amount
+                 WHEN applied_coupon_id IS NOT NULL OR COALESCE(coupon_discount_amount, 0) > 0 THEN COALESCE(tax_amount, 0)
+                 WHEN tax_percentage IS NOT NULL AND tax_percentage > 0 THEN ROUND(GREATEST(0, subtotal - COALESCE(discount_amount, 0)) * (tax_percentage / 100.0), 2)
+                 WHEN grand_total > GREATEST(0, subtotal - COALESCE(discount_amount, 0)) THEN ROUND(grand_total - GREATEST(0, subtotal - COALESCE(discount_amount, 0)), 2)
+                 ELSE 0
+               END) - COALESCE(refunded_tax_amount, 0)
+             )
            ELSE 0 
          END
        ), 0) AS total_tax
@@ -94,7 +97,7 @@ async function fetchTotals(startDateTime, endDateTime) {
     total_revenue: round2(row.total_revenue),
     total_discount: totalDiscount,
     total_tax: round2(row.total_tax),
-    net_sales: round2(totalSales - totalDiscount),
+    net_sales: round2(Math.max(0, totalSales - totalDiscount)),
     avg_order_value: completedOrders > 0 ? round2(num(row.total_revenue) / completedOrders) : 0,
   };
 }
@@ -105,14 +108,15 @@ async function fetchTopProduct(startDateTime, endDateTime) {
     `SELECT
        oi.product_name,
        MAX(p.image_url)          AS image_url,
-       SUM(oi.quantity)          AS quantity,
-       COALESCE(SUM(oi.total), 0) AS revenue
+       SUM(GREATEST(0, oi.quantity - COALESCE(oi.refunded_quantity, 0))) AS quantity,
+       COALESCE(SUM(GREATEST(0, COALESCE(oi.total, oi.quantity * oi.price) - (COALESCE(oi.refunded_quantity, 0) * oi.price))), 0) AS revenue
      FROM order_items oi
      JOIN orders o        ON o.id = oi.order_id
      LEFT JOIN products p ON p.id = oi.product_id
      WHERE o.created_at >= ? AND o.created_at <= ?
        AND o.order_status = ?
      GROUP BY oi.product_name
+     HAVING quantity > 0
      ORDER BY quantity DESC, revenue DESC
      LIMIT 1`,
     [startDateTime, endDateTime, COMPLETED]
@@ -239,8 +243,8 @@ async function getSalesTrend(req, res) {
       `SELECT
          DATE(created_at)          AS order_date,
          COUNT(*)                  AS orders,
-         COALESCE(SUM(grand_total), 0) AS revenue,
-         COALESCE(SUM(subtotal), 0)    AS sales
+         COALESCE(SUM(GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0))), 0) AS revenue,
+         COALESCE(SUM(GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0))), 0) AS sales
        FROM orders
        WHERE created_at >= ? AND created_at <= ?
          AND order_status = ?
@@ -336,14 +340,15 @@ async function getTopProducts(req, res) {
       `SELECT
          oi.product_name,
          MAX(p.image_url)           AS image_url,
-         SUM(oi.quantity)           AS quantity,
-         COALESCE(SUM(oi.total), 0) AS revenue
+         SUM(GREATEST(0, oi.quantity - COALESCE(oi.refunded_quantity, 0))) AS quantity,
+         COALESCE(SUM(GREATEST(0, COALESCE(oi.total, oi.quantity * oi.price) - (COALESCE(oi.refunded_quantity, 0) * oi.price))), 0) AS revenue
        FROM order_items oi
        JOIN orders o        ON o.id = oi.order_id
        LEFT JOIN products p ON p.id = oi.product_id
        WHERE o.created_at >= ? AND o.created_at <= ?
          AND o.order_status = ?
        GROUP BY oi.product_name
+       HAVING quantity > 0
        ORDER BY quantity DESC, revenue DESC
        LIMIT ${limit}`,
       [startDateTime, endDateTime, COMPLETED]
@@ -353,7 +358,7 @@ async function getTopProducts(req, res) {
     const [prevRows] = await db.execute(
       `SELECT
          oi.product_name,
-         COALESCE(SUM(oi.total), 0) AS revenue
+         COALESCE(SUM(GREATEST(0, COALESCE(oi.total, oi.quantity * oi.price) - (COALESCE(oi.refunded_quantity, 0) * oi.price))), 0) AS revenue
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
        WHERE o.created_at >= ? AND o.created_at <= ?
@@ -490,8 +495,8 @@ async function getCategorySales(req, res) {
       `SELECT
          COALESCE(c.id, 0) AS category_id,
          COALESCE(c.name, 'General') AS category_name,
-         COALESCE(SUM(oi.quantity), 0) AS units_sold,
-         COALESCE(SUM(oi.total), SUM(oi.quantity * oi.price), 0) AS sales_amount,
+         COALESCE(SUM(GREATEST(0, oi.quantity - COALESCE(oi.refunded_quantity, 0))), 0) AS units_sold,
+         COALESCE(SUM(GREATEST(0, COALESCE(oi.total, oi.quantity * oi.price) - (COALESCE(oi.refunded_quantity, 0) * oi.price))), 0) AS sales_amount,
          COUNT(DISTINCT oi.order_id) AS orders_count
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
@@ -501,6 +506,7 @@ async function getCategorySales(req, res) {
          AND (o.order_status = 'Completed' OR o.payment_status = 'Paid')
          AND o.order_status NOT IN ('Cancelled', 'Canceled')
        GROUP BY COALESCE(c.id, 0), COALESCE(c.name, 'General')
+       HAVING sales_amount > 0
        ORDER BY sales_amount DESC`,
       [startDateTime, endDateTime]
     );

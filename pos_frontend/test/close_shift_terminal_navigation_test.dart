@@ -288,7 +288,14 @@ class _CloseShiftMockHarness {
         'total_cash_out': 0.0,
         'total_cash_sales': 2500.0,
         'total_cash_refunds': 0.0,
+        'total_card_sales': 1200.0,
+        'total_upi_sales': 800.0,
         'expected_cash': 3500.0,
+        'payment_breakdown': [
+          {'payment_method': 'Cash', 'order_count': 5, 'total_amount': 2500.0},
+          {'payment_method': 'Card', 'order_count': 2, 'total_amount': 1200.0},
+          {'payment_method': 'UPI', 'order_count': 3, 'total_amount': 800.0},
+        ],
       };
 }
 
@@ -373,7 +380,7 @@ void main() {
   });
 
   testWidgets(
-      'Sidebar Close Sale -> Save, Close & Print Z-Report clears terminal session and navigates to TerminalSelectionScreen',
+      'Sidebar Close Sale -> full-screen Close Sale clears terminal session and navigates to TerminalSelectionScreen',
       (tester) async {
     final harness = _CloseShiftMockHarness();
     await _mountMainApp(tester, harness);
@@ -387,18 +394,66 @@ void main() {
     await _settle(tester);
 
     expect(find.byType(CloseShiftDialog), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
     expect(find.text('Close Sale & Reconcile Shift'), findsOneWidget);
 
-    // Count 7 x ₹500 = ₹3500.00 (balanced)
-    final dialogFields = find.descendant(
-      of: find.byType(CloseShiftDialog),
-      matching: find.byType(TextField),
+    // Full-screen 3-section layout + Left Payment Summary + Bottom Right Close Sale button
+    final leftFinder = find.byKey(const ValueKey('close_sale_payment_summary_section'));
+    final centreFinder = find.byKey(const ValueKey('close_sale_denomination_section'));
+    final rightFinder = find.byKey(const ValueKey('close_sale_reconciliation_section'));
+    final submitBtnFinder = find.byKey(const ValueKey('close_sale_submit_button'));
+    expect(leftFinder, findsOneWidget);
+    expect(centreFinder, findsOneWidget);
+    expect(rightFinder, findsOneWidget);
+    expect(submitBtnFinder, findsOneWidget);
+    expect(
+      tester.getRect(leftFinder).right,
+      lessThanOrEqualTo(tester.getRect(centreFinder).left),
     );
-    await tester.enterText(dialogFields.at(0), '7');
+    expect(
+      tester.getRect(centreFinder).right,
+      lessThanOrEqualTo(tester.getRect(rightFinder).left),
+    );
+    expect(
+      find.descendant(of: leftFinder, matching: find.text('Cash')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: leftFinder, matching: find.text('Card')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: leftFinder, matching: find.text('UPI')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: leftFinder, matching: find.text('₹4500.00')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: submitBtnFinder, matching: find.text('Close Sale')),
+      findsOneWidget,
+    );
+
+    // Default view shows Enter Flat Amount trigger below the input field
+    final flatInputFinder = find.byKey(const ValueKey('manual_actual_cash_input'));
+    final flatTriggerFinder = find.byKey(const ValueKey('enter_flat_amount_trigger'));
+    expect(flatInputFinder, findsOneWidget);
+    expect(flatTriggerFinder, findsOneWidget);
+    expect(
+      tester.getRect(flatTriggerFinder).top,
+      greaterThanOrEqualTo(tester.getRect(flatInputFinder).bottom),
+    );
+    expect(find.byKey(const ValueKey('close_sale_flat_keypad')), findsNothing);
+
+    // Switch to Denominations and count 7 x ₹500 = ₹3500.00 (balanced)
+    await tester.tap(find.text('Use Denominations'));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.enterText(find.byKey(const ValueKey('denom_input_500')), '7');
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('BALANCED'), findsOneWidget);
 
-    await tester.tap(find.text('Save, Close & Print Z-Report'));
+    await tester.tap(submitBtnFinder);
 
     // Pump incrementally through close + Z-report fetch + session teardown; must never flash 'No Open Register'
     for (int i = 0; i < 20 && find.byType(TerminalSelectionScreen).evaluate().isEmpty; i++) {
@@ -435,7 +490,7 @@ void main() {
   });
 
   testWidgets(
-      'Sidebar Cash Drawer Close Sale & End Shift (Z-Report) -> Save, Close & Print Z-Report navigates to TerminalSelectionScreen',
+      'Sidebar Cash Drawer Close Sale & End Shift (Z-Report) -> Close Sale navigates to TerminalSelectionScreen',
       (tester) async {
     final harness = _CloseShiftMockHarness();
     await _mountMainApp(tester, harness);
@@ -457,20 +512,40 @@ void main() {
 
     expect(find.byType(CloseShiftDialog), findsOneWidget);
 
-    // Use Flat Total mode for ₹3500
-    await tester.tap(find.text('Enter Flat Total'));
+    // Default mode is Enter Flat Amount with static numeric keypad triggered on click
+    final flatInputFinder = find.byKey(const ValueKey('manual_actual_cash_input'));
+    final flatTriggerFinder = find.byKey(const ValueKey('enter_flat_amount_trigger'));
+    expect(flatInputFinder, findsOneWidget);
+    expect(flatTriggerFinder, findsOneWidget);
+    expect(tester.widget<TextField>(flatInputFinder).keyboardType, TextInputType.none);
+    expect(find.byKey(const ValueKey('close_sale_flat_keypad')), findsNothing);
+
+    // Clicking the flat amount input opens the custom static numeric keypad below it
+    await tester.tap(flatInputFinder);
     await tester.pump(const Duration(milliseconds: 100));
+    final keypadFinder = find.byKey(const ValueKey('close_sale_flat_keypad'));
+    expect(keypadFinder, findsOneWidget);
+    expect(
+      tester.getRect(keypadFinder).top,
+      greaterThanOrEqualTo(tester.getRect(flatInputFinder).bottom),
+    );
+
+    // Enter 3500 via custom static numeric keypad
+    for (final digit in ['3', '5', '0', '0']) {
+      await tester.tap(find.descendant(of: keypadFinder, matching: find.text(digit)));
+      await tester.pump(const Duration(milliseconds: 30));
+    }
+    expect(find.text('BALANCED'), findsOneWidget);
+
+    // Whitespace-only remarks must still fall back cleanly to default "Normal Close Sale"
     final flatFields = find.descendant(
       of: find.byType(CloseShiftDialog),
       matching: find.byType(TextField),
     );
-    await tester.enterText(flatFields.first, '3500');
-    await tester.pump(const Duration(milliseconds: 100));
-    // Whitespace-only remarks must still fall back cleanly to default "Normal Close Sale"
     await tester.enterText(flatFields.at(1), '   ');
     await tester.pump(const Duration(milliseconds: 100));
 
-    await tester.tap(find.text('Save, Close & Print Z-Report'));
+    await tester.tap(find.byKey(const ValueKey('close_sale_submit_button')));
     await _settle(tester);
 
     expect(harness.closeCalls, 1);
@@ -507,7 +582,7 @@ void main() {
     harness.blockWithUncompletedOrders = true;
     await tester.tap(find.text('Close Sale'));
     await _settle(tester);
-    await tester.tap(find.text('Save, Close & Print Z-Report'));
+    await tester.tap(find.byKey(const ValueKey('close_sale_submit_button')));
     await _settle(tester);
 
     expect(find.text('Cannot Close Cash Register'), findsOneWidget);
@@ -515,13 +590,13 @@ void main() {
     await tester.tap(find.text('OK, Understood'));
     await _settle(tester);
     expect(find.byType(CloseShiftDialog), findsOneWidget);
-    expect(find.byType(MainScreen), findsOneWidget);
+    expect(find.byType(MainScreen, skipOffstage: false), findsOneWidget);
     expect(find.byType(TerminalSelectionScreen), findsNothing);
     expect(TerminalService.instance.current?.id, 1);
 
     // 3. Variance without closing notes -> shows inline validation error & stays on MainScreen
     harness.blockWithUncompletedOrders = false;
-    await tester.tap(find.text('Save, Close & Print Z-Report'));
+    await tester.tap(find.byKey(const ValueKey('close_sale_submit_button')));
     await _settle(tester);
     expect(
       find.text('Please provide an explanation in closing notes for the cash variance.'),
@@ -533,13 +608,9 @@ void main() {
 
     // 4. Backend /close failure -> shows error in CloseShiftDialog & stays on MainScreen
     harness.failCloseEndpoint = true;
-    final dialogFields = find.descendant(
-      of: find.byType(CloseShiftDialog),
-      matching: find.byType(TextField),
-    );
-    await tester.enterText(dialogFields.at(0), '7');
+    await tester.enterText(find.byKey(const ValueKey('manual_actual_cash_input')), '3500');
     await tester.pump(const Duration(milliseconds: 100));
-    await tester.tap(find.text('Save, Close & Print Z-Report'));
+    await tester.tap(find.byKey(const ValueKey('close_sale_submit_button')));
     await _settle(tester);
 
     expect(harness.closeCalls, 1);
@@ -548,7 +619,7 @@ void main() {
     expect(find.text('Normal Close Sale'), findsNothing);
     expect(find.text('Database error closing shift.'), findsOneWidget);
     expect(find.byType(CloseShiftDialog), findsOneWidget);
-    expect(find.byType(MainScreen), findsOneWidget);
+    expect(find.byType(MainScreen, skipOffstage: false), findsOneWidget);
     expect(find.byType(TerminalSelectionScreen), findsNothing);
     expect(TerminalService.instance.current?.id, 1);
     expect(CashFloatService.instance.isOpen.value, isTrue);

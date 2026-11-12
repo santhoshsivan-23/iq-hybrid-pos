@@ -1,0 +1,632 @@
+const db = require('../config/db');
+const {
+  VALID_STATUSES,
+  round2,
+  normalizeCouponCode,
+  normalizeCouponType,
+  normalizeDiscountType,
+  toYmd,
+  parseTimeToSeconds,
+  getLocalDateParts,
+  formatCouponRow,
+  computeNormalDiscount,
+  computeOrderTotals,
+  validateCouponForCart,
+} = require('../utils/couponValidator');
+
+async function getConfiguredTaxPercentage() {
+  try {
+    const [rows] = await db.execute(
+      "SELECT setting_value FROM settings WHERE setting_key = 'tax_percentage' LIMIT 1"
+    );
+    if (rows.length > 0) {
+      const parsed = parseFloat(rows[0].setting_value);
+      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+    }
+  } catch (_) {
+    // fallback below
+  }
+  return 5.0;
+}
+
+function isValidYmd(str) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;
+  const [y, m, d] = str.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+
+function validateAndNormalizePayload(body = {}) {
+  const couponName = String(body.coupon_name ?? '').trim();
+  if (!couponName) {
+    return { ok: false, message: 'Coupon Name is required.' };
+  }
+  if (couponName.length > 150) {
+    return { ok: false, message: 'Coupon Name must be 150 characters or fewer.' };
+  }
+
+  const rawCode = normalizeCouponCode(body.coupon_code);
+  if (!rawCode) {
+    return { ok: false, message: 'Coupon Code is required.' };
+  }
+  if (!/^[A-Z0-9_-]{2,64}$/.test(rawCode)) {
+    return {
+      ok: false,
+      message: 'Coupon Code must be 2–64 characters using only letters, numbers, "-" or "_".',
+    };
+  }
+
+  const couponType = normalizeCouponType(body.coupon_type);
+  if (!couponType) {
+    return {
+      ok: false,
+      message: 'Coupon Type must be Discount, Promo Code, or Voucher.',
+    };
+  }
+
+  const discountType = normalizeDiscountType(body.discount_type);
+  if (!discountType) {
+    return {
+      ok: false,
+      message: 'Discount Type must be fixed or percentage.',
+    };
+  }
+
+  const discountValue = Number(body.discount_value);
+  if (!Number.isFinite(discountValue) || discountValue <= 0) {
+    return {
+      ok: false,
+      message: 'Discount Value must be greater than 0.',
+    };
+  }
+  if (discountType === 'percentage' && discountValue > 100) {
+    return {
+      ok: false,
+      message: 'Percentage discount value cannot exceed 100%.',
+    };
+  }
+
+  const minPurchaseRaw =
+    body.min_purchase_amount !== undefined && body.min_purchase_amount !== null && String(body.min_purchase_amount).trim() !== ''
+      ? Number(body.min_purchase_amount)
+      : 0;
+  if (!Number.isFinite(minPurchaseRaw) || minPurchaseRaw < 0) {
+    return {
+      ok: false,
+      message: 'Minimum Purchase Amount must be 0 or greater.',
+    };
+  }
+
+  const minQuantityRaw =
+    body.min_quantity !== undefined && body.min_quantity !== null && String(body.min_quantity).trim() !== ''
+      ? Number(body.min_quantity)
+      : 1;
+  if (!Number.isInteger(minQuantityRaw) || minQuantityRaw < 1) {
+    return {
+      ok: false,
+      message: 'Minimum Quantity must be a whole number of at least 1.',
+    };
+  }
+
+  const rawTotalQty = body.total_quantity !== undefined ? body.total_quantity : body.coupon_quantity;
+  const totalQuantity = Number(rawTotalQty);
+  if (!Number.isInteger(totalQuantity) || totalQuantity < 1) {
+    return {
+      ok: false,
+      message: 'Coupon Quantity must be a whole number of at least 1.',
+    };
+  }
+
+  const startDate = toYmd(body.start_date);
+  const endDate = toYmd(body.end_date);
+  if (!isValidYmd(startDate)) {
+    return { ok: false, message: 'Valid Start Date (YYYY-MM-DD) is required.' };
+  }
+  if (!isValidYmd(endDate)) {
+    return { ok: false, message: 'Valid End Date (YYYY-MM-DD) is required.' };
+  }
+  if (endDate < startDate) {
+    return { ok: false, message: 'End Date cannot be earlier than Start Date.' };
+  }
+
+  const startTimeParsed = parseTimeToSeconds(body.start_time);
+  const rawEndTimeStr = String(body.end_time ?? '').trim();
+  const endTimeParsed = parseTimeToSeconds(rawEndTimeStr);
+  if (!startTimeParsed) {
+    return { ok: false, message: 'Valid Start Time (HH:MM or HH:MM:SS) is required.' };
+  }
+  if (!endTimeParsed) {
+    return { ok: false, message: 'Valid End Time (HH:MM or HH:MM:SS) is required.' };
+  }
+
+  // Normalize "23:59" (without seconds) to "23:59:59" so end-of-day stays valid through 23:59:59.
+  const endTimeHms =
+    /^23:59$/.test(rawEndTimeStr)
+      ? '23:59:59'
+      : endTimeParsed.hms;
+  const endTimeSeconds =
+    endTimeHms === '23:59:59' ? 86399 : endTimeParsed.seconds;
+
+  if (endTimeSeconds <= startTimeParsed.seconds) {
+    return { ok: false, message: 'End Time must be later than Start Time.' };
+  }
+
+  const rawStatus = body.status !== undefined && body.status !== null && String(body.status).trim() !== ''
+    ? String(body.status).trim()
+    : 'Active';
+  const normalizedStatus = VALID_STATUSES.find((s) => s.toLowerCase() === rawStatus.toLowerCase());
+  if (!normalizedStatus) {
+    return { ok: false, message: 'Status must be Active or Inactive.' };
+  }
+
+  return {
+    ok: true,
+    data: {
+      coupon_name: couponName,
+      coupon_code: rawCode,
+      coupon_type: couponType,
+      discount_type: discountType,
+      discount_value: round2(discountValue),
+      min_purchase_amount: round2(minPurchaseRaw),
+      min_quantity: minQuantityRaw,
+      total_quantity: totalQuantity,
+      start_date: startDate,
+      end_date: endDate,
+      start_time: startTimeParsed.hms,
+      end_time: endTimeHms,
+      status: normalizedStatus,
+    },
+  };
+}
+
+/**
+ * GET /api/coupons
+ * Admin endpoint: lists all coupons for this business with optional filters.
+ */
+async function getCoupons(req, res) {
+  try {
+    const businessId = String(req.user?.business_id || '100').trim();
+    const { status, coupon_type, search } = req.query;
+
+    const conditions = ['business_id = ?'];
+    const params = [businessId];
+
+    if (status && VALID_STATUSES.includes(status)) {
+      conditions.push('status = ?');
+      params.push(status);
+    }
+
+    if (coupon_type) {
+      const normType = normalizeCouponType(coupon_type);
+      if (normType) {
+        conditions.push('coupon_type = ?');
+        params.push(normType);
+      }
+    }
+
+    if (search && String(search).trim() !== '') {
+      const q = `%${String(search).trim()}%`;
+      conditions.push('(coupon_name LIKE ? OR coupon_code LIKE ?)');
+      params.push(q, q);
+    }
+
+    const [rows] = await db.execute(
+      `SELECT * FROM coupons
+        WHERE ${conditions.join(' AND ')}
+        ORDER BY id DESC`,
+      params
+    );
+
+    return res.status(200).json({
+      success: true,
+      coupons: rows.map(formatCouponRow),
+    });
+  } catch (error) {
+    console.error('getCoupons error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to fetch coupons.',
+    });
+  }
+}
+
+/**
+ * POST /api/coupons
+ * Admin endpoint: creates a new coupon.
+ */
+async function createCoupon(req, res) {
+  try {
+    const businessId = String(req.user?.business_id || '100').trim();
+    const validated = validateAndNormalizePayload(req.body);
+    if (!validated.ok) {
+      return res.status(400).json({
+        success: false,
+        message: validated.message,
+      });
+    }
+
+    const d = validated.data;
+
+    const [dupRows] = await db.execute(
+      'SELECT id FROM coupons WHERE business_id = ? AND UPPER(TRIM(coupon_code)) = ? LIMIT 1',
+      [businessId, d.coupon_code]
+    );
+    if (dupRows.length > 0) {
+      return res.status(409).json({
+        success: false,
+        message: `Coupon code "${d.coupon_code}" already exists.`,
+      });
+    }
+
+    const [insertRes] = await db.execute(
+      `INSERT INTO coupons (
+         business_id, coupon_name, coupon_code, coupon_type, discount_type, discount_value,
+         min_purchase_amount, min_quantity, total_quantity, redeemed_quantity,
+         start_date, end_date, start_time, end_time, status
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+      [
+        businessId,
+        d.coupon_name,
+        d.coupon_code,
+        d.coupon_type,
+        d.discount_type,
+        d.discount_value,
+        d.min_purchase_amount,
+        d.min_quantity,
+        d.total_quantity,
+        d.start_date,
+        d.end_date,
+        d.start_time,
+        d.end_time,
+        d.status,
+      ]
+    );
+
+    const [rows] = await db.execute('SELECT * FROM coupons WHERE id = ?', [insertRes.insertId]);
+
+    return res.status(201).json({
+      success: true,
+      message: 'Coupon created successfully.',
+      coupon: formatCouponRow(rows[0]),
+    });
+  } catch (error) {
+    if (error && error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({
+        success: false,
+        message: 'A coupon with this coupon code already exists.',
+      });
+    }
+    console.error('createCoupon error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to create coupon.',
+    });
+  }
+}
+
+/**
+ * PUT /api/coupons/:id
+ * Admin endpoint: updates an existing coupon.
+ */
+async function updateCoupon(req, res) {
+  try {
+    const businessId = String(req.user?.business_id || '100').trim();
+    const couponId = parseInt(req.params.id, 10);
+    if (!couponId || isNaN(couponId)) {
+      return res.status(400).json({ success: false, message: 'Valid coupon ID is required.' });
+    }
+
+    const [existingRows] = await db.execute(
+      'SELECT * FROM coupons WHERE id = ? AND business_id = ? LIMIT 1',
+      [couponId, businessId]
+    );
+    if (existingRows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Coupon not found.' });
+    }
+    const existing = existingRows[0];
+
+    const validated = validateAndNormalizePayload(req.body);
+    if (!validated.ok) {
+      return res.status(400).json({
+        success: false,
+        message: validated.message,
+      });
+    }
+
+    const d = validated.data;
+    const redeemedQty = parseInt(existing.redeemed_quantity, 10) || 0;
+    if (d.total_quantity < redeemedQty) {
+      return res.status(400).json({
+        success: false,
+        message: `Coupon Quantity (${d.total_quantity}) cannot be less than already redeemed quantity (${redeemedQty}).`,
+      });
+    }
+
+    const [dupRows] = await db.execute(
+      'SELECT id FROM coupons WHERE business_id = ? AND UPPER(TRIM(coupon_code)) = ? AND id <> ? LIMIT 1',
+      [businessId, d.coupon_code, couponId]
+    );
+    if (dupRows.length > 0) {
+      return res.status(409).json({
+        success: false,
+        message: `Coupon code "${d.coupon_code}" already exists.`,
+      });
+    }
+
+    await db.execute(
+      `UPDATE coupons
+          SET coupon_name = ?,
+              coupon_code = ?,
+              coupon_type = ?,
+              discount_type = ?,
+              discount_value = ?,
+              min_purchase_amount = ?,
+              min_quantity = ?,
+              total_quantity = ?,
+              start_date = ?,
+              end_date = ?,
+              start_time = ?,
+              end_time = ?,
+              status = ?
+        WHERE id = ? AND business_id = ?`,
+      [
+        d.coupon_name,
+        d.coupon_code,
+        d.coupon_type,
+        d.discount_type,
+        d.discount_value,
+        d.min_purchase_amount,
+        d.min_quantity,
+        d.total_quantity,
+        d.start_date,
+        d.end_date,
+        d.start_time,
+        d.end_time,
+        d.status,
+        couponId,
+        businessId,
+      ]
+    );
+
+    const [updatedRows] = await db.execute('SELECT * FROM coupons WHERE id = ?', [couponId]);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Coupon updated successfully.',
+      coupon: formatCouponRow(updatedRows[0]),
+    });
+  } catch (error) {
+    if (error && error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({
+        success: false,
+        message: 'A coupon with this coupon code already exists.',
+      });
+    }
+    console.error('updateCoupon error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update coupon.',
+    });
+  }
+}
+
+/**
+ * PATCH /api/coupons/:id/status
+ * Admin endpoint: toggles or sets Active/Inactive status.
+ */
+async function updateCouponStatus(req, res) {
+  try {
+    const businessId = String(req.user?.business_id || '100').trim();
+    const couponId = parseInt(req.params.id, 10);
+    if (!couponId || isNaN(couponId)) {
+      return res.status(400).json({ success: false, message: 'Valid coupon ID is required.' });
+    }
+
+    const [existingRows] = await db.execute(
+      'SELECT * FROM coupons WHERE id = ? AND business_id = ? LIMIT 1',
+      [couponId, businessId]
+    );
+    if (existingRows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Coupon not found.' });
+    }
+
+    let nextStatus = existingRows[0].status === 'Active' ? 'Inactive' : 'Active';
+    if (req.body && req.body.status !== undefined) {
+      const requested = VALID_STATUSES.find(
+        (s) => s.toLowerCase() === String(req.body.status).trim().toLowerCase()
+      );
+      if (!requested) {
+        return res.status(400).json({
+          success: false,
+          message: 'Status must be Active or Inactive.',
+        });
+      }
+      nextStatus = requested;
+    }
+
+    await db.execute(
+      'UPDATE coupons SET status = ? WHERE id = ? AND business_id = ?',
+      [nextStatus, couponId, businessId]
+    );
+
+    const [updatedRows] = await db.execute('SELECT * FROM coupons WHERE id = ?', [couponId]);
+
+    return res.status(200).json({
+      success: true,
+      message: `Coupon status updated to ${nextStatus}.`,
+      coupon: formatCouponRow(updatedRows[0]),
+    });
+  } catch (error) {
+    console.error('updateCouponStatus error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update coupon status.',
+    });
+  }
+}
+
+/**
+ * DELETE /api/coupons/:id
+ * Admin endpoint: deletes coupon; historical sales_coupon_details snapshots remain intact.
+ */
+async function deleteCoupon(req, res) {
+  try {
+    const businessId = String(req.user?.business_id || '100').trim();
+    const couponId = parseInt(req.params.id, 10);
+    if (!couponId || isNaN(couponId)) {
+      return res.status(400).json({ success: false, message: 'Valid coupon ID is required.' });
+    }
+
+    const [result] = await db.execute(
+      'DELETE FROM coupons WHERE id = ? AND business_id = ?',
+      [couponId, businessId]
+    );
+
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ success: false, message: 'Coupon not found.' });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Coupon deleted successfully.',
+    });
+  } catch (error) {
+    console.error('deleteCoupon error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to delete coupon.',
+    });
+  }
+}
+
+/**
+ * GET /api/coupons/available
+ * POS endpoint: lists all currently active, in-date, in-time, and in-stock coupons.
+ */
+async function getAvailableCoupons(req, res) {
+  try {
+    const businessId = String(req.user?.business_id || '100').trim();
+    const nowParts = getLocalDateParts(new Date());
+
+    const [rows] = await db.execute(
+      `SELECT * FROM coupons
+        WHERE business_id = ?
+          AND status = 'Active'
+          AND redeemed_quantity < total_quantity
+          AND start_date <= ?
+          AND end_date >= ?
+          AND start_time <= ?
+          AND end_time >= ?
+        ORDER BY id DESC`,
+      [businessId, nowParts.ymd, nowParts.ymd, nowParts.hms, nowParts.hms]
+    );
+
+    return res.status(200).json({
+      success: true,
+      coupons: rows.map(formatCouponRow),
+    });
+  } catch (error) {
+    console.error('getAvailableCoupons error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to fetch available coupons.',
+    });
+  }
+}
+
+/**
+ * POST /api/coupons/validate
+ * POS endpoint: validates coupon eligibility & combined Normal Discount cap,
+ * and returns the authoritative Before-GST / After-GST pricing breakdown.
+ */
+async function validateCoupon(req, res) {
+  try {
+    const businessId = String(req.user?.business_id || '100').trim();
+    const {
+      coupon_code = null,
+      coupon_id = null,
+      subtotal = 0,
+      total_quantity = 0,
+      normal_discount_type = 'none',
+      normal_discount_value = 0,
+      normal_discount_amount = null,
+      tax_percentage = null,
+    } = req.body || {};
+
+    const s = round2(Math.max(0, Number(subtotal) || 0));
+    const qty = parseInt(total_quantity, 10) || 0;
+
+    let normalDiscountAmt = 0;
+    if (normal_discount_type && normal_discount_type !== 'none') {
+      normalDiscountAmt = computeNormalDiscount(s, normal_discount_type, normal_discount_value);
+    } else if (normal_discount_amount !== null && normal_discount_amount !== undefined) {
+      normalDiscountAmt = round2(Math.min(s, Math.max(0, Number(normal_discount_amount) || 0)));
+    }
+
+    const result = await validateCouponForCart({
+      runner: db,
+      businessId,
+      couponCode: coupon_code,
+      couponId: coupon_id,
+      subtotal: s,
+      totalQuantity: qty,
+      normalDiscountAmount: normalDiscountAmt,
+      lockForUpdate: false,
+    });
+
+    if (!result.ok) {
+      return res.status(result.statusCode || 400).json({
+        success: false,
+        valid: false,
+        error_code: result.error_code,
+        title: result.title || 'Unable to Apply Coupon',
+        message: result.message,
+        ...(result.remaining_eligible_amount !== undefined
+          ? { remaining_eligible_amount: result.remaining_eligible_amount }
+          : {}),
+        ...(result.existing_discount_amount !== undefined
+          ? { existing_discount_amount: result.existing_discount_amount }
+          : {}),
+        ...(result.coupon_discount_amount !== undefined
+          ? { coupon_discount_amount: result.coupon_discount_amount }
+          : {}),
+      });
+    }
+
+    const taxPct =
+      tax_percentage !== null && tax_percentage !== undefined && Number.isFinite(Number(tax_percentage))
+        ? Math.max(0, Number(tax_percentage))
+        : await getConfiguredTaxPercentage();
+
+    const pricing = computeOrderTotals({
+      subtotal: s,
+      normalDiscountAmountOverride: normalDiscountAmt,
+      taxPercentage: taxPct,
+      coupon: result.coupon,
+    });
+
+    return res.status(200).json({
+      success: true,
+      valid: true,
+      coupon: result.coupon,
+      pricing,
+    });
+  } catch (error) {
+    console.error('validateCoupon error:', error);
+    return res.status(500).json({
+      success: false,
+      valid: false,
+      message: 'Failed to validate coupon.',
+    });
+  }
+}
+
+module.exports = {
+  getCoupons,
+  createCoupon,
+  updateCoupon,
+  updateCouponStatus,
+  deleteCoupon,
+  getAvailableCoupons,
+  validateCoupon,
+};

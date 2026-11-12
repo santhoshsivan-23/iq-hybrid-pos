@@ -2,15 +2,35 @@ const crypto = require('crypto');
 const db = require('../config/db');
 const { emitToBusiness, emitToTable } = require('../socket');
 const { createTicketForOrder } = require('./kitchenTicketController');
+const {
+  round2,
+  computeNormalDiscount,
+  computeOrderTotals,
+  validateCouponForCart,
+  formatCouponRow,
+  getDeductionMode,
+} = require('../utils/couponValidator');
+const { computeOrderRefundSnapshot } = require('../utils/refundCalculator');
+
+function attachRefundSummaries(orders) {
+  if (!Array.isArray(orders)) return;
+  for (const ord of orders) {
+    const snap = computeOrderRefundSnapshot(ord, { currentRefundSubtotal: 0 });
+    ord.original_summary = snap.original;
+    ord.remaining_summary = snap.previous_remaining;
+    ord.refunded_summary = snap.already_refunded;
+    ord.remaining_refundable_amount = snap.previous_remaining.final_total;
+  }
+}
 
 // Helper to generate unique order number (e.g. ORD-839201)
-async function generateOrderNumber() {
+async function generateOrderNumber(runner = db) {
   let unique = false;
   let orderNumber = '';
 
   while (!unique) {
     const candidate = 'ORD-' + Math.floor(100000 + Math.random() * 900000);
-    const [rows] = await db.execute('SELECT id FROM orders WHERE order_number = ?', [candidate]);
+    const [rows] = await runner.execute('SELECT id FROM orders WHERE order_number = ?', [candidate]);
     if (rows.length === 0) {
       orderNumber = candidate;
       unique = true;
@@ -20,7 +40,7 @@ async function generateOrderNumber() {
   return orderNumber;
 }
 
-// ── Valid statuses & types ──────────────────────────────────────
+// â”€â”€ Valid statuses & types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 const VALID_STATUSES = ['Pending', 'KitchenIn', 'Completed', 'Cancelled', 'Canceled'];
 const VALID_TYPES = ['QuickSale', 'DineIn'];
 // Mirrors terminals.terminal_type. Whitelisted rather than interpolated so the
@@ -37,7 +57,7 @@ const VALID_TERMINAL_TYPES = ['Primary', 'Sub'];
  * placeholders created before final tender selection), an unresolved placeholder
  * passes through cleanly until order completion.
  */
-async function resolvePaymentMethod(rawMethod, { channel = 'POS', strict = true } = {}) {
+async function resolvePaymentMethod(rawMethod, { channel = 'POS', strict = true, runner = db } = {}) {
   const raw = rawMethod !== undefined && rawMethod !== null ? String(rawMethod).trim() : '';
 
   let sql = 'SELECT id, name, code, available_in FROM payment_methods WHERE is_enabled = 1';
@@ -48,7 +68,7 @@ async function resolvePaymentMethod(rawMethod, { channel = 'POS', strict = true 
   }
   sql += ' ORDER BY display_order ASC, id ASC';
 
-  const [rows] = await db.execute(sql);
+  const [rows] = await runner.execute(sql);
 
   if (!raw) {
     if (strict) {
@@ -95,13 +115,13 @@ async function resolvePaymentMethod(rawMethod, { channel = 'POS', strict = true 
  *
  * The name and type are read from the `terminals` table rather than trusted
  * from the request, so a client cannot label its order as coming from some
- * other station. A terminal belonging to another business resolves to null —
+ * other station. A terminal belonging to another business resolves to null â€”
  * the order still saves, it just carries no terminal attribution.
  */
-async function resolveTerminal(terminalId, businessId) {
+async function resolveTerminal(terminalId, businessId, runner = db) {
   if (!terminalId) return null;
 
-  const [rows] = await db.execute(
+  const [rows] = await runner.execute(
     'SELECT id, terminal_name, terminal_type, print_receipt FROM terminals WHERE id = ? AND business_id = ?',
     [parseInt(terminalId, 10), String(businessId).trim()]
   );
@@ -113,8 +133,8 @@ async function resolveTerminal(terminalId, businessId) {
  * Check whether an active ('Open') Cash Register shift exists in `cash_shifts`
  * for the given business. Returns its shift id or null when closed.
  */
-async function findOpenCashShiftId(businessId) {
-  const [openShifts] = await db.execute(
+async function findOpenCashShiftId(businessId, runner = db) {
+  const [openShifts] = await runner.execute(
     `SELECT id FROM cash_shifts WHERE business_id = ? AND status = 'Open' LIMIT 1`,
     [String(businessId || '100').trim()]
   );
@@ -137,19 +157,206 @@ function buildRegisterClosedError(terminalType) {
   };
 }
 
+function buildCouponFailurePayload(validation) {
+  const payload = {
+    success: false,
+    error_code: validation.error_code || 'COUPON_INVALID',
+    title: validation.title || 'Unable to Apply Coupon',
+    message: validation.message || 'Coupon validation failed.',
+  };
+  if (validation.remaining_eligible_amount !== undefined) {
+    payload.remaining_eligible_amount = validation.remaining_eligible_amount;
+    payload.existing_discount_amount = validation.existing_discount_amount;
+    payload.coupon_discount_amount = validation.coupon_discount_amount;
+  }
+  return payload;
+}
+
+function formatSnapshotRow(row, orderDeductionMode = null) {
+  if (!row) return null;
+  const deductionMode = orderDeductionMode || getDeductionMode(row.coupon_type);
+  return {
+    id: row.id,
+    sale_id: row.sale_id,
+    coupon_id: row.coupon_id,
+    business_id: String(row.business_id || '100'),
+    coupon_name: row.coupon_name,
+    coupon_code: row.coupon_code,
+    coupon_type: row.coupon_type,
+    discount_type: row.discount_type,
+    coupon_value: round2(row.coupon_value),
+    actual_discount_amount: round2(row.actual_discount_amount),
+    deduction_mode: deductionMode,
+    applied_at: row.applied_at,
+    is_staged: false,
+  };
+}
+
+function buildStagedCouponDetails(order, couponRow) {
+  if (!order) return null;
+  const c = couponRow ? formatCouponRow(couponRow) : null;
+  if (!c) {
+    if (!order.applied_coupon_id && !order.applied_coupon_code) return null;
+    return {
+      sale_id: order.id,
+      coupon_id: order.applied_coupon_id || null,
+      business_id: String(order.business_id || '100'),
+      coupon_name: order.applied_coupon_code || 'Applied Coupon',
+      coupon_code: order.applied_coupon_code || '',
+      coupon_type: order.coupon_deduction_mode === 'after_gst' ? 'Voucher' : 'Discount',
+      discount_type: 'fixed',
+      coupon_value: round2(order.coupon_discount_amount),
+      actual_discount_amount: round2(order.coupon_discount_amount),
+      deduction_mode: order.coupon_deduction_mode || null,
+      applied_at: null,
+      is_staged: true,
+    };
+  }
+  return {
+    sale_id: order.id,
+    coupon_id: c.id,
+    business_id: c.business_id,
+    coupon_name: c.coupon_name,
+    coupon_code: c.coupon_code,
+    coupon_type: c.coupon_type,
+    discount_type: c.discount_type,
+    coupon_value: c.discount_value,
+    actual_discount_amount: round2(order.coupon_discount_amount),
+    deduction_mode: order.coupon_deduction_mode || c.deduction_mode,
+    applied_at: null,
+    is_staged: true,
+    coupon: c,
+  };
+}
+
+/**
+ * Batch-load immutable `sales_coupon_details` for completed orders, or staged
+ * coupon metadata for open Pending / KitchenIn orders.
+ */
+async function attachCouponDetails(orders, runner = db) {
+  if (!Array.isArray(orders) || orders.length === 0) return;
+
+  const ids = orders.map((o) => parseInt(o.id, 10)).filter(Boolean);
+  if (ids.length === 0) return;
+
+  const [snapshotRows] = await runner.query(
+    `SELECT * FROM sales_coupon_details WHERE sale_id IN (?) ORDER BY id ASC`,
+    [ids]
+  );
+
+  const bySaleId = new Map();
+  for (const row of snapshotRows) {
+    bySaleId.set(parseInt(row.sale_id, 10), row);
+  }
+
+  const missingCouponIds = [];
+  for (const ord of orders) {
+    const oId = parseInt(ord.id, 10);
+    if (!bySaleId.has(oId) && ord.applied_coupon_id) {
+      missingCouponIds.push(parseInt(ord.applied_coupon_id, 10));
+    }
+  }
+
+  const couponsById = new Map();
+  if (missingCouponIds.length > 0) {
+    const uniqueIds = [...new Set(missingCouponIds.filter(Boolean))];
+    if (uniqueIds.length > 0) {
+      const [cRows] = await runner.query(
+        `SELECT * FROM coupons WHERE id IN (?)`,
+        [uniqueIds]
+      );
+      for (const cRow of cRows) {
+        couponsById.set(parseInt(cRow.id, 10), cRow);
+      }
+    }
+  }
+
+  for (const ord of orders) {
+    const oId = parseInt(ord.id, 10);
+    const snap = bySaleId.get(oId);
+    if (snap) {
+      ord.coupon_details = formatSnapshotRow(snap, ord.coupon_deduction_mode || null);
+    } else if (ord.applied_coupon_id || ord.applied_coupon_code) {
+      const cRow = ord.applied_coupon_id ? couponsById.get(parseInt(ord.applied_coupon_id, 10)) : null;
+      ord.coupon_details = buildStagedCouponDetails(ord, cRow);
+    } else {
+      ord.coupon_details = null;
+    }
+  }
+}
+
+/**
+ * Atomically increment `coupons.redeemed_quantity` and write the immutable
+ * `sales_coupon_details` snapshot inside the caller's transaction.
+ */
+async function redeemAndSnapshotCoupon(conn, { orderId, businessId, coupon, actualDiscountAmount }) {
+  const [existingSnap] = await conn.execute(
+    'SELECT * FROM sales_coupon_details WHERE sale_id = ? LIMIT 1',
+    [orderId]
+  );
+  if (existingSnap.length > 0) {
+    return {
+      ok: true,
+      snapshot: formatSnapshotRow(existingSnap[0], coupon.deduction_mode),
+    };
+  }
+
+  const [redeemRes] = await conn.execute(
+    `UPDATE coupons
+        SET redeemed_quantity = redeemed_quantity + 1
+      WHERE id = ? AND business_id = ? AND redeemed_quantity < total_quantity`,
+    [coupon.id, String(businessId || '100').trim()]
+  );
+
+  if (!redeemRes || redeemRes.affectedRows !== 1) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error_code: 'COUPON_OUT_OF_STOCK',
+      title: 'Coupon Limit Reached',
+      message: `Coupon "${coupon.coupon_name}" has no remaining redemptions available.`,
+    };
+  }
+
+  const [insRes] = await conn.execute(
+    `INSERT INTO sales_coupon_details
+       (sale_id, coupon_id, business_id, coupon_name, coupon_code, coupon_type,
+        discount_type, coupon_value, actual_discount_amount, applied_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+    [
+      orderId,
+      coupon.id,
+      String(businessId || '100').trim(),
+      coupon.coupon_name,
+      coupon.coupon_code,
+      coupon.coupon_type,
+      coupon.discount_type,
+      round2(coupon.discount_value),
+      round2(actualDiscountAmount),
+    ]
+  );
+
+  const [createdSnap] = await conn.execute(
+    'SELECT * FROM sales_coupon_details WHERE id = ? LIMIT 1',
+    [insRes.insertId]
+  );
+
+  return {
+    ok: true,
+    snapshot: formatSnapshotRow(createdSnap[0], coupon.deduction_mode),
+  };
+}
+
 // POST /api/orders - Create Order (QuickSale or DineIn)
 async function createOrder(req, res) {
+  let conn;
   try {
     const {
       business_id = '100',
       items = [],
-      subtotal = 0,
       discount_type = 'none',
       discount_value = 0,
-      discount_amount = 0,
       tax_percentage = 5.0,
-      tax_amount = 0,
-      grand_total = 0,
       order_status = 'Pending',
       floor_id = null,
       floor_name = null,
@@ -159,6 +366,8 @@ async function createOrder(req, res) {
       customer_name = null,
       payment_method = 'Cash',
       terminal_id = null,
+      coupon_id = null,
+      coupon_code = null,
     } = req.body;
 
     if (!Array.isArray(items) || items.length === 0) {
@@ -168,39 +377,75 @@ async function createOrder(req, res) {
       });
     }
 
-    // The tenant this order belongs to, taken from the session in preference to
-    // the body.
-    //
-    // `business_id` is a random 3-digit key assigned at registration, but every
-    // client sends a hardcoded '100'. For any business that is not literally
-    // 100 that one wrong value broke real-time sync in two separate places, and
-    // both failed silently:
-    //
-    //   • resolveTerminal looks the terminal up by (id, business_id), so it
-    //     matched nothing and the order was written with no terminal_id, name
-    //     or type. The Kitchen In (T) board filters on terminal_type = 'Sub',
-    //     so a Quick Sale rung on a handheld never appeared on it at all.
-    //   • The broadcast below went to room `business:100` while every terminal
-    //     had joined the room for its real business_id, so no terminal ever
-    //     received `order.created` — nothing refreshed, no kitchen ticket
-    //     auto-printed, and the only way to see the order was a manual reload.
-    //
-    // Reads are unaffected: getOrders does not scope by business, which is why
-    // a manual refresh always did find the order and hid this until now.
-    //
-    // The body is still honoured for the anonymous callers these routes have
-    // always accepted, which have no session to read.
+    // Recompute authoritative subtotal & total product count strictly from line items
+    const normalizedItems = [];
+    let serverSubtotal = 0;
+    let serverTotalQty = 0;
+
+    for (const rawItem of items) {
+      if (!rawItem || typeof rawItem !== 'object') {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid order item format.',
+        });
+      }
+      const prodId = rawItem.product_id ? parseInt(rawItem.product_id, 10) : null;
+      const prodName = String(rawItem.product_name || 'Product').trim();
+      const parsedQty = parseInt(rawItem.quantity, 10);
+      if (!Number.isFinite(parsedQty) || parsedQty <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: `Item "${prodName}" must have quantity greater than 0.`,
+        });
+      }
+      const parsedPrice = parseFloat(rawItem.price);
+      if (
+        rawItem.price !== undefined &&
+        rawItem.price !== null &&
+        (!Number.isFinite(parsedPrice) || parsedPrice < 0)
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: `Item "${prodName}" has an invalid price.`,
+        });
+      }
+      const price = round2(Number.isFinite(parsedPrice) ? Math.max(0, parsedPrice) : 0);
+      const itemTotal = round2(price * parsedQty);
+      serverSubtotal = round2(serverSubtotal + itemTotal);
+      serverTotalQty += parsedQty;
+
+      normalizedItems.push({
+        product_id: prodId && !isNaN(prodId) ? prodId : null,
+        product_name: prodName,
+        quantity: parsedQty,
+        price,
+        total: itemTotal,
+      });
+    }
+
+    // The tenant this order belongs to, taken from the session in preference to the body.
     const businessId = (req.user && req.user.business_id)
       ? String(req.user.business_id).trim()
       : String(business_id || '100').trim();
 
-    const discountTypeVal = (typeof discount_type === 'string' && discount_type) ? discount_type : 'none';
-    const subtotalVal = parseFloat(subtotal) || 0;
-    const discountVal = parseFloat(discount_value) || 0;
-    const discountAmt = parseFloat(discount_amount) || 0;
-    const taxPct = parseFloat(tax_percentage) || 0;
-    const taxAmt = parseFloat(tax_amount) || 0;
-    const totalVal = parseFloat(grand_total) || 0;
+    const rawDiscountType = typeof discount_type === 'string' ? discount_type.trim().toLowerCase() : 'none';
+    const discountTypeVal = (rawDiscountType === 'fixed' || rawDiscountType === 'percentage')
+      ? rawDiscountType
+      : 'none';
+    const discountValRaw = parseFloat(discount_value);
+    const discountVal = Number.isFinite(discountValRaw) && discountValRaw > 0
+      ? round2(discountValRaw)
+      : 0;
+    if (discountTypeVal === 'percentage' && discountVal > 100) {
+      return res.status(400).json({
+        success: false,
+        message: 'Discount percentage cannot exceed 100%.',
+      });
+    }
+
+    const normalDiscountAmt = computeNormalDiscount(serverSubtotal, discountTypeVal, discountVal);
+    const rawTaxPct = parseFloat(tax_percentage);
+    const taxPct = Number.isFinite(rawTaxPct) && rawTaxPct >= 0 ? round2(rawTaxPct) : 0;
 
     // Normalize status (accept Canceled -> Cancelled or vice versa)
     let statusVal = 'Pending';
@@ -208,10 +453,10 @@ async function createOrder(req, res) {
       statusVal = (order_status === 'Canceled') ? 'Cancelled' : order_status;
     }
 
-    // Validate type — QuickSale or DineIn
+    // Validate type â€” QuickSale or DineIn
     const typeVal = VALID_TYPES.includes(order_type) ? order_type : 'QuickSale';
 
-    // Customer + payment method surface on the dashboard's Recent Orders table.
+    // Customer + payment method resolution
     const customerVal = customer_name ? String(customer_name).trim().substring(0, 150) : (req.customer?.name ?? null);
     const paymentChannel = req._paymentChannel || 'POS';
     const strictPayment = statusVal === 'Completed' || paymentChannel === 'Smart Ordering';
@@ -234,8 +479,7 @@ async function createOrder(req, res) {
     const tId = (typeVal === 'DineIn' && table_id != null) ? parseInt(table_id, 10) : null;
     const tName = (typeVal === 'DineIn' && table_name) ? String(table_name).trim() : null;
 
-    // Who placed this, and from where. `req.user` is set by attachUser when the
-    // client sent a token; both stay null for the older unauthenticated callers.
+    // Who placed this, and from where.
     const terminal = await resolveTerminal(terminal_id, businessId);
     const termId = terminal?.id ?? null;
     const termName = terminal?.terminal_name ?? null;
@@ -259,6 +503,53 @@ async function createOrder(req, res) {
       return res.status(400).json(buildRegisterClosedError(termType));
     }
 
+    const hasCouponInput =
+      (coupon_code !== null && coupon_code !== undefined && String(coupon_code).trim() !== '') ||
+      (coupon_id !== null && coupon_id !== undefined && String(coupon_id).trim() !== '');
+
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+
+    // Server-side coupon validation (never trust client-computed discount or totals).
+    // Lock the coupon row with FOR UPDATE only when the order is actually completing
+    // and consuming inventory right now.
+    let appliedCoupon = null;
+    if (hasCouponInput && statusVal !== 'Cancelled') {
+      const validation = await validateCouponForCart({
+        runner: conn,
+        businessId,
+        couponCode: coupon_code,
+        couponId: coupon_id,
+        subtotal: serverSubtotal,
+        totalQuantity: serverTotalQty,
+        normalDiscountAmount: normalDiscountAmt,
+        lockForUpdate: statusVal === 'Completed',
+      });
+      if (!validation.ok) {
+        await conn.rollback();
+        return res.status(validation.statusCode || 400).json(buildCouponFailurePayload(validation));
+      }
+      appliedCoupon = validation.coupon;
+    }
+
+    const totals = computeOrderTotals({
+      subtotal: serverSubtotal,
+      normalDiscountType: discountTypeVal,
+      normalDiscountValue: discountVal,
+      normalDiscountAmountOverride: normalDiscountAmt,
+      taxPercentage: taxPct,
+      coupon: appliedCoupon,
+    });
+
+    const subtotalVal = totals.subtotal;
+    const discountAmt = totals.normal_discount_amount;
+    const taxAmt = totals.tax_amount;
+    const totalVal = totals.grand_total;
+    const couponDiscountAmt = totals.coupon_discount_amount;
+    const couponDeductionMode = totals.deduction_mode;
+    const appliedCouponId = appliedCoupon ? appliedCoupon.id : null;
+    const appliedCouponCode = appliedCoupon ? appliedCoupon.coupon_code : null;
+
     // Check if an active KitchenIn order already exists for this DineIn table
     let orderId = null;
     let finalOrderNum = '';
@@ -267,8 +558,8 @@ async function createOrder(req, res) {
     let existingOrderId = null;
 
     if (typeVal === 'DineIn' && tId && statusVal === 'KitchenIn') {
-      const [existingOrders] = await db.execute(
-        `SELECT id, order_number FROM orders WHERE table_id = ? AND order_type = 'DineIn' AND order_status = 'KitchenIn' ORDER BY created_at DESC LIMIT 1`,
+      const [existingOrders] = await conn.execute(
+        `SELECT id, order_number FROM orders WHERE table_id = ? AND order_type = 'DineIn' AND order_status = 'KitchenIn' ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
         [tId]
       );
       if (existingOrders.length > 0) {
@@ -279,39 +570,47 @@ async function createOrder(req, res) {
         // A dine-in table's running order can be added to from any terminal, so
         // the attribution columns use COALESCE: whichever terminal opened the
         // order keeps the credit, and a later write only fills them in when
-        // they were never set (an order from before terminals existed).
-        await db.execute(
+        // they were never set.
+        await conn.execute(
           `UPDATE orders SET
             subtotal = ?, discount_type = ?, discount_value = ?, discount_amount = ?,
             tax_percentage = ?, tax_amount = ?, grand_total = ?,
+            applied_coupon_id = ?, applied_coupon_code = ?,
+            coupon_discount_amount = ?, coupon_deduction_mode = ?,
             customer_name = COALESCE(?, customer_name), payment_method = ?,
             terminal_id = COALESCE(terminal_id, ?), terminal_name = COALESCE(terminal_name, ?),
             terminal_type = COALESCE(terminal_type, ?),
             user_id = COALESCE(user_id, ?), username = COALESCE(username, ?),
             cash_shift_id = COALESCE(cash_shift_id, ?)
            WHERE id = ?`,
-          [subtotalVal, discountTypeVal, discountVal, discountAmt, taxPct, taxAmt, totalVal,
+          [
+            subtotalVal, discountTypeVal, discountVal, discountAmt,
+            taxPct, taxAmt, totalVal,
+            appliedCouponId, appliedCouponCode, couponDiscountAmt, couponDeductionMode,
             customerVal, paymentVal,
             termId, termName, termType, userId, userName,
             cashShiftId,
-            orderId]
+            orderId,
+          ]
         );
 
         // Clear existing items to insert updated list
-        await db.execute('DELETE FROM order_items WHERE order_id = ?', [orderId]);
+        await conn.execute('DELETE FROM order_items WHERE order_id = ?', [orderId]);
       }
     }
 
     if (!orderId) {
-      finalOrderNum = await generateOrderNumber();
-      const [result] = await db.execute(
+      finalOrderNum = await generateOrderNumber(conn);
+      const [result] = await conn.execute(
         `INSERT INTO orders
           (order_number, business_id, subtotal, discount_type, discount_value, discount_amount,
-           tax_percentage, tax_amount, grand_total, payment_status, order_status,
+           tax_percentage, tax_amount, grand_total,
+           applied_coupon_id, applied_coupon_code, coupon_discount_amount, coupon_deduction_mode,
+           payment_status, order_status,
            floor_id, floor_name, table_id, table_name, order_type,
            customer_name, payment_method,
            terminal_id, terminal_name, terminal_type, user_id, username, cash_shift_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           finalOrderNum,
           businessId,
@@ -322,6 +621,10 @@ async function createOrder(req, res) {
           taxPct,
           taxAmt,
           totalVal,
+          appliedCouponId,
+          appliedCouponCode,
+          couponDiscountAmt,
+          couponDeductionMode,
           statusVal,
           fId,
           fName,
@@ -342,29 +645,45 @@ async function createOrder(req, res) {
     }
 
     // Insert order items
-    for (const item of items) {
-      const prodId = item.product_id ? parseInt(item.product_id, 10) : null;
-      const prodName = String(item.product_name || 'Product').trim();
-      const qty = parseInt(item.quantity, 10) || 1;
-      const price = parseFloat(item.price) || 0;
-      const itemTotal = price * qty;
-
-      await db.execute(
-        `INSERT INTO order_items (order_id, product_id, product_name, quantity, price, total) 
+    for (const item of normalizedItems) {
+      await conn.execute(
+        `INSERT INTO order_items (order_id, product_id, product_name, quantity, price, total)
          VALUES (?, ?, ?, ?, ?, ?)`,
-        [orderId, prodId, prodName, qty, price, itemTotal]
+        [orderId, item.product_id, item.product_name, item.quantity, item.price, item.total]
       );
     }
 
-    // Seat the table here rather than leaving it to the client.
-    //
-    // Every client used to do this itself with a follow-up PUT, which raced the
-    // broadcast below: a terminal refetching the floor plan on `order.created`
-    // read the table before the placing client had marked it, and the table
-    // stayed green on the counter while the kitchen was already cooking for it.
-    // Writing it before the broadcast makes the event's arrival a guarantee
-    // that the floor plan is worth rereading. The redundant client PUTs remain
-    // harmless — they set the same value.
+    // Consume coupon inventory and write immutable snapshot ONLY when Completed
+    let couponDetails = null;
+    if (statusVal === 'Completed' && appliedCoupon) {
+      const redeemRes = await redeemAndSnapshotCoupon(conn, {
+        orderId,
+        businessId,
+        coupon: appliedCoupon,
+        actualDiscountAmount: couponDiscountAmt,
+      });
+      if (!redeemRes.ok) {
+        await conn.rollback();
+        return res.status(redeemRes.statusCode || 409).json(buildCouponFailurePayload(redeemRes));
+      }
+      couponDetails = redeemRes.snapshot;
+    } else if (appliedCoupon) {
+      couponDetails = buildStagedCouponDetails(
+        {
+          id: orderId,
+          business_id: businessId,
+          applied_coupon_id: appliedCouponId,
+          applied_coupon_code: appliedCouponCode,
+          coupon_discount_amount: couponDiscountAmt,
+          coupon_deduction_mode: couponDeductionMode,
+        },
+        appliedCoupon
+      );
+    }
+
+    await conn.commit();
+
+    // Seat the table before the broadcast so floor-plan refetch sees Reserved.
     if (typeVal === 'DineIn' && tId && (statusVal === 'KitchenIn' || statusVal === 'Pending')) {
       try {
         await db.execute(
@@ -376,25 +695,13 @@ async function createOrder(req, res) {
           status: 'Reserved',
         });
       } catch (tableError) {
-        // A table that could not be seated must not fail the order — the food
-        // still has to be cooked. The floor plan self-corrects on next refresh.
         console.error('table reserve failed:', tableError.message);
       }
     }
 
-    // Create or update the kitchen-display ticket.
-    //
-    // For Dine-In:
-    //   - If this is a new order (!existingOrderId): create ticket with status KitchenIn and items.
-    //   - If this is an existing order (existingOrderId): the table added new items!
-    //     Calculate delta (newItems) against order_kitchen_items.
-    //     Reopen/update the kitchen ticket to status KitchenIn with ONLY the new items.
-    //
-    // For QuickSale / Takeaway:
-    //   - If placed as 'Completed' or 'KitchenIn': create ticket with status KitchenIn so Kitchen Mode shows it.
-    //   - If placed as 'Pending': do not create a ticket yet; ticket is created when operator clicks 'Kitchen In'.
+    // Create or update the kitchen-display ticket (runs post-commit using db pool).
     if (typeVal === 'DineIn') {
-      let ticketItems = items;
+      let ticketItems = normalizedItems;
       if (existingOrderId) {
         try {
           const currentLines = await readCurrentKitchenLines(db, orderId);
@@ -424,14 +731,11 @@ async function createOrder(req, res) {
         tableId: null,
         tableName: null,
         customerName: customerVal,
-        items: items,
+        items: normalizedItems,
       });
     }
 
-    // Broadcast only after the order and all its items are committed, so a
-    // Primary terminal that reacts by refetching cannot arrive before the row
-    // it is coming to read. Delivery is best-effort: a failure here must not
-    // turn a saved order into an error for the terminal that placed it.
+    // Broadcast only after the order and all its items are committed
     const isUpdate = !!existingOrderId;
     try {
       emitToBusiness(businessId, isUpdate ? 'order.updated' : 'order.created', {
@@ -441,9 +745,6 @@ async function createOrder(req, res) {
         terminal_id: termId,
         terminal_name: termName,
         terminal_type: termType,
-        // Whether the originating terminal has receipt printing enabled.
-        // The Primary Terminal's ReceiptAutoPrint service reads this to decide
-        // whether to auto-print the customer receipt when an order completes.
         print_receipt: terminal ? (terminal.print_receipt === 1 || terminal.print_receipt === true) : true,
         user_id: userId,
         username: userName,
@@ -453,7 +754,14 @@ async function createOrder(req, res) {
         table_id: tId,
         table_name: tName,
         customer_name: customerVal,
-        item_count: items.length,
+        item_count: normalizedItems.length,
+        subtotal: subtotalVal,
+        discount_amount: discountAmt,
+        coupon_discount_amount: couponDiscountAmt,
+        coupon_deduction_mode: couponDeductionMode,
+        applied_coupon_code: appliedCouponCode,
+        coupon_details: couponDetails,
+        tax_amount: taxAmt,
         grand_total: totalVal,
         timestamp: new Date().toISOString(),
       });
@@ -466,6 +774,17 @@ async function createOrder(req, res) {
       message: 'Order placed successfully.',
       order_id: orderId,
       order_number: finalOrderNum,
+      subtotal: subtotalVal,
+      discount_type: discountTypeVal,
+      discount_value: discountVal,
+      discount_amount: discountAmt,
+      applied_coupon_id: appliedCouponId,
+      applied_coupon_code: appliedCouponCode,
+      coupon_discount_amount: couponDiscountAmt,
+      coupon_deduction_mode: couponDeductionMode,
+      coupon_details: couponDetails,
+      tax_percentage: taxPct,
+      tax_amount: taxAmt,
       grand_total: totalVal,
       order_status: statusVal,
       order_type: typeVal,
@@ -476,25 +795,38 @@ async function createOrder(req, res) {
       order: {
         id: orderId,
         order_number: finalOrderNum,
-        grand_total: totalVal,
         subtotal: subtotalVal,
+        discount_type: discountTypeVal,
+        discount_value: discountVal,
+        discount_amount: discountAmt,
+        applied_coupon_id: appliedCouponId,
+        applied_coupon_code: appliedCouponCode,
+        coupon_discount_amount: couponDiscountAmt,
+        coupon_deduction_mode: couponDeductionMode,
+        coupon_details: couponDetails,
         tax_percentage: taxPct,
         tax_amount: taxAmt,
+        grand_total: totalVal,
         order_status: statusVal,
         order_type: typeVal,
         table_id: tId,
         table_name: tName,
         customer_name: customerVal,
         payment_method: paymentVal,
-        items: items,
+        items: normalizedItems,
       },
     });
   } catch (error) {
+    if (conn) {
+      try { await conn.rollback(); } catch (_) { }
+    }
     console.error('createOrder error:', error);
     return res.status(500).json({
       success: false,
       message: 'Internal server error.',
     });
+  } finally {
+    if (conn) conn.release();
   }
 }
 
@@ -544,9 +876,7 @@ async function getOrders(req, res) {
       params.push(order_type);
     }
 
-    // Which station rang the order. Kitchen In (T) uses this to show only the
-    // Quick Sales that came from a handheld, so they stay separate from the
-    // ones the Primary terminal rang and completes at its own counter.
+    // Which station rang the order.
     if (terminal_type && VALID_TERMINAL_TYPES.includes(terminal_type)) {
       whereClauses.push('terminal_type = ?');
       params.push(terminal_type);
@@ -583,10 +913,9 @@ async function getOrders(req, res) {
       ord.items = items;
     }
 
-    // One extra query for the whole page. The Dine-In screen reopens a table
-    // through this endpoint, and it needs the kitchen's view of the order to
-    // colour its Kitchen In button correctly the moment the cart appears.
     await attachKitchenSentItems(orders);
+    await attachCouponDetails(orders);
+    attachRefundSummaries(orders);
 
     return res.status(200).json({
       success: true,
@@ -647,11 +976,9 @@ async function deleteCancelledOrders(req, res) {
       });
     }
 
-    const ids = cancOrders.map(o => o.id);
-    // Delete line items
-    await db.query(`DELETE FROM order_items WHERE order_id IN (?)`, [ids]);
-    // Delete orders
-    const [delRes] = await db.query(`DELETE FROM orders WHERE id IN (?)`, [ids]);
+    const ids = cancOrders.map((o) => o.id);
+    await db.query('DELETE FROM order_items WHERE order_id IN (?)', [ids]);
+    const [delRes] = await db.query('DELETE FROM orders WHERE id IN (?)', [ids]);
 
     return res.status(200).json({
       success: true,
@@ -669,8 +996,17 @@ async function deleteCancelledOrders(req, res) {
 
 // PUT /api/orders/:id/status - Update Order Status
 async function updateOrderStatus(req, res) {
+  let conn;
   try {
     const { id } = req.params;
+    const orderIdNum = parseInt(id, 10);
+    if (isNaN(orderIdNum) || orderIdNum <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid order ID.',
+      });
+    }
+
     let { order_status, payment_method } = req.body;
 
     if (!order_status || !VALID_STATUSES.includes(order_status)) {
@@ -682,11 +1018,15 @@ async function updateOrderStatus(req, res) {
 
     if (order_status === 'Canceled') order_status = 'Cancelled';
 
-    const [existing] = await db.execute(
-      'SELECT id, business_id, order_status, payment_method, cash_shift_id, terminal_id, terminal_name, terminal_type FROM orders WHERE id = ?',
-      [id]
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+
+    const [existing] = await conn.execute(
+      'SELECT * FROM orders WHERE id = ? FOR UPDATE',
+      [orderIdNum]
     );
     if (existing.length === 0) {
+      await conn.rollback();
       return res.status(404).json({
         success: false,
         message: 'Order not found.',
@@ -694,13 +1034,17 @@ async function updateOrderStatus(req, res) {
     }
 
     const orderRow = existing[0];
+    const orderBusinessId = String(orderRow.business_id || '100').trim();
+
     let nextPaymentMethod = null;
     if (payment_method !== undefined && String(payment_method).trim() !== '') {
       const resolvedPayment = await resolvePaymentMethod(payment_method, {
         channel: 'POS',
         strict: order_status === 'Completed',
+        runner: conn,
       });
       if (!resolvedPayment.ok) {
+        await conn.rollback();
         return res.status(400).json({
           success: false,
           message: resolvedPayment.message,
@@ -714,25 +1058,26 @@ async function updateOrderStatus(req, res) {
     const reqTermIdRaw = req.body?.terminal_id || req.headers['x-terminal-id'];
     const reqTermIdParsed = reqTermIdRaw ? parseInt(reqTermIdRaw, 10) : null;
     const actingTermOnUpdate = (reqTermIdParsed && !isNaN(reqTermIdParsed))
-      ? await resolveTerminal(reqTermIdParsed, orderRow.business_id || '100')
+      ? await resolveTerminal(reqTermIdParsed, orderBusinessId, conn)
       : null;
     const actingTermType = actingTermOnUpdate?.terminal_type ?? null;
     const isPosTerminalUpdate = actingTermType === 'Primary' || actingTermType === 'Sub';
 
     let attachShiftId = orderRow.cash_shift_id;
     if (order_status !== 'Cancelled') {
-      const openShiftId = await findOpenCashShiftId(orderRow.business_id || '100');
+      const openShiftId = await findOpenCashShiftId(orderBusinessId, conn);
 
       // Block POS terminals from moving orders into Pending / KitchenIn / Completed
       // while the Cash Register shift is Closed.
       if (isPosTerminalUpdate && !openShiftId) {
+        await conn.rollback();
         return res.status(400).json(buildRegisterClosedError(actingTermType));
       }
 
       if (order_status === 'Completed' && orderRow.order_status !== 'Completed') {
         let needsActiveShift = !attachShiftId;
         if (attachShiftId) {
-          const [linkedShifts] = await db.execute(
+          const [linkedShifts] = await conn.execute(
             'SELECT status FROM cash_shifts WHERE id = ? LIMIT 1',
             [attachShiftId]
           );
@@ -748,11 +1093,166 @@ async function updateOrderStatus(req, res) {
       }
     }
 
-    await db.execute(
+    const wasCompleted = orderRow.order_status === 'Completed';
+    const isCompletingNow = order_status === 'Completed' && !wasCompleted;
+
+    // Default to stored financial columns unless recalculated below
+    let nextSubtotal = round2(orderRow.subtotal);
+    let nextDiscountType = orderRow.discount_type || 'none';
+    let nextDiscountValue = round2(orderRow.discount_value);
+    let nextDiscountAmount = round2(orderRow.discount_amount);
+    const nextTaxPct = orderRow.tax_percentage != null ? round2(orderRow.tax_percentage) : 5.0;
+    let nextTaxAmount = round2(orderRow.tax_amount);
+    let nextGrandTotal = round2(orderRow.grand_total);
+    let nextAppliedCouponId = orderRow.applied_coupon_id || null;
+    let nextAppliedCouponCode = orderRow.applied_coupon_code || null;
+    let nextCouponDiscountAmount = round2(orderRow.coupon_discount_amount);
+    let nextCouponDeductionMode = orderRow.coupon_deduction_mode || null;
+    let couponDetails = null;
+
+    if (!wasCompleted && order_status !== 'Cancelled') {
+      const [orderItemRows] = await conn.execute(
+        'SELECT id, quantity, price, total FROM order_items WHERE order_id = ? ORDER BY id ASC',
+        [orderIdNum]
+      );
+
+      const hasItems = orderItemRows.length > 0;
+      const effectiveSubtotal = hasItems
+        ? orderItemRows.reduce((sum, it) => {
+            const p = Math.max(0, parseFloat(it.price) || 0);
+            const q = parseInt(it.quantity, 10) || 1;
+            return round2(sum + round2(p * q));
+          }, 0)
+        : nextSubtotal;
+      const effectiveTotalQty = hasItems
+        ? orderItemRows.reduce((sum, it) => sum + (parseInt(it.quantity, 10) || 0), 0)
+        : 1;
+
+      const hasDiscountOverride =
+        req.body?.discount_type !== undefined || req.body?.discount_value !== undefined;
+      if (hasDiscountOverride) {
+        const rawDt = typeof req.body.discount_type === 'string'
+          ? req.body.discount_type.trim().toLowerCase()
+          : 'none';
+        nextDiscountType = (rawDt === 'fixed' || rawDt === 'percentage') ? rawDt : 'none';
+        const parsedDv = parseFloat(req.body.discount_value);
+        nextDiscountValue = Number.isFinite(parsedDv) && parsedDv > 0 ? round2(parsedDv) : 0;
+        if (nextDiscountType === 'percentage' && nextDiscountValue > 100) {
+          await conn.rollback();
+          return res.status(400).json({
+            success: false,
+            message: 'Discount percentage cannot exceed 100%.',
+          });
+        }
+        nextDiscountAmount = computeNormalDiscount(effectiveSubtotal, nextDiscountType, nextDiscountValue);
+      } else if (nextDiscountType === 'fixed' || nextDiscountType === 'percentage') {
+        nextDiscountAmount = nextDiscountValue > 0
+          ? computeNormalDiscount(effectiveSubtotal, nextDiscountType, nextDiscountValue)
+          : round2(Math.min(effectiveSubtotal, Math.max(0, nextDiscountAmount)));
+      } else {
+        nextDiscountAmount = 0;
+      }
+
+      const removeCouponFlag = req.body?.remove_coupon === true;
+      const hasCouponInBody =
+        (req.body?.coupon_code !== undefined &&
+          req.body?.coupon_code !== null &&
+          String(req.body.coupon_code).trim() !== '') ||
+        (req.body?.coupon_id !== undefined &&
+          req.body?.coupon_id !== null &&
+          String(req.body.coupon_id).trim() !== '');
+
+      let appliedCoupon = null;
+      if (!removeCouponFlag && (hasCouponInBody || nextAppliedCouponId || nextAppliedCouponCode)) {
+        const validation = await validateCouponForCart({
+          runner: conn,
+          businessId: orderBusinessId,
+          couponCode: hasCouponInBody ? req.body.coupon_code : nextAppliedCouponCode,
+          couponId: hasCouponInBody ? req.body.coupon_id : nextAppliedCouponId,
+          subtotal: effectiveSubtotal,
+          totalQuantity: effectiveTotalQty,
+          normalDiscountAmount: nextDiscountAmount,
+          lockForUpdate: isCompletingNow,
+        });
+        if (!validation.ok) {
+          await conn.rollback();
+          return res.status(validation.statusCode || 400).json(buildCouponFailurePayload(validation));
+        }
+        appliedCoupon = validation.coupon;
+      }
+
+      const shouldRecalculateTotals =
+        hasItems || hasDiscountOverride || hasCouponInBody || removeCouponFlag || appliedCoupon !== null;
+
+      if (shouldRecalculateTotals) {
+        const totals = computeOrderTotals({
+          subtotal: effectiveSubtotal,
+          normalDiscountType: nextDiscountType,
+          normalDiscountValue: nextDiscountValue,
+          normalDiscountAmountOverride: nextDiscountAmount,
+          taxPercentage: nextTaxPct,
+          coupon: appliedCoupon,
+        });
+        nextSubtotal = totals.subtotal;
+        nextDiscountAmount = totals.normal_discount_amount;
+        nextTaxAmount = totals.tax_amount;
+        nextGrandTotal = totals.grand_total;
+        nextCouponDiscountAmount = totals.coupon_discount_amount;
+        nextCouponDeductionMode = totals.deduction_mode;
+      }
+
+      if (appliedCoupon) {
+        nextAppliedCouponId = appliedCoupon.id;
+        nextAppliedCouponCode = appliedCoupon.coupon_code;
+      } else if (removeCouponFlag) {
+        nextAppliedCouponId = null;
+        nextAppliedCouponCode = null;
+        nextCouponDiscountAmount = 0;
+        nextCouponDeductionMode = null;
+      }
+
+      if (isCompletingNow && appliedCoupon) {
+        const redeemRes = await redeemAndSnapshotCoupon(conn, {
+          orderId: orderIdNum,
+          businessId: orderBusinessId,
+          coupon: appliedCoupon,
+          actualDiscountAmount: nextCouponDiscountAmount,
+        });
+        if (!redeemRes.ok) {
+          await conn.rollback();
+          return res.status(redeemRes.statusCode || 409).json(buildCouponFailurePayload(redeemRes));
+        }
+        couponDetails = redeemRes.snapshot;
+      } else if (appliedCoupon) {
+        couponDetails = buildStagedCouponDetails(
+          {
+            id: orderIdNum,
+            business_id: orderBusinessId,
+            applied_coupon_id: nextAppliedCouponId,
+            applied_coupon_code: nextAppliedCouponCode,
+            coupon_discount_amount: nextCouponDiscountAmount,
+            coupon_deduction_mode: nextCouponDeductionMode,
+          },
+          appliedCoupon
+        );
+      }
+    }
+
+    await conn.execute(
       `UPDATE orders
           SET order_status = ?,
               payment_method = COALESCE(?, payment_method),
               cash_shift_id = COALESCE(?, cash_shift_id),
+              subtotal = ?,
+              discount_type = ?,
+              discount_value = ?,
+              discount_amount = ?,
+              tax_amount = ?,
+              grand_total = ?,
+              applied_coupon_id = ?,
+              applied_coupon_code = ?,
+              coupon_discount_amount = ?,
+              coupon_deduction_mode = ?,
               terminal_id = COALESCE(terminal_id, ?),
               terminal_name = COALESCE(terminal_name, ?),
               terminal_type = COALESCE(terminal_type, ?)
@@ -761,35 +1261,52 @@ async function updateOrderStatus(req, res) {
         order_status,
         nextPaymentMethod,
         attachShiftId,
+        nextSubtotal,
+        nextDiscountType,
+        nextDiscountValue,
+        nextDiscountAmount,
+        nextTaxAmount,
+        nextGrandTotal,
+        nextAppliedCouponId,
+        nextAppliedCouponCode,
+        nextCouponDiscountAmount,
+        nextCouponDeductionMode,
         actingTermOnUpdate?.id ?? null,
         actingTermOnUpdate?.terminal_name ?? null,
         actingTermOnUpdate?.terminal_type ?? null,
-        id,
+        orderIdNum,
       ]
     );
 
-    // Fetch order details for table status reset and socket broadcast
+    await conn.commit();
+
+    // Fetch committed order + coupon snapshot for table reset and socket broadcast
     try {
       const [existingRows] = await db.execute(
-        `SELECT o.id, o.order_type, o.order_number, o.business_id, o.table_id, o.table_name,
-                o.customer_name, o.payment_method, o.terminal_id, o.terminal_type,
+        `SELECT o.*,
                 t.print_receipt AS terminal_print_receipt
            FROM orders o
            LEFT JOIN terminals t ON t.id = o.terminal_id
           WHERE o.id = ?`,
-        [id]
+        [orderIdNum]
       );
       if (existingRows.length > 0) {
         const ord = existingRows[0];
+        if (!couponDetails) {
+          await attachCouponDetails([ord]);
+          couponDetails = ord.coupon_details || null;
+        } else {
+          ord.coupon_details = couponDetails;
+        }
         const bId = ord.business_id || '100';
         // Default true when terminal has no explicit record (legacy orders).
         const printReceipt = ord.terminal_print_receipt === null ? true : ord.terminal_print_receipt === 1;
 
-        // Phase 3: Table session completion teardown
+        // Table session completion teardown
         if (ord.order_type === 'DineIn' && ord.table_id && (order_status === 'Completed' || order_status === 'Cancelled')) {
           const [activeCheck] = await db.execute(
             "SELECT COUNT(*) AS active_cnt FROM orders WHERE table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn') AND id <> ?",
-            [ord.table_id, id]
+            [ord.table_id, orderIdNum]
           );
           if (activeCheck[0].active_cnt === 0) {
             await db.execute("UPDATE tables SET status = 'Available' WHERE id = ?", [ord.table_id]);
@@ -806,15 +1323,15 @@ async function updateOrderStatus(req, res) {
           if (ord.order_type !== 'DineIn') {
             const [ticketCheck] = await db.execute(
               'SELECT id FROM kitchen_tickets WHERE order_id = ?',
-              [id]
+              [orderIdNum]
             );
             if (ticketCheck.length === 0) {
               const [orderItems] = await db.execute(
                 'SELECT * FROM order_items WHERE order_id = ?',
-                [id]
+                [orderIdNum]
               );
               await createTicketForOrder({
-                orderId: parseInt(id, 10),
+                orderId: orderIdNum,
                 orderNumber: ord.order_number,
                 orderType: ord.order_type,
                 businessId: ord.business_id,
@@ -831,50 +1348,45 @@ async function updateOrderStatus(req, res) {
         const reqTermId = req.body?.terminal_id ? parseInt(req.body.terminal_id, 10) : null;
         const actingTerminal = reqTermId ? await resolveTerminal(reqTermId, bId) : null;
 
-        const broadcastTermId       = actingTerminal?.id ?? ord.terminal_id;
-        const broadcastTermName     = actingTerminal?.terminal_name ?? null;
-        const broadcastTermType     = actingTerminal?.terminal_type ?? ord.terminal_type;
+        const broadcastTermId = actingTerminal?.id ?? ord.terminal_id;
+        const broadcastTermName = actingTerminal?.terminal_name ?? null;
+        const broadcastTermType = actingTerminal?.terminal_type ?? ord.terminal_type;
         const broadcastPrintReceipt = actingTerminal
           ? (actingTerminal.print_receipt === 1 || actingTerminal.print_receipt === true)
           : printReceipt;
 
-        // Real-time notification to all terminals and smart ordering web apps
-        emitToBusiness(bId, 'order.updated', {
-          order_id:       parseInt(id, 10),
-          order_number:   ord.order_number,
-          table_id:       ord.table_id,
-          table_name:     ord.table_name,
-          customer_name:  ord.customer_name,
+        const eventPayload = {
+          order_id: orderIdNum,
+          order_number: ord.order_number,
+          table_id: ord.table_id,
+          table_name: ord.table_name,
+          customer_name: ord.customer_name,
           payment_method: ord.payment_method,
-          order_type:     ord.order_type,
-          order_status:   order_status,
-          terminal_id:    broadcastTermId,
-          terminal_name:  broadcastTermName,
-          terminal_type:  broadcastTermType,
-          print_receipt:  broadcastPrintReceipt,
-        });
+          order_type: ord.order_type,
+          order_status: order_status,
+          terminal_id: broadcastTermId,
+          terminal_name: broadcastTermName,
+          terminal_type: broadcastTermType,
+          print_receipt: broadcastPrintReceipt,
+          subtotal: nextSubtotal,
+          discount_amount: nextDiscountAmount,
+          coupon_discount_amount: nextCouponDiscountAmount,
+          coupon_deduction_mode: nextCouponDeductionMode,
+          applied_coupon_code: nextAppliedCouponCode,
+          coupon_details: couponDetails,
+          tax_amount: nextTaxAmount,
+          grand_total: nextGrandTotal,
+        };
+
+        emitToBusiness(bId, 'order.updated', eventPayload);
 
         if (order_status === 'Completed' || order_status === 'Cancelled') {
-          emitToBusiness(bId, 'order.completed', {
-            order_id:       parseInt(id, 10),
-            order_number:   ord.order_number,
-            table_id:       ord.table_id,
-            table_name:     ord.table_name,
-            customer_name:  ord.customer_name,
-            payment_method: ord.payment_method,
-            order_type:     ord.order_type,
-            order_status:   order_status,
-            terminal_id:    broadcastTermId,
-            terminal_name:  broadcastTermName,
-            terminal_type:  broadcastTermType,
-            print_receipt:  broadcastPrintReceipt,
-          });
+          emitToBusiness(bId, 'order.completed', eventPayload);
 
-          // Notify patron's Smart Ordering device — table is now free.
-          // Non-fatal: no-op when Delivery module is off or no patron connected.
+          // Notify patron's Smart Ordering device â€” table is now free.
           if (ord.table_id) {
             emitToTable(ord.table_id, 'table_order.completed', {
-              order_id: parseInt(id, 10),
+              order_id: orderIdNum,
               order_number: ord.order_number,
               table_id: ord.table_id,
               order_status: order_status,
@@ -891,31 +1403,34 @@ async function updateOrderStatus(req, res) {
       success: true,
       message: `Order status updated to ${order_status}.`,
       payment_method: effectivePaymentMethod,
+      subtotal: nextSubtotal,
+      discount_type: nextDiscountType,
+      discount_value: nextDiscountValue,
+      discount_amount: nextDiscountAmount,
+      applied_coupon_id: nextAppliedCouponId,
+      applied_coupon_code: nextAppliedCouponCode,
+      coupon_discount_amount: nextCouponDiscountAmount,
+      coupon_deduction_mode: nextCouponDeductionMode,
+      coupon_details: couponDetails,
+      tax_percentage: nextTaxPct,
+      tax_amount: nextTaxAmount,
+      grand_total: nextGrandTotal,
     });
   } catch (error) {
+    if (conn) {
+      try { await conn.rollback(); } catch (_) { }
+    }
     console.error('updateOrderStatus error:', error);
     return res.status(500).json({
       success: false,
       message: 'Internal server error.',
     });
+  } finally {
+    if (conn) conn.release();
   }
 }
 
 // POST /api/orders/:id/kitchen-print - Claim the right to print the kitchen copy
-//
-// The one guard against duplicate kitchen tickets. An order can reach a printer
-// from four directions — auto-printed when it arrives from a sub terminal,
-// "Kitchen In" on the Dine-In screen, "Kitchen In" on a kitchen board, or
-// Complete pressed without any of the above — and the kitchen must end up with
-// exactly one copy however many of those fire.
-//
-// The check and the stamp are a single conditional UPDATE rather than a SELECT
-// followed by an UPDATE: two terminals reacting to the same broadcast run this
-// concurrently, and a read-then-write would let both see NULL and both print.
-// `affectedRows` is how the winner is told it won — MySQL reports 1 only for
-// the statement that actually moved the row from NULL.
-//
-// Responds 200 either way. Losing the race is the system working, not an error.
 async function claimKitchenPrint(req, res) {
   try {
     const { id } = req.params;
@@ -944,40 +1459,12 @@ async function claimKitchenPrint(req, res) {
   }
 }
 
-// ════════════════════════════════════════════════════════════════
+// â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 //  INCREMENTAL KITCHEN IN
-//
-//  The kitchen is told about an order once, and after that only
-//  about what changed. Two states are compared on every press:
-//
-//    current  what the table has ordered  (order_items)
-//    sent     what the kitchen was told   (order_kitchen_items)
-//
-//  current - sent is what to cook; sent - current is what to void.
-//  Nothing is ever decided from "the button was pressed", so a
-//  second press with no edits in between prints nothing at all.
-//
-//  `sent` only ever advances through a settled batch, and a batch
-//  is only settled by the terminal that printed it, reporting
-//  whether the paper actually came out. A dead printer therefore
-//  leaves the order exactly as pending as it was.
-// ════════════════════════════════════════════════════════════════
+// â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
 /**
  * Identity of one kitchen line.
- *
- * Not the product id: the same dish with different extras is a different
- * thing to cook, and `product_name` is where the combo components and the
- * chosen modifiers live (the clients fold them in as `>` / `•` sub-lines).
- * Unit price joins them so a line whose price was overridden is never
- * silently merged into one at the menu price.
- *
- * Hashed so it fits a fixed-width unique index — `product_name` alone can be
- * 150 characters before the sub-lines are appended.
- *
- * Mirrored by `kitchenItemKey` in both Flutter apps and by the SHA1 in
- * db/kitchen_delta_schema.sql. All four must agree or a line would look new
- * to whichever one disagrees.
  */
 function itemKeyFor(productId, productName, price) {
   const raw = [
@@ -1003,8 +1490,6 @@ async function readCurrentKitchenLines(runner, orderId) {
     const key = itemKeyFor(row.product_id, row.product_name, row.price);
     const existing = lines.get(key);
     if (existing) {
-      // Two rows that hash the same are one dish ordered twice — the kitchen
-      // wants "3 x Burger", not two tickets that each say something smaller.
       existing.quantity += parseInt(row.quantity, 10) || 0;
       continue;
     }
@@ -1041,11 +1526,6 @@ async function readSentKitchenLines(runner, orderId) {
 
 /**
  * What still has to reach the kitchen.
- *
- * An increase and a brand-new product are the same thing here — both are
- * "more of this than the kitchen knows about" — so they print together. A
- * reduction and a deletion are likewise one case: previously sent quantity
- * that must be cancelled.
  */
 function computeKitchenDelta(current, sent) {
   const newItems = [];
@@ -1066,23 +1546,9 @@ function computeKitchenDelta(current, sent) {
   return { newItems, voidItems };
 }
 
-/**
- * A claim older than this was made by a terminal that never came back — the
- * app was killed mid-print, or the tablet went off the wifi holding the lock.
- * Long enough that a slow printer is never mistaken for a dead one.
- */
 const KITCHEN_BATCH_STALE_SECONDS = 120;
 
 // POST /api/orders/:id/kitchen-batch
-//
-// Claims the next kitchen print for this order and returns exactly what to put
-// on paper. The delta is computed and the claim taken inside one transaction
-// holding the order row, so two terminals reacting to the same broadcast cannot
-// both walk away believing they own the same lines.
-//
-// Responds 200 with `claimed: false` when there is nothing to print or another
-// terminal is already printing. Neither is an error — the first is the ordinary
-// answer to a second press, and the second is the lock doing its job.
 async function claimKitchenBatch(req, res) {
   const { id } = req.params;
   const orderId = parseInt(id, 10);
@@ -1104,8 +1570,6 @@ async function claimKitchenBatch(req, res) {
       return res.status(404).json({ success: false, message: 'Order not found.' });
     }
 
-    // The interval is interpolated, not bound: it is a constant in this file,
-    // never user input, and MySQL will not accept a placeholder inside INTERVAL.
     await conn.execute(
       `UPDATE kitchen_print_batches
          SET status = 'Abandoned', settled_at = NOW()
@@ -1164,9 +1628,6 @@ async function claimKitchenBatch(req, res) {
       busy: false,
       has_pending: true,
       batch_id: inserted.insertId,
-      // True when the kitchen has never seen this order: the whole thing is
-      // "new", and the ticket is an ordinary first ticket rather than an
-      // amendment, so the client leaves the NEW PRODUCT banner off.
       first_send: sent.size === 0,
       new_items: newItems,
       void_items: voidItems,
@@ -1174,7 +1635,7 @@ async function claimKitchenBatch(req, res) {
     });
   } catch (error) {
     if (conn) {
-      try { await conn.rollback(); } catch (_) { /* the transaction is already gone */ }
+      try { await conn.rollback(); } catch (_) { /* transaction is already gone */ }
     }
     console.error('claimKitchenBatch error:', error);
     return res.status(500).json({ success: false, message: 'Internal server error.' });
@@ -1184,11 +1645,6 @@ async function claimKitchenBatch(req, res) {
 }
 
 // POST /api/orders/:id/kitchen-batch/:batchId/settle   body: { printed: bool }
-//
-// The half of the exchange that actually moves the kitchen's state forward.
-// `printed: false` releases the claim and commits nothing, which is what makes
-// a disconnected printer safe: the lines stay pending and the button stays
-// orange, so the next press tries them again rather than losing them.
 async function settleKitchenBatch(req, res) {
   const orderId = parseInt(req.params.id, 10);
   const batchId = parseInt(req.params.batchId, 10);
@@ -1214,9 +1670,6 @@ async function settleKitchenBatch(req, res) {
 
     const batch = rows[0];
     if (batch.status !== 'Claimed') {
-      // Already settled — a retried request, or the stale-claim sweep got here
-      // first. Reporting it as an error would make a client retry something
-      // that has already had its effect.
       await conn.commit();
       return res.status(200).json({
         success: true,
@@ -1247,10 +1700,6 @@ async function settleKitchenBatch(req, res) {
       parsed = { new_items: [], void_items: [] };
     }
 
-    // Applied as increments and decrements of what was printed, not as an
-    // overwrite with the order's current quantities: the table may have been
-    // edited again while the ticket was feeding, and those edits belong to the
-    // next batch, not this one.
     for (const item of parsed.new_items || []) {
       await conn.execute(
         `INSERT INTO order_kitchen_items
@@ -1280,8 +1729,6 @@ async function settleKitchenBatch(req, res) {
       );
     }
 
-    // A line the kitchen no longer holds any of is gone, not a zero — leaving
-    // it would make the row list grow with every dish ever cancelled.
     await conn.execute(
       'DELETE FROM order_kitchen_items WHERE order_id = ? AND sent_quantity <= 0',
       [orderId]
@@ -1301,7 +1748,7 @@ async function settleKitchenBatch(req, res) {
     });
   } catch (error) {
     if (conn) {
-      try { await conn.rollback(); } catch (_) { /* the transaction is already gone */ }
+      try { await conn.rollback(); } catch (_) { /* transaction is already gone */ }
     }
     console.error('settleKitchenBatch error:', error);
     return res.status(500).json({ success: false, message: 'Internal server error.' });
@@ -1311,10 +1758,6 @@ async function settleKitchenBatch(req, res) {
 }
 
 // GET /api/orders/:id/kitchen-pending
-//
-// The same delta without claiming it. This is what a Kitchen In button reads to
-// decide whether it is orange, so it must never take a lock or consume
-// anything — a screen repainting cannot be allowed to block a real print.
 async function getKitchenPending(req, res) {
   try {
     const orderId = parseInt(req.params.id, 10);
@@ -1347,11 +1790,6 @@ async function getKitchenPending(req, res) {
 
 /**
  * Kitchen state for a list of orders, keyed by order id.
- *
- * Attached to the order rows the clients already fetch rather than left to a
- * follow-up request: a Dine-In screen reopening a table needs the kitchen's
- * view in the same breath as the items, or the Kitchen In button spends a round
- * trip claiming everything is pending when it is not.
  */
 async function attachKitchenSentItems(orders) {
   if (!Array.isArray(orders) || orders.length === 0) return;
@@ -1396,6 +1834,8 @@ async function getOrderById(req, res) {
     const [items] = await db.execute('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC', [id]);
     order.items = items;
     await attachKitchenSentItems([order]);
+    await attachCouponDetails([order]);
+    attachRefundSummaries([order]);
 
     return res.status(200).json({ success: true, order });
   } catch (error) {
@@ -1438,6 +1878,7 @@ async function getActiveOrderByTable(req, res) {
     );
     order.items = items;
     await attachKitchenSentItems([order]);
+    await attachCouponDetails([order]);
 
     return res.status(200).json({
       success: true,
@@ -1482,7 +1923,6 @@ async function appendItemsToTableOrder(req, res) {
     );
 
     if (existingOrders.length === 0) {
-      // If no active order exists, check table status and route directly to createOrder
       const [tableRows] = await db.execute(
         `SELECT t.*, f.name as floor_name FROM tables t LEFT JOIN floors f ON t.floor_id = f.id WHERE t.id = ?`,
         [tId]
@@ -1510,10 +1950,13 @@ async function appendItemsToTableOrder(req, res) {
     const orderId = order.id;
 
     // Validate selected payment method against Smart Ordering channel configuration
-    const resolvedAppendPayment = await resolvePaymentMethod(req.body.payment_method, {
-      channel: 'Smart Ordering',
-      strict: true,
-    });
+    const resolvedAppendPayment = await resolvePaymentMethod(
+      req.body.payment_method !== undefined ? req.body.payment_method : payment_method,
+      {
+        channel: 'Smart Ordering',
+        strict: true,
+      }
+    );
     if (!resolvedAppendPayment.ok) {
       return res.status(400).json({
         success: false,
@@ -1533,9 +1976,8 @@ async function appendItemsToTableOrder(req, res) {
       const prodName = String(newItem.product_name || 'Product').trim();
       const qty = parseInt(newItem.quantity, 10) || 1;
       const price = parseFloat(newItem.price) || 0;
-      const itemTotal = parseFloat((price * qty).toFixed(2));
+      const itemTotal = round2(price * qty);
 
-      // Check if item already exists with exact same name & product_id
       const matchIndex = existingItems.findIndex(
         (ei) => (ei.product_id === prodId || (ei.product_id == null && prodId == null)) && ei.product_name === prodName
       );
@@ -1543,7 +1985,7 @@ async function appendItemsToTableOrder(req, res) {
       if (matchIndex !== -1) {
         const matched = existingItems[matchIndex];
         const newQty = matched.quantity + qty;
-        const newTotal = parseFloat((matched.price * newQty).toFixed(2));
+        const newTotal = round2(matched.price * newQty);
         await db.execute(
           'UPDATE order_items SET quantity = ?, total = ? WHERE id = ?',
           [newQty, newTotal, matched.id]
@@ -1568,46 +2010,93 @@ async function appendItemsToTableOrder(req, res) {
       }
     }
 
-    // Recalculate order totals
-    let newSubtotal = 0;
-    for (const it of existingItems) {
-      newSubtotal += parseFloat(it.total) || 0;
-    }
-    newSubtotal = parseFloat(newSubtotal.toFixed(2));
+    // Resolve tenant before revalidating any staged coupon
+    const bId = (req.user && req.user.business_id)
+      ? String(req.user.business_id).trim()
+      : (order.business_id
+        ? String(order.business_id).trim()
+        : (bodyBusinessId ? String(bodyBusinessId).trim() : '100'));
 
-    const taxPct = parseFloat(order.tax_percentage) || 5.0;
-    const taxAmt = parseFloat(((newSubtotal * taxPct) / 100).toFixed(2));
-    const grandTotal = parseFloat((newSubtotal + taxAmt).toFixed(2));
+    // Recalculate order totals cleanly with existing normal discount & staged coupon
+    let newSubtotal = 0;
+    let newTotalQty = 0;
+    for (const it of existingItems) {
+      newSubtotal = round2(newSubtotal + (parseFloat(it.total) || 0));
+      newTotalQty += parseInt(it.quantity, 10) || 0;
+    }
+    newSubtotal = round2(newSubtotal);
+
+    const discountTypeVal = order.discount_type || 'none';
+    const discountVal = parseFloat(order.discount_value) || 0;
+    const normalDiscountAmt = (discountTypeVal === 'fixed' || discountTypeVal === 'percentage')
+      ? (discountVal > 0
+        ? computeNormalDiscount(newSubtotal, discountTypeVal, discountVal)
+        : round2(Math.min(newSubtotal, Math.max(0, parseFloat(order.discount_amount) || 0))))
+      : 0;
+    const taxPct = order.tax_percentage != null ? round2(order.tax_percentage) : 5.0;
+
+    let appliedCoupon = null;
+    if (order.applied_coupon_id || order.applied_coupon_code) {
+      const validation = await validateCouponForCart({
+        runner: db,
+        businessId: bId,
+        couponId: order.applied_coupon_id,
+        couponCode: order.applied_coupon_code,
+        subtotal: newSubtotal,
+        totalQuantity: newTotalQty,
+        normalDiscountAmount: normalDiscountAmt,
+        lockForUpdate: false,
+      });
+      if (validation.ok) {
+        appliedCoupon = validation.coupon;
+      }
+    }
+
+    const totals = computeOrderTotals({
+      subtotal: newSubtotal,
+      normalDiscountType: discountTypeVal,
+      normalDiscountValue: discountVal,
+      normalDiscountAmountOverride: normalDiscountAmt,
+      taxPercentage: taxPct,
+      coupon: appliedCoupon,
+    });
+
+    const taxAmt = totals.tax_amount;
+    const grandTotal = totals.grand_total;
     const customerVal = customer_name ? String(customer_name).trim().substring(0, 150) : order.customer_name;
     const paymentVal = resolvedAppendPayment.name;
 
     await db.execute(
       `UPDATE orders SET
         subtotal = ?,
+        discount_amount = ?,
         tax_amount = ?,
         grand_total = ?,
+        applied_coupon_id = ?,
+        applied_coupon_code = ?,
+        coupon_discount_amount = ?,
+        coupon_deduction_mode = ?,
         customer_name = COALESCE(?, customer_name),
         payment_method = ?,
         order_status = 'KitchenIn'
        WHERE id = ?`,
-      [newSubtotal, taxAmt, grandTotal, customerVal, paymentVal, orderId]
+      [
+        newSubtotal,
+        totals.normal_discount_amount,
+        taxAmt,
+        grandTotal,
+        appliedCoupon ? appliedCoupon.id : null,
+        appliedCoupon ? appliedCoupon.coupon_code : null,
+        totals.coupon_discount_amount,
+        totals.deduction_mode,
+        customerVal,
+        paymentVal,
+        orderId,
+      ]
     );
 
     // Keep table reserved and notify floor plan
     await db.execute("UPDATE tables SET status = 'Reserved' WHERE id = ?", [tId]);
-    // Resolve the tenant.  Priority:
-    //   1. JWT session  — always correct, set for every POS terminal
-    //   2. Existing order row — correct because createOrder already used (1)
-    //      to write the right business_id when the order was first placed
-    //   3. Request body   — only present for some callers, may be '100'
-    //   4. Literal '100'  — last resort fallback; will be misrouted for most
-    //      multi-business deployments, but the order was already saved with the
-    //      right id in (2), so the only harm is the broadcast room.
-    const bId = (req.user && req.user.business_id)
-      ? String(req.user.business_id).trim()
-      : (order.business_id
-        ? String(order.business_id).trim()
-        : (bodyBusinessId ? String(bodyBusinessId).trim() : '100'));
     emitToBusiness(bId, 'table.updated', {
       table_id: tId,
       status: 'Reserved',
@@ -1629,7 +2118,7 @@ async function appendItemsToTableOrder(req, res) {
       console.warn('Kitchen ticket append notice error:', kErr);
     }
 
-    // Emit live socket event to POS / KDS terminals (triggers KitchenAutoPrint & floor plan refresh)
+    // Emit live socket event to POS / KDS terminals
     const broadcastPayload = {
       order_id: orderId,
       order_number: order.order_number,
@@ -1649,9 +2138,6 @@ async function appendItemsToTableOrder(req, res) {
       timestamp: new Date().toISOString(),
     };
     emitToBusiness(bId, 'order.updated', broadcastPayload);
-
-    // Notify the patron's Smart Ordering device in real time.
-    // Non-fatal: if Delivery module is off this is a no-op.
     emitToTable(tId, 'table_order.updated', broadcastPayload);
 
     const [updatedOrderRows] = await db.execute(
@@ -1665,6 +2151,7 @@ async function appendItemsToTableOrder(req, res) {
 
     const fullOrder = updatedOrderRows[0];
     fullOrder.items = existingItems;
+    await attachCouponDetails([fullOrder]);
 
     return res.status(200).json({
       success: true,
@@ -1675,10 +2162,6 @@ async function appendItemsToTableOrder(req, res) {
     console.error('appendItemsToTableOrder error:', error);
     return res.status(500).json({ success: false, message: 'Failed to add items to table order.' });
   }
-}
-
-function round2(val) {
-  return Math.round(((parseFloat(val) || 0) + Number.EPSILON) * 100) / 100;
 }
 
 // GET /api/orders/:id/refundable - Get order details with refundable items and balances
@@ -1696,16 +2179,27 @@ async function getRefundableOrder(req, res) {
     }
 
     const order = orderRows[0];
+    await attachCouponDetails([order]);
+
     const [items] = await db.execute(
       'SELECT id, order_id, product_id, product_name, quantity, COALESCE(refunded_quantity, 0) AS refunded_quantity, price, total FROM order_items WHERE order_id = ?',
       [orderId]
     );
 
-    const subtotal = parseFloat(order.subtotal) || 0;
-    const discountAmount = parseFloat(order.discount_amount) || 0;
-    const taxPct = parseFloat(order.tax_percentage) || 0;
+    const snapshot = computeOrderRefundSnapshot(order, { currentRefundSubtotal: 0 });
+    const orig = snapshot.original;
+    const isAfterGstCoupon = snapshot.deduction_mode === 'after_gst';
+    const taxPct = snapshot.tax_percentage;
 
-    const discountRatio = subtotal > 0 ? (discountAmount / subtotal) : 0;
+    const preTaxDiscountOrig = isAfterGstCoupon
+      ? orig.discount_amount
+      : round2(orig.discount_amount + orig.coupon_amount);
+    const preTaxRatio = orig.subtotal > 0 ? (preTaxDiscountOrig / orig.subtotal) : 0;
+    const postGstCouponRatio = (isAfterGstCoupon && orig.subtotal > 0)
+      ? (orig.coupon_amount / orig.subtotal)
+      : 0;
+    const normalDiscRatio = orig.subtotal > 0 ? (orig.discount_amount / orig.subtotal) : 0;
+    const couponRatio = orig.subtotal > 0 ? (orig.coupon_amount / orig.subtotal) : 0;
 
     const enrichedItems = items.map((it) => {
       const qty = parseInt(it.quantity, 10) || 0;
@@ -1713,10 +2207,14 @@ async function getRefundableOrder(req, res) {
       const remQty = Math.max(0, qty - refQty);
       const price = parseFloat(it.price) || 0;
 
-      const unitDiscount = round2(price * discountRatio);
-      const unitNet = Math.max(0, price - unitDiscount);
+      const unitNormalDiscount = round2(price * normalDiscRatio);
+      const unitCouponDiscount = round2(price * couponRatio);
+      const unitPreTaxDiscount = round2(price * preTaxRatio);
+      const unitNet = Math.max(0, round2(price - unitPreTaxDiscount));
       const unitTax = round2(unitNet * (taxPct / 100));
-      const unitNetRefund = round2(unitNet + unitTax);
+      const unitPostGstCoupon = isAfterGstCoupon ? round2(price * postGstCouponRatio) : 0;
+      const unitDiscount = round2(unitPreTaxDiscount + unitPostGstCoupon);
+      const unitNetRefund = Math.max(0, round2(unitNet + unitTax - unitPostGstCoupon));
 
       return {
         ...it,
@@ -1724,6 +2222,8 @@ async function getRefundableOrder(req, res) {
         refunded_quantity: refQty,
         remaining_quantity: remQty,
         can_refund: remQty > 0,
+        unit_normal_discount: unitNormalDiscount,
+        unit_coupon_discount: unitCouponDiscount,
         unit_discount: unitDiscount,
         unit_tax: unitTax,
         unit_net_refund: unitNetRefund,
@@ -1748,9 +2248,9 @@ async function getRefundableOrder(req, res) {
       };
     });
 
-    const grandTotal = parseFloat(order.grand_total) || 0;
+    const grandTotal = orig.final_total;
     const totalRefunded = parseFloat(order.total_refunded_amount) || 0;
-    const remainingRefundableAmount = Math.max(0, round2(grandTotal - totalRefunded));
+    const remainingRefundableAmount = snapshot.previous_remaining.final_total;
 
     return res.status(200).json({
       success: true,
@@ -1758,8 +2258,12 @@ async function getRefundableOrder(req, res) {
         ...order,
         grand_total: grandTotal,
         total_refunded_amount: totalRefunded,
+        refunded_coupon_amount: parseFloat(order.refunded_coupon_amount) || 0,
         remaining_refundable_amount: remainingRefundableAmount,
         refund_status: order.refund_status || 'No Refund',
+        original_summary: snapshot.original,
+        remaining_summary: snapshot.previous_remaining,
+        refunded_summary: snapshot.already_refunded,
         items: enrichedItems,
         previous_refunds: parsedRefunds,
       },
@@ -1934,45 +2438,72 @@ async function processRefund(req, res) {
     for (const it of dbItems) {
       const qty = parseInt(it.quantity, 10) || 0;
       const refQty = parseInt(it.refunded_quantity, 10) || 0;
-      const currentRef = itemsToRefund.find(x => x.orderItem.id === it.id)?.refund_quantity || 0;
+      const currentRef = itemsToRefund.find((x) => x.orderItem.id === it.id)?.refund_quantity || 0;
       if (refQty + currentRef < qty) {
         isFinishingAllItems = false;
         break;
       }
     }
 
-    // 4. Calculations
-    const subtotalOrig = parseFloat(order.subtotal) || 0;
-    const discountOrig = parseFloat(order.discount_amount) || 0;
-    const taxPct = parseFloat(order.tax_percentage) || 0;
-    const taxOrig = parseFloat(order.tax_amount) || 0;
-    const grandTotalOrig = parseFloat(order.grand_total) || 0;
+    // 4. Calculations — Proportional from Original Order Snapshot using Cumulative Refunded Subtotal
+    await attachCouponDetails([order], conn);
 
-    const prevSubtotalRef = parseFloat(order.refunded_subtotal) || 0;
-    const prevDiscountRef = parseFloat(order.refunded_discount_amount) || 0;
-    const prevTaxRef = parseFloat(order.refunded_tax_amount) || 0;
-    const prevTotalRef = parseFloat(order.total_refunded_amount) || 0;
-
-    const discountRatio = subtotalOrig > 0 ? (discountOrig / subtotalOrig) : 0;
-
-    const refundedLines = [];
     let grossSubtotalRef = 0;
-    let allocatedDiscountRef = 0;
-    let allocatedTaxRef = 0;
-    let netRefundTotal = 0;
-
+    const lineRawShares = [];
     for (const { orderItem, refund_quantity } of itemsToRefund) {
       const price = parseFloat(orderItem.price) || 0;
       const lineSubtotal = round2(refund_quantity * price);
-      const lineDiscount = subtotalOrig > 0 ? round2(lineSubtotal * discountRatio) : 0;
-      const lineNet = Math.max(0, round2(lineSubtotal - lineDiscount));
-      const lineTax = round2(lineNet * (taxPct / 100));
-      const lineTotal = round2(lineNet + lineTax);
-
       grossSubtotalRef = round2(grossSubtotalRef + lineSubtotal);
-      allocatedDiscountRef = round2(allocatedDiscountRef + lineDiscount);
-      allocatedTaxRef = round2(allocatedTaxRef + lineTax);
-      netRefundTotal = round2(netRefundTotal + lineTotal);
+      lineRawShares.push({ orderItem, refund_quantity, price, lineSubtotal });
+    }
+
+    const snapshot = computeOrderRefundSnapshot(order, {
+      currentRefundSubtotal: grossSubtotalRef,
+      isAllRefunded: isFinishingAllItems,
+    });
+
+    grossSubtotalRef = snapshot.current_reduction.subtotal;
+    const allocatedDiscountRef = snapshot.current_reduction.discount_amount;
+    const allocatedCouponRef = snapshot.current_reduction.coupon_amount;
+    const allocatedTaxableRef = snapshot.current_reduction.taxable_subtotal;
+    const allocatedTaxRef = snapshot.current_reduction.tax_amount;
+    const allocatedTotalInclGstRef = snapshot.current_reduction.total_incl_gst;
+    const netRefundTotal = snapshot.current_reduction.final_total;
+
+    if (grossSubtotalRef <= 0 && netRefundTotal <= 0) {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'Calculated refund amount must be greater than zero.',
+      });
+    }
+
+    // Allocate exact line breakdown proportional to lineSubtotal so sum(items) === current_reduction
+    const refundedLines = [];
+    let accDisc = 0;
+    let accCoup = 0;
+    let accTax = 0;
+    let accTotal = 0;
+    lineRawShares.forEach(({ orderItem, refund_quantity, price, lineSubtotal }, idx) => {
+      const isLast = idx === lineRawShares.length - 1;
+      const shareRatio = grossSubtotalRef > 0 ? lineSubtotal / grossSubtotalRef : 0;
+      const lineDisc = isLast
+        ? round2(allocatedDiscountRef - accDisc)
+        : round2(allocatedDiscountRef * shareRatio);
+      const lineCoup = isLast
+        ? round2(allocatedCouponRef - accCoup)
+        : round2(allocatedCouponRef * shareRatio);
+      const lineTax = isLast
+        ? round2(allocatedTaxRef - accTax)
+        : round2(allocatedTaxRef * shareRatio);
+      const lineTotal = isLast
+        ? round2(netRefundTotal - accTotal)
+        : round2(netRefundTotal * shareRatio);
+
+      accDisc = round2(accDisc + lineDisc);
+      accCoup = round2(accCoup + lineCoup);
+      accTax = round2(accTax + lineTax);
+      accTotal = round2(accTotal + lineTotal);
 
       refundedLines.push({
         order_item_id: orderItem.id,
@@ -1982,32 +2513,12 @@ async function processRefund(req, res) {
         refund_quantity: refund_quantity,
         unit_price: price,
         item_subtotal: lineSubtotal,
-        item_discount: lineDiscount,
+        item_discount: lineDisc,
+        item_coupon_discount: lineCoup,
         item_tax: lineTax,
         item_net_refund: lineTotal,
       });
-    }
-
-    // 5. Remainder Reconciliation for Full / Final Refund
-    if (isFinishingAllItems) {
-      grossSubtotalRef = round2(Math.max(0, subtotalOrig - prevSubtotalRef));
-      allocatedDiscountRef = round2(Math.max(0, discountOrig - prevDiscountRef));
-      allocatedTaxRef = round2(Math.max(0, taxOrig - prevTaxRef));
-      netRefundTotal = round2(Math.max(0, grandTotalOrig - prevTotalRef));
-    } else {
-      const maxPossibleRefund = round2(Math.max(0, grandTotalOrig - prevTotalRef));
-      if (netRefundTotal > maxPossibleRefund) {
-        netRefundTotal = maxPossibleRefund;
-      }
-    }
-
-    if (netRefundTotal <= 0) {
-      await conn.rollback();
-      return res.status(400).json({
-        success: false,
-        message: 'Calculated refund amount must be greater than zero.',
-      });
-    }
+    });
 
     // 6. Generate Refund Number
     const [cntRows] = await conn.execute(
@@ -2022,7 +2533,7 @@ async function processRefund(req, res) {
       ? String(req.user.business_id).trim()
       : String(order.business_id || '100').trim();
 
-    const terminal = await resolveTerminal(terminal_id, businessId);
+    const terminal = await resolveTerminal(terminal_id, businessId, conn);
     const termId = terminal?.id ?? (order.terminal_id || null);
     const termName = terminal?.terminal_name ?? (order.terminal_name || null);
     const termType = terminal?.terminal_type ?? (order.terminal_type || null);
@@ -2042,7 +2553,7 @@ async function processRefund(req, res) {
       return res.status(400).json({
         success: false,
         register_closed: true,
-        message: 'Cash Register is not opened for today. Please open the Cash Register from the Primary Terminal before proceeding with cash refunds.'
+        message: 'Cash Register is not opened for today. Please open the Cash Register from the Primary Terminal before proceeding with cash refunds.',
       });
     }
 
@@ -2050,10 +2561,11 @@ async function processRefund(req, res) {
     const [refundResult] = await conn.execute(
       `INSERT INTO order_refunds
         (refund_number, order_id, business_id, refund_type, refund_subtotal,
-         refund_discount_amount, refund_tax_amount, refund_total_amount,
+         refund_discount_amount, refund_coupon_amount, refund_taxable_subtotal,
+         refund_tax_amount, refund_total_incl_gst, refund_total_amount,
          refund_reason, refund_payment_method, refund_status,
          terminal_id, terminal_name, terminal_type, user_id, username, notes, items, cash_shift_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed', ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed', ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         refundNumber,
         orderId,
@@ -2061,7 +2573,10 @@ async function processRefund(req, res) {
         refund_type,
         grossSubtotalRef,
         allocatedDiscountRef,
+        allocatedCouponRef,
+        allocatedTaxableRef,
         allocatedTaxRef,
+        allocatedTotalInclGstRef,
         netRefundTotal,
         String(refund_reason).trim(),
         String(refund_payment_method).trim(),
@@ -2086,23 +2601,26 @@ async function processRefund(req, res) {
       );
     }
 
-    // 9. Update orders cumulative totals and status
+    // 9. Update orders cumulative totals and status (authoritative cumulative values from original)
     const newRefundStatus = isFinishingAllItems ? 'Fully Refunded' : 'Partially Refunded';
+    const cumRef = snapshot.cumulative_refunded;
 
     await conn.execute(
       `UPDATE orders SET
         refund_status = ?,
-        total_refunded_amount = total_refunded_amount + ?,
-        refunded_subtotal = refunded_subtotal + ?,
-        refunded_discount_amount = refunded_discount_amount + ?,
-        refunded_tax_amount = refunded_tax_amount + ?
+        total_refunded_amount = ?,
+        refunded_subtotal = ?,
+        refunded_discount_amount = ?,
+        refunded_coupon_amount = ?,
+        refunded_tax_amount = ?
        WHERE id = ?`,
       [
         newRefundStatus,
-        netRefundTotal,
-        grossSubtotalRef,
-        allocatedDiscountRef,
-        allocatedTaxRef,
+        cumRef.final_total,
+        cumRef.subtotal,
+        cumRef.discount_amount,
+        cumRef.coupon_amount,
+        cumRef.tax_amount,
         orderId,
       ]
     );
@@ -2126,7 +2644,7 @@ async function processRefund(req, res) {
       console.error('order.refunded broadcast error:', sockErr.message);
     }
 
-    const remainingBalance = Math.max(0, round2(grandTotalOrig - (prevTotalRef + netRefundTotal)));
+    const remainingBalance = snapshot.new_remaining.final_total;
 
     return res.status(201).json({
       success: true,
@@ -2139,12 +2657,22 @@ async function processRefund(req, res) {
         refund_type: refund_type,
         refund_subtotal: grossSubtotalRef,
         refund_discount_amount: allocatedDiscountRef,
+        refund_coupon_amount: allocatedCouponRef,
+        refund_taxable_subtotal: allocatedTaxableRef,
         refund_tax_amount: allocatedTaxRef,
+        refund_total_incl_gst: allocatedTotalInclGstRef,
         refund_total_amount: netRefundTotal,
+        tax_percentage: snapshot.tax_percentage,
+        coupon_name: order.coupon_details?.coupon_name || order.coupon_name || null,
+        coupon_code: order.coupon_details?.coupon_code || order.applied_coupon_code || null,
+        coupon_type: order.coupon_details?.coupon_type || null,
+        coupon_deduction_mode: snapshot.deduction_mode,
         refund_reason: refund_reason,
         refund_payment_method: refund_payment_method,
         refund_status: newRefundStatus,
         remaining_balance: remainingBalance,
+        original_summary: snapshot.original,
+        remaining_summary: snapshot.new_remaining,
         created_at: new Date().toISOString(),
         items: refundedLines,
       },
@@ -2210,10 +2738,6 @@ module.exports = {
   getRefundableOrder,
   processRefund,
   getOrderRefunds,
-  // Exported for their own sake, not for a route: these two are the whole of
-  // the incremental-Kitchen-In rule, and they are pure, so they can be checked
-  // without a database behind them.
   itemKeyFor,
   computeKitchenDelta,
 };
-

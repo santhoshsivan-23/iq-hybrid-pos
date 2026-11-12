@@ -2466,16 +2466,89 @@ void main() {
     _assertNoException(tester, 'CloseShiftDialog mount under ThemeData.dark()');
 
     // 1. Check viewport responsiveness without overflow across desktop/tablet sizes
+    //    and verify full-screen 3-section layout (Payment Summary | Cash Denomination | Cash Reconciliation)
+    expect(find.byType(AlertDialog), findsNothing);
     for (final viewport in const [Size(1024, 768), Size(1400, 900), Size(1280, 800)]) {
       tester.view.physicalSize = viewport;
       await tester.pumpAndSettle();
       _assertNoException(tester, 'CloseShiftDialog at $viewport');
+
+      final leftRect = tester.getRect(find.byKey(const ValueKey('close_sale_payment_summary_section')));
+      final centreRect = tester.getRect(find.byKey(const ValueKey('close_sale_denomination_section')));
+      final rightRect = tester.getRect(find.byKey(const ValueKey('close_sale_reconciliation_section')));
+      final submitRect = tester.getRect(find.byKey(const ValueKey('close_sale_submit_button')));
+
+      expect(leftRect.right, lessThanOrEqualTo(centreRect.left));
+      expect(centreRect.right, lessThanOrEqualTo(rightRect.left));
+      expect(submitRect.top, greaterThanOrEqualTo(rightRect.top));
+      expect(submitRect.bottom, lessThanOrEqualTo(rightRect.bottom));
     }
 
     const expectedInputFill = Color(0xFFF9FAFB);
     const expectedBorderColor = Color(0xFFD1D5DB);
 
-    // 2. Verify all 9 denomination fields + Closing Notes field (10 TextFields total)
+    // 2. Verify Enter Flat Amount is displayed by default below the input field,
+    //    suppresses the system keyboard, and opens the custom static numeric keypad on click.
+    final flatInputFinder = find.byKey(const ValueKey('manual_actual_cash_input'));
+    final flatTriggerFinder = find.byKey(const ValueKey('enter_flat_amount_trigger'));
+    expect(flatInputFinder, findsOneWidget);
+    expect(flatTriggerFinder, findsOneWidget);
+    expect(
+      tester.getRect(flatTriggerFinder).top,
+      greaterThanOrEqualTo(tester.getRect(flatInputFinder).bottom),
+    );
+    expect(find.byKey(const ValueKey('close_sale_flat_keypad')), findsNothing);
+
+    final initialFields = tester.widgetList<TextField>(find.byType(TextField)).toList();
+    final initialDecorators = tester.widgetList<InputDecorator>(find.byType(InputDecorator)).toList();
+    expect(initialFields.length, 2); // Flat Amount + Closing Notes
+    expect(initialFields.first.keyboardType, TextInputType.none);
+    expect(initialFields.first.showCursor, isTrue);
+    expect(initialFields.first.style?.color, AppConstants.posGreenDark);
+    expect(initialDecorators.first.decoration.filled, isTrue);
+    expect(initialDecorators.first.decoration.fillColor, expectedInputFill);
+    expect(initialDecorators.first.decoration.fillColor, isNot(equals(AppConstants.inputFill)));
+    expect(
+      (initialDecorators.first.decoration.enabledBorder! as OutlineInputBorder).borderSide.color,
+      expectedBorderColor,
+    );
+    expect(
+      (initialDecorators.first.decoration.focusedBorder! as OutlineInputBorder).borderSide.color,
+      AppConstants.posGreen,
+    );
+
+    // Clicking 'Enter Flat Amount' opens the custom static numeric keypad below the input field
+    await tester.tap(flatTriggerFinder);
+    await tester.pumpAndSettle();
+    _assertNoException(tester, 'Open custom static numeric keypad via Enter Flat Amount');
+
+    final flatKeypadFinder = find.byKey(const ValueKey('close_sale_flat_keypad'));
+    expect(flatKeypadFinder, findsOneWidget);
+    expect(find.byKey(const ValueKey('enter_flat_amount_trigger')), findsNothing);
+    expect(
+      tester.getRect(flatKeypadFinder).top,
+      greaterThanOrEqualTo(tester.getRect(flatInputFinder).bottom),
+    );
+
+    // Verify zero overflow across all desktop viewports with the static keypad open
+    for (final viewport in const [Size(1024, 768), Size(1280, 800), Size(1400, 900)]) {
+      tester.view.physicalSize = viewport;
+      await tester.pumpAndSettle();
+      _assertNoException(tester, 'CloseShiftDialog with static keypad at $viewport');
+    }
+
+    // Enter 3600 via static numeric keypad buttons and verify OVER (+₹100.00)
+    for (final digit in ['3', '6', '0', '0']) {
+      await tester.tap(find.descendant(of: flatKeypadFinder, matching: find.text(digit)));
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('OVER (+₹100.00)'), findsOneWidget);
+
+    // 3. Switch to Use Denominations and verify all 9 denomination fields + Closing Notes field (10 TextFields total)
+    await tester.tap(find.text('Use Denominations'));
+    await tester.pumpAndSettle();
+    _assertNoException(tester, 'Switch to Use Denominations');
+
     final textFieldWidgets = tester.widgetList<TextField>(find.byType(TextField)).toList();
     final decoratorWidgets = tester.widgetList<InputDecorator>(find.byType(InputDecorator)).toList();
     expect(textFieldWidgets.length, 10);
@@ -2518,7 +2591,7 @@ void main() {
       expect(find.text('₹$denom'), findsOneWidget);
     }
 
-    // 3. Enter denomination counts: 5 x ₹500 (= ₹2500) + 10 x ₹100 (= ₹1000) => ₹3500.00 BALANCED
+    // 4. Enter denomination counts: 5 x ₹500 (= ₹2500) + 10 x ₹100 (= ₹1000) => ₹3500.00 BALANCED
     await tester.enterText(find.byType(TextField).at(0), '5');
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).at(2), '10');
@@ -2530,32 +2603,17 @@ void main() {
     expect(find.text('₹3500.00'), findsWidgets);
     expect(find.text('BALANCED'), findsOneWidget);
 
-    // 4. Switch to Flat Total mode and verify consistent light input styling & live variance calculation
-    await tester.tap(find.text('Enter Flat Total'));
+    // 5. Switch back to Enter Flat Amount (prefilled with 3500.00) and click input to open static keypad
+    await tester.tap(find.text('Enter Flat Amount'));
     await tester.pumpAndSettle();
-    _assertNoException(tester, 'Switch to Enter Flat Total');
+    _assertNoException(tester, 'Switch to Enter Flat Amount');
+    expect(find.byKey(const ValueKey('enter_flat_amount_trigger')), findsOneWidget);
 
-    final flatModeFields = tester.widgetList<TextField>(find.byType(TextField)).toList();
-    final flatModeDecorators = tester.widgetList<InputDecorator>(find.byType(InputDecorator)).toList();
-    expect(flatModeFields.length, 2); // Flat Total + Closing Notes
-    expect(flatModeFields.first.style?.color, AppConstants.posGreenDark);
-    expect(flatModeDecorators.first.decoration.filled, isTrue);
-    expect(flatModeDecorators.first.decoration.fillColor, expectedInputFill);
-    expect(flatModeDecorators.first.decoration.fillColor, isNot(equals(AppConstants.inputFill)));
-    expect(
-      (flatModeDecorators.first.decoration.enabledBorder! as OutlineInputBorder).borderSide.color,
-      expectedBorderColor,
-    );
-    expect(
-      (flatModeDecorators.first.decoration.focusedBorder! as OutlineInputBorder).borderSide.color,
-      AppConstants.posGreen,
-    );
-
-    await tester.enterText(find.byType(TextField).first, '3600');
+    await tester.tap(find.byKey(const ValueKey('manual_actual_cash_input')));
     await tester.pumpAndSettle();
-    expect(find.text('OVER (+₹100.00)'), findsOneWidget);
+    expect(find.byKey(const ValueKey('close_sale_flat_keypad')), findsOneWidget);
 
-    // 5. Switch back to Denominations (retaining ₹3500.00 counts), enter closing notes, and submit
+    // 6. Switch back to Denominations (retaining ₹3500.00 counts), enter closing notes, and submit
     await tester.tap(find.text('Use Denominations'));
     await tester.pumpAndSettle();
     expect(find.text('BALANCED'), findsOneWidget);
@@ -2564,7 +2622,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Handover verified'), findsOneWidget);
 
-    await tester.tap(find.text('Save, Close & Print Z-Report'));
+    await tester.tap(find.byKey(const ValueKey('close_sale_submit_button')));
     for (int i = 0; i < 20 && find.byType(CloseShiftDialog).evaluate().isNotEmpty; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
@@ -2741,6 +2799,10 @@ void main() {
     await tester.pumpAndSettle();
     _assertNoException(tester, 'Denomination stepper dialog mount at 1024x768');
 
+    // Switch to Use Denominations mode to exercise per-denomination steppers
+    await tester.tap(find.text('Use Denominations'));
+    await tester.pumpAndSettle();
+
     // Every denomination must show both - and + stepper buttons and a quantity TextField
     for (final denom in [500, 200, 100, 50, 20, 10, 5, 2, 1]) {
       expect(find.byKey(ValueKey('denom_dec_$denom')), findsOneWidget);
@@ -2769,20 +2831,20 @@ void main() {
       '2',
     );
     expect(find.text('= ₹1000'), findsOneWidget);
-    expect(find.text('₹1000.00'), findsOneWidget); // Actual Counted Cash KPI
+    expect(find.text('₹1000.00'), findsWidgets); // Opening Cash + Actual Counted Cash
     expect(find.text('SHORT (-₹1500.00)'), findsOneWidget);
 
     // Tap '+' once on ₹200 -> 1 x ₹200 (= ₹200), then tap '-' -> back to 0 (= ₹0)
     await tester.tap(find.byKey(const ValueKey('denom_inc_200')));
     await tester.pumpAndSettle();
-    expect(find.text('₹1200.00'), findsOneWidget);
+    expect(find.text('₹1200.00'), findsWidgets);
     await tester.tap(find.byKey(const ValueKey('denom_dec_200')));
     await tester.pumpAndSettle();
     expect(
       tester.widget<TextField>(find.byKey(const ValueKey('denom_input_200'))).controller?.text,
       '',
     );
-    expect(find.text('₹1000.00'), findsOneWidget);
+    expect(find.text('₹1000.00'), findsWidgets);
 
     // Mix keyboard quantity input and stepper adjustments:
     // Type non-digit + '14' in ₹100 (digitsOnly leaves '14'), then tap '+' -> 15 x ₹100 = ₹1500
@@ -2812,7 +2874,7 @@ void main() {
     }
 
     // Submit shift and verify integer note counts + total are sent cleanly
-    await tester.tap(find.text('Save, Close & Print Z-Report'));
+    await tester.tap(find.byKey(const ValueKey('close_sale_submit_button')));
     await tester.pumpAndSettle();
     _assertNoException(tester, 'Submit CloseShiftDialog after stepper counts');
 
@@ -3622,7 +3684,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // 1. Click Save, Close & Print Z-Report without even entering notes first -> uncompleted orders popup blocks immediately!
-    await tester.tap(find.text('Save, Close & Print Z-Report'));
+    await tester.tap(find.byKey(const ValueKey('close_sale_submit_button')));
     await tester.pumpAndSettle();
     _assertNoException(tester, 'Uncompleted orders blocking popup open');
 
@@ -3671,7 +3733,7 @@ void main() {
       'other_kitchen_in': 0,
       'total': 1,
     };
-    await tester.tap(find.text('Save, Close & Print Z-Report'));
+    await tester.tap(find.byKey(const ValueKey('close_sale_submit_button')));
     await tester.pumpAndSettle();
     _assertNoException(tester, 'Single Dine-In order blocking popup');
 
@@ -3757,11 +3819,11 @@ void main() {
       return http.Response('{"success":false}', 404);
     });
 
-    // Enter exact cash (7 x 500 = 3500) so variance check passes into /close
-    await tester.enterText(find.byType(TextField).at(0), '7');
+    // Enter exact cash (₹3500 flat cash) so variance check passes into /close
+    await tester.enterText(find.byKey(const ValueKey('manual_actual_cash_input')), '3500');
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Save, Close & Print Z-Report'));
+    await tester.tap(find.byKey(const ValueKey('close_sale_submit_button')));
     await tester.pumpAndSettle();
     _assertNoException(tester, 'Race-condition close 400 blocking popup');
 
@@ -3776,7 +3838,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // 4. Finally all orders completed -> Save, Close & Print Z-Report closes shift & prints Z-Report
-    await tester.tap(find.text('Save, Close & Print Z-Report'));
+    await tester.tap(find.byKey(const ValueKey('close_sale_submit_button')));
     for (int i = 0; i < 20 && find.byType(CloseShiftDialog).evaluate().isNotEmpty; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }

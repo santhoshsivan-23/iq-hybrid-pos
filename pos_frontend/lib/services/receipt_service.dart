@@ -203,7 +203,15 @@ class ReceiptService {
     final total     = AppConstants.parseDouble(refundData['refund_total_amount']);
     final subtotal  = AppConstants.parseDouble(refundData['refund_subtotal']);
     final discount  = AppConstants.parseDouble(refundData['refund_discount_amount']);
+    final couponDisc = AppConstants.parseDouble(refundData['refund_coupon_amount']);
     final taxAmount = AppConstants.parseDouble(refundData['refund_tax_amount']);
+    final taxPct    = refundData['tax_percentage'] != null
+        ? AppConstants.parseDouble(refundData['tax_percentage'])
+        : null;
+    final couponCode = refundData['coupon_code'] as String?;
+    final couponName = refundData['coupon_name'] as String?;
+    final couponType = refundData['coupon_type'] as String?;
+    final couponMode = refundData['coupon_deduction_mode'] as String?;
 
     final itemsList = refundData['items'] as List<dynamic>? ?? [];
     final receiptItems = <ReceiptItem>[];
@@ -229,9 +237,16 @@ class ReceiptService {
       subtotal: subtotal,
       discount: discount,
       taxAmount: taxAmount,
+      taxPercentage: taxPct,
       total: total,
       createdAt: DateTime.now(),
       customerName: 'Reason: $reason',
+      paymentMethod: payMethod,
+      couponName: couponName,
+      couponCode: couponCode,
+      couponType: couponType,
+      couponDiscount: couponDisc,
+      couponDeductionMode: couponMode,
     );
 
     await showReceiptPreview(

@@ -1,0 +1,191 @@
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+
+import '../constants/app_constants.dart';
+import '../models/coupon_model.dart';
+import '../utils/order_pricing.dart';
+import 'auth_service.dart';
+
+class CouponFetchResult {
+  final bool success;
+  final List<CouponModel> coupons;
+  final String? message;
+
+  const CouponFetchResult({
+    required this.success,
+    required this.coupons,
+    this.message,
+  });
+}
+
+/// Service wrapping POS coupon endpoints (`/api/coupons/available` and
+/// `/api/coupons/validate`).
+class CouponService {
+  CouponService._();
+  static final CouponService instance = CouponService._();
+
+  @visibleForTesting
+  http.Client client = http.Client();
+
+  Future<Map<String, String>> _authedApiHeaders() async {
+    final token = await AuthService.instance.getToken();
+    return {
+      ...AppConstants.apiHeaders,
+      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+    };
+  }
+
+  Future<Map<String, String>> _authedJsonHeaders() async {
+    final token = await AuthService.instance.getToken();
+    return {
+      ...AppConstants.jsonHeaders,
+      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+    };
+  }
+
+  /// Fetches all currently Active, in-date, in-time, and in-stock coupons
+  /// for the logged-in business.
+  Future<CouponFetchResult> fetchAvailableCoupons() async {
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/coupons/available');
+      final response = await client
+          .get(uri, headers: await _authedApiHeaders())
+          .timeout(const Duration(seconds: 15));
+
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map<String, dynamic>) {
+        return const CouponFetchResult(
+          success: false,
+          coupons: [],
+          message: 'Unexpected response format from server.',
+        );
+      }
+
+      if (decoded['success'] == true) {
+        final rawList = decoded['coupons'] as List<dynamic>? ?? [];
+        final coupons = rawList
+            .whereType<Map>()
+            .map((e) => CouponModel.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+        return CouponFetchResult(success: true, coupons: coupons);
+      }
+
+      return CouponFetchResult(
+        success: false,
+        coupons: const [],
+        message: decoded['message']?.toString() ?? 'Failed to load coupons.',
+      );
+    } catch (e) {
+      return CouponFetchResult(
+        success: false,
+        coupons: const [],
+        message: 'Error loading coupons: $e',
+      );
+    }
+  }
+
+  /// Validates a coupon authoritatively on the backend, checking all 8 coupon
+  /// conditions plus the combined Normal Discount cap.
+  Future<CouponValidationResult> validateCoupon({
+    String? couponCode,
+    int? couponId,
+    required double subtotal,
+    required int totalQuantity,
+    required String normalDiscountType,
+    required double normalDiscountValue,
+    double? normalDiscountAmount,
+    required double taxPercentage,
+  }) async {
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/coupons/validate');
+      final payload = <String, dynamic>{
+        if (couponCode != null && couponCode.trim().isNotEmpty)
+          'coupon_code': CouponModel.normalizeCouponCode(couponCode),
+        if (couponId != null && couponId > 0) 'coupon_id': couponId,
+        'subtotal': OrderPricing.round2(subtotal),
+        'total_quantity': totalQuantity,
+        'normal_discount_type': normalDiscountType,
+        'normal_discount_value': normalDiscountValue,
+        if (normalDiscountAmount != null)
+          'normal_discount_amount': OrderPricing.round2(normalDiscountAmount),
+        'tax_percentage': taxPercentage,
+      };
+
+      final response = await client
+          .post(
+            uri,
+            headers: await _authedJsonHeaders(),
+            body: jsonEncode(payload),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map<String, dynamic>) {
+        return const CouponValidationResult(
+          ok: false,
+          errorCode: 'INVALID_RESPONSE',
+          title: 'Unable to Apply Coupon',
+          message: 'Invalid response received from coupon server.',
+        );
+      }
+
+      if (decoded['success'] == true && decoded['coupon'] is Map) {
+        final coupon = CouponModel.fromJson(
+          Map<String, dynamic>.from(decoded['coupon'] as Map),
+        );
+        final pricing = decoded['pricing'] is Map
+            ? OrderPricingBreakdown.fromJson(
+                Map<String, dynamic>.from(decoded['pricing'] as Map),
+              )
+            : OrderPricing.computeTotals(
+                subtotal: subtotal,
+                normalDiscountType: normalDiscountType,
+                normalDiscountValue: normalDiscountValue,
+                normalDiscountAmountOverride: normalDiscountAmount,
+                taxPercentage: taxPercentage,
+                coupon: coupon,
+              );
+
+        return CouponValidationResult(
+          ok: true,
+          title: 'Coupon Applied',
+          message: 'Coupon "${coupon.couponName}" applied successfully.',
+          coupon: coupon,
+          pricing: pricing,
+          remainingEligibleAmount: pricing.remainingEligibleAmount,
+          existingDiscountAmount: pricing.normalDiscountAmount,
+          couponDiscountAmount: pricing.couponDiscountAmount,
+        );
+      }
+
+      return CouponValidationResult(
+        ok: false,
+        errorCode: decoded['error_code']?.toString(),
+        title: decoded['title']?.toString().isNotEmpty == true
+            ? decoded['title'].toString()
+            : 'Unable to Apply Coupon',
+        message: decoded['message']?.toString().isNotEmpty == true
+            ? decoded['message'].toString()
+            : 'This coupon cannot be applied to the current cart.',
+        remainingEligibleAmount: decoded['remaining_eligible_amount'] != null
+            ? AppConstants.parseDouble(decoded['remaining_eligible_amount'])
+            : null,
+        existingDiscountAmount: decoded['existing_discount_amount'] != null
+            ? AppConstants.parseDouble(decoded['existing_discount_amount'])
+            : null,
+        couponDiscountAmount: decoded['coupon_discount_amount'] != null
+            ? AppConstants.parseDouble(decoded['coupon_discount_amount'])
+            : null,
+      );
+    } catch (e) {
+      return CouponValidationResult(
+        ok: false,
+        errorCode: 'NETWORK_ERROR',
+        title: 'Unable to Verify Coupon',
+        message: 'Could not validate coupon with the server: $e',
+      );
+    }
+  }
+}
+

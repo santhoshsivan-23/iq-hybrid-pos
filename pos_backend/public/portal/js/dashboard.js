@@ -38,6 +38,12 @@
       action: 'Open payment methods',
     },
     {
+      title: 'Coupon Management',
+      body: 'Create and manage Discount, Promo Code, and Voucher offers with GST rules, validity dates, and redemption limits.',
+      href: 'coupons.html',
+      action: 'Open coupons',
+    },
+    {
       title: 'Category Management',
       body: 'Create and edit the categories products are filed under. The same '
         + 'categories the POS shows.',
@@ -123,6 +129,12 @@
         setStat('stat-users', (payload.users || []).length);
       })
       .catch(function () { setStat('stat-users', '—'); });
+
+    Api.get('/api/coupons')
+      .then(function (payload) {
+        setStat('stat-coupons', (payload.coupons || []).length);
+      })
+      .catch(function () { setStat('stat-coupons', '—'); });
   }
 
   document.getElementById('welcome').textContent =

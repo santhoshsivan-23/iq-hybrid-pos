@@ -446,6 +446,12 @@ async function getCurrentShift(req, res) {
         net_sales: m.net_sales,
         total_refunds: m.total_refunds,
         expected_cash: m.expected_cash,
+        cash_order_count: m.cash_order_count,
+        card_order_count: m.card_order_count,
+        upi_order_count: m.upi_order_count,
+        other_order_count: m.other_order_count,
+        total_order_count: m.total_order_count,
+        payment_breakdown: m.payment_breakdown,
         recent_transactions: recentTx,
       },
     });

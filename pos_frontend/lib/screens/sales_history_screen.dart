@@ -221,6 +221,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     final taxAmount  = AppConstants.parseDouble(order['tax_amount']);
     final taxPct     = AppConstants.parseDouble(order['tax_percentage']);
     final grandTotal = AppConstants.parseDouble(order['grand_total']);
+    final receiptInfo = ReceiptOrder.fromOrderMap(order);
     final createdAt  = order['created_at'] as String? ?? '';
     final orderType  = order['order_type'] as String? ?? 'QuickSale';
     final floorName  = order['floor_name'] as String?;
@@ -239,200 +240,224 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               child: const Icon(Icons.pending_actions_rounded, color: Color(0xFF3B82F6), size: 20),
             ),
             const SizedBox(width: 10),
-            Text('Pending Order — #$orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16, color: Colors.black)),
+            Expanded(
+              child: Text('Pending Order — #$orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16, color: Colors.black)),
+            ),
           ],
         ),
         content: SizedBox(
           width: 450,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  _statusBadge('Pending'),
-                  const Spacer(),
-                  Text(_formatDateTime(createdAt), style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w500, color: Colors.black87)),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                orderType == OrderService.typeDineIn
-                    ? 'Dine-In · ${floorName ?? '—'} · ${tableName ?? '—'}'
-                    : 'Quick Sale · Takeaway',
-                style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.black87),
-              ),
-              const SizedBox(height: 14),
-              if (items.isNotEmpty) ...[
-                Text('Items (${items.length}):', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 13, color: Colors.black)),
-                const SizedBox(height: 8),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 180),
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: items.length,
-                    itemBuilder: (_, i) {
-                      final it      = items[i] as Map<String, dynamic>;
-                      final rawName = it['product_name'] as String? ?? 'Product';
-                      final qty     = AppConstants.parseInt(it['quantity'], 1);
-                      final price   = AppConstants.parseDouble(it['price']);
-                      final total   = price * qty;
-
-                      final nameLines = rawName.split('\n');
-                      final mainName  = nameLines.first;
-                      final subLines  = nameLines.skip(1).toList();
-
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    mainName,
-                                    style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black),
-                                  ),
-                                ),
-                                Text('x$qty', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.black87)),
-                                const SizedBox(width: 12),
-                                Text('₹${total.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black)),
-                              ],
-                            ),
-                            if (subLines.isNotEmpty)
-                              Padding(
-                                padding: const EdgeInsets.only(left: 8, top: 2),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: subLines.map((line) {
-                                    return Text(
-                                      line,
-                                      style: GoogleFonts.inter(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w600,
-                                        color: Colors.black87,
-                                      ),
-                                    );
-                                  }).toList(),
-                                ),
-                              ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-                ),
-                const Divider(height: 16),
-                _summaryRow('Subtotal', subtotal),
-                if (taxAmount > 0)
-                  _summaryRow(taxPct > 0 ? 'Tax (${_trimPct(taxPct)}%)' : 'Tax', taxAmount, prefix: '+ '),
-                if (discount > 0)
-                  _summaryRow('Discount', discount, prefix: '- '),
-                const SizedBox(height: 4),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
                 Row(
                   children: [
-                    Text('Grand Total:', style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: Colors.black)),
+                    _statusBadge('Pending'),
                     const Spacer(),
-                    Text('₹${grandTotal.toStringAsFixed(2)}',
-                        style: GoogleFonts.inter(fontSize: 17, fontWeight: FontWeight.w800, color: AppConstants.posGreen)),
+                    Text(_formatDateTime(createdAt), style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w500, color: Colors.black87)),
                   ],
                 ),
-                const SizedBox(height: 16),
-              ],
+                const SizedBox(height: 8),
+                Text(
+                  orderType == OrderService.typeDineIn
+                      ? 'Dine-In · ${floorName ?? '—'} · ${tableName ?? '—'}'
+                      : 'Quick Sale · Takeaway',
+                  style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.black87),
+                ),
+                const SizedBox(height: 14),
+                if (items.isNotEmpty) ...[
+                  Text('Items (${items.length}):', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 13, color: Colors.black)),
+                  const SizedBox(height: 8),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 180),
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: items.length,
+                      itemBuilder: (_, i) {
+                        final it      = items[i] as Map<String, dynamic>;
+                        final rawName = it['product_name'] as String? ?? 'Product';
+                        final qty     = AppConstants.parseInt(it['quantity'], 1);
+                        final price   = AppConstants.parseDouble(it['price']);
+                        final total   = price * qty;
 
-              // Complete Order Button
-              GestureDetector(
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  if (!mounted) return;
-                  final chosenPayment = await showPaymentMethodSelectionDialog(
-                    context,
-                    orderNumber: orderNum,
-                    subtitle: orderType == OrderService.typeDineIn
-                        ? 'Dine-In · ${tableName ?? ''}'
-                        : 'Quick Sale · Pending Order',
-                    grandTotal: grandTotal,
-                  );
-                  if (chosenPayment == null || !mounted) return;
-                  if (!RegisterClosedDialog.checkCanTransact(
-                    context: context,
-                    paymentMethod: chosenPayment,
-                  )) {
-                    return;
-                  }
-                  final res = await OrderService.instance.updateOrderStatus(
-                    orderId,
-                    OrderService.statusCompleted,
-                    paymentMethod: chosenPayment,
-                  );
-                  if (res['success'] == true && mounted) {
-                    final completedOrder = Map<String, dynamic>.from(order)
-                      ..['payment_method'] = chosenPayment
-                      ..['order_status'] = OrderService.statusCompleted;
-                    _showSnackBar('Order #$orderNum marked as Completed ($chosenPayment).');
-                    await _printReceiptFor(completedOrder);
+                        final nameLines = rawName.split('\n');
+                        final mainName  = nameLines.first;
+                        final subLines  = nameLines.skip(1).toList();
+
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      mainName,
+                                      style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black),
+                                    ),
+                                  ),
+                                  Text('x$qty', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.black87)),
+                                  const SizedBox(width: 12),
+                                  Text('₹${total.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black)),
+                                ],
+                              ),
+                              if (subLines.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 8, top: 2),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: subLines.map((line) {
+                                      return Text(
+                                        line,
+                                        style: GoogleFonts.inter(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.black87,
+                                        ),
+                                      );
+                                    }).toList(),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const Divider(height: 16),
+                  if (receiptInfo.hasCoupon) ...[
+                    _couponDetailsBanner(receiptInfo),
+                    const SizedBox(height: 10),
+                  ],
+                  ..._buildFinancialBreakdownRows(
+                    subtotal: subtotal,
+                    normalDiscount: discount,
+                    taxAmount: taxAmount,
+                    taxPct: taxPct,
+                    receiptOrder: receiptInfo,
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Text('Grand Total:', style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: Colors.black)),
+                      const Spacer(),
+                      Text('₹${grandTotal.toStringAsFixed(2)}',
+                          style: GoogleFonts.inter(fontSize: 17, fontWeight: FontWeight.w800, color: AppConstants.posGreen)),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                ],
+
+                // Complete Order Button
+                GestureDetector(
+                  onTap: () async {
+                    Navigator.pop(ctx);
                     if (!mounted) return;
-                    _fetchData();
-                  } else if (mounted) {
-                    if (res['register_closed'] == true) {
-                      RegisterClosedDialog.handleRegisterClosedResponse(
-                        context,
-                        customMessage: res['message'] as String?,
-                      );
-                    } else {
-                      _showSnackBar(res['message'] as String? ?? 'Failed to complete order.', isError: true);
+                    final chosenPayment = await showPaymentMethodSelectionDialog(
+                      context,
+                      orderNumber: orderNum,
+                      subtitle: orderType == OrderService.typeDineIn
+                          ? 'Dine-In · ${tableName ?? ''}'
+                          : 'Quick Sale · Pending Order',
+                      grandTotal: grandTotal,
+                    );
+                    if (chosenPayment == null || !mounted) return;
+                    if (!RegisterClosedDialog.checkCanTransact(
+                      context: context,
+                      paymentMethod: chosenPayment,
+                    )) {
+                      return;
                     }
-                  }
-                },
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  decoration: BoxDecoration(
-                    color: AppConstants.posGreen,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(Icons.check_circle_rounded, color: Colors.white, size: 18),
-                      const SizedBox(width: 8),
-                      Text('Complete Order', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
-                    ],
+                    final res = await OrderService.instance.updateOrderStatus(
+                      orderId,
+                      OrderService.statusCompleted,
+                      paymentMethod: chosenPayment,
+                    );
+                    if (res['success'] == true && mounted) {
+                      final completedOrder = Map<String, dynamic>.from(order)
+                        ..['payment_method'] = chosenPayment
+                        ..['order_status'] = OrderService.statusCompleted;
+                      for (final key in [
+                        'subtotal',
+                        'discount_amount',
+                        'tax_amount',
+                        'tax_percentage',
+                        'grand_total',
+                        'applied_coupon_id',
+                        'applied_coupon_code',
+                        'coupon_discount_amount',
+                        'coupon_deduction_mode',
+                        'coupon_details',
+                      ]) {
+                        if (res[key] != null) completedOrder[key] = res[key];
+                      }
+                      _showSnackBar('Order #$orderNum marked as Completed ($chosenPayment).');
+                      await _printReceiptFor(completedOrder);
+                      if (!mounted) return;
+                      _fetchData();
+                    } else if (mounted) {
+                      if (res['register_closed'] == true) {
+                        RegisterClosedDialog.handleRegisterClosedResponse(
+                          context,
+                          customMessage: res['message'] as String?,
+                        );
+                      } else {
+                        _showSnackBar(res['message'] as String? ?? 'Failed to complete order.', isError: true);
+                      }
+                    }
+                  },
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    decoration: BoxDecoration(
+                      color: AppConstants.posGreen,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.check_circle_rounded, color: Colors.white, size: 18),
+                        const SizedBox(width: 8),
+                        Text('Complete Order', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(height: 10),
+                const SizedBox(height: 10),
 
-              // Cancel Order Button
-              GestureDetector(
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  final res = await OrderService.instance.updateOrderStatus(orderId, OrderService.statusCancelled);
-                  if (res['success'] == true && mounted) {
-                    _showSnackBar('Order #$orderNum canceled.');
-                    _fetchData();
-                  }
-                },
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  decoration: BoxDecoration(
-                    color: AppConstants.posRedLight,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: AppConstants.posRed.withValues(alpha: 0.3)),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(Icons.cancel_rounded, color: AppConstants.posRed, size: 18),
-                      const SizedBox(width: 8),
-                      Text('Cancel Order', style: GoogleFonts.inter(color: AppConstants.posRed, fontWeight: FontWeight.w700, fontSize: 13)),
-                    ],
+                // Cancel Order Button
+                GestureDetector(
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    final res = await OrderService.instance.updateOrderStatus(orderId, OrderService.statusCancelled);
+                    if (res['success'] == true && mounted) {
+                      _showSnackBar('Order #$orderNum canceled.');
+                      _fetchData();
+                    }
+                  },
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    decoration: BoxDecoration(
+                      color: AppConstants.posRedLight,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppConstants.posRed.withValues(alpha: 0.3)),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.cancel_rounded, color: AppConstants.posRed, size: 18),
+                        const SizedBox(width: 8),
+                        Text('Cancel Order', style: GoogleFonts.inter(color: AppConstants.posRed, fontWeight: FontWeight.w700, fontSize: 13)),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
         actions: [
@@ -509,6 +534,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     final taxAmount     = AppConstants.parseDouble(order['tax_amount']);
     final taxPct        = AppConstants.parseDouble(order['tax_percentage']);
     final grandTotal    = AppConstants.parseDouble(order['grand_total']);
+    final receiptInfo   = ReceiptOrder.fromOrderMap(order);
     final status        = order['order_status'] as String? ?? 'Pending';
     final refundStatus  = order['refund_status'] as String? ?? 'No Refund';
     final totalRefunded = AppConstants.parseDouble(order['total_refunded_amount']);
@@ -530,151 +556,217 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
           children: [
             const Icon(Icons.receipt_long_rounded, color: AppConstants.posGreen, size: 22),
             const SizedBox(width: 10),
-            Text('Order Details — #$orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16, color: Colors.black)),
+            Expanded(
+              child: Text('Order Details — #$orderNum', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16, color: Colors.black)),
+            ),
           ],
         ),
         content: SizedBox(
           width: 450,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  _statusBadge(status),
-                  if (refundStatus == 'Partially Refunded') ...[
-                    const SizedBox(width: 6),
-                    _refundStatusBadge('PARTIAL REFUND', const Color(0xFFFFF7ED), const Color(0xFFF59E0B)),
-                  ] else if (refundStatus == 'Fully Refunded') ...[
-                    const SizedBox(width: 6),
-                    _refundStatusBadge('REFUNDED', const Color(0xFFF5F3FF), const Color(0xFF8B5CF6)),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    _statusBadge(status),
+                    if (refundStatus == 'Partially Refunded') ...[
+                      const SizedBox(width: 6),
+                      _refundStatusBadge('PARTIAL REFUND', const Color(0xFFFFF7ED), const Color(0xFFF59E0B)),
+                    ] else if (refundStatus == 'Fully Refunded') ...[
+                      const SizedBox(width: 6),
+                      _refundStatusBadge('REFUNDED', const Color(0xFFF5F3FF), const Color(0xFF8B5CF6)),
+                    ],
+                    const Spacer(),
+                    Text(_formatDateTime(createdAt), style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w500, color: Colors.black87)),
                   ],
-                  const Spacer(),
-                  Text(_formatDateTime(createdAt), style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w500, color: Colors.black87)),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      orderType == OrderService.typeDineIn
-                          ? 'Dine-In · ${floorName ?? '—'} · ${tableName ?? '—'}'
-                          : 'Quick Sale · Takeaway',
-                      style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.black87),
-                    ),
-                  ),
-                  if (paymentMethod != null && paymentMethod.trim().isNotEmpty)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF0FDF4),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: AppConstants.posGreen.withValues(alpha: 0.3)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.payments_outlined, size: 13, color: AppConstants.posGreenDark),
-                          const SizedBox(width: 4),
-                          Text(
-                            paymentMethod.trim(),
-                            style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: AppConstants.posGreenDark),
-                          ),
-                        ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        orderType == OrderService.typeDineIn
+                            ? 'Dine-In · ${floorName ?? '—'} · ${tableName ?? '—'}'
+                            : 'Quick Sale · Takeaway',
+                        style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.black87),
                       ),
                     ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Text('Items (${items.length}):', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 13, color: Colors.black)),
-              const SizedBox(height: 8),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 220),
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: displayItems.length,
-                  itemBuilder: (_, i) {
-                    final it        = displayItems[i];
-                    final labelName = it.isRefunded ? '${it.name} (Refunded)' : it.name;
-                    final textColor = it.isRefunded ? const Color(0xFFB45309) : Colors.black;
-                    final qtyColor  = it.isRefunded ? const Color(0xFFB45309) : Colors.black87;
-                    final subLines  = it.rawSubLines;
+                    if (paymentMethod != null && paymentMethod.trim().isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF0FDF4),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: AppConstants.posGreen.withValues(alpha: 0.3)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.payments_outlined, size: 13, color: AppConstants.posGreenDark),
+                            const SizedBox(width: 4),
+                            Text(
+                              paymentMethod.trim(),
+                              style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: AppConstants.posGreenDark),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Text('Items (${items.length}):', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 13, color: Colors.black)),
+                const SizedBox(height: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 220),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: displayItems.length,
+                    itemBuilder: (_, i) {
+                      final it        = displayItems[i];
+                      final labelName = it.isRefunded ? '${it.name} (Refunded)' : it.name;
+                      final textColor = it.isRefunded ? const Color(0xFFB45309) : Colors.black;
+                      final qtyColor  = it.isRefunded ? const Color(0xFFB45309) : Colors.black87;
+                      final subLines  = it.rawSubLines;
 
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    labelName,
+                                    style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: textColor),
+                                  ),
+                                ),
+                                Text('x${it.quantity}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: qtyColor)),
+                                const SizedBox(width: 12),
+                                Text('₹${it.lineTotal.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: textColor)),
+                              ],
+                            ),
+                            if (subLines.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(left: 8, top: 2),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: subLines.map((line) {
+                                    return Text(
+                                      line,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: it.isRefunded ? const Color(0xFFB45309) : Colors.black87,
+                                      ),
+                                    );
+                                  }).toList(),
+                                ),
+                              ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                const Divider(height: 20),
+
+                if (receiptInfo.hasCoupon) ...[
+                  _couponDetailsBanner(receiptInfo),
+                  const SizedBox(height: 10),
+                ],
+
+                // Full money breakdown — the same figures the receipt prints.
+                ..._buildFinancialBreakdownRows(
+                  subtotal: subtotal,
+                  normalDiscount: discount,
+                  taxAmount: taxAmount,
+                  taxPct: taxPct,
+                  receiptOrder: receiptInfo,
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Text('Grand Total:', style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w700, color: Colors.black)),
+                    const Spacer(),
+                    Text('₹${grandTotal.toStringAsFixed(2)}',
+                        style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: AppConstants.posGreen)),
+                  ],
+                ),
+                if (totalRefunded > 0) ...[
+                  const SizedBox(height: 4),
+                  _summaryRow('Refunded Amount', totalRefunded, prefix: '- ', color: const Color(0xFFB45309)),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Text('Net Amount:', style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: Colors.black)),
+                      const Spacer(),
+                      Text(
+                        '₹${(grandTotal - totalRefunded).clamp(0.0, double.infinity).toStringAsFixed(2)}',
+                        style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w800, color: const Color(0xFF1E293B)),
+                      ),
+                    ],
+                  ),
+                  if (receiptInfo.hasProportionalRefundDetails) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  labelName,
-                                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: textColor),
-                                ),
-                              ),
-                              Text('x${it.quantity}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: qtyColor)),
-                              const SizedBox(width: 12),
-                              Text('₹${it.lineTotal.toStringAsFixed(2)}', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: textColor)),
-                            ],
-                          ),
-                          if (subLines.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(left: 8, top: 2),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: subLines.map((line) {
-                                  return Text(
-                                    line,
-                                    style: GoogleFonts.inter(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600,
-                                      color: it.isRefunded ? const Color(0xFFB45309) : Colors.black87,
-                                    ),
-                                  );
-                                }).toList(),
-                              ),
+                          Text(
+                            'REMAINING ORDER SUMMARY AFTER REFUND',
+                            style: GoogleFonts.inter(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w800,
+                              color: const Color(0xFF64748B),
+                              letterSpacing: 0.4,
                             ),
+                          ),
+                          const SizedBox(height: 4),
+                          _summaryRow('Rem. Subtotal', receiptInfo.remainingSummary.subtotal),
+                          if (discount > 0)
+                            _summaryRow('Rem. Discount', receiptInfo.remainingSummary.discountAmount, prefix: '- '),
+                          if (receiptInfo.isBeforeGstCoupon && receiptInfo.couponDiscount > 0)
+                            _summaryRow(
+                              'Rem. Coupon',
+                              receiptInfo.remainingSummary.couponAmount,
+                              prefix: '- ',
+                              color: AppConstants.posGreenDark,
+                            ),
+                          if (discount > 0 || (receiptInfo.isBeforeGstCoupon && receiptInfo.couponDiscount > 0))
+                            _summaryRow('Rem. Taxable Subtotal', receiptInfo.remainingSummary.taxableSubtotal),
+                          if (taxAmount > 0)
+                            _summaryRow('Rem. Tax', receiptInfo.remainingSummary.taxAmount, prefix: '+ '),
+                          if (receiptInfo.isAfterGstCoupon && receiptInfo.couponDiscount > 0) ...[
+                            _summaryRow('Rem. Total Incl. GST', receiptInfo.remainingSummary.totalInclGst),
+                            _summaryRow(
+                              'Rem. Coupon',
+                              receiptInfo.remainingSummary.couponAmount,
+                              prefix: '- ',
+                              color: AppConstants.posGreenDark,
+                            ),
+                          ],
+                          _summaryRow(
+                            'Rem. Final Total',
+                            receiptInfo.remainingSummary.finalTotal,
+                            color: AppConstants.posGreenDark,
+                          ),
                         ],
                       ),
-                    );
-                  },
-                ),
-              ),
-              const Divider(height: 20),
-
-              // Full money breakdown — the same figures the receipt prints.
-              _summaryRow('Subtotal', subtotal),
-              if (taxAmount > 0)
-                _summaryRow(taxPct > 0 ? 'Tax (${_trimPct(taxPct)}%)' : 'Tax', taxAmount, prefix: '+ '),
-              if (discount > 0)
-                _summaryRow('Discount', discount, prefix: '- '),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Text('Grand Total:', style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w700, color: Colors.black)),
-                  const Spacer(),
-                  Text('₹${grandTotal.toStringAsFixed(2)}',
-                      style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: AppConstants.posGreen)),
-                ],
-              ),
-              if (totalRefunded > 0) ...[
-                const SizedBox(height: 4),
-                _summaryRow('Refunded Amount', totalRefunded, prefix: '- ', color: const Color(0xFFB45309)),
-                const SizedBox(height: 4),
-                Row(
-                  children: [
-                    Text('Net Amount:', style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: Colors.black)),
-                    const Spacer(),
-                    Text(
-                      '₹${(grandTotal - totalRefunded).clamp(0.0, double.infinity).toStringAsFixed(2)}',
-                      style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w800, color: const Color(0xFF1E293B)),
                     ),
                   ],
-                ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
         actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
@@ -1068,13 +1160,204 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(
         children: [
-          Text(label, style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w500, color: Colors.black87)),
-          const Spacer(),
+          Expanded(
+            child: Text(
+              label,
+              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w500, color: Colors.black87),
+            ),
+          ),
+          const SizedBox(width: 8),
           Text('$prefix₹${value.toStringAsFixed(2)}',
               style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: color ?? Colors.black)),
         ],
       ),
     );
+  }
+
+  List<Widget> _buildFinancialBreakdownRows({
+    required double subtotal,
+    required double normalDiscount,
+    required double taxAmount,
+    required double taxPct,
+    required ReceiptOrder receiptOrder,
+  }) {
+    final taxLabel = taxPct > 0 ? 'Tax (${_trimPct(taxPct)}%)' : 'Tax';
+
+    if (!receiptOrder.hasCoupon) {
+      return [
+        _summaryRow('Subtotal', subtotal),
+        if (taxAmount > 0)
+          _summaryRow(taxLabel, taxAmount, prefix: '+ '),
+        if (normalDiscount > 0)
+          _summaryRow('Discount', normalDiscount, prefix: '- '),
+      ];
+    }
+
+    final couponDisc = receiptOrder.couponDiscount;
+    final typeLabel = (receiptOrder.couponType != null &&
+            receiptOrder.couponType!.trim().isNotEmpty)
+        ? receiptOrder.couponType!.trim()
+        : (receiptOrder.isAfterGstCoupon ? 'Voucher' : 'Discount');
+    final couponLabel = receiptOrder.couponCode != null
+        ? 'Coupon ($typeLabel · ${receiptOrder.couponCode})'
+        : 'Coupon ($typeLabel)';
+
+    if (receiptOrder.isAfterGstCoupon) {
+      final totalInclGst =
+          ((subtotal - normalDiscount).clamp(0.0, double.infinity)) + taxAmount;
+      return [
+        _summaryRow('Subtotal', subtotal),
+        if (normalDiscount > 0) ...[
+          _summaryRow('Normal Discount', normalDiscount, prefix: '- '),
+          _summaryRow(
+            'Taxable Subtotal',
+            (subtotal - normalDiscount).clamp(0.0, double.infinity),
+          ),
+        ],
+        if (taxAmount > 0)
+          _summaryRow(taxLabel, taxAmount, prefix: '+ '),
+        _summaryRow('Total Including GST', totalInclGst),
+        _summaryRow(
+          couponLabel,
+          couponDisc,
+          prefix: '- ',
+          color: AppConstants.posGreenDark,
+        ),
+      ];
+    }
+
+    final taxableSubtotal =
+        (subtotal - normalDiscount - couponDisc).clamp(0.0, double.infinity);
+    return [
+      _summaryRow('Subtotal', subtotal),
+      if (normalDiscount > 0)
+        _summaryRow('Normal Discount', normalDiscount, prefix: '- '),
+      _summaryRow(
+        couponLabel,
+        couponDisc,
+        prefix: '- ',
+        color: AppConstants.posGreenDark,
+      ),
+      _summaryRow('Taxable Subtotal', taxableSubtotal),
+      if (taxAmount > 0)
+        _summaryRow(taxLabel, taxAmount, prefix: '+ '),
+    ];
+  }
+
+  Widget _couponDetailsBanner(ReceiptOrder info) {
+    final typeLabel = (info.couponType != null && info.couponType!.trim().isNotEmpty)
+        ? info.couponType!.trim()
+        : (info.isAfterGstCoupon ? 'Voucher' : 'Discount');
+    final modeHint = info.isAfterGstCoupon ? 'After GST' : 'Before GST';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: const Color(0xFFECFDF5),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppConstants.posGreen.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.local_offer_rounded, size: 15, color: AppConstants.posGreenDark),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  info.couponName ?? info.couponCode ?? 'Applied Coupon',
+                  style: GoogleFonts.inter(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+              ),
+              Text(
+                '-₹${info.couponDiscount.toStringAsFixed(2)}',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                  color: AppConstants.posGreenDark,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (info.couponCode != null)
+                _couponPill(
+                  info.couponCode!,
+                  bg: Colors.white,
+                  fg: AppConstants.posGreenDark,
+                  border: AppConstants.posGreen.withValues(alpha: 0.4),
+                ),
+              _couponTypeBadge(typeLabel),
+              Text(
+                modeHint,
+                style: GoogleFonts.inter(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  color: AppConstants.posTextMedium,
+                ),
+              ),
+              if (info.couponAppliedAt != null)
+                Text(
+                  '· Applied ${_formatDateTime(info.couponAppliedAt)}',
+                  style: GoogleFonts.inter(
+                    fontSize: 10.5,
+                    color: AppConstants.posTextMedium,
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _couponPill(
+    String text, {
+    required Color bg,
+    required Color fg,
+    Color? border,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(5),
+        border: border != null ? Border.all(color: border) : null,
+      ),
+      child: Text(
+        text,
+        style: GoogleFonts.inter(
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          color: fg,
+        ),
+      ),
+    );
+  }
+
+  Widget _couponTypeBadge(String couponType) {
+    final lower = couponType.trim().toLowerCase();
+    Color bg = const Color(0xFFE0F2FE);
+    Color fg = const Color(0xFF0369A1);
+    if (lower == 'voucher') {
+      bg = const Color(0xFFF3E8FF);
+      fg = const Color(0xFF7E22CE);
+    } else if (lower.contains('promo')) {
+      bg = const Color(0xFFFEF3C7);
+      fg = const Color(0xFFB45309);
+    }
+    return _couponPill(couponType, bg: bg, fg: fg);
   }
 
   /// Renders a tax percentage the same way the receipt does (`5` not `5.0`).
@@ -1529,8 +1812,9 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
             children: [
               _headerCell('ORDER ID', flex: 2),
               _headerCell('DATE & TIME', flex: 3),
-              _headerCell('TABLE/CUSTOMER', flex: 3),
+              _headerCell('TABLE/CUSTOMER', flex: 2),
               _headerCell('TYPE', flex: 2),
+              _headerCell('COUPON / DISCOUNT', flex: 3),
               _headerCell('STATUS', flex: 3),
               _headerCell('TOTAL AMOUNT', flex: 2, alignRight: true),
             ],
@@ -1570,6 +1854,8 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     final refundStatus = ord['refund_status'] as String? ?? 'No Refund';
     final refundedAmt  = AppConstants.parseDouble(ord['total_refunded_amount']);
     final grandTotal   = AppConstants.parseDouble(ord['grand_total']);
+    final normalDisc   = AppConstants.parseDouble(ord['discount_amount']);
+    final couponInfo   = ReceiptOrder.fromOrderMap(ord);
     final isPending    = (status == 'Pending');
 
     String tableCustomerText = 'Takeaway';
@@ -1596,6 +1882,8 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               flex: 2,
               child: Text(
                 '#$orderNum',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: const Color(0xFF14B8A6)),
               ),
             ),
@@ -1611,9 +1899,11 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
 
             // Table / Customer
             Expanded(
-              flex: 3,
+              flex: 2,
               child: Text(
                 tableCustomerText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
               ),
             ),
@@ -1634,6 +1924,15 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                     style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w800, color: const Color(0xFF64748B)),
                   ),
                 ),
+              ),
+            ),
+
+            // Coupon / Discount Cell
+            Expanded(
+              flex: 3,
+              child: Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: _buildCouponTableCell(couponInfo, normalDisc),
               ),
             ),
 
@@ -1690,6 +1989,101 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildCouponTableCell(ReceiptOrder couponInfo, double normalDisc) {
+    if (!couponInfo.hasCoupon && normalDisc <= 0) {
+      return Text(
+        '—',
+        style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextLight),
+      );
+    }
+
+    if (!couponInfo.hasCoupon) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'Manual Discount',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.inter(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: AppConstants.posTextDark,
+            ),
+          ),
+          Text(
+            '-₹${normalDisc.toStringAsFixed(2)}',
+            style: GoogleFonts.inter(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              color: const Color(0xFFDC2626),
+            ),
+          ),
+        ],
+      );
+    }
+
+    final typeLabel = (couponInfo.couponType != null &&
+            couponInfo.couponType!.trim().isNotEmpty)
+        ? couponInfo.couponType!.trim()
+        : (couponInfo.isAfterGstCoupon ? 'Voucher' : 'Discount');
+    final displayTitle = couponInfo.couponName ?? couponInfo.couponCode ?? 'Coupon';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          displayTitle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: GoogleFonts.inter(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w700,
+            color: AppConstants.posTextDark,
+          ),
+        ),
+        const SizedBox(height: 3),
+        Wrap(
+          spacing: 5,
+          runSpacing: 3,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (couponInfo.couponCode != null)
+              _couponPill(
+                couponInfo.couponCode!,
+                bg: const Color(0xFFECFDF5),
+                fg: AppConstants.posGreenDark,
+                border: AppConstants.posGreen.withValues(alpha: 0.35),
+              ),
+            _couponTypeBadge(typeLabel),
+            Text(
+              '-₹${couponInfo.couponDiscount.toStringAsFixed(2)}',
+              style: GoogleFonts.inter(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w800,
+                color: AppConstants.posGreenDark,
+              ),
+            ),
+          ],
+        ),
+        if (normalDisc > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Text(
+              'Manual: -₹${normalDisc.toStringAsFixed(2)}',
+              style: GoogleFonts.inter(
+                fontSize: 10,
+                fontWeight: FontWeight.w600,
+                color: const Color(0xFF64748B),
+              ),
+            ),
+          ),
+      ],
     );
   }
 

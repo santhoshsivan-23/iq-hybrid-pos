@@ -756,6 +756,11 @@ async function ensureRefundSchema() {
       );
       await ensureColumn(
         'orders',
+        'refunded_coupon_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'orders',
         'refunded_tax_amount',
         'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
       );
@@ -782,7 +787,10 @@ async function ensureRefundSchema() {
           refund_type            ENUM('Partial', 'Full') NOT NULL DEFAULT 'Partial',
           refund_subtotal        DECIMAL(10,2) NOT NULL DEFAULT 0.00,
           refund_discount_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          refund_coupon_amount   DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          refund_taxable_subtotal DECIMAL(10,2) NOT NULL DEFAULT 0.00,
           refund_tax_amount      DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          refund_total_incl_gst  DECIMAL(10,2) NOT NULL DEFAULT 0.00,
           refund_total_amount    DECIMAL(10,2) NOT NULL DEFAULT 0.00,
           refund_reason          VARCHAR(255)  NOT NULL,
           refund_payment_method  VARCHAR(100)  NOT NULL DEFAULT 'Cash',
@@ -804,6 +812,21 @@ async function ensureRefundSchema() {
       console.log('🛠️  Created table order_refunds');
     } else {
       await ensureColumnLength('order_refunds', 'refund_payment_method', "VARCHAR(100) NOT NULL DEFAULT 'Cash'", 100);
+      await ensureColumn(
+        'order_refunds',
+        'refund_coupon_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'order_refunds',
+        'refund_taxable_subtotal',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'order_refunds',
+        'refund_total_incl_gst',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
     }
   } catch (error) {
     console.error('⚠️  ensureRefundSchema failed:', error.message);
@@ -900,6 +923,95 @@ async function ensureCashFloatSchema() {
   }
 }
 
+async function ensureCouponSchema() {
+  try {
+    // 1. Ensure coupons master table exists
+    if (!(await tableExists('coupons'))) {
+      await db.query(`
+        CREATE TABLE coupons (
+          id                  INT AUTO_INCREMENT PRIMARY KEY,
+          business_id         VARCHAR(16) NOT NULL DEFAULT '100',
+          coupon_name         VARCHAR(150) NOT NULL,
+          coupon_code         VARCHAR(64)  NOT NULL,
+          coupon_type         ENUM('Discount', 'Promo Code', 'Voucher') NOT NULL,
+          discount_type       ENUM('fixed', 'percentage') NOT NULL,
+          discount_value      DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          min_purchase_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          min_quantity        INT NOT NULL DEFAULT 1,
+          total_quantity      INT NOT NULL DEFAULT 1,
+          redeemed_quantity   INT NOT NULL DEFAULT 0,
+          start_date          DATE NOT NULL,
+          end_date            DATE NOT NULL,
+          start_time          TIME NOT NULL,
+          end_time            TIME NOT NULL,
+          status              ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+          created_at          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_business_coupon_code (business_id, coupon_code),
+          KEY idx_coupons_biz_status_dates (business_id, status, start_date, end_date)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      console.log('🛠️  Created table coupons');
+    }
+
+    // 2. Ensure orders carries coupon linkage columns for Pending/KitchenIn/Completed tracking
+    if (await tableExists('orders')) {
+      await ensureColumn(
+        'orders',
+        'applied_coupon_id',
+        'INT NULL'
+      );
+      await ensureColumn(
+        'orders',
+        'applied_coupon_code',
+        'VARCHAR(64) NULL'
+      );
+      await ensureColumn(
+        'orders',
+        'coupon_discount_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'orders',
+        'coupon_deduction_mode',
+        "ENUM('before_gst', 'after_gst') NULL"
+      );
+      await ensureIndex('orders', 'idx_orders_applied_coupon', 'applied_coupon_id');
+    }
+
+    // 3. Ensure sales_coupon_details snapshot table exists (depends on orders & coupons)
+    if (
+      (await tableExists('orders')) &&
+      (await tableExists('coupons')) &&
+      !(await tableExists('sales_coupon_details'))
+    ) {
+      await db.query(`
+        CREATE TABLE sales_coupon_details (
+          id                     INT AUTO_INCREMENT PRIMARY KEY,
+          sale_id                INT NOT NULL,
+          coupon_id              INT NULL,
+          business_id            VARCHAR(16) NOT NULL DEFAULT '100',
+          coupon_name            VARCHAR(150) NOT NULL,
+          coupon_code            VARCHAR(64)  NOT NULL,
+          coupon_type            ENUM('Discount', 'Promo Code', 'Voucher') NOT NULL,
+          discount_type          ENUM('fixed', 'percentage') NOT NULL,
+          coupon_value           DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          actual_discount_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          applied_at             DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_sale_coupon (sale_id),
+          KEY idx_scd_coupon (coupon_id),
+          KEY idx_scd_biz_applied (business_id, applied_at),
+          CONSTRAINT fk_scd_sale FOREIGN KEY (sale_id) REFERENCES orders(id) ON DELETE CASCADE,
+          CONSTRAINT fk_scd_coupon FOREIGN KEY (coupon_id) REFERENCES coupons(id) ON DELETE SET NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      console.log('🛠️  Created table sales_coupon_details');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureCouponSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -917,6 +1029,7 @@ module.exports = {
   ensureEmailSendersSchema,
   ensureRefundSchema,
   ensureCashFloatSchema,
+  ensureCouponSchema,
 };
 
 

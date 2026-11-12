@@ -103,6 +103,8 @@ class OrderService {
     String orderType = typeQuickSale,
     String? customerName,
     String paymentMethod = 'Cash',
+    int? couponId,
+    String? couponCode,
   }) async {
     try {
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders');
@@ -133,6 +135,9 @@ class OrderService {
               'order_type':     orderType,
               'customer_name':  customerName,
               'payment_method': paymentMethod,
+              if (couponId != null && couponId > 0) 'coupon_id': couponId,
+              if (couponCode != null && couponCode.trim().isNotEmpty)
+                'coupon_code': couponCode.trim().toUpperCase(),
             }),
           )
           .timeout(const Duration(seconds: 15));
@@ -523,6 +528,11 @@ class OrderService {
     int orderId,
     String newStatus, {
     String? paymentMethod,
+    String? discountType,
+    double? discountValue,
+    int? couponId,
+    String? couponCode,
+    bool removeCoupon = false,
   }) async {
     // If Primary POS is completing this order, pre-mark as printed to prevent socket race duplicates
     if (newStatus == statusCompleted &&
@@ -543,6 +553,12 @@ class OrderService {
               if (paymentMethod != null && paymentMethod.trim().isNotEmpty)
                 'payment_method': paymentMethod.trim(),
               if (currentTerminal != null) 'terminal_id': currentTerminal.id,
+              'discount_type': ?discountType,
+              'discount_value': ?discountValue,
+              if (couponId != null && couponId > 0) 'coupon_id': couponId,
+              if (couponCode != null && couponCode.trim().isNotEmpty)
+                'coupon_code': couponCode.trim().toUpperCase(),
+              if (removeCoupon) 'remove_coupon': true,
             }),
           )
           .timeout(const Duration(seconds: 15));
