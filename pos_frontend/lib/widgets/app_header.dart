@@ -10,7 +10,6 @@ import '../services/notification_center.dart';
 import '../services/session.dart';
 import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
-import 'cash_float/drawer_status_pill.dart';
 import 'refresh_products_button.dart';
 
 // ══════════════════════════════════════════════════════
@@ -156,8 +155,6 @@ class _AppHeaderState extends State<AppHeader> {
                 SizedBox(width: gap),
               ],
               RefreshProductsButton(showLabel: showLabels),
-              SizedBox(width: gap),
-              DrawerStatusPill(showLabel: showLabels),
               SizedBox(width: gap),
               _buildSettingsMenu(showLabel: showLabels),
               SizedBox(width: gap),

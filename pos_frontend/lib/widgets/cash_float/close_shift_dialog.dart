@@ -7,6 +7,7 @@ import '../../services/cash_float_service.dart';
 import '../../services/receipt_service.dart';
 import '../../services/terminal_service.dart';
 import '../../utils/currency.dart';
+import 'register_closed_dialog.dart';
 
 /// Modal dialog for End-of-Shift Reconciliation & Denomination Counting.
 ///
@@ -18,6 +19,8 @@ import '../../utils/currency.dart';
 /// - Final shift closure and thermal Z-Report print
 class CloseShiftDialog extends StatefulWidget {
   const CloseShiftDialog({super.key});
+
+  static const String defaultClosingRemark = 'Normal Close Sale';
 
   static Future<bool?> show(BuildContext context) {
     return showDialog<bool>(
@@ -40,6 +43,7 @@ class _CloseShiftDialogState extends State<CloseShiftDialog> {
   bool _useDenominations = true;
   bool _isSubmitting = false;
   String? _error;
+  CashShiftModel? _lastActiveShift;
 
   static const List<int> _denominations = [500, 200, 100, 50, 20, 10, 5, 2, 1];
 
@@ -130,8 +134,9 @@ class _CloseShiftDialogState extends State<CloseShiftDialog> {
     final actual = _actualCash;
     final expected = activeShift.expectedCash;
     final discrepancy = actual - expected;
+    final enteredNotes = _closingNotesController.text.trim();
 
-    if (discrepancy.abs() > 0.01 && _closingNotesController.text.trim().isEmpty) {
+    if (discrepancy.abs() > 0.01 && enteredNotes.isEmpty) {
       setState(() {
         _isSubmitting = false;
         _error = 'Please provide an explanation in closing notes for the cash variance.';
@@ -139,18 +144,27 @@ class _CloseShiftDialogState extends State<CloseShiftDialog> {
       return;
     }
 
+    final usedDefaultRemark = enteredNotes.isEmpty;
+    final closingNotes = usedDefaultRemark
+        ? CloseShiftDialog.defaultClosingRemark
+        : enteredNotes;
+    if (usedDefaultRemark) {
+      _closingNotesController.text = closingNotes;
+    }
+
     final res = await CashFloatService.instance.closeShift(
       actualCash: actual,
       denominations: _useDenominations ? _denominationsMap : null,
-      closingNotes: _closingNotesController.text.trim(),
+      closingNotes: closingNotes,
       printZReport: true,
     );
 
     if (!mounted) return;
 
     if (res['success'] == true) {
-      Navigator.of(context).pop(true);
-      ScaffoldMessenger.of(context).showSnackBar(
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      await RegisterClosedDialog.navigateToTerminalSelection(context);
+      messenger?.showSnackBar(
         SnackBar(
           content: Text(
             'Shift closed and reconciled successfully. Z-Report printed.',
@@ -160,6 +174,9 @@ class _CloseShiftDialogState extends State<CloseShiftDialog> {
         ),
       );
     } else {
+      if (usedDefaultRemark) {
+        _closingNotesController.clear();
+      }
       setState(() => _isSubmitting = false);
       final blockedSummary = res['uncompleted_orders'];
       if (res['has_uncompleted_orders'] == true && blockedSummary is UncompletedOrdersSummary) {
@@ -506,7 +523,11 @@ class _CloseShiftDialogState extends State<CloseShiftDialog> {
       data: _dialogTheme(context),
       child: ValueListenableBuilder<CashShiftModel?>(
         valueListenable: CashFloatService.instance.currentShift,
-        builder: (context, activeShift, _) {
+        builder: (context, liveShift, _) {
+          if (liveShift != null) {
+            _lastActiveShift = liveShift;
+          }
+          final activeShift = liveShift ?? (_isSubmitting ? _lastActiveShift : null);
           if (activeShift == null) {
             return AlertDialog(
               backgroundColor: Colors.white,
@@ -628,10 +649,25 @@ class _CloseShiftDialogState extends State<CloseShiftDialog> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'Physical Cash Count by Denomination',
-                        style: GoogleFonts.inter(fontSize: 13.5, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Physical Cash Count by Denomination',
+                              style: GoogleFonts.inter(fontSize: 13.5, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _useDenominations
+                                  ? 'Use – / + or enter note/coin quantity; total is calculated automatically.'
+                                  : 'Enter the total physical cash counted directly.',
+                              style: GoogleFonts.inter(fontSize: 11.5, color: AppConstants.posTextMedium),
+                            ),
+                          ],
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       TextButton.icon(
                         onPressed: () {
                           setState(() {
@@ -733,7 +769,7 @@ class _CloseShiftDialogState extends State<CloseShiftDialog> {
                     decoration: _buildInputDecoration(
                       hintText: discrepancy.abs() > 0.01
                           ? 'Mandatory: Explain reason for ₹${discrepancy.abs().toStringAsFixed(2)} difference...'
-                          : 'e.g., Shift handover to Night Cashier, cash bagged into drop safe.',
+                          : 'Default: Normal Close Sale (leave blank to auto-set, or enter custom remarks)',
                       hintStyle: GoogleFonts.inter(color: AppConstants.posTextLight, fontSize: 12),
                       borderRadius: 10,
                       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -857,13 +893,76 @@ class _CloseShiftDialogState extends State<CloseShiftDialog> {
     );
   }
 
+  void _stepDenomination(int denom, int delta) {
+    final controller = _denomControllers[denom]!;
+    final current = int.tryParse(controller.text.trim()) ?? 0;
+    final next = (current + delta).clamp(0, 999999);
+    setState(() {
+      controller.text = next == 0 ? '' : next.toString();
+      controller.selection = TextSelection.collapsed(
+        offset: controller.text.length,
+      );
+    });
+  }
+
+  Widget _denomStepperBtn({
+    required Key key,
+    required String tooltip,
+    required IconData icon,
+    required bool enabled,
+    required bool isIncrement,
+    required VoidCallback? onTap,
+  }) {
+    final Color bg;
+    final Color border;
+    final Color fg;
+
+    if (!enabled) {
+      bg = const Color(0xFFF3F4F6);
+      border = const Color(0xFFE5E7EB);
+      fg = const Color(0xFFD1D5DB);
+    } else if (isIncrement) {
+      bg = AppConstants.posGreenLight;
+      border = AppConstants.posGreenBorder;
+      fg = AppConstants.posGreenDark;
+    } else {
+      bg = const Color(0xFFF3F4F6);
+      border = const Color(0xFFD1D5DB);
+      fg = AppConstants.posTextDark;
+    }
+
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: key,
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(8),
+          child: Ink(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: border),
+            ),
+            child: Icon(icon, size: 17, color: fg),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _denomRow(int denom) {
     final controller = _denomControllers[denom]!;
     final cnt = int.tryParse(controller.text.trim()) ?? 0;
     final subtotal = denom * cnt;
+    final canDecrement = !_isSubmitting && cnt > 0;
+    final canIncrement = !_isSubmitting;
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(10),
@@ -871,76 +970,103 @@ class _CloseShiftDialogState extends State<CloseShiftDialog> {
           color: cnt > 0 ? AppConstants.posGreenBorder : const Color(0xFFE5E7EB),
         ),
       ),
-      child: Row(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            constraints: const BoxConstraints(minWidth: 42),
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: AppConstants.posGreenLight,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Text(
-              '₹$denom',
-              style: GoogleFonts.inter(
-                fontSize: 12,
-                fontWeight: FontWeight.w800,
-                color: AppConstants.posGreenDark,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            flex: 4,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 36),
-              child: TextField(
-                controller: controller,
-                keyboardType: TextInputType.number,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                textAlign: TextAlign.center,
-                textAlignVertical: TextAlignVertical.center,
-                cursorColor: AppConstants.posGreen,
-                onChanged: (_) => setState(() {}),
-                style: GoogleFonts.inter(
-                  fontSize: 13.5,
-                  height: 1.2,
-                  fontWeight: FontWeight.w700,
-                  color: AppConstants.posTextDark,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+          Row(
+            children: [
+              Container(
+                constraints: const BoxConstraints(minWidth: 44),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: AppConstants.posGreenLight,
+                  borderRadius: BorderRadius.circular(6),
                 ),
-                decoration: _buildInputDecoration(
-                  hintText: '0',
-                  borderRadius: 7,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-                  hintStyle: GoogleFonts.inter(
-                    fontSize: 13,
-                    height: 1.2,
-                    fontWeight: FontWeight.w600,
-                    color: AppConstants.posTextLight,
+                child: Text(
+                  '₹$denom',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: AppConstants.posGreenDark,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
               ),
-            ),
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            flex: 3,
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerRight,
-              child: Text(
-                '= ₹$subtotal',
-                style: GoogleFonts.inter(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: cnt > 0 ? AppConstants.posGreenDark : AppConstants.posTextMedium,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+              const SizedBox(width: 8),
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    '= ₹$subtotal',
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: cnt > 0 ? AppConstants.posGreenDark : AppConstants.posTextMedium,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
                 ),
               ),
-            ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              _denomStepperBtn(
+                key: ValueKey('denom_dec_$denom'),
+                tooltip: 'Decrease ₹$denom quantity',
+                icon: Icons.remove_rounded,
+                enabled: canDecrement,
+                isIncrement: false,
+                onTap: canDecrement ? () => _stepDenomination(denom, -1) : null,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: SizedBox(
+                  height: 32,
+                  child: TextField(
+                    key: ValueKey('denom_input_$denom'),
+                    controller: controller,
+                    enabled: !_isSubmitting,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    textAlign: TextAlign.center,
+                    textAlignVertical: TextAlignVertical.center,
+                    cursorColor: AppConstants.posGreen,
+                    onChanged: (_) => setState(() {}),
+                    style: GoogleFonts.inter(
+                      fontSize: 13.5,
+                      height: 1.15,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posTextDark,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                    decoration: _buildInputDecoration(
+                      hintText: '0',
+                      borderRadius: 7,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+                      hintStyle: GoogleFonts.inter(
+                        fontSize: 13,
+                        height: 1.15,
+                        fontWeight: FontWeight.w600,
+                        color: AppConstants.posTextLight,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              _denomStepperBtn(
+                key: ValueKey('denom_inc_$denom'),
+                tooltip: 'Increase ₹$denom quantity',
+                icon: Icons.add_rounded,
+                enabled: canIncrement,
+                isIncrement: true,
+                onTap: canIncrement ? () => _stepDenomination(denom, 1) : null,
+              ),
+            ],
           ),
         ],
       ),

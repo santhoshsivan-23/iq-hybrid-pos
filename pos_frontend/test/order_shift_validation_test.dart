@@ -18,15 +18,22 @@ import 'package:flutter_frontend/models/terminal_model.dart';
 import 'package:flutter_frontend/models/user_model.dart';
 import 'package:flutter_frontend/screens/dine_in_screen.dart';
 import 'package:flutter_frontend/screens/quick_sale_screen.dart';
+import 'package:flutter_frontend/screens/terminal_selection_screen.dart';
+import 'package:flutter_frontend/services/barcode_scanner_service.dart';
 import 'package:flutter_frontend/services/cash_float_service.dart';
 import 'package:flutter_frontend/services/category_service.dart';
 import 'package:flutter_frontend/services/floor_table_service.dart';
+import 'package:flutter_frontend/services/kitchen_auto_print.dart';
+import 'package:flutter_frontend/services/notification_center.dart';
 import 'package:flutter_frontend/services/order_service.dart';
 import 'package:flutter_frontend/services/product_service.dart';
+import 'package:flutter_frontend/services/receipt_auto_print.dart';
 import 'package:flutter_frontend/services/settings_service.dart';
+import 'package:flutter_frontend/services/socket_service.dart';
 import 'package:flutter_frontend/services/terminal_service.dart';
 import 'package:flutter_frontend/state/floor_plan_state.dart';
 import 'package:flutter_frontend/state/product_catalog.dart';
+import 'package:flutter_frontend/widgets/cash_float/drawer_status_pill.dart';
 import 'package:flutter_frontend/widgets/cash_float/open_shift_dialog.dart';
 import 'package:flutter_frontend/widgets/cash_float/register_closed_dialog.dart';
 
@@ -113,6 +120,7 @@ Future<void> _setupPosState({
   });
 
   await TerminalService.instance.loadStoredTerminal();
+  CashFloatService.instance.currentShift.value = null;
   CashFloatService.instance.isOpen.value = initialShiftOpen;
 
   final productCache = InMemoryProductCache();
@@ -146,6 +154,53 @@ MockClient _closedShiftOrderClient({
 }) {
   return MockClient((request) async {
     final path = request.url.path;
+
+    if (path.endsWith('/api/terminals')) {
+      return http.Response(
+        jsonEncode({
+          'success': true,
+          'terminals': [
+            {
+              'id': 1,
+              'business_id': '100',
+              'terminal_name': 'Front Counter',
+              'terminal_code': 'POS-01',
+              'terminal_type': 'Primary',
+              'status': 'Active',
+              'print_receipt': true,
+            },
+            {
+              'id': 2,
+              'business_id': '100',
+              'terminal_name': 'Waiter Tablet',
+              'terminal_code': 'SUB-01',
+              'terminal_type': 'Sub',
+              'status': 'Active',
+              'print_receipt': true,
+            },
+          ],
+        }),
+        200,
+      );
+    }
+
+    if (path.endsWith('/api/cash-float/status')) {
+      return http.Response(
+        jsonEncode({
+          'success': true,
+          'isOpen': false,
+          'activeShift': null,
+          'primaryTerminal': {
+            'id': 1,
+            'terminal_name': 'Front Counter',
+            'terminal_code': 'POS-01',
+            'terminal_type': 'Primary',
+            'status': 'Active',
+          },
+        }),
+        200,
+      );
+    }
 
     if (path.startsWith('/api/payment-methods')) {
       return http.Response(
@@ -196,6 +251,11 @@ MockClient _closedShiftOrderClient({
 
 void main() {
   tearDown(() async {
+    await KitchenAutoPrint.instance.stop();
+    ReceiptAutoPrint.instance.stop();
+    await NotificationCenter.instance.stop();
+    await BarcodeScannerService.instance.stop();
+    await SocketService.instance.disconnect();
     ProductService.instance.client = http.Client();
     CategoryService.instance.client = http.Client();
     SettingsService.instance.client = http.Client();
@@ -204,11 +264,12 @@ void main() {
     CashFloatService.instance.client = http.Client();
     TerminalService.instance.client = http.Client();
     await TerminalService.instance.clearTerminal();
+    CashFloatService.instance.currentShift.value = null;
     CashFloatService.instance.isOpen.value = false;
   });
 
   testWidgets(
-      'Dine-In Kitchen In and Complete Order show OpenShiftDialog and preserve table cart on Primary when controller rejects closed shift',
+      'Dine-In Kitchen In and Card payment show CashRegisterSetupDialog instead of OpenShiftDialog and Close preserves cart',
       (tester) async {
     final postedOrders = <Map<String, dynamic>>[];
     await _setupPosState(
@@ -233,7 +294,7 @@ void main() {
     await tester.tap(find.text('Paneer Tikka').first);
     await _settle(tester);
 
-    // 1. Action 1: Dine-In -> Kitchen In
+    // 1. Dine-In -> Kitchen In (stale isOpen true -> controller rejects closed shift)
     await tester.tap(find.text('Kitchen In'));
     await _settle(tester);
 
@@ -241,16 +302,23 @@ void main() {
     expect(postedOrders.last['order_type'], 'DineIn');
     expect(postedOrders.last['order_status'], 'KitchenIn');
     expect(CashFloatService.instance.isOpen.value, isFalse);
-    expect(find.byType(OpenShiftDialog), findsOneWidget);
-    expect(find.text('Open Cash Register'), findsOneWidget);
-
-    // Cancel OpenShiftDialog -> table & cart item stay intact
-    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
-    await _settle(tester);
     expect(find.byType(OpenShiftDialog), findsNothing);
+    expect(find.byType(CashRegisterSetupDialog), findsOneWidget);
+    expect(
+      find.text('Please set up the Cash Register before proceeding.'),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(OutlinedButton, 'Close'), findsOneWidget);
+    expect(find.widgetWithText(ElevatedButton, 'Open Register'), findsOneWidget);
+
+    // Close -> popup closes, remains on DineInScreen with table & cart item intact
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Close'));
+    await _settle(tester);
+    expect(find.byType(CashRegisterSetupDialog), findsNothing);
+    expect(find.byType(DineInScreen), findsOneWidget);
     expect(find.text('Paneer Tikka'), findsWidgets);
 
-    // 2. Action 2: Dine-In -> Complete -> Payment Selection (Card)
+    // 2. Dine-In -> Complete -> Card payment (blocked because Cash Register is closed)
     await tester.tap(find.text('Complete'));
     await _settle(tester);
     await tester.tap(find.text('Credit / Debit Card'));
@@ -258,15 +326,87 @@ void main() {
     await tester.tap(find.text('Confirm & Complete'));
     await _settle(tester);
 
-    expect(postedOrders.length, 2);
-    expect(postedOrders.last['order_type'], 'DineIn');
-    expect(postedOrders.last['payment_method'], 'Credit / Debit Card');
-    expect(find.byType(OpenShiftDialog), findsOneWidget);
-    expect(CashFloatService.instance.isOpen.value, isFalse);
+    // Blocked cleanly client-side (no extra order created) with setup prompt, never OpenShiftDialog
+    expect(postedOrders.length, 1);
+    expect(find.byType(OpenShiftDialog), findsNothing);
+    expect(find.byType(CashRegisterSetupDialog), findsOneWidget);
+    expect(
+      find.text('Please set up the Cash Register before proceeding.'),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(OutlinedButton, 'Close'), findsOneWidget);
+    expect(find.widgetWithText(ElevatedButton, 'Open Register'), findsOneWidget);
   });
 
   testWidgets(
-      'Quick Sale Pending Orders and Complete Order show RegisterClosedDialog and preserve cart on Subterminal when controller rejects closed shift',
+      'Card payment when backend rejects closed shift shows CashRegisterSetupDialog and Open Register navigates to TerminalSelectionScreen where Primary opens OpenShiftDialog',
+      (tester) async {
+    final postedOrders = <Map<String, dynamic>>[];
+    await _setupPosState(
+      terminal: _primaryTerminal,
+      client: _closedShiftOrderClient(terminalType: 'Primary', postedOrders: postedOrders),
+      initialShiftOpen: true,
+    );
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1400, 900);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: const Scaffold(body: DineInScreen()),
+        routes: {
+          '/terminal': (_) => const TerminalSelectionScreen(),
+          '/main': (_) => const Scaffold(body: Text('MAIN_SCREEN_SENTINEL')),
+        },
+      ),
+    );
+    await _settle(tester);
+
+    // Open Table 1 and add item
+    await tester.tap(find.text('Table 1'));
+    await _settle(tester);
+    await tester.tap(find.text('Paneer Tikka').first);
+    await _settle(tester);
+
+    // Attempt Card payment while local isOpen is stale true -> controller returns register_closed: true
+    await tester.tap(find.text('Complete'));
+    await _settle(tester);
+    await tester.tap(find.text('Credit / Debit Card'));
+    await _settle(tester);
+    await tester.tap(find.text('Confirm & Complete'));
+    await _settle(tester);
+
+    expect(postedOrders.length, 1);
+    expect(postedOrders.last['payment_method'], 'Credit / Debit Card');
+    expect(find.byType(OpenShiftDialog), findsNothing);
+    expect(find.byType(CashRegisterSetupDialog), findsOneWidget);
+    expect(
+      find.text('Please set up the Cash Register before proceeding.'),
+      findsOneWidget,
+    );
+
+    // Click Open Register -> navigates to Terminal Selection page and clears stored terminal
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Open Register'));
+    await _settle(tester);
+
+    expect(TerminalService.instance.current, isNull);
+    expect(CashFloatService.instance.isOpen.value, isFalse);
+    expect(find.byType(TerminalSelectionScreen), findsOneWidget);
+    expect(find.text('Select Your Terminal'), findsOneWidget);
+    expect(find.text('Front Counter'), findsOneWidget);
+
+    // Select Primary Terminal on Terminal Selection page -> OpenShiftDialog opens here ONLY
+    await tester.tap(find.text('Front Counter'));
+    await _settle(tester);
+
+    expect(find.byType(OpenShiftDialog), findsOneWidget);
+    expect(find.text('Open Cash Register'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Quick Sale Pending Order, Complete Card, and Complete Cash show CashRegisterSetupDialog and preserve cart on Subterminal and Primary',
       (tester) async {
     final postedOrders = <Map<String, dynamic>>[];
     await _setupPosState(
@@ -281,7 +421,12 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     await tester.pumpWidget(
-      const MaterialApp(home: Scaffold(body: QuickSaleScreen())),
+      MaterialApp(
+        home: const Scaffold(body: QuickSaleScreen()),
+        routes: {
+          '/terminal': (_) => const TerminalSelectionScreen(),
+        },
+      ),
     );
     await _settle(tester);
 
@@ -289,7 +434,7 @@ void main() {
     await tester.tap(find.text('Paneer Tikka').first);
     await _settle(tester);
 
-    // 3. Action 3: Quick Sale -> Pending Orders (local isOpen stale true -> controller rejects)
+    // 1. Quick Sale -> Pending Orders (local isOpen stale true -> controller rejects)
     await tester.tap(find.text('Place Order'));
     await _settle(tester);
     await tester.tap(find.text('Pending Order'));
@@ -299,16 +444,37 @@ void main() {
     expect(postedOrders.last['order_type'], 'QuickSale');
     expect(postedOrders.last['order_status'], 'Pending');
     expect(CashFloatService.instance.isOpen.value, isFalse);
-    expect(find.byType(RegisterClosedDialog), findsOneWidget);
-    expect(find.text('Cash Register Closed'), findsOneWidget);
+    expect(find.byType(OpenShiftDialog), findsNothing);
+    expect(find.byType(CashRegisterSetupDialog), findsOneWidget);
+    expect(
+      find.text('Please set up the Cash Register before proceeding.'),
+      findsOneWidget,
+    );
 
-    await tester.tap(find.text('Understood'));
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Close'));
     await _settle(tester);
-    expect(find.byType(RegisterClosedDialog), findsNothing);
-    // Cart must remain intact after rejection
+    expect(find.byType(CashRegisterSetupDialog), findsNothing);
+    expect(find.byType(QuickSaleScreen), findsOneWidget);
+    // Cart must remain intact after Close
     expect(find.text('Place Order'), findsOneWidget);
 
-    // 4. Action 4: Quick Sale -> Complete Order -> Payment Selection (Card)
+    // 2. Quick Sale -> Complete Order -> Cash payment blocked cleanly
+    await tester.tap(find.text('Place Order'));
+    await _settle(tester);
+    await tester.tap(find.text('Complete Order'));
+    await _settle(tester);
+    await tester.tap(find.text('Cash'));
+    await _settle(tester);
+    await tester.tap(find.text('Confirm & Complete'));
+    await _settle(tester);
+
+    expect(postedOrders.length, 1); // blocked client-side before POST
+    expect(find.byType(OpenShiftDialog), findsNothing);
+    expect(find.byType(CashRegisterSetupDialog), findsOneWidget);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Close'));
+    await _settle(tester);
+
+    // 3. Quick Sale -> Complete Order -> Card payment blocked and Open Register navigates to /terminal
     await tester.tap(find.text('Place Order'));
     await _settle(tester);
     await tester.tap(find.text('Complete Order'));
@@ -318,11 +484,63 @@ void main() {
     await tester.tap(find.text('Confirm & Complete'));
     await _settle(tester);
 
-    expect(postedOrders.length, 2);
-    expect(postedOrders.last['order_type'], 'QuickSale');
-    expect(postedOrders.last['order_status'], 'Completed');
-    expect(postedOrders.last['payment_method'], 'Credit / Debit Card');
-    expect(find.byType(RegisterClosedDialog), findsOneWidget);
-    expect(CashFloatService.instance.isOpen.value, isFalse);
+    expect(postedOrders.length, 1); // blocked client-side before POST
+    expect(find.byType(OpenShiftDialog), findsNothing);
+    expect(find.byType(CashRegisterSetupDialog), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Open Register'));
+    await _settle(tester);
+
+    expect(TerminalService.instance.current, isNull);
+    expect(find.byType(TerminalSelectionScreen), findsOneWidget);
+  });
+
+  testWidgets(
+      'DrawerStatusPill when closed shows CashRegisterSetupDialog instead of OpenShiftDialog and navigates on Open Register',
+      (tester) async {
+    final postedOrders = <Map<String, dynamic>>[];
+    await _setupPosState(
+      terminal: _primaryTerminal,
+      client: _closedShiftOrderClient(terminalType: 'Primary', postedOrders: postedOrders),
+      initialShiftOpen: false,
+    );
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1200, 800);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: const Scaffold(body: Center(child: DrawerStatusPill())),
+        routes: {
+          '/terminal': (_) => const TerminalSelectionScreen(),
+        },
+      ),
+    );
+    await _settle(tester);
+
+    await tester.tap(find.text('Drawer: Closed'));
+    await _settle(tester);
+
+    expect(find.byType(OpenShiftDialog), findsNothing);
+    expect(find.byType(CashRegisterSetupDialog), findsOneWidget);
+    expect(
+      find.text('Please set up the Cash Register before proceeding.'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Close'));
+    await _settle(tester);
+    expect(find.byType(CashRegisterSetupDialog), findsNothing);
+    expect(find.byType(DrawerStatusPill), findsOneWidget);
+
+    await tester.tap(find.text('Drawer: Closed'));
+    await _settle(tester);
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Open Register'));
+    await _settle(tester);
+
+    expect(find.byType(TerminalSelectionScreen), findsOneWidget);
+    expect(TerminalService.instance.current, isNull);
   });
 }

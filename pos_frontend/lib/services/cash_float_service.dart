@@ -6,6 +6,7 @@ import '../constants/app_constants.dart';
 import '../models/cash_shift_model.dart';
 import 'auth_service.dart';
 import 'receipt_service.dart';
+import 'settings_service.dart';
 import 'socket_service.dart';
 import 'terminal_service.dart';
 
@@ -183,6 +184,19 @@ class CashFloatService {
         // Refresh state immediately so isOpen and currentShift reflect the new shift
         isOpen.value = true;
         await fetchCurrentShift();
+
+        // Sync Tables, Taxes, Floors, and Payment Types into SharedPreferences
+        // once when the Cash Register is opened (non-fatal on transient errors).
+        try {
+          final openedShiftId = AppConstants.parseInt(
+            data['shift_id'] ?? currentShift.value?.id,
+          );
+          await SettingsService.instance.syncSettings(
+            shiftId: openedShiftId > 0 ? openedShiftId : null,
+          );
+        } catch (e) {
+          debugPrint('[CashFloatService] post-open syncSettings error: $e');
+        }
 
         // Kick drawer open on Primary Terminal (non-fatal if no printer is paired yet)
         try {

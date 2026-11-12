@@ -1043,6 +1043,11 @@ async function closeShift(req, res) {
       ? (typeof denominations_json === 'string' ? denominations_json : JSON.stringify(denominations_json))
       : null;
 
+    const resolvedClosingNotes =
+      typeof closing_notes === 'string' && closing_notes.trim().length > 0
+        ? closing_notes.trim()
+        : 'Normal Close Sale';
+
     // 3. Update shift row to 'Closed'
     await connection.execute(
       `UPDATE cash_shifts SET
@@ -1068,7 +1073,7 @@ async function closeShift(req, res) {
         finalCashIn, finalCashOut, finalCashSales, finalCashRefunds,
         finalCardSales, finalUpiSales, finalOtherSales,
         expectedCash, actualCashNum, discrepancy,
-        denomsStr, closing_notes || null, targetShiftId,
+        denomsStr, resolvedClosingNotes, targetShiftId,
       ]
     );
 
@@ -1078,7 +1083,7 @@ async function closeShift(req, res) {
          shift_id, business_id, terminal_id, transaction_type,
          amount, reason, notes, user_id, username
        ) VALUES (?, ?, ?, 'Closing Count', ?, 'Shift Closing Physical Cash Count', ?, ?, ?)`,
-      [targetShiftId, businessId, shift.terminal_id, actualCashNum, closing_notes || null, userId, username]
+      [targetShiftId, businessId, shift.terminal_id, actualCashNum, resolvedClosingNotes, userId, username]
     );
 
     // 5. Backfill any unlinked orders/refunds during this shift window

@@ -2,11 +2,27 @@ import '../state/floor_plan_state.dart';
 import '../state/product_catalog.dart';
 import 'auth_service.dart';
 import 'barcode_scanner_service.dart';
+import 'cash_float_service.dart';
 import 'kitchen_auto_print.dart';
+import 'notification_center.dart';
 import 'product_lookup_service.dart';
 import 'receipt_auto_print.dart';
 import 'socket_service.dart';
 import 'terminal_service.dart';
+
+/// Tears down terminal-scoped services and clears the stored terminal selection
+/// while keeping the user signed in so they can select a terminal on `/terminal`.
+Future<void> leaveTerminalSession() async {
+  await KitchenAutoPrint.instance.stop();
+  ReceiptAutoPrint.instance.stop();
+  await NotificationCenter.instance.stop();
+  await BarcodeScannerService.instance.stop();
+  ProductLookupService.instance.clearCache();
+  await SocketService.instance.disconnect();
+  await TerminalService.instance.clearTerminal();
+  CashFloatService.instance.isOpen.value = false;
+  CashFloatService.instance.currentShift.value = null;
+}
 
 /// Tears down everything a signed-in session owns.
 ///

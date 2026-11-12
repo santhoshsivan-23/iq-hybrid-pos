@@ -172,7 +172,17 @@ async function runTests() {
       assert.strictEqual(res.statusCode, 200);
       assert.strictEqual(res.data.success, true);
       assert.strictEqual(res.data.shift.status, 'Closed');
-      console.log('✓ Case 5 passed: closeShift succeeds once all Pending & KitchenIn orders are completed.');
+      const [closedShiftRows] = await db.execute(
+        'SELECT closing_notes FROM cash_shifts WHERE id = ?',
+        [shiftId]
+      );
+      assert.strictEqual(closedShiftRows[0].closing_notes, 'Normal Close Sale');
+      const [txnRows] = await db.execute(
+        "SELECT notes FROM cash_float_transactions WHERE shift_id = ? AND transaction_type = 'Closing Count'",
+        [shiftId]
+      );
+      assert.strictEqual(txnRows[0].notes, 'Normal Close Sale');
+      console.log('✓ Case 5 passed: closeShift succeeds once all Pending & KitchenIn orders are completed and sets default "Normal Close Sale".');
     }
 
     console.log('\nALL CLOSE-SHIFT UNCOMPLETED ORDER VALIDATION TESTS PASSED!');

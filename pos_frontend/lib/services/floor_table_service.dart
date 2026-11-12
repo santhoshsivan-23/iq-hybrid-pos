@@ -37,12 +37,17 @@ class FloorTableService {
   /// method is the raw network path used by the repository itself.
   Future<Map<String, dynamic>> getFloors({bool forceApi = false}) async {
     if (!forceApi) {
-      // 1. Check in-memory state first (free).
+      // 1. Check in-memory state first when active (free).
       final state = FloorPlanState.instance;
-      if (state.floors.isNotEmpty) {
+      if (state.isReady && state.floors.isNotEmpty) {
         return {'success': true, 'floors': state.floors};
       }
-      // 2. Fall back to legacy SQLite cache (settings_service path).
+      // 2. Check SharedPreferences synced floors (even if empty).
+      if (await SettingsService.instance.hasSyncedFloors()) {
+        final syncedFloors = await SettingsService.instance.getLocalFloors();
+        return {'success': true, 'floors': syncedFloors};
+      }
+      // 3. Fall back to legacy SQLite cache (settings_service path).
       final cachedFloors = await SettingsService.instance.getFloorsFromSqlite();
       if (cachedFloors.isNotEmpty) {
         return {'success': true, 'floors': cachedFloors};
@@ -62,9 +67,11 @@ class FloorTableService {
             .map((item) => FloorModel.fromJson(item as Map<String, dynamic>))
             .toList();
 
-        // Keep the legacy settings-service SQLite cache in sync as well,
-        // so the existing floor_tax_sqlite_sync_test continues to pass.
+        // Keep local SQLite + SharedPreferences caches in sync as well.
         await SettingsService.instance.saveFloorsToSqlite(floors);
+        if (await SettingsService.instance.hasSyncedFloors()) {
+          await SettingsService.instance.saveLocalFloors(floors);
+        }
 
         return {'success': true, 'floors': floors};
       } else {
@@ -75,8 +82,8 @@ class FloorTableService {
         };
       }
     } catch (e) {
-      // Network down — try legacy SQLite fallback.
-      final fallbackFloors = await SettingsService.instance.getFloorsFromSqlite();
+      // Network down — try local SharedPreferences / SQLite fallback.
+      final fallbackFloors = await SettingsService.instance.getLocalFloors();
       if (fallbackFloors.isNotEmpty) {
         return {'success': true, 'floors': fallbackFloors};
       }
@@ -107,8 +114,9 @@ class FloorTableService {
       if (body['success'] == true && body['floor'] != null) {
         final newFloor =
             FloorModel.fromJson(body['floor'] as Map<String, dynamic>);
-        // Legacy SQLite (settings service).
+        // Legacy SQLite (settings service) + SharedPreferences mirror.
         await SettingsService.instance.insertFloorInSqlite(newFloor);
+        await SettingsService.instance.upsertLocalFloor(newFloor);
         // New FloorTableCache.
         final businessId = await _resolveBusinessId();
         if (businessId.isNotEmpty) {
@@ -139,6 +147,7 @@ class FloorTableService {
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       if (body['success'] == true) {
         await SettingsService.instance.updateFloorInSqlite(id, name);
+        await SettingsService.instance.updateLocalFloorName(id, name);
         // Refresh cache — cheapest correct approach since we don't have the
         // full updated floor object returned here.
         final businessId = await _resolveBusinessId();
@@ -165,6 +174,7 @@ class FloorTableService {
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       if (body['success'] == true) {
         await SettingsService.instance.deleteFloorFromSqlite(id);
+        await SettingsService.instance.removeLocalFloor(id);
         final businessId = await _resolveBusinessId();
         if (businessId.isNotEmpty) {
           await FloorTableRepository.instance
@@ -180,11 +190,29 @@ class FloorTableService {
 
   // ── TABLE APIs ────────────────────────────────────
 
-  /// Get list of tables (filter by floorId optional).
+  /// Get list of tables (filter by [floorId] optional).
   ///
-  /// This is the raw network path. Screens should read from FloorPlanState
-  /// rather than calling this directly, so navigation is free.
-  Future<Map<String, dynamic>> getTables({int? floorId}) async {
+  /// When [forceApi] is false, reads from [FloorPlanState] or synced
+  /// SharedPreferences first before calling `/api/tables`.
+  Future<Map<String, dynamic>> getTables({
+    int? floorId,
+    bool forceApi = false,
+  }) async {
+    if (!forceApi) {
+      final state = FloorPlanState.instance;
+      if (state.isReady) {
+        final localTables = floorId != null
+            ? state.tablesForFloor(floorId)
+            : state.tables;
+        return {'success': true, 'tables': localTables};
+      }
+      if (await SettingsService.instance.hasSyncedTables()) {
+        final syncedTables =
+            await SettingsService.instance.getLocalTables(floorId: floorId);
+        return {'success': true, 'tables': syncedTables};
+      }
+    }
+
     try {
       final q = floorId != null ? '?floor_id=$floorId' : '';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/tables$q');
@@ -198,6 +226,10 @@ class FloorTableService {
         final tables = rawList
             .map((item) => TableModel.fromJson(item as Map<String, dynamic>))
             .toList();
+        if (floorId == null &&
+            await SettingsService.instance.hasSyncedTables()) {
+          await SettingsService.instance.saveLocalTables(tables);
+        }
         return {'success': true, 'tables': tables};
       } else {
         return {
@@ -207,6 +239,11 @@ class FloorTableService {
         };
       }
     } catch (e) {
+      if (await SettingsService.instance.hasSyncedTables()) {
+        final fallback =
+            await SettingsService.instance.getLocalTables(floorId: floorId);
+        return {'success': true, 'tables': fallback};
+      }
       return {
         'success': false,
         'message': 'Error connecting to server: $e',
@@ -239,6 +276,7 @@ class FloorTableService {
       if (body['success'] == true && body['table'] != null) {
         final newTable =
             TableModel.fromJson(body['table'] as Map<String, dynamic>);
+        await SettingsService.instance.upsertLocalTable(newTable);
         final businessId = await _resolveBusinessId();
         if (businessId.isNotEmpty) {
           await FloorTableRepository.instance
@@ -275,6 +313,7 @@ class FloorTableService {
       if (body['success'] == true && body['table'] != null) {
         final updated =
             TableModel.fromJson(body['table'] as Map<String, dynamic>);
+        await SettingsService.instance.upsertLocalTable(updated);
         final businessId = await _resolveBusinessId();
         if (businessId.isNotEmpty) {
           await FloorTableRepository.instance
@@ -328,6 +367,7 @@ class FloorTableService {
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       if (body['success'] == true) {
+        await SettingsService.instance.removeLocalTable(id);
         final businessId = await _resolveBusinessId();
         if (businessId.isNotEmpty) {
           await FloorTableRepository.instance

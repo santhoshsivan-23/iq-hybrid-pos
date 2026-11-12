@@ -317,5 +317,83 @@ void main() {
       expect(floors[0].name, 'Terrace Lounge');
       expect(floors[1].name, 'Balcony');
     });
+
+    test('7. Unified Sync Endpoint: single /api/settings/sync call stores Taxes, Floors, Tables, and Payment Types in SharedPreferences', () async {
+      final requestedPaths = <String>[];
+      SettingsService.instance.client = MockClient((request) async {
+        requestedPaths.add(request.url.path);
+        if (request.url.path == '/api/settings/sync') {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'synced_at': '2026-11-11T10:00:00.000Z',
+              'settings': {
+                'tax_percentage': '12.5',
+                'smart_ordering_base_url': 'https://menu.example.com',
+              },
+              'tax_percentage': 12.5,
+              'floors': [
+                {'id': 1, 'name': 'Main Hall', 'table_count': 2},
+                {'id': 2, 'name': 'Rooftop', 'table_count': 1},
+              ],
+              'tables': [
+                {'id': 10, 'floor_id': 1, 'floor_name': 'Main Hall', 'table_name': 'T1', 'status': 'Available'},
+                {'id': 11, 'floor_id': 1, 'floor_name': 'Main Hall', 'table_name': 'T2', 'status': 'Reserved'},
+                {'id': 20, 'floor_id': 2, 'floor_name': 'Rooftop', 'table_name': 'R1', 'status': 'Available'},
+              ],
+              'payment_methods': [
+                {'id': 1, 'name': 'Cash', 'code': 'cash', 'available_in': 'Both', 'is_enabled': 1, 'display_order': 1},
+                {'id': 2, 'name': 'Card', 'code': 'card', 'available_in': 'POS', 'is_enabled': 1, 'display_order': 2},
+                {'id': 3, 'name': 'Online Pay', 'code': 'online', 'available_in': 'Smart Ordering', 'is_enabled': 1, 'display_order': 3},
+                {'id': 4, 'name': 'Disabled Wallet', 'code': 'wallet', 'available_in': 'POS', 'is_enabled': 0, 'display_order': 4},
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response('{"success":false}', 404);
+      });
+
+      final syncRes = await SettingsService.instance.syncSettings(shiftId: 42);
+      expect(syncRes['success'], isTrue);
+      expect(syncRes['tax'], 12.5);
+      expect(syncRes['floorCount'], 2);
+      expect(syncRes['tableCount'], 3);
+      expect(syncRes['paymentMethodCount'], 4);
+      expect(requestedPaths, ['/api/settings/sync']);
+
+      // Verify all four datasets in SharedPreferences
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getDouble(SettingsService.prefSyncedTaxKey), 12.5);
+      expect(prefs.containsKey(SettingsService.prefSyncedFloorsKey), isTrue);
+      expect(prefs.containsKey(SettingsService.prefSyncedTablesKey), isTrue);
+      expect(prefs.containsKey(SettingsService.prefSyncedPaymentMethodsKey), isTrue);
+      expect(prefs.containsKey(SettingsService.prefSyncedPosPaymentMethodsKey), isTrue);
+      expect(prefs.getInt(SettingsService.prefSyncedShiftIdKey), 42);
+
+      // Verify local helpers read from SharedPreferences cleanly
+      expect(await SettingsService.instance.getLocalTax(), 12.5);
+      expect((await SettingsService.instance.getLocalFloors()).map((f) => f.name).toList(), ['Main Hall', 'Rooftop']);
+      expect((await SettingsService.instance.getLocalTables()).length, 3);
+      expect((await SettingsService.instance.getLocalTables(floorId: 1)).map((t) => t.tableName).toList(), ['T1', 'T2']);
+      expect((await SettingsService.instance.getLocalTables(floorId: 2)).map((t) => t.tableName).toList(), ['R1']);
+
+      final posMethods = await SettingsService.instance.getLocalPaymentMethods(
+        enabledOnly: true,
+        channel: 'pos',
+      );
+      expect(posMethods.map((m) => m['name']).toList(), ['Cash', 'Card']);
+      final allMethods = await SettingsService.instance.getLocalPaymentMethods();
+      expect(allMethods.length, 4);
+
+      // Reset request tracker and ensure FloorTableService.getTables & SettingsService.getPaymentMethods make 0 HTTP calls
+      requestedPaths.clear();
+      final tablesRes = await FloorTableService.instance.getTables(floorId: 2);
+      expect(tablesRes['success'], isTrue);
+      expect((tablesRes['tables'] as List<TableModel>).map((t) => t.tableName).toList(), ['R1']);
+      final pmRes = await SettingsService.instance.getPaymentMethods(enabledOnly: true, channel: 'pos');
+      expect(pmRes.map((m) => m['name']).toList(), ['Cash', 'Card']);
+      expect(requestedPaths, isEmpty);
+    });
   });
 }

@@ -9,6 +9,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 import '../constants/app_constants.dart';
 import '../models/floor_table_model.dart';
+import '../state/floor_plan_state.dart';
 
 class SettingsService {
   SettingsService._();
@@ -191,17 +192,29 @@ class SettingsService {
   }
 
   // ── Sync Settings keys ───────────────────────────────────────────
-  // These are written by [syncSettings] and read by [getLocalTax] /
-  // [getLocalFloors]. Separate from the live-fetch keys above so the two
-  // paths never overwrite each other.
+  // These are written by [syncSettings] and read across the app via
+  // [getLocalTax], [getLocalFloors], [getLocalTables], and
+  // [getLocalPaymentMethods] backed by SharedPreferences.
   static const String prefSyncedTaxKey = 'synced_tax_percentage';
   static const String prefSyncedFloorsKey = 'synced_floors_json';
+  static const String prefSyncedTablesKey = 'synced_tables_json';
+  static const String prefSyncedPaymentMethodsKey = 'synced_payment_methods_json';
+  static const String prefSyncedPosPaymentMethodsKey = 'synced_pos_payment_methods_json';
+  static const String prefSyncedSettingsJsonKey = 'synced_settings_json';
+  static const String prefSyncedShiftIdKey = 'synced_cash_shift_id';
   static const String prefSyncedSettingsAt = 'synced_settings_at';
 
-  /// Get tax percentage from SQLite local cache (default 5.0%) without hitting the network
+  /// Incremented whenever [syncSettings] updates local synced data.
+  final ValueNotifier<int> syncRevision = ValueNotifier<int>(0);
+
+  Future<Map<String, dynamic>>? _syncInFlight;
+
+  /// Get tax percentage from local cache (default 5.0%) without hitting the network
   Future<double> getTaxPercentage() async {
     // 1. Try SQLite first
-    final sqliteVal = await _getSqliteValue('tax_percentage');
+    final sqliteVal =
+        await _getSqliteValue('tax_percentage') ??
+        await _getSqliteValue('synced_tax_percentage');
     if (sqliteVal != null) {
       final tax = double.tryParse(sqliteVal);
       if (tax != null) return tax;
@@ -210,7 +223,8 @@ class SettingsService {
     // 2. Fallback to SharedPreferences
     try {
       final prefs = await SharedPreferences.getInstance();
-      final tax = prefs.getDouble(prefTaxKey);
+      final tax =
+          prefs.getDouble(prefTaxKey) ?? prefs.getDouble(prefSyncedTaxKey);
       if (tax != null) return tax;
     } catch (_) {}
 
@@ -591,16 +605,176 @@ class SettingsService {
     return null;
   }
 
-  /// Get list of payment methods (optionally filtered by channel: 'pos' | 'smart_ordering' | 'both')
-  Future<List<Map<String, dynamic>>> getPaymentMethods({
+  /// Filters payment method maps using backend semantics (`is_enabled` and `available_in`).
+  static List<Map<String, dynamic>> filterPaymentMethods(
+    List<Map<String, dynamic>> methods, {
+    bool enabledOnly = false,
+    String? channel,
+  }) {
+    final normalizedChannel = channel?.trim().toLowerCase();
+
+    final filtered = methods.where((raw) {
+      if (enabledOnly && raw.containsKey('is_enabled') && raw['is_enabled'] != null) {
+        final v = raw['is_enabled'];
+        if (v is bool) {
+          if (!v) return false;
+        } else if (v is num) {
+          if (v == 0) return false;
+        } else {
+          final s = v.toString().trim().toLowerCase();
+          if (s == '0' || s == 'false') return false;
+        }
+      }
+
+      if (normalizedChannel != null && normalizedChannel.isNotEmpty) {
+        final available =
+            (raw['available_in']?.toString().trim().toLowerCase() ?? 'both');
+        if (normalizedChannel == 'pos') {
+          if (available != 'pos' && available != 'both') return false;
+        } else if (normalizedChannel == 'smart_ordering' ||
+            normalizedChannel == 'smart ordering' ||
+            normalizedChannel == 'smartordering') {
+          if (available != 'smart ordering' &&
+              available != 'smart_ordering' &&
+              available != 'both') {
+            return false;
+          }
+        } else if (normalizedChannel == 'both' || normalizedChannel == 'all') {
+          if (available != 'both') return false;
+        }
+      }
+
+      return true;
+    }).map((m) => Map<String, dynamic>.from(m)).toList();
+
+    filtered.sort((a, b) {
+      final orderA = AppConstants.parseInt(a['display_order'], 0);
+      final orderB = AppConstants.parseInt(b['display_order'], 0);
+      if (orderA != orderB) return orderA.compareTo(orderB);
+      final idA = AppConstants.parseInt(a['id'], 0);
+      final idB = AppConstants.parseInt(b['id'], 0);
+      return idA.compareTo(idB);
+    });
+
+    return filtered;
+  }
+
+  /// Returns true when payment methods have been synced into SharedPreferences.
+  Future<bool> hasSyncedPaymentMethods({bool posOnly = false}) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (posOnly && prefs.containsKey(prefSyncedPosPaymentMethodsKey)) {
+        return true;
+      }
+      if (prefs.containsKey(prefSyncedPaymentMethodsKey)) {
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// Persists the full payment methods list and derived POS subset into SharedPreferences.
+  Future<void> saveSyncedPaymentMethods(List<Map<String, dynamic>> methods) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(prefSyncedPaymentMethodsKey, jsonEncode(methods));
+      final posMethods = filterPaymentMethods(
+        methods,
+        enabledOnly: true,
+        channel: 'pos',
+      );
+      await prefs.setString(
+        prefSyncedPosPaymentMethodsKey,
+        jsonEncode(posMethods),
+      );
+    } catch (e) {
+      debugPrint('SyncSettings: saveSyncedPaymentMethods warning: $e');
+    }
+  }
+
+  /// Persists the enabled POS payment methods list into SharedPreferences.
+  Future<void> saveSyncedPosPaymentMethods(
+    List<Map<String, dynamic>> posMethods,
+  ) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        prefSyncedPosPaymentMethodsKey,
+        jsonEncode(posMethods),
+      );
+    } catch (e) {
+      debugPrint('SyncSettings: saveSyncedPosPaymentMethods warning: $e');
+    }
+  }
+
+  /// Reads payment methods from SharedPreferences, applying [enabledOnly] and [channel] filters.
+  Future<List<Map<String, dynamic>>> getLocalPaymentMethods({
     bool enabledOnly = false,
     String? channel,
   }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final normalizedChannel = channel?.trim().toLowerCase();
+
+      if (enabledOnly && normalizedChannel == 'pos') {
+        final rawPos = prefs.getString(prefSyncedPosPaymentMethodsKey);
+        if (rawPos != null && rawPos.isNotEmpty) {
+          final decoded = jsonDecode(rawPos) as List<dynamic>;
+          return filterPaymentMethods(
+            decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList(),
+            enabledOnly: true,
+            channel: 'pos',
+          );
+        }
+      }
+
+      final rawAll = prefs.getString(prefSyncedPaymentMethodsKey);
+      if (rawAll != null && rawAll.isNotEmpty) {
+        final decoded = jsonDecode(rawAll) as List<dynamic>;
+        return filterPaymentMethods(
+          decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList(),
+          enabledOnly: enabledOnly,
+          channel: channel,
+        );
+      }
+    } catch (e) {
+      debugPrint('SyncSettings: getLocalPaymentMethods failed: $e');
+    }
+    return [];
+  }
+
+  /// Get list of payment methods (reads SharedPreferences first when synced, unless [forceRefresh] is true).
+  Future<List<Map<String, dynamic>>> getPaymentMethods({
+    bool enabledOnly = false,
+    String? channel,
+    bool forceRefresh = false,
+  }) async {
+    final normalizedChannel = channel?.trim().toLowerCase();
+    final posOnly = enabledOnly && normalizedChannel == 'pos';
+
+    if (!forceRefresh && await hasSyncedPaymentMethods(posOnly: posOnly)) {
+      return getLocalPaymentMethods(
+        enabledOnly: enabledOnly,
+        channel: channel,
+      );
+    }
+
     final res = await fetchPaymentMethodsWithStatus(
       enabledOnly: enabledOnly,
       channel: channel,
     );
-    return res['payment_methods'] as List<Map<String, dynamic>>;
+    final methods = List<Map<String, dynamic>>.from(
+      res['payment_methods'] as List<dynamic>? ?? const [],
+    );
+    if (res['success'] == true) {
+      if (posOnly) {
+        await saveSyncedPosPaymentMethods(methods);
+      } else if (!enabledOnly &&
+          (normalizedChannel == null || normalizedChannel.isEmpty)) {
+        await saveSyncedPaymentMethods(methods);
+      }
+    }
+    return methods;
   }
 
   /// Fetches payment methods along with explicit success/error metadata so UI
@@ -651,7 +825,7 @@ class SettingsService {
     }
   }
 
-  /// Toggle payment method enable/disable
+  /// Toggle payment method enable/disable and update local SharedPreferences cache.
   Future<bool> togglePaymentMethod(int id, bool isEnabled) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/payment-methods/$id/toggle');
@@ -661,97 +835,309 @@ class SettingsService {
         body: jsonEncode({'is_enabled': isEnabled}),
       ).timeout(const Duration(seconds: 10));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body['success'] == true;
+      if (body['success'] == true) {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          final rawAll = prefs.getString(prefSyncedPaymentMethodsKey);
+          if (rawAll != null && rawAll.isNotEmpty) {
+            final all = (jsonDecode(rawAll) as List<dynamic>)
+                .map((e) => Map<String, dynamic>.from(e as Map))
+                .toList();
+            for (final item in all) {
+              if (AppConstants.parseInt(item['id']) == id) {
+                item['is_enabled'] = isEnabled ? 1 : 0;
+              }
+            }
+            await saveSyncedPaymentMethods(all);
+          } else {
+            final rawPos = prefs.getString(prefSyncedPosPaymentMethodsKey);
+            if (rawPos != null && rawPos.isNotEmpty) {
+              final pos = (jsonDecode(rawPos) as List<dynamic>)
+                  .map((e) => Map<String, dynamic>.from(e as Map))
+                  .toList();
+              if (!isEnabled) {
+                pos.removeWhere((m) => AppConstants.parseInt(m['id']) == id);
+                await saveSyncedPosPaymentMethods(pos);
+              }
+            }
+          }
+        } catch (_) {}
+        return true;
+      }
+      return false;
     } catch (_) {
       return false;
     }
   }
 
   // ══════════════════════════════════════════════════
-  //  SYNC SETTINGS — local-only copies of Tax & Floor
+  //  SYNC SETTINGS — SharedPreferences + SQLite local copies of
+  //  Taxes, Floors, Tables, and Payment Types
   // ══════════════════════════════════════════════════
 
-  /// Fetches Tax and Floor data from the backend and stores them locally.
+  /// Fetches Tables, Taxes, Floors, and Payment Types from the unified
+  /// Sync Settings API (`/api/settings/sync`) and stores them in SharedPreferences
+  /// (plus SQLite/FloorPlanState for local reads across the app).
   ///
-  /// Returns a result map:
-  ///   { 'success': bool, 'message': String?, 'tax': double, 'floorCount': int }
-  ///
-  /// Table data is intentionally excluded — tables are live data that the POS
-  /// always fetches in real time; syncing them locally would serve stale
-  /// availability info to staff trying to seat guests.
-  Future<Map<String, dynamic>> syncSettings() async {
+  /// Concurrent calls share the same in-flight request so duplicate network calls
+  /// are avoided.
+  Future<Map<String, dynamic>> syncSettings({int? shiftId}) {
+    final existing = _syncInFlight;
+    if (existing != null) return existing;
+
+    final future = _performSyncSettings(shiftId: shiftId);
+    _syncInFlight = future;
+    future.whenComplete(() {
+      if (identical(_syncInFlight, future)) {
+        _syncInFlight = null;
+      }
+    });
+    return future;
+  }
+
+  Future<Map<String, dynamic>> _performSyncSettings({int? shiftId}) async {
     double? tax;
+    Map<String, dynamic>? settingsObj;
     List<FloorModel>? floors;
+    List<TableModel>? tables;
+    List<Map<String, dynamic>>? paymentMethods;
+    String? syncedAtRaw;
     final errors = <String>[];
+    var useLegacyFallback = false;
 
-    // ── Tax ──────────────────────────────────────────────────────
+    // ── 1. Unified Sync Endpoint ───────────────────────────────────
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+      final uri = Uri.parse('${AppConstants.baseUrl}${AppConstants.syncSettingsEndpoint}');
       final response = await client
           .get(uri, headers: AppConstants.apiHeaders)
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 15));
 
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body) as Map<String, dynamic>;
         if (body['success'] == true) {
-          final settings = body['settings'] as Map<String, dynamic>? ?? {};
-          final taxStr = settings['tax_percentage']?.toString() ?? '5.0';
-          tax = double.tryParse(taxStr) ?? 5.0;
+          syncedAtRaw = body['synced_at']?.toString();
+          if (body['settings'] is Map) {
+            settingsObj = Map<String, dynamic>.from(body['settings'] as Map);
+          }
+
+          if (body['tax_percentage'] != null) {
+            tax = double.tryParse(body['tax_percentage'].toString()) ??
+                AppConstants.parseDouble(body['tax_percentage'], 5.0);
+          } else if (settingsObj != null) {
+            final taxStr = settingsObj['tax_percentage']?.toString() ?? '5.0';
+            tax = double.tryParse(taxStr) ?? 5.0;
+          }
+
+          if (body['floors'] is List) {
+            floors = (body['floors'] as List<dynamic>)
+                .map((item) => FloorModel.fromJson(Map<String, dynamic>.from(item as Map)))
+                .toList();
+          }
+
+          if (body['tables'] is List) {
+            tables = (body['tables'] as List<dynamic>)
+                .map((item) => TableModel.fromJson(Map<String, dynamic>.from(item as Map)))
+                .toList();
+          }
+
+          if (body['payment_methods'] is List) {
+            paymentMethods = (body['payment_methods'] as List<dynamic>)
+                .map((item) => Map<String, dynamic>.from(item as Map))
+                .toList();
+          }
         } else {
-          errors.add('Settings: ${body['message'] ?? 'unknown error'}');
+          errors.add('Sync: ${body['message'] ?? 'unknown error'}');
         }
+      } else if (response.statusCode == 404) {
+        useLegacyFallback = true;
       } else {
-        errors.add('Settings: HTTP ${response.statusCode}');
+        errors.add('Sync: HTTP ${response.statusCode}');
       }
     } catch (e) {
-      errors.add('Settings: $e');
-      debugPrint('SyncSettings: tax fetch failed: $e');
+      errors.add('Sync: $e');
+      debugPrint('SyncSettings: unified sync fetch failed: $e');
     }
 
-    // ── Floors ───────────────────────────────────────────────────
+    // ── 2. Fallback for legacy backends or partial test mocks ──────
+    if (errors.isEmpty && (useLegacyFallback || tax == null)) {
+      try {
+        final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+        final response = await client
+            .get(uri, headers: AppConstants.apiHeaders)
+            .timeout(const Duration(seconds: 10));
+
+        if (response.statusCode == 200) {
+          final body = jsonDecode(response.body) as Map<String, dynamic>;
+          if (body['success'] == true) {
+            final s = body['settings'] is Map
+                ? Map<String, dynamic>.from(body['settings'] as Map)
+                : <String, dynamic>{};
+            settingsObj ??= s;
+            final taxStr = s['tax_percentage']?.toString() ?? '5.0';
+            tax = double.tryParse(taxStr) ?? 5.0;
+          } else {
+            errors.add('Settings: ${body['message'] ?? 'unknown error'}');
+          }
+        } else {
+          errors.add('Settings: HTTP ${response.statusCode}');
+        }
+      } catch (e) {
+        errors.add('Settings: $e');
+        debugPrint('SyncSettings: tax fetch failed: $e');
+      }
+    }
+
+    if (errors.isEmpty && (useLegacyFallback || floors == null)) {
+      try {
+        final uri = Uri.parse('${AppConstants.baseUrl}/api/floors');
+        final response = await client
+            .get(uri, headers: AppConstants.apiHeaders)
+            .timeout(const Duration(seconds: 10));
+
+        if (response.statusCode == 200) {
+          final body = jsonDecode(response.body) as Map<String, dynamic>;
+          if (body['success'] == true) {
+            final rawList = body['floors'] as List<dynamic>? ?? [];
+            floors = rawList
+                .map((item) => FloorModel.fromJson(Map<String, dynamic>.from(item as Map)))
+                .toList();
+          } else {
+            errors.add('Floors: ${body['message'] ?? 'unknown error'}');
+          }
+        } else {
+          errors.add('Floors: HTTP ${response.statusCode}');
+        }
+      } catch (e) {
+        errors.add('Floors: $e');
+        debugPrint('SyncSettings: floors fetch failed: $e');
+      }
+    }
+
+    if (errors.isEmpty && (useLegacyFallback || tables == null)) {
+      try {
+        final uri = Uri.parse('${AppConstants.baseUrl}/api/tables');
+        final response = await client
+            .get(uri, headers: AppConstants.apiHeaders)
+            .timeout(const Duration(seconds: 10));
+
+        if (response.statusCode == 200) {
+          final body = jsonDecode(response.body) as Map<String, dynamic>;
+          if (body['success'] == true) {
+            final rawList = body['tables'] as List<dynamic>? ?? [];
+            tables = rawList
+                .map((item) => TableModel.fromJson(Map<String, dynamic>.from(item as Map)))
+                .toList();
+          } else {
+            errors.add('Tables: ${body['message'] ?? 'unknown error'}');
+          }
+        } else {
+          errors.add('Tables: HTTP ${response.statusCode}');
+        }
+      } catch (e) {
+        errors.add('Tables: $e');
+        debugPrint('SyncSettings: tables fetch failed: $e');
+      }
+    }
+
+    if (errors.isEmpty && (useLegacyFallback || paymentMethods == null)) {
+      try {
+        final uri = Uri.parse('${AppConstants.baseUrl}/api/payment-methods');
+        final response = await client
+            .get(uri, headers: AppConstants.apiHeaders)
+            .timeout(const Duration(seconds: 10));
+
+        if (response.statusCode == 200) {
+          final body = jsonDecode(response.body) as Map<String, dynamic>;
+          if (body['success'] == true) {
+            final rawList = body['payment_methods'] as List<dynamic>? ?? [];
+            paymentMethods = rawList
+                .map((item) => Map<String, dynamic>.from(item as Map))
+                .toList();
+          } else {
+            errors.add('Payment Types: ${body['message'] ?? 'unknown error'}');
+          }
+        } else {
+          errors.add('Payment Types: HTTP ${response.statusCode}');
+        }
+      } catch (e) {
+        errors.add('Payment Types: $e');
+        debugPrint('SyncSettings: payment methods fetch failed: $e');
+      }
+    }
+
+    // ── 3. Persist to SharedPreferences, SQLite, & FloorPlanState ──
+    final nowIso = (syncedAtRaw != null && DateTime.tryParse(syncedAtRaw) != null)
+        ? syncedAtRaw
+        : DateTime.now().toIso8601String();
+
+    SharedPreferences? prefs;
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors');
-      final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
-          .timeout(const Duration(seconds: 10));
+      prefs = await SharedPreferences.getInstance();
+    } catch (_) {}
 
-      if (response.statusCode == 200) {
-        final body = jsonDecode(response.body) as Map<String, dynamic>;
-        if (body['success'] == true) {
-          final rawList = body['floors'] as List<dynamic>? ?? [];
-          floors = rawList
-              .map((item) => FloorModel.fromJson(item as Map<String, dynamic>))
-              .toList();
-        } else {
-          errors.add('Floors: ${body['message'] ?? 'unknown error'}');
-        }
-      } else {
-        errors.add('Floors: HTTP ${response.statusCode}');
-      }
-    } catch (e) {
-      errors.add('Floors: $e');
-      debugPrint('SyncSettings: floors fetch failed: $e');
+    if (settingsObj != null) {
+      await _setSqliteValue('synced_settings_json', jsonEncode(settingsObj));
+      try {
+        await prefs?.setString(prefSyncedSettingsJsonKey, jsonEncode(settingsObj));
+      } catch (_) {}
     }
 
-    // ── Persist to SQLite & SharedPreferences ────────────────────
-    final nowIso = DateTime.now().toIso8601String();
     if (tax != null) {
       await _setSqliteValue('tax_percentage', tax.toString());
       await _setSqliteValue('synced_tax_percentage', tax.toString());
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setDouble(prefTaxKey, tax);
-      await prefs.setDouble(prefSyncedTaxKey, tax);
+      try {
+        await prefs?.setDouble(prefTaxKey, tax);
+        await prefs?.setDouble(prefSyncedTaxKey, tax);
+      } catch (_) {}
     }
+
     if (floors != null) {
       await saveFloorsToSqlite(floors);
-      final prefs = await SharedPreferences.getInstance();
-      final json = jsonEncode(floors.map((f) => f.toJson()).toList());
-      await prefs.setString(prefSyncedFloorsKey, json);
+      await saveLocalFloors(floors);
     }
-    if (tax != null || floors != null) {
+
+    if (tables != null) {
+      await saveLocalTables(tables);
+    }
+
+    if (paymentMethods != null) {
+      await saveSyncedPaymentMethods(paymentMethods);
+    }
+
+    final persistedAny = tax != null ||
+        floors != null ||
+        tables != null ||
+        paymentMethods != null;
+    if (persistedAny) {
       await _setSqliteValue('synced_settings_at', nowIso);
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(prefSyncedSettingsAt, nowIso);
+      try {
+        await prefs?.setString(prefSyncedSettingsAt, nowIso);
+        if (shiftId != null && shiftId > 0) {
+          await prefs?.setInt(prefSyncedShiftIdKey, shiftId);
+        }
+      } catch (_) {}
+
+      if (floors != null && tables != null) {
+        try {
+          if (FloorPlanState.instance.isReady) {
+            await FloorPlanState.instance.applySyncedFloorPlan(
+              floors: floors,
+              tables: tables,
+              syncedAt: DateTime.tryParse(nowIso),
+            );
+          } else {
+            await FloorPlanState.instance.persistSyncedFloorPlan(
+              floors: floors,
+              tables: tables,
+              syncedAt: DateTime.tryParse(nowIso),
+            );
+          }
+        } catch (e) {
+          debugPrint('SyncSettings: FloorPlanState hydration warning: $e');
+        }
+      }
+
+      syncRevision.value++;
     }
 
     final success = errors.isEmpty;
@@ -760,15 +1146,18 @@ class SettingsService {
       'message': success ? null : errors.join('; '),
       'tax': tax,
       'floorCount': floors?.length,
+      'tableCount': tables?.length,
+      'paymentMethodCount': paymentMethods?.length,
     };
   }
 
-  /// Returns the most recently synced tax percentage from SQLite local storage.
+  /// Returns the most recently synced tax percentage from local storage.
   ///
-  /// Falls back to [getTaxPercentage] (which itself falls back to 5.0) when
-  /// no sync has ever been run.
+  /// Falls back to 5.0 when no sync or tax save has ever been run.
   Future<double> getLocalTax() async {
-    final sqliteVal = await _getSqliteValue('synced_tax_percentage') ?? await _getSqliteValue('tax_percentage');
+    final sqliteVal =
+        await _getSqliteValue('synced_tax_percentage') ??
+        await _getSqliteValue('tax_percentage');
     if (sqliteVal != null) {
       final tax = double.tryParse(sqliteVal);
       if (tax != null) return tax;
@@ -783,42 +1172,267 @@ class SettingsService {
     }
   }
 
-  /// Returns the floors stored by the last [syncSettings] call from SQLite.
-  ///
-  /// Returns an empty list when no sync has ever been run.
-  Future<List<FloorModel>> getLocalFloors() async {
-    final sqliteFloors = await getFloorsFromSqlite();
-    if (sqliteFloors.isNotEmpty) return sqliteFloors;
-
+  /// Returns the synced settings key/value map stored in SharedPreferences/SQLite.
+  Future<Map<String, dynamic>> getLocalSettingsMap() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(prefSyncedFloorsKey);
-      if (raw == null || raw.isEmpty) return [];
-      final list = jsonDecode(raw) as List<dynamic>;
-      return list
-          .map((item) => FloorModel.fromJson(item as Map<String, dynamic>))
-          .toList();
+      final raw = prefs.getString(prefSyncedSettingsJsonKey);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          return Map<String, dynamic>.from(decoded);
+        }
+      }
+    } catch (_) {}
+
+    final sqliteVal = await _getSqliteValue('synced_settings_json');
+    if (sqliteVal != null && sqliteVal.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(sqliteVal);
+        if (decoded is Map) {
+          return Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {}
+    }
+    return {};
+  }
+
+  /// Returns true when floors have been stored in SharedPreferences.
+  Future<bool> hasSyncedFloors() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.containsKey(prefSyncedFloorsKey);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Replaces the floors stored in SharedPreferences.
+  Future<void> saveLocalFloors(List<FloorModel> floors) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        prefSyncedFloorsKey,
+        jsonEncode(floors.map((f) => f.toJson()).toList()),
+      );
+    } catch (e) {
+      debugPrint('SyncSettings: saveLocalFloors warning: $e');
+    }
+  }
+
+  Future<void> upsertLocalFloor(FloorModel floor) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!prefs.containsKey(prefSyncedFloorsKey)) return;
+      final existing = await getLocalFloors();
+      final idx = existing.indexWhere((f) => f.id == floor.id);
+      if (idx == -1) {
+        existing.add(floor);
+      } else {
+        existing[idx] = floor;
+      }
+      await saveLocalFloors(existing);
+    } catch (_) {}
+  }
+
+  Future<void> updateLocalFloorName(int id, String name) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!prefs.containsKey(prefSyncedFloorsKey)) return;
+      final existing = await getLocalFloors();
+      final idx = existing.indexWhere((f) => f.id == id);
+      if (idx == -1) return;
+      final old = existing[idx];
+      existing[idx] = FloorModel(
+        id: old.id,
+        name: name,
+        tableCount: old.tableCount,
+        createdAt: old.createdAt,
+      );
+      await saveLocalFloors(existing);
+    } catch (_) {}
+  }
+
+  Future<void> removeLocalFloor(int id) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.containsKey(prefSyncedFloorsKey)) {
+        final existing = await getLocalFloors();
+        existing.removeWhere((f) => f.id == id);
+        await saveLocalFloors(existing);
+      }
+      await removeLocalTablesForFloor(id);
+    } catch (_) {}
+  }
+
+  /// Returns the floors stored by the last [syncSettings] call from SharedPreferences
+  /// (falling back to SQLite when SharedPreferences does not hold a synced list).
+  Future<List<FloorModel>> getLocalFloors() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.containsKey(prefSyncedFloorsKey)) {
+        final raw = prefs.getString(prefSyncedFloorsKey);
+        if (raw == null || raw.isEmpty) return [];
+        final list = jsonDecode(raw) as List<dynamic>;
+        return list
+            .map((item) => FloorModel.fromJson(Map<String, dynamic>.from(item as Map)))
+            .toList();
+      }
     } catch (e) {
       debugPrint('SyncSettings: getLocalFloors failed: $e');
+    }
+
+    final sqliteFloors = await getFloorsFromSqlite();
+    if (sqliteFloors.isNotEmpty) return sqliteFloors;
+    return [];
+  }
+
+  /// Returns true when tables have been stored in SharedPreferences.
+  Future<bool> hasSyncedTables() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.containsKey(prefSyncedTablesKey);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Replaces the tables stored in SharedPreferences.
+  Future<void> saveLocalTables(List<TableModel> tables) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        prefSyncedTablesKey,
+        jsonEncode(tables.map((t) => t.toJson()).toList()),
+      );
+    } catch (e) {
+      debugPrint('SyncSettings: saveLocalTables warning: $e');
+    }
+  }
+
+  Future<void> upsertLocalTable(TableModel table) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!prefs.containsKey(prefSyncedTablesKey)) return;
+      final existing = await getLocalTables();
+      final idx = existing.indexWhere((t) => t.id == table.id);
+      if (idx == -1) {
+        existing.add(table);
+      } else {
+        existing[idx] = table;
+      }
+      await saveLocalTables(existing);
+    } catch (_) {}
+  }
+
+  Future<void> removeLocalTable(int tableId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!prefs.containsKey(prefSyncedTablesKey)) return;
+      final existing = await getLocalTables();
+      existing.removeWhere((t) => t.id == tableId);
+      await saveLocalTables(existing);
+    } catch (_) {}
+  }
+
+  Future<void> removeLocalTablesForFloor(int floorId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!prefs.containsKey(prefSyncedTablesKey)) return;
+      final existing = await getLocalTables();
+      existing.removeWhere((t) => t.floorId == floorId);
+      await saveLocalTables(existing);
+    } catch (_) {}
+  }
+
+  Future<void> updateLocalTableStatus({
+    required int tableId,
+    required String status,
+    required bool hasActiveOrder,
+    int? activeOrderId,
+    String? activeOrderNumber,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!prefs.containsKey(prefSyncedTablesKey)) return;
+      final existing = await getLocalTables();
+      final idx = existing.indexWhere((t) => t.id == tableId);
+      if (idx == -1) return;
+      final t = existing[idx];
+      existing[idx] = TableModel(
+        id: t.id,
+        floorId: t.floorId,
+        floorName: t.floorName,
+        tableName: t.tableName,
+        status: status,
+        hasActiveOrder: hasActiveOrder,
+        activeOrderId: hasActiveOrder ? activeOrderId : null,
+        activeOrderNumber: hasActiveOrder ? activeOrderNumber : null,
+        qrUrl: t.qrUrl,
+        qrDataUrl: t.qrDataUrl,
+        createdAt: t.createdAt,
+      );
+      await saveLocalTables(existing);
+    } catch (_) {}
+  }
+
+  /// Returns tables stored in SharedPreferences, optionally filtered by [floorId].
+  Future<List<TableModel>> getLocalTables({int? floorId}) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(prefSyncedTablesKey);
+      if (raw == null || raw.isEmpty) return [];
+      final list = jsonDecode(raw) as List<dynamic>;
+      final tables = list
+          .map((item) => TableModel.fromJson(Map<String, dynamic>.from(item as Map)))
+          .toList();
+      if (floorId != null) {
+        return tables.where((t) => t.floorId == floorId).toList();
+      }
+      return tables;
+    } catch (e) {
+      debugPrint('SyncSettings: getLocalTables failed: $e');
       return [];
+    }
+  }
+
+  /// Returns true when Sync Settings has previously stored data in SharedPreferences.
+  Future<bool> hasSyncedSettings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.containsKey(prefSyncedSettingsAt);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Returns the cash register shift ID that last triggered [syncSettings].
+  Future<int?> getLastSyncedShiftId() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getInt(prefSyncedShiftIdKey);
+    } catch (_) {
+      return null;
     }
   }
 
   /// When the settings were last successfully synced, or null if never.
   Future<DateTime?> getLastSyncedSettingsAt() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(prefSyncedSettingsAt);
+      if (raw != null) {
+        final dt = DateTime.tryParse(raw);
+        if (dt != null) return dt;
+      }
+    } catch (_) {}
+
     final sqliteVal = await _getSqliteValue('synced_settings_at');
     if (sqliteVal != null) {
       final dt = DateTime.tryParse(sqliteVal);
       if (dt != null) return dt;
     }
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(prefSyncedSettingsAt);
-      if (raw == null) return null;
-      return DateTime.tryParse(raw);
-    } catch (_) {
-      return null;
-    }
+    return null;
   }
 }
 

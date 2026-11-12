@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../constants/pos_sections.dart';
+import '../models/cash_shift_model.dart';
+import '../services/cash_float_service.dart';
+import '../utils/currency.dart';
 
 /// Persistent left-side navigation sidebar for the POS app.
 ///
@@ -78,9 +81,9 @@ class SidebarWidget extends StatelessWidget {
       ),
       child: Column(
         children: [
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
           _buildHeader(context),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           Expanded(
             child: ListView(
               padding: _railInsets,
@@ -96,7 +99,7 @@ class SidebarWidget extends StatelessWidget {
             ),
           ),
           if (bottomSections.isNotEmpty) _buildBottomGroup(),
-          const SizedBox(height: 16),
+          const SizedBox(height: 10),
         ],
       ),
     );
@@ -138,7 +141,7 @@ class SidebarWidget extends StatelessWidget {
     return AnimatedContainer(
       duration: _transition,
       curve: Curves.easeOutCubic,
-      margin: const EdgeInsets.symmetric(vertical: 5),
+      margin: const EdgeInsets.symmetric(vertical: 3),
       decoration: BoxDecoration(
         color: AppConstants.posSurface,
         borderRadius: BorderRadius.circular(12),
@@ -195,7 +198,7 @@ class SidebarWidget extends StatelessWidget {
     return AnimatedContainer(
       duration: _transition,
       curve: Curves.easeOutCubic,
-      margin: const EdgeInsets.symmetric(vertical: 5),
+      margin: const EdgeInsets.symmetric(vertical: 3),
       decoration: BoxDecoration(
         color: AppConstants.posSurface,
         borderRadius: BorderRadius.circular(12),
@@ -219,7 +222,7 @@ class SidebarWidget extends StatelessWidget {
             onTap: onTap,
             behavior: HitTestBehavior.opaque,
             child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
+              padding: const EdgeInsets.symmetric(vertical: 9),
               child: Center(
                 child: Icon(
                   icon,
@@ -248,7 +251,7 @@ class SidebarWidget extends StatelessWidget {
           onTap: onTap,
           behavior: HitTestBehavior.opaque,
           child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
+            padding: const EdgeInsets.symmetric(vertical: 9),
             child: Center(
               child: Icon(
                 icon,
@@ -272,17 +275,23 @@ class SidebarWidget extends StatelessWidget {
       child: Column(
         children: [
           const Divider(
-            height: 20,
+            height: 14,
             thickness: 1,
             color: AppConstants.posBorderMedium,
           ),
           for (final section in bottomSections)
-            _NavCard(
-              section: section,
-              isSelected: selectedSection == section,
-              isListView: isListView,
-              onTap: () => onSectionSelected(section),
-            ),
+            if (section == PosSection.cashDrawer)
+              _CashDrawerNavCard(
+                isListView: isListView,
+                onTap: () => onSectionSelected(section),
+              )
+            else
+              _NavCard(
+                section: section,
+                isSelected: selectedSection == section,
+                isListView: isListView,
+                onTap: () => onSectionSelected(section),
+              ),
         ],
       ),
     );
@@ -322,10 +331,10 @@ class _NavCard extends StatelessWidget {
           child: AnimatedContainer(
             duration: SidebarWidget._transition,
             curve: Curves.easeOutCubic,
-            margin: const EdgeInsets.symmetric(vertical: 5),
+            margin: const EdgeInsets.symmetric(vertical: 3),
             padding: EdgeInsets.symmetric(
               horizontal: isListView ? 12 : 0,
-              vertical: 12,
+              vertical: 8,
             ),
             decoration: BoxDecoration(
               color: isSelected
@@ -375,6 +384,115 @@ class _NavCard extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Cash Drawer action card in the bottom sidebar group showing live register
+/// status and expected balance while opening the drawer overview menu on tap.
+class _CashDrawerNavCard extends StatelessWidget {
+  final bool isListView;
+  final VoidCallback onTap;
+
+  const _CashDrawerNavCard({
+    required this.isListView,
+    required this.onTap,
+  });
+
+  static const double _borderWidth = 2.5;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<CashShiftModel?>(
+      valueListenable: CashFloatService.instance.currentShift,
+      builder: (context, shift, _) {
+        final isOpen = shift != null;
+        final balance = shift?.expectedCash ?? 0.0;
+
+        return Tooltip(
+          message: isListView ? '' : PosSection.cashDrawer.title,
+          waitDuration: const Duration(milliseconds: 400),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: onTap,
+              child: AnimatedContainer(
+                duration: SidebarWidget._transition,
+                curve: Curves.easeOutCubic,
+                margin: const EdgeInsets.symmetric(vertical: 3),
+                padding: EdgeInsets.symmetric(
+                  horizontal: isListView ? 12 : 0,
+                  vertical: isListView ? 6 : 8,
+                ),
+                decoration: BoxDecoration(
+                  color: AppConstants.posSurface,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: AppConstants.posBorder,
+                    width: _borderWidth,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.045),
+                      blurRadius: 5,
+                      offset: const Offset(0, 1),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisAlignment: isListView
+                      ? MainAxisAlignment.start
+                      : MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      PosSection.cashDrawer.icon,
+                      size: 22,
+                      color: AppConstants.posGreen,
+                    ),
+                    if (isListView) ...[
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              PosSection.cashDrawer.title,
+                              style: GoogleFonts.inter(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: AppConstants.posTextDark,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            const SizedBox(height: 1),
+                            Text(
+                              isOpen
+                                  ? 'Open • ${formatCurrency(balance)}'
+                                  : 'Closed',
+                              style: GoogleFonts.inter(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: isOpen
+                                    ? AppConstants.posGreenDark
+                                    : const Color(0xFFB45309),
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

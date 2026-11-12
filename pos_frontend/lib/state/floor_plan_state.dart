@@ -6,6 +6,7 @@ import '../data/floor_table_cache.dart';
 import '../data/floor_table_repository.dart';
 import '../models/floor_table_model.dart';
 import '../services/auth_service.dart';
+import '../services/settings_service.dart';
 import '../services/socket_service.dart';
 
 // ══════════════════════════════════════════════════════
@@ -128,19 +129,30 @@ class FloorPlanState extends ChangeNotifier {
       _apply(cached);
       _status = FloorPlanStatus.ready;
       notifyListeners();
-
-      // Step 2: trigger a background API sync to keep the cache fresh,
-      // but only when the cached data is more than a few minutes old.
-      final age = _lastSyncedAt == null
-          ? const Duration(days: 999)
-          : DateTime.now().difference(_lastSyncedAt!);
-      if (age.inMinutes > 30) {
-        unawaited(_backgroundSync(businessId));
-      }
       return;
     }
 
-    // Step 3: cache is empty — must go to the network.
+    // Step 2: check SharedPreferences populated by Sync Settings API.
+    try {
+      final settings = SettingsService.instance;
+      if (await settings.hasSyncedFloors() && await settings.hasSyncedTables()) {
+        final syncedFloors = await settings.getLocalFloors();
+        final syncedTables = await settings.getLocalTables();
+        final syncedAt = await settings.getLastSyncedSettingsAt();
+        _floors = List.unmodifiable(syncedFloors);
+        _tables = List.unmodifiable(syncedTables);
+        _lastSyncedAt = syncedAt ?? DateTime.now();
+        _rebuildIndexes();
+        _status = FloorPlanStatus.ready;
+        _lastError = null;
+        notifyListeners();
+        return;
+      }
+    } catch (e) {
+      debugPrint('FloorPlanState.ensureLoaded SharedPreferences fallback warning: $e');
+    }
+
+    // Step 3: cache and SharedPreferences are empty — must go to the network.
     final result = await repository.syncAll(businessId: businessId);
 
     if (result.success) {
@@ -152,6 +164,60 @@ class FloorPlanState extends ChangeNotifier {
       _status = FloorPlanStatus.ready; // show whatever we have (still empty)
     }
     notifyListeners();
+  }
+
+  /// Hydrates in-memory state and local repository cache directly from an
+  /// already-fetched Sync Settings payload without issuing extra HTTP calls.
+  Future<void> applySyncedFloorPlan({
+    required List<FloorModel> floors,
+    required List<TableModel> tables,
+    DateTime? syncedAt,
+  }) async {
+    final effectiveSyncedAt = syncedAt ?? DateTime.now();
+    final businessId = await resolveBusinessId();
+    _businessId = businessId;
+    _floors = List.unmodifiable(floors);
+    _tables = List.unmodifiable(tables);
+    _lastSyncedAt = effectiveSyncedAt;
+    _lastError = null;
+    _status = FloorPlanStatus.ready;
+    _rebuildIndexes();
+    notifyListeners();
+
+    if (businessId.isNotEmpty) {
+      await persistSyncedFloorPlan(
+        businessId: businessId,
+        floors: floors,
+        tables: tables,
+        syncedAt: effectiveSyncedAt,
+      );
+    }
+  }
+
+  /// Stores already-synced floors and tables into the local repository cache
+  /// without mutating an uninitialized in-memory session state or hitting the network.
+  Future<void> persistSyncedFloorPlan({
+    String? businessId,
+    required List<FloorModel> floors,
+    required List<TableModel> tables,
+    DateTime? syncedAt,
+  }) async {
+    final resolvedBusinessId =
+        (businessId != null && businessId.trim().isNotEmpty)
+            ? businessId.trim()
+            : await resolveBusinessId();
+    if (resolvedBusinessId.isEmpty) return;
+
+    try {
+      await repository.saveFloorPlanLocally(
+        businessId: resolvedBusinessId,
+        floors: floors,
+        tables: tables,
+        syncedAt: syncedAt ?? DateTime.now(),
+      );
+    } catch (e) {
+      debugPrint('FloorPlanState.persistSyncedFloorPlan cache save warning: $e');
+    }
   }
 
   /// Forces a full sync from the API regardless of cache state.
@@ -175,6 +241,15 @@ class FloorPlanState extends ChangeNotifier {
       _applyFromSync(result);
       _lastError = null;
       notifyListeners();
+      try {
+        final settings = SettingsService.instance;
+        if (await settings.hasSyncedFloors()) {
+          await settings.saveLocalFloors(result.floors);
+        }
+        if (await settings.hasSyncedTables()) {
+          await settings.saveLocalTables(result.tables);
+        }
+      } catch (_) {}
       return true;
     } else {
       _lastError = result.message;
@@ -443,6 +518,16 @@ class FloorPlanState extends ChangeNotifier {
     int? activeOrderId,
     String? activeOrderNumber,
   }) async {
+    try {
+      await SettingsService.instance.updateLocalTableStatus(
+        tableId: tableId,
+        status: status,
+        hasActiveOrder: hasActiveOrder,
+        activeOrderId: activeOrderId,
+        activeOrderNumber: activeOrderNumber,
+      );
+    } catch (_) {}
+
     if (_businessId.isEmpty) return;
     await repository.updateTableLocally(
       businessId: _businessId,
@@ -452,15 +537,5 @@ class FloorPlanState extends ChangeNotifier {
       activeOrderId: activeOrderId,
       activeOrderNumber: activeOrderNumber,
     );
-  }
-
-  Future<void> _backgroundSync(String businessId) async {
-    if (_isRefreshing) return;
-    final result = await repository.syncAll(businessId: businessId);
-    if (result.success) {
-      _businessId = businessId;
-      _applyFromSync(result);
-      notifyListeners();
-    }
   }
 }

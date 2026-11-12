@@ -39,6 +39,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   DateTime? _lastSyncedSettingsAt;
   double? _syncedTax;
   int? _syncedFloorCount;
+  int? _syncedTableCount;
+  int? _syncedPaymentMethodCount;
   _CardFeedback? _syncSettingsFeedback;
 
   // ── Card 1: Product, ODS & KDS grid layout ─────────────────
@@ -89,8 +91,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    // Five independent fetches — a card never waits on, or refetches for,
-    // another card's data.
+    SettingsService.instance.syncRevision.addListener(_onExternalSettingsSync);
+    // Independent section loads — changing one card never refetches the others.
     _loadSyncSettingsStatus();
     _loadGridSettings();
     _loadFloors();
@@ -99,8 +101,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadEmailSettings();
   }
 
+  void _onExternalSettingsSync() {
+    _loadSyncSettingsStatus();
+  }
+
   @override
   void dispose() {
+    SettingsService.instance.syncRevision.removeListener(_onExternalSettingsSync);
     _taxCtrl.dispose();
     _smartOrderingUrlCtrl.dispose();
     _reportEmailCtrl.dispose();
@@ -114,14 +121,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// Reads the last-sync metadata from SharedPreferences so the card can
   /// show "Last synced: ..." without making a network request.
   Future<void> _loadSyncSettingsStatus() async {
-    final lastAt = await SettingsService.instance.getLastSyncedSettingsAt();
-    final tax = await SettingsService.instance.getLocalTax();
-    final floors = await SettingsService.instance.getLocalFloors();
+    final svc = SettingsService.instance;
+    final lastAt = await svc.getLastSyncedSettingsAt();
+    final tax = await svc.getLocalTax();
+    final hasFloors = await svc.hasSyncedFloors();
+    final floors = await svc.getLocalFloors();
+    final hasTables = await svc.hasSyncedTables();
+    final tables = hasTables ? await svc.getLocalTables() : const <TableModel>[];
+    final hasPayments = await svc.hasSyncedPaymentMethods();
+    final paymentMethods = hasPayments
+        ? await svc.getLocalPaymentMethods()
+        : const <Map<String, dynamic>>[];
     if (!mounted) return;
     setState(() {
       _lastSyncedSettingsAt = lastAt;
       _syncedTax = lastAt != null ? tax : null;
-      _syncedFloorCount = lastAt != null ? floors.length : null;
+      _syncedFloorCount = lastAt != null && (hasFloors || floors.isNotEmpty)
+          ? floors.length
+          : null;
+      _syncedTableCount = (lastAt != null && hasTables) ? tables.length : null;
+      _syncedPaymentMethodCount =
+          (lastAt != null && hasPayments) ? paymentMethods.length : null;
     });
   }
 
@@ -140,8 +160,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _lastSyncedSettingsAt = DateTime.now();
         _syncedTax = res['tax'] as double?;
         _syncedFloorCount = res['floorCount'] as int?;
+        _syncedTableCount = res['tableCount'] as int?;
+        _syncedPaymentMethodCount = res['paymentMethodCount'] as int?;
         _syncSettingsFeedback = const _CardFeedback(
-          'Settings synced successfully.',
+          'Settings synced and saved to local storage.',
         );
         // Refresh the Tax card and Floors card displayed values to match synced data.
         _loadTaxSettings();
@@ -1197,7 +1219,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return _configCard(
       icon: Icons.sync_rounded,
       title: 'Sync Settings',
-      subtitle: 'Download Tax and Floor data from the server and store them locally for offline use.',
+      subtitle:
+          'Download Tables, Taxes, Floors, and Payment Types and store them locally in SharedPreferences.',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1208,7 +1231,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             children: [
               _syncChip(
                 icon: Icons.receipt_long_rounded,
-                label: 'Tax',
+                label: 'Taxes',
                 value: _syncedTax != null
                     ? '${_syncedTax!.toStringAsFixed(1)}%'
                     : '\u2014',
@@ -1225,9 +1248,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _syncChip(
                 icon: Icons.table_bar_rounded,
                 label: 'Tables',
-                value: 'Live (real-time)',
-                synced: true,
-                liveData: true,
+                value: _syncedTableCount != null
+                    ? '$_syncedTableCount table${_syncedTableCount == 1 ? '' : 's'}'
+                    : '\u2014',
+                synced: _syncedTableCount != null,
+              ),
+              _syncChip(
+                icon: Icons.payments_rounded,
+                label: 'Payment Types',
+                value: _syncedPaymentMethodCount != null
+                    ? '$_syncedPaymentMethodCount type${_syncedPaymentMethodCount == 1 ? '' : 's'}'
+                    : '\u2014',
+                synced: _syncedPaymentMethodCount != null,
               ),
             ],
           ),
@@ -1264,7 +1296,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Expanded(
             child: _syncSettingsFeedback == null
                 ? Text(
-                    'Tax and Floor data will be stored for offline access. Table data stays live.',
+                    'Synced automatically once when the Cash Register opens and stored locally across the app.',
                     style: GoogleFonts.inter(
                       fontSize: 12.5,
                       color: AppConstants.posTextLight,

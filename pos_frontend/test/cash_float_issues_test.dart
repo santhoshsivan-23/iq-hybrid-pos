@@ -447,14 +447,15 @@ void main() {
     await tester.pumpAndSettle();
     _assertNoException(tester, 'Close breakdown modal');
 
-    // 4. Open via DrawerStatusPill -> View Shift History & Consolidated Reports
-    await tester.tap(find.textContaining('Drawer: ').first);
+    // 4. Open via sidebar Cash Drawer option -> View Shift History & Consolidated Reports
+    expect(find.byType(DrawerStatusPill), findsNothing);
+    await tester.tap(find.text('Cash Drawer'));
     await tester.pumpAndSettle();
-    _assertNoException(tester, 'Open DrawerStatusPill action sheet');
+    _assertNoException(tester, 'Open sidebar Cash Drawer action sheet');
 
     await tester.tap(find.text('View Shift History & Consolidated Reports'));
     await tester.pumpAndSettle();
-    _assertNoException(tester, 'DrawerStatusPill -> CashShiftsScreen');
+    _assertNoException(tester, 'Sidebar Cash Drawer -> CashShiftsScreen');
 
     expect(find.text('Cash Register Shifts & Reports'), findsWidgets);
   });
@@ -1908,7 +1909,8 @@ void main() {
       findsNothing,
     );
 
-    // Verify no duplicate DrawerStatusPill is rendered inside CashShiftsScreen (only AppHeader has it)
+    // Verify Cash Drawer lives in the sidebar above Close Sale and no DrawerStatusPill
+    // is rendered in AppHeader or CashShiftsScreen inside MainScreen
     expect(
       find.descendant(
         of: cashShiftsFinder,
@@ -1916,7 +1918,11 @@ void main() {
       ),
       findsNothing,
     );
-    expect(find.byType(DrawerStatusPill), findsOneWidget);
+    expect(find.byType(DrawerStatusPill), findsNothing);
+    expect(
+      tester.getRect(find.text('Cash Drawer')).bottom,
+      lessThanOrEqualTo(tester.getRect(find.text('Close Sale')).top),
+    );
 
     // Verify left alignment of TabBar and first tab at the 24px gutter (no M3 52px indent)
     final screenLeft = tester.getTopLeft(cashShiftsFinder).dx;
@@ -2621,6 +2627,200 @@ void main() {
     expect(alertDialog.backgroundColor, Colors.white);
     final titleText = tester.widget<Text>(find.text('No Open Register'));
     expect(titleText.style?.color, AppConstants.posTextDark);
+  });
+
+  testWidgets(
+      'UI Improvement (Denomination Steppers): Displays - and + buttons per denomination, edits quantity, and auto-calculates totals',
+      (tester) async {
+    await _setupServices(expectedCash: 2500.0);
+
+    final recordedClosePayloads = <Map<String, dynamic>>[];
+    final mockClient = MockClient((request) async {
+      final path = request.url.path;
+      if (path.endsWith('/api/cash-float/current')) {
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'isOpen': true,
+            'shift': {
+              'id': 16,
+              'shift_number': 'SHIFT-20261110-005',
+              'business_id': '988',
+              'terminal_id': 3,
+              'terminal_name': 'New Terminal',
+              'terminal_type': 'Primary',
+              'opened_by_user_id': 19,
+              'opened_by_username': 'santhosh',
+              'status': 'Open',
+              'opened_at': '2026-11-10T03:50:51.000Z',
+              'opening_float': 1000,
+              'total_cash_in': 0,
+              'total_cash_out': 0,
+              'total_cash_sales': 1500,
+              'total_cash_refunds': 0,
+              'expected_cash': 2500,
+            },
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/api/cash-float/uncompleted-orders')) {
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'has_uncompleted_orders': false,
+            'uncompleted_orders': {
+              'dine_in_total': 0,
+              'dine_in_pending': 0,
+              'dine_in_kitchen_in': 0,
+              'takeaway_total': 0,
+              'takeaway_pending': 0,
+              'takeaway_kitchen_in': 0,
+              'total': 0,
+            },
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/api/cash-float/close') && request.method == 'POST') {
+        recordedClosePayloads.add(jsonDecode(request.body) as Map<String, dynamic>);
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'message': 'Shift closed.',
+            'shift': {'id': 16, 'status': 'Closed'},
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/api/cash-float/summary/16')) {
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'summary': {
+              'shift_number': 'SHIFT-20261110-005',
+              'terminal_name': 'New Terminal',
+              'status': 'Closed',
+              'opening_float': 1000,
+              'expected_cash': 2500,
+              'actual_cash': 2500,
+              'discrepancy': 0,
+            },
+          }),
+          200,
+        );
+      }
+      return http.Response('{"success":false}', 404);
+    });
+    CashFloatService.instance.client = mockClient;
+    await CashFloatService.instance.fetchCurrentShift();
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1024, 768);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        routes: {
+          '/terminal': (_) => const Scaffold(body: Text('TERMINAL_SELECTION_SENTINEL')),
+        },
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) => Center(
+              child: ElevatedButton(
+                onPressed: () => CloseShiftDialog.show(ctx),
+                child: const Text('OPEN_CLOSE_SHIFT'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('OPEN_CLOSE_SHIFT'));
+    await tester.pumpAndSettle();
+    _assertNoException(tester, 'Denomination stepper dialog mount at 1024x768');
+
+    // Every denomination must show both - and + stepper buttons and a quantity TextField
+    for (final denom in [500, 200, 100, 50, 20, 10, 5, 2, 1]) {
+      expect(find.byKey(ValueKey('denom_dec_$denom')), findsOneWidget);
+      expect(find.byKey(ValueKey('denom_input_$denom')), findsOneWidget);
+      expect(find.byKey(ValueKey('denom_inc_$denom')), findsOneWidget);
+    }
+
+    // Tapping '-' when quantity is 0 must stay at 0 (no negative count)
+    await tester.tap(find.byKey(const ValueKey('denom_dec_500')));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(find.byKey(const ValueKey('denom_input_500'))).controller?.text,
+      '',
+    );
+    expect(find.text('₹0.00'), findsWidgets);
+
+    // Tap '+' twice on ₹500 -> quantity becomes 2 and auto-calculates 2 x 500 = ₹1000
+    await tester.tap(find.byKey(const ValueKey('denom_inc_500')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('denom_inc_500')));
+    await tester.pumpAndSettle();
+    _assertNoException(tester, 'Tap + twice on ₹500');
+
+    expect(
+      tester.widget<TextField>(find.byKey(const ValueKey('denom_input_500'))).controller?.text,
+      '2',
+    );
+    expect(find.text('= ₹1000'), findsOneWidget);
+    expect(find.text('₹1000.00'), findsOneWidget); // Actual Counted Cash KPI
+    expect(find.text('SHORT (-₹1500.00)'), findsOneWidget);
+
+    // Tap '+' once on ₹200 -> 1 x ₹200 (= ₹200), then tap '-' -> back to 0 (= ₹0)
+    await tester.tap(find.byKey(const ValueKey('denom_inc_200')));
+    await tester.pumpAndSettle();
+    expect(find.text('₹1200.00'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('denom_dec_200')));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(find.byKey(const ValueKey('denom_input_200'))).controller?.text,
+      '',
+    );
+    expect(find.text('₹1000.00'), findsOneWidget);
+
+    // Mix keyboard quantity input and stepper adjustments:
+    // Type non-digit + '14' in ₹100 (digitsOnly leaves '14'), then tap '+' -> 15 x ₹100 = ₹1500
+    // Combined total = 2 x ₹500 (₹1000) + 15 x ₹100 (₹1500) => ₹2500.00 BALANCED!
+    await tester.enterText(find.byKey(const ValueKey('denom_input_100')), '-14abc');
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(find.byKey(const ValueKey('denom_input_100'))).controller?.text,
+      '14',
+    );
+    await tester.tap(find.byKey(const ValueKey('denom_inc_100')));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.widget<TextField>(find.byKey(const ValueKey('denom_input_100'))).controller?.text,
+      '15',
+    );
+    expect(find.text('= ₹1500'), findsOneWidget);
+    expect(find.text('₹2500.00'), findsWidgets);
+    expect(find.text('BALANCED'), findsOneWidget);
+
+    // Responsive check across all desktop viewports with active steppers
+    for (final viewport in const [Size(1024, 768), Size(1280, 800), Size(1400, 900)]) {
+      tester.view.physicalSize = viewport;
+      await tester.pumpAndSettle();
+      _assertNoException(tester, 'Denomination stepper layout at $viewport');
+    }
+
+    // Submit shift and verify integer note counts + total are sent cleanly
+    await tester.tap(find.text('Save, Close & Print Z-Report'));
+    await tester.pumpAndSettle();
+    _assertNoException(tester, 'Submit CloseShiftDialog after stepper counts');
+
+    expect(recordedClosePayloads.length, 1);
+    expect(recordedClosePayloads.first['actual_cash'], 2500.0);
+    expect(recordedClosePayloads.first['denominations_json'], {'500': 2, '100': 15});
+    expect(recordedClosePayloads.first['closing_notes'], 'Normal Close Sale');
+    expect(find.text('TERMINAL_SELECTION_SENTINEL'), findsOneWidget);
   });
 
   testWidgets(

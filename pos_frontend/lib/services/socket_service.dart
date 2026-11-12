@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:socket_io_client/socket_io_client.dart' as io;
 import '../constants/app_constants.dart';
 import '../state/floor_plan_state.dart';
@@ -238,12 +239,24 @@ class SocketService {
   /// Kitchen staff closed the ticket — remove it from all KDS/ODS boards.
   Stream<KitchenTicketEvent> get onTicketClosed => _ticketClosedCtrl.stream;
 
+  /// Test seam to skip opening a live Socket.IO network connection during widget tests.
+  @visibleForTesting
+  bool skipConnectionForTest = false;
+
   bool _connected = false;
   bool get isConnected => _connected;
 
   /// Opens the connection using the stored session. Safe to call more than
   /// once; a second call while already connected is a no-op.
   Future<void> connect() async {
+    if (skipConnectionForTest) {
+      await disconnect();
+      _orderChangedFloorSub = _orderChangedCtrl.stream.listen((event) {
+        FloorPlanState.instance.handleLiveOrderEvent(event);
+      });
+      return;
+    }
+
     if (_socket != null && _socket!.connected) return;
 
     final token = await AuthService.instance.getToken();

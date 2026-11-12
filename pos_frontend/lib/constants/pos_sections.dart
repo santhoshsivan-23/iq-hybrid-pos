@@ -18,6 +18,7 @@ enum PosSection {
   analysis,
   barcodeScanner,
   printers,
+  cashDrawer,
   closeSale,
   account,
   settings,
@@ -52,6 +53,8 @@ extension PosSectionInfo on PosSection {
         return 'Barcode Scanner';
       case PosSection.printers:
         return 'Printers';
+      case PosSection.cashDrawer:
+        return 'Cash Drawer';
       case PosSection.closeSale:
         return 'Close Sale';
       case PosSection.account:
@@ -89,6 +92,8 @@ extension PosSectionInfo on PosSection {
         return Icons.qr_code_scanner_rounded;
       case PosSection.printers:
         return Icons.print_rounded;
+      case PosSection.cashDrawer:
+        return Icons.payments_rounded;
       case PosSection.closeSale:
         return Icons.lock_clock_rounded;
       case PosSection.account:
@@ -114,9 +119,11 @@ const List<PosSection> kSidebarPrimarySections = [
 ///
 /// Barcode Scanner sits directly above Printers: both are hardware the till is
 /// attached to, and they are set up together when a counter is first built.
+/// Cash Drawer sits directly above Close Sale.
 const List<PosSection> kSidebarBottomSections = [
   PosSection.barcodeScanner,
   PosSection.printers,
+  PosSection.cashDrawer,
   PosSection.closeSale,
   PosSection.account,
 ];

@@ -7,10 +7,11 @@ import '../utils/currency.dart';
 /// Opens a modal dialog requiring the operator to select a POS payment type
 /// before completing an order.
 ///
-/// Payment options are always fetched exclusively from the Admin Panel
-/// (`GET /api/payment-methods?enabled_only=true&channel=pos`), with no hardcoded
-/// fallback options. Returns the canonical payment method name, or `null` if
-/// cancelled.
+/// Payment options are read from local [SharedPreferences] populated by the
+/// Sync Settings API (no repeated `/api/payment-methods` API calls during order
+/// completion), fetching from the Admin Panel (`GET /api/payment-methods?enabled_only=true&channel=pos`)
+/// only when no synced payment types are present locally yet or when explicitly
+/// refreshed. Returns the canonical payment method name, or `null` if cancelled.
 Future<String?> showPaymentMethodSelectionDialog(
   BuildContext context, {
   String? orderNumber,
@@ -83,11 +84,29 @@ class _PaymentMethodSelectionDialogState
     _loadPosPaymentMethods();
   }
 
-  Future<void> _loadPosPaymentMethods() async {
+  Future<void> _loadPosPaymentMethods({bool forceRefresh = false}) async {
     setState(() {
       _isLoading = true;
       _errorMessage = null;
     });
+
+    if (!forceRefresh &&
+        await SettingsService.instance.hasSyncedPaymentMethods(posOnly: true)) {
+      final list = await SettingsService.instance.getLocalPaymentMethods(
+        enabledOnly: true,
+        channel: 'pos',
+      );
+      if (!mounted) return;
+      setState(() {
+        _methods = list;
+        _isLoading = false;
+        if (_selectedName != null &&
+            !list.any((m) => m['name']?.toString() == _selectedName)) {
+          _selectedName = null;
+        }
+      });
+      return;
+    }
 
     final res = await SettingsService.instance.fetchPaymentMethodsWithStatus(
       enabledOnly: true,
@@ -99,6 +118,8 @@ class _PaymentMethodSelectionDialogState
       final list = List<Map<String, dynamic>>.from(
         res['payment_methods'] as List<dynamic>? ?? const [],
       );
+      await SettingsService.instance.saveSyncedPosPaymentMethods(list);
+      if (!mounted) return;
       setState(() {
         _methods = list;
         _isLoading = false;
@@ -334,7 +355,7 @@ class _PaymentMethodSelectionDialogState
             ),
             const SizedBox(height: 12),
             OutlinedButton.icon(
-              onPressed: _loadPosPaymentMethods,
+              onPressed: () => _loadPosPaymentMethods(forceRefresh: true),
               icon: const Icon(Icons.refresh_rounded, size: 16),
               label: const Text('Retry'),
             ),
@@ -376,7 +397,7 @@ class _PaymentMethodSelectionDialogState
             ),
             const SizedBox(height: 12),
             OutlinedButton.icon(
-              onPressed: _loadPosPaymentMethods,
+              onPressed: () => _loadPosPaymentMethods(forceRefresh: true),
               icon: const Icon(Icons.refresh_rounded, size: 16),
               label: const Text('Refresh'),
             ),

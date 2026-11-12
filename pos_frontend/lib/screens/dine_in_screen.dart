@@ -1385,6 +1385,10 @@ class _DineInScreenState extends State<DineInScreen>
       return;
     }
 
+    if (!RegisterClosedDialog.checkCanTransact(context: context)) {
+      return;
+    }
+
     showDialog(
       context: context,
       barrierDismissible: false,

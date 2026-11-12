@@ -41,6 +41,7 @@ class AppConstants {
 
   static const String terminalsEndpoint = '/api/terminals';
   static const String sendReportEmailEndpoint = '/api/reports/send-email';
+  static const String syncSettingsEndpoint = '/api/settings/sync';
 
   // ── SharedPreferences Keys ───────────────────────
   static const String prefToken = 'auth_token';

@@ -11,6 +11,7 @@ import 'package:flutter_frontend/models/user_model.dart';
 import 'package:flutter_frontend/services/terminal_service.dart';
 import 'package:flutter_frontend/state/product_catalog.dart';
 import 'package:flutter_frontend/widgets/app_header.dart';
+import 'package:flutter_frontend/widgets/cash_float/drawer_status_pill.dart';
 import 'package:flutter_frontend/widgets/refresh_products_button.dart';
 import 'package:flutter_frontend/widgets/sidebar_widget.dart';
 
@@ -185,7 +186,7 @@ void main() {
       expect(find.byIcon(Icons.account_circle_outlined), findsOneWidget);
     });
 
-    testWidgets('header no longer carries terminal badge or live badge',
+    testWidgets('header no longer carries terminal badge, live badge, or cash drawer option',
         (tester) async {
       await _pumpHeader(tester);
 
@@ -193,6 +194,9 @@ void main() {
       expect(find.text('Offline'), findsNothing);
       expect(find.text('PRIMARY'), findsNothing);
       expect(find.text('SUB'), findsNothing);
+      expect(find.byType(DrawerStatusPill), findsNothing);
+      expect(find.text('Cash Drawer'), findsNothing);
+      expect(find.textContaining('Drawer:'), findsNothing);
     });
 
     testWidgets('profile dropdown shows the signed-in user and terminal name',
@@ -289,7 +293,48 @@ void main() {
       expect(find.text('Quick Sale'), findsOneWidget);
       expect(find.text('Kitchen In'), findsOneWidget);
       expect(find.text('Printers'), findsOneWidget);
+      expect(find.text('Cash Drawer'), findsOneWidget);
+      expect(find.text('Close Sale'), findsOneWidget);
       expect(find.text('Account'), findsOneWidget);
+    });
+
+    testWidgets('positions Cash Drawer immediately above Close Sale in sidebar',
+        (tester) async {
+      PosSection? tapped;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Row(
+              children: [
+                SidebarWidget(
+                  selectedSection: PosSection.quickSale,
+                  isListView: true,
+                  primarySections: kSidebarPrimarySections,
+                  bottomSections: kSidebarBottomSections,
+                  onSectionSelected: (section) => tapped = section,
+                  onToggleToList: () {},
+                  onToggleToGrid: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final drawerIndex = kSidebarBottomSections.indexOf(PosSection.cashDrawer);
+      final closeSaleIndex = kSidebarBottomSections.indexOf(PosSection.closeSale);
+      expect(drawerIndex, isNonNegative);
+      expect(closeSaleIndex, drawerIndex + 1);
+
+      final printersRect = tester.getRect(find.text('Printers'));
+      final drawerRect = tester.getRect(find.text('Cash Drawer'));
+      final closeSaleRect = tester.getRect(find.text('Close Sale'));
+      expect(printersRect.bottom, lessThanOrEqualTo(drawerRect.top));
+      expect(drawerRect.bottom, lessThanOrEqualTo(closeSaleRect.top));
+
+      await tester.tap(find.text('Cash Drawer'));
+      expect(tapped, PosSection.cashDrawer);
     });
 
     testWidgets('no longer carries the sections moved into the header',
@@ -374,6 +419,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byIcon(Icons.view_list_rounded), findsOneWidget);
+      expect(find.byTooltip('Cash Drawer'), findsOneWidget);
       await tester.tap(find.byIcon(Icons.view_list_rounded));
       expect(toggledToList, isTrue);
     });

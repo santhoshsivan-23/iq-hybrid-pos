@@ -113,7 +113,7 @@ class FloorTableRepository {
       // Parallel fetch — floors and tables together.
       final results = await Future.wait([
         FloorTableService.instance.getFloors(forceApi: true),
-        FloorTableService.instance.getTables(),
+        FloorTableService.instance.getTables(forceApi: true),
       ]);
 
       final floorsResult = results[0];
@@ -154,6 +154,27 @@ class FloorTableRepository {
   }
 
   // ── Targeted local mutations ───────────────────────
+
+  /// Stores already-synced floors and tables into the local cache without
+  /// issuing network requests.
+  Future<void> saveFloorPlanLocally({
+    required String businessId,
+    required List<FloorModel> floors,
+    required List<TableModel> tables,
+    DateTime? syncedAt,
+  }) async {
+    await _ensureCacheOpen();
+    final effectiveSyncedAt = syncedAt ?? DateTime.now();
+    await _withCacheTimeout(() => cache.retainOnly(businessId));
+    await _withCacheTimeout(
+      () => cache.replaceFloorPlan(
+        businessId: businessId,
+        floors: floors,
+        tables: tables,
+        syncedAt: effectiveSyncedAt,
+      ),
+    );
+  }
 
   /// Updates only the status fields for one table — no network call.
   Future<void> updateTableLocally({

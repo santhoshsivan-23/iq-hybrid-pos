@@ -12,7 +12,8 @@ import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
 import '../widgets/app_header.dart';
 import '../widgets/cash_float/close_shift_dialog.dart';
-import '../widgets/cash_float/open_shift_dialog.dart';
+import '../widgets/cash_float/drawer_status_pill.dart';
+import '../widgets/cash_float/register_closed_dialog.dart';
 import '../widgets/sidebar_widget.dart';
 import '../screens/barcode_scanner_screen.dart';
 import '../screens/quick_sale_screen.dart';
@@ -106,6 +107,10 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   void _selectSection(PosSection section) {
+    if (section == PosSection.cashDrawer) {
+      DrawerStatusPill.openMenu(context);
+      return;
+    }
     if (section == PosSection.closeSale) {
       _handleCloseSale();
       return;
@@ -154,45 +159,7 @@ class _MainScreenState extends State<MainScreen> {
 
     final activeShift = CashFloatService.instance.currentShift.value;
     if (activeShift == null) {
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: Colors.white,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: Row(
-            children: [
-              const Icon(Icons.info_outline_rounded, color: AppConstants.posGreen),
-              const SizedBox(width: 10),
-              Text(
-                'No Active Shift',
-                style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16),
-              ),
-            ],
-          ),
-          content: Text(
-            'No cash register shift is currently active to close. Would you like to open a new shift?',
-            style: GoogleFonts.inter(fontSize: 13.5),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium)),
-            ),
-            ElevatedButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                OpenShiftDialog.show(context);
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppConstants.posGreen,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              ),
-              child: const Text('Open Register'),
-            ),
-          ],
-        ),
-      );
+      await RegisterClosedDialog.showSetupPrompt(context);
       return;
     }
 
@@ -244,6 +211,7 @@ class _MainScreenState extends State<MainScreen> {
         return BarcodeScannerScreen(onMenuToggle: _toggleSidebar);
       case PosSection.printers:
         return PrintersScreen(onMenuToggle: _toggleSidebar);
+      case PosSection.cashDrawer:
       case PosSection.closeSale:
         return const QuickSaleScreen();
       case PosSection.account:

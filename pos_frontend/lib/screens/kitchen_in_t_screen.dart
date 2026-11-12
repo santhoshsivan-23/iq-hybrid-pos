@@ -206,6 +206,9 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
   Future<void> _moveToKitchen(Map<String, dynamic> order) async {
     final orderId = AppConstants.parseInt(order['id']);
     if (_busyIds.contains(orderId)) return;
+    if (!RegisterClosedDialog.checkCanTransact(context: context)) {
+      return;
+    }
     setState(() => _busyIds.add(orderId));
 
     final res = await OrderService.instance.updateOrderStatus(
@@ -217,10 +220,17 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
 
     if (res['success'] != true) {
       setState(() => _finishWrite(orderId));
-      _showSnackBar(
-        res['message'] as String? ?? 'Could not update the order.',
-        isError: true,
-      );
+      if (res['register_closed'] == true) {
+        RegisterClosedDialog.handleRegisterClosedResponse(
+          context,
+          customMessage: res['message'] as String?,
+        );
+      } else {
+        _showSnackBar(
+          res['message'] as String? ?? 'Could not update the order.',
+          isError: true,
+        );
+      }
       return;
     }
 

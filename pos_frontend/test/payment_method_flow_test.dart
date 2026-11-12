@@ -235,6 +235,101 @@ void main() {
 
       expect(find.text('Cash'), findsOneWidget);
     });
+
+    testWidgets(
+        'reads synced payment types from SharedPreferences with ZERO /api/payment-methods API calls across repeated order completions',
+        (tester) async {
+      await SettingsService.instance.saveSyncedPaymentMethods([
+        {'id': 1, 'name': 'Cash', 'code': 'cash', 'available_in': 'Both', 'is_enabled': 1, 'display_order': 1},
+        {'id': 2, 'name': 'UPI / QR Pay', 'code': 'upi', 'available_in': 'POS', 'is_enabled': 1, 'display_order': 2},
+        {'id': 3, 'name': 'Web Wallet', 'code': 'web_wallet', 'available_in': 'Smart Ordering', 'is_enabled': 1, 'display_order': 3},
+        {'id': 4, 'name': 'Legacy Card', 'code': 'card', 'available_in': 'POS', 'is_enabled': 0, 'display_order': 4},
+      ]);
+
+      var apiCalls = 0;
+      SettingsService.instance.client = MockClient((request) async {
+        apiCalls++;
+        return _utf8Json({'success': false, 'message': 'Should not be called'}, statusCode: 500);
+      });
+
+      String? captured = '__UNSET__';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () async {
+                  captured = await showPaymentMethodSelectionDialog(
+                    context,
+                    orderNumber: 'ORD-707',
+                    subtitle: 'Quick Sale',
+                    grandTotal: 250.0,
+                  );
+                },
+                child: const Text('Open Popup'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open Popup'));
+      await tester.pumpAndSettle();
+
+      expect(captured, '__UNSET__');
+      expect(find.text('Select Payment Type'), findsOneWidget);
+      expect(find.text('Cash'), findsOneWidget);
+      expect(find.text('UPI / QR Pay'), findsOneWidget);
+      expect(find.text('Web Wallet'), findsNothing);
+      expect(find.text('Legacy Card'), findsNothing);
+      expect(apiCalls, 0);
+
+      await tester.tap(find.text('UPI / QR Pay'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm & Complete'));
+      await tester.pumpAndSettle();
+      expect(captured, 'UPI / QR Pay');
+
+      // Re-open PaymentMethodSelectionDialog for a second Complete Order click -> still 0 API calls.
+      await tester.tap(find.text('Open Popup'));
+      await tester.pumpAndSettle();
+      expect(find.text('Cash'), findsOneWidget);
+      expect(find.text('UPI / QR Pay'), findsOneWidget);
+      expect(apiCalls, 0);
+    });
+
+    testWidgets(
+        'caches first fetched payment methods into SharedPreferences so subsequent Complete Order opens avoid repeated API calls',
+        (tester) async {
+      var apiCalls = 0;
+      SettingsService.instance.client = MockClient((request) async {
+        apiCalls++;
+        return _utf8Json({
+          'success': true,
+          'payment_methods': [
+            {'id': 1, 'name': 'Cash', 'code': 'cash', 'available_in': 'Both', 'is_enabled': 1},
+            {'id': 2, 'name': 'Card', 'code': 'card', 'available_in': 'POS', 'is_enabled': 1},
+          ],
+        });
+      });
+
+      await openDialog(tester);
+      expect(apiCalls, 1);
+      expect(find.text('Cash'), findsOneWidget);
+      expect(find.text('Card'), findsOneWidget);
+
+      await tester.tap(find.text('Card'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm & Complete'));
+      await tester.pumpAndSettle();
+
+      // Open again -> reads locally cached SharedPreferences with 0 additional API calls
+      await tester.tap(find.text('Open Popup'));
+      await tester.pumpAndSettle();
+      expect(find.text('Cash'), findsOneWidget);
+      expect(find.text('Card'), findsOneWidget);
+      expect(apiCalls, 1);
+    });
   });
 
   group('ReceiptOrder & ESC/POS paymentMethod', () {

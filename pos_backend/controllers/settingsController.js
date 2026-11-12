@@ -60,7 +60,76 @@ async function updateSetting(req, res) {
   }
 }
 
+// GET /api/settings/sync
+// Fetches Taxes/Settings, Floors, Tables, and Payment Types in one round trip
+// for local POS storage (SharedPreferences).
+async function syncSettings(req, res) {
+  try {
+    const [
+      [settingRows],
+      [floors],
+      [tables],
+      [paymentMethods],
+    ] = await Promise.all([
+      db.execute('SELECT setting_key, setting_value FROM settings'),
+      db.execute(
+        `SELECT f.*, COUNT(t.id) AS table_count
+           FROM floors f
+           LEFT JOIN tables t ON f.id = t.floor_id
+          GROUP BY f.id
+          ORDER BY f.id ASC`
+      ),
+      db.execute(
+        `SELECT t.*, f.name AS floor_name,
+                (SELECT COUNT(*) FROM orders o WHERE o.table_id = t.id AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn')) > 0 AS has_active_order,
+                (SELECT o.id FROM orders o WHERE o.table_id = t.id AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn') ORDER BY o.id DESC LIMIT 1) AS active_order_id,
+                (SELECT o.order_number FROM orders o WHERE o.table_id = t.id AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn') ORDER BY o.id DESC LIMIT 1) AS active_order_number
+           FROM tables t
+           JOIN floors f ON t.floor_id = f.id
+          ORDER BY t.id ASC`
+      ),
+      db.execute('SELECT * FROM payment_methods ORDER BY display_order ASC, id ASC'),
+    ]);
+
+    const settingsObj = {};
+    settingRows.forEach((row) => {
+      settingsObj[row.setting_key] = row.setting_value;
+    });
+
+    const parsedTax = parseFloat(settingsObj.tax_percentage);
+    const taxPercentage = Number.isFinite(parsedTax) ? parsedTax : 5.0;
+
+    const rawBaseUrl = settingsObj.smart_ordering_base_url;
+    const baseUrl = rawBaseUrl && String(rawBaseUrl).trim()
+      ? String(rawBaseUrl).trim().replace(/\/+$/, '')
+      : 'http://localhost:5173';
+
+    const formattedTables = tables.map((t) => ({
+      ...t,
+      has_active_order: Boolean(t.has_active_order),
+      qr_url: `${baseUrl}/?tableId=${t.id}`,
+    }));
+
+    return res.status(200).json({
+      success: true,
+      synced_at: new Date().toISOString(),
+      settings: settingsObj,
+      tax_percentage: taxPercentage,
+      floors,
+      tables: formattedTables,
+      payment_methods: paymentMethods,
+    });
+  } catch (error) {
+    console.error('syncSettings error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to sync settings.',
+    });
+  }
+}
+
 module.exports = {
   getSettings,
   updateSetting,
+  syncSettings,
 };

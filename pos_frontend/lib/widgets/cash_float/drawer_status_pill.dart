@@ -7,7 +7,7 @@ import '../../services/terminal_service.dart';
 import '../../utils/currency.dart';
 import 'cash_movement_dialog.dart';
 import 'close_shift_dialog.dart';
-import 'open_shift_dialog.dart';
+import 'register_closed_dialog.dart';
 import '../../screens/cash_shifts_screen.dart';
 
 /// Interactive Header pill displaying real-time cash drawer status and balance.
@@ -18,13 +18,19 @@ class DrawerStatusPill extends StatelessWidget {
 
   const DrawerStatusPill({super.key, this.showLabel = true});
 
-  void _showDrawerMenu(BuildContext context, CashShiftModel? shift, bool isPrimary) {
-    if (shift == null) {
-      if (isPrimary) {
-        OpenShiftDialog.show(context);
-      } else {
-        _showSubterminalAlert(context);
-      }
+  /// Opens the Cash Register Overview sheet when a shift is open, or prompts
+  /// to set up the Cash Register when closed.
+  static void openMenu(
+    BuildContext context, {
+    CashShiftModel? shift,
+    bool? isPrimary,
+  }) {
+    final activeShift = shift ?? CashFloatService.instance.currentShift.value;
+    final resolvedPrimary =
+        isPrimary ?? (TerminalService.instance.current?.isPrimary ?? false);
+
+    if (activeShift == null) {
+      RegisterClosedDialog.showSetupPrompt(context);
       return;
     }
 
@@ -35,35 +41,8 @@ class DrawerStatusPill extends StatelessWidget {
       isScrollControlled: true,
       builder: (ctx) => _DrawerActionSheet(
         parentContext: context,
-        initialShift: shift,
-        isPrimary: isPrimary,
-      ),
-    );
-  }
-
-  void _showSubterminalAlert(BuildContext context) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: [
-            const Icon(Icons.info_outline_rounded, color: Color(0xFFD97706)),
-            const SizedBox(width: 10),
-            Text('Cash Register Closed', style: GoogleFonts.inter(fontWeight: FontWeight.w700)),
-          ],
-        ),
-        content: Text(
-          'Cash Register is not opened for today. Please open the Cash Register from the Primary Terminal before proceeding with cash sales.',
-          style: GoogleFonts.inter(fontSize: 13.5),
-        ),
-        actions: [
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx),
-            style: ElevatedButton.styleFrom(backgroundColor: AppConstants.posGreen),
-            child: const Text('OK', style: TextStyle(color: Colors.white)),
-          ),
-        ],
+        initialShift: activeShift,
+        isPrimary: resolvedPrimary,
       ),
     );
   }
@@ -94,7 +73,11 @@ class DrawerStatusPill extends StatelessWidget {
         }
 
         return InkWell(
-          onTap: () => _showDrawerMenu(context, shift, isPrimary),
+          onTap: () => DrawerStatusPill.openMenu(
+            context,
+            shift: shift,
+            isPrimary: isPrimary,
+          ),
           borderRadius: BorderRadius.circular(12),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
