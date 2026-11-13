@@ -72,12 +72,60 @@
   }
 
   function fieldBlock(field, draft) {
+    var isStock = field.key === 'stock';
+    var isTracked = draft.track_stock === 'true' || draft.track_stock === true;
+    var labelHtml = escapeHtml(field.label);
+    if (isStock && isTracked) {
+      labelHtml += ' <span style="color:var(--red,#ef4444);">*</span>';
+    } else if (field.required) {
+      labelHtml += ' *';
+    }
+
+    var hintHtml = '';
+    if (isStock) {
+      hintHtml = '<span class="hint stock-hint">' +
+        (isTracked ? 'Deducted automatically on every sale.' : 'Disabled — product has unlimited stock.') +
+        '</span>';
+    } else if (field.key === 'track_stock') {
+      hintHtml = '<span class="hint">Toggle between unlimited and quantity tracking.</span>';
+    }
+
     return (
       '<div class="field">' +
-        '<label>' + escapeHtml(field.label) + (field.required ? ' *' : '') + '</label>' +
+        '<label>' + labelHtml + '</label>' +
         fieldControl(field, draft, false) +
+        hintHtml +
       '</div>'
     );
+  }
+
+  function updateStockFieldState(container, isTracked) {
+    var stockInput = container.querySelector('input[data-field="stock"]');
+    if (!stockInput) return;
+    var stockField = stockInput.closest('.field');
+    var stockLabel = stockField ? stockField.querySelector('label') : null;
+    var hint = stockField ? stockField.querySelector('.stock-hint') : null;
+
+    if (isTracked) {
+      stockInput.disabled = false;
+      stockInput.style.background = '';
+      stockInput.style.cursor = '';
+      stockInput.placeholder = '0';
+      if (stockLabel) stockLabel.innerHTML = 'Stock Quantity <span style="color:var(--red,#ef4444);">*</span>';
+      if (hint) {
+        hint.textContent = 'Deducted automatically on every sale.';
+      }
+    } else {
+      stockInput.disabled = true;
+      stockInput.style.background = 'var(--bg-card, #f3f4f6)';
+      stockInput.style.cursor = 'not-allowed';
+      stockInput.placeholder = '∞ Unlimited';
+      stockInput.value = '';
+      if (stockLabel) stockLabel.textContent = 'Stock Quantity';
+      if (hint) {
+        hint.textContent = 'Disabled — product has unlimited stock.';
+      }
+    }
   }
 
   function renderFields(container, draft) {
@@ -90,6 +138,7 @@
     }
     container.innerHTML = html;
     injectCategoryOptions(container, draft);
+    updateStockFieldState(container, draft.track_stock === 'true' || draft.track_stock === true);
   }
 
   function applyChange(target, into) {
@@ -343,10 +392,24 @@
     host.innerHTML =
       '<div class="table-wrap"><table><thead><tr>' +
         '<th>Product</th><th>Type</th><th>Category</th><th>Price</th>' +
-        '<th>Availability</th><th>Status</th><th class="actions-col">Actions</th>' +
+        '<th>Stock</th><th>Availability</th><th>Status</th><th class="actions-col">Actions</th>' +
       '</tr></thead><tbody>' +
       products.map(function (p) {
         var outOfStock = p.stock_status === 'OutOfStock';
+        var isTracked = p.track_stock === true || p.track_stock === 1 || p.track_stock === '1' || p.track_stock === 'true';
+        var stockBadge = '';
+        if (isTracked) {
+          var stockQty = p.stock !== null && p.stock !== undefined ? parseInt(p.stock, 10) : 0;
+          if (stockQty <= 0 || outOfStock) {
+            stockBadge = '<span class="badge badge-admin">0 in stock</span>';
+          } else if (stockQty <= 5) {
+            stockBadge = '<span class="badge badge-admin" style="background:#fef3c7;color:#b45309;border-color:#fde68a;">' + stockQty + ' left (low)</span>';
+          } else {
+            stockBadge = '<span class="badge badge-active">' + stockQty + ' in stock</span>';
+          }
+        } else {
+          stockBadge = '<span class="badge badge-staff" style="background:#f3f4f6;color:#6b7280;border:1px solid #e5e7eb;">∞ Unlimited</span>';
+        }
         var imgHtml = p.image_url
           ? '<img src="' + escapeHtml(Form.normalizeImageUrl(p.image_url)) + '" class="table-product-thumb" alt="" onerror="this.style.display=\'none\'" style="width:34px;height:34px;border-radius:6px;object-fit:cover;border:1px solid var(--border-soft);flex-shrink:0;" />'
           : '<div class="table-product-thumb-placeholder" style="width:34px;height:34px;border-radius:6px;background:var(--bg-card,#f3f4f6);display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--border-soft,#e5e7eb);flex-shrink:0;color:var(--text-light,#9ca3af);"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></div>';
@@ -369,6 +432,7 @@
           '<td>' + typeBadge(p.product_type || 'normal') + '</td>' +
           '<td>' + escapeHtml(p.category_name || categoryName(p.category_id)) + '</td>' +
           '<td>' + Number(p.price || 0).toFixed(2) + '</td>' +
+          '<td>' + stockBadge + '</td>' +
           '<td><span class="badge ' + (outOfStock ? 'badge-admin' : 'badge-active') + '">' +
             (outOfStock ? 'Out of Stock' : 'In Stock') + '</span></td>' +
           '<td><span class="badge ' + (p.status === 'Inactive' ? 'badge-inactive' : 'badge-active') +
@@ -596,6 +660,9 @@
       return;
     }
     applyChange(event.target, draft);
+    if (event.target.getAttribute('data-field') === 'track_stock') {
+      updateStockFieldState(fieldsHost, draft.track_stock === 'true' || draft.track_stock === true);
+    }
   });
   fieldsHost.addEventListener('input', function (event) {
     if (event.target.getAttribute('data-role') === 'image-file') return;
@@ -841,10 +908,26 @@
       });
     });
 
-    // Inject category options for any selects in bulk rows
+    // Inject category options and stock field state for bulk rows
     bulkRows.forEach(function (row, index) {
       var rowNode = bulkRowsHost.querySelector('[data-row="' + index + '"]');
-      if (rowNode) injectCategoryOptions(rowNode, row);
+      if (rowNode) {
+        injectCategoryOptions(rowNode, row);
+        var isTracked = row.track_stock === 'true' || row.track_stock === true;
+        var stockInput = rowNode.querySelector('input[data-field="stock"]');
+        if (stockInput) {
+          stockInput.disabled = !isTracked;
+          if (!isTracked) {
+            stockInput.style.background = 'var(--bg-card, #f3f4f6)';
+            stockInput.style.cursor = 'not-allowed';
+            stockInput.placeholder = '∞ Unlimited';
+          } else {
+            stockInput.style.background = '';
+            stockInput.style.cursor = '';
+            stockInput.placeholder = '0';
+          }
+        }
+      }
     });
   }
 
@@ -921,6 +1004,29 @@
     }
 
     if (!event.target.getAttribute('data-mod')) applyChange(event.target, row);
+
+    if (event.target.getAttribute('data-field') === 'track_stock') {
+      var isTracked = event.target.value === 'true';
+      var stockInput = found.node.querySelector('input[data-field="stock"]');
+      if (stockInput) {
+        stockInput.disabled = !isTracked;
+        if (!isTracked) {
+          stockInput.style.background = 'var(--bg-card, #f3f4f6)';
+          stockInput.style.cursor = 'not-allowed';
+          stockInput.placeholder = '∞ Unlimited';
+          stockInput.value = '';
+          row.stock = '';
+        } else {
+          stockInput.style.background = '';
+          stockInput.style.cursor = '';
+          stockInput.placeholder = '0';
+          if (!row.stock) {
+            stockInput.value = '0';
+            row.stock = '0';
+          }
+        }
+      }
+    }
   });
 
   bulkRowsHost.addEventListener('click', function (event) {

@@ -766,6 +766,17 @@ class _DineInScreenState extends State<DineInScreen>
     // steppers on a cart line and the modifier popup both land here too, so a
     // dish that sells out while an order is open cannot be topped up.
     if (!product.isSellable) return;
+    if (product.trackStock) {
+      final currentInCart = _getQty(product.id);
+      final maxAvailable = product.stock ?? 0;
+      if (currentInCart + quantity > maxAvailable) {
+        _showSnackBar(
+          'Cannot add more "${product.name}". Only $maxAvailable available in stock ($currentInCart already on table).',
+          isError: true,
+        );
+        return;
+      }
+    }
     final state = _stateFor(_cartTable!.id);
     String? removedMsg;
     setState(() {
@@ -1422,6 +1433,17 @@ class _DineInScreenState extends State<DineInScreen>
   void _incrementLine(_DineInCartItem item) {
     if (_cartTable == null) return;
     if (!item.product.isSellable) return;
+    if (item.product.trackStock) {
+      final currentInCart = _getQty(item.product.id);
+      final maxAvailable = item.product.stock ?? 0;
+      if (currentInCart + 1 > maxAvailable) {
+        _showSnackBar(
+          'Cannot add more "${item.product.name}". Only $maxAvailable available in stock.',
+          isError: true,
+        );
+        return;
+      }
+    }
     final state = _stateFor(_cartTable!.id);
     String? removedMsg;
     setState(() {
@@ -3308,13 +3330,41 @@ class _DineInScreenState extends State<DineInScreen>
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
-                Text(
-                  formatCurrency(product.price),
-                  style: GoogleFonts.inter(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w800,
-                    color: AppConstants.posGreen,
-                  ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      formatCurrency(product.price),
+                      style: GoogleFonts.inter(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                        color: AppConstants.posGreen,
+                      ),
+                    ),
+                    if (product.trackStock)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: (product.stock ?? 0) <= 5
+                              ? const Color(0xFFFEE2E2)
+                              : const Color(0xFFF3F4F6),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          '${product.stock ?? 0} left',
+                          style: GoogleFonts.inter(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            color: (product.stock ?? 0) <= 5
+                                ? Colors.red.shade700
+                                : AppConstants.posTextLight,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ],
             ),
@@ -3395,14 +3445,39 @@ class _DineInScreenState extends State<DineInScreen>
             ),
           ),
 
-          // Bottom Row: Price
-          Text(
-            formatCurrency(product.price),
-            style: GoogleFonts.inter(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w800,
-              color: AppConstants.posGreen,
-            ),
+          // Bottom Row: Price & Stock
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                formatCurrency(product.price),
+                style: GoogleFonts.inter(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w800,
+                  color: AppConstants.posGreen,
+                ),
+              ),
+              if (product.trackStock)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: (product.stock ?? 0) <= 5
+                        ? const Color(0xFFFEE2E2)
+                        : const Color(0xFFF3F4F6),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    '${product.stock ?? 0} left',
+                    style: GoogleFonts.inter(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: (product.stock ?? 0) <= 5
+                          ? Colors.red.shade700
+                          : AppConstants.posTextMedium,
+                    ),
+                  ),
+                ),
+            ],
           ),
         ],
       ),

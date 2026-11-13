@@ -5,7 +5,6 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/category_model.dart';
 import '../models/product_model.dart';
-import '../services/category_service.dart';
 import '../services/product_lookup_service.dart';
 import '../services/product_service.dart';
 import '../state/product_catalog.dart';
@@ -63,6 +62,8 @@ class _InventoryScreenState extends State<InventoryScreen>
 
   final _brandCtrl = TextEditingController();
   final _priceCtrl = TextEditingController();
+  final _stockCtrl = TextEditingController();
+  bool _trackStock = false;
 
   /// URL of the uploaded product image, set by [ImageUploadField]. Images only
   /// ever arrive by uploading a file from the device — never by pasting a link.
@@ -110,6 +111,7 @@ class _InventoryScreenState extends State<InventoryScreen>
     _skuCtrl.dispose();
     _brandCtrl.dispose();
     _priceCtrl.dispose();
+    _stockCtrl.dispose();
     _comboSearchCtrl.dispose();
     _clearModifierControllers();
     super.dispose();
@@ -163,6 +165,10 @@ class _InventoryScreenState extends State<InventoryScreen>
       _FormFieldItem(controller: _subtitleCtrl, label: 'Subtitle / Collection Name', isNumeric: false),
       _FormFieldItem(controller: _priceCtrl, label: 'Base Price', isNumeric: true),
     ];
+
+    if (_trackStock) {
+      list.add(_FormFieldItem(controller: _stockCtrl, label: 'Stock Quantity', isNumeric: true));
+    }
 
     if (_currentProductType == 'modifier') {
       for (int i = 0; i < _modNameCtrls.length; i++) {
@@ -459,6 +465,10 @@ class _InventoryScreenState extends State<InventoryScreen>
       _skuCtrl.text = product?.sku ?? '';
       _brandCtrl.text = product?.brand ?? '';
       _priceCtrl.text = product != null ? product.price.toString() : '';
+      _trackStock = product?.trackStock ?? false;
+      _stockCtrl.text = product?.trackStock == true && product?.stock != null
+          ? product!.stock.toString()
+          : '';
       _productImageUrl = product?.imageUrl;
       _selectedCategoryId = product?.categoryId;
       _productStatus = product?.status ?? 'Active';
@@ -554,6 +564,8 @@ class _InventoryScreenState extends State<InventoryScreen>
         : null;
 
     final Map<String, dynamic> res;
+    final int? parsedStock = _trackStock ? int.tryParse(_stockCtrl.text.trim()) : null;
+
     if (_editingProduct != null) {
       res = await ProductService.instance.updateProduct(
         id: _editingProduct!.id,
@@ -563,6 +575,8 @@ class _InventoryScreenState extends State<InventoryScreen>
         sku: _skuCtrl.text.trim(),
         brand: _brandCtrl.text.trim(),
         price: price,
+        trackStock: _trackStock,
+        stock: parsedStock,
         status: _productStatus,
         imageUrl: imgUrl,
         productType: _currentProductType,
@@ -579,6 +593,8 @@ class _InventoryScreenState extends State<InventoryScreen>
         sku: _skuCtrl.text.trim(),
         brand: _brandCtrl.text.trim(),
         price: price,
+        trackStock: _trackStock,
+        stock: parsedStock,
         status: _productStatus,
         imageUrl: imgUrl,
         productType: _currentProductType,
@@ -736,10 +752,24 @@ class _InventoryScreenState extends State<InventoryScreen>
     final inStock = product.isInStock;
     final color = inStock ? AppConstants.posGreen : AppConstants.posRed;
 
+    final String displayLabel;
+    if (!product.trackStock) {
+      displayLabel = inStock ? 'In Stock (∞)' : 'Out of Stock';
+    } else {
+      final qty = product.stock ?? 0;
+      if (!inStock || qty <= 0) {
+        displayLabel = '0 (Out of Stock)';
+      } else {
+        displayLabel = '$qty in stock';
+      }
+    }
+
+    final String tooltipMsg = product.trackStock
+        ? 'Tracked: ${product.stock ?? 0} units available. Tap to toggle availability or use Adjust Stock icon.'
+        : (inStock ? 'Unlimited stock (∞) — tap to mark out of stock' : 'Out of stock — tap to restore');
+
     return Tooltip(
-      message: inStock
-          ? 'In stock — tap to mark out of stock'
-          : 'Out of stock — tap to restore',
+      message: tooltipMsg,
       child: MouseRegion(
         cursor: isBusy ? SystemMouseCursors.wait : SystemMouseCursors.click,
         child: GestureDetector(
@@ -778,7 +808,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                 // of forcing the row wider than the cell.
                 Flexible(
                   child: Text(
-                    inStock ? 'In Stock' : 'Out of Stock',
+                    displayLabel,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     softWrap: false,
@@ -793,6 +823,105 @@ class _InventoryScreenState extends State<InventoryScreen>
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Future<void> _showQuickAdjustStockDialog(ProductModel product) async {
+    final ctrl = TextEditingController();
+    String mode = 'add'; // 'add' or 'set'
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                const Icon(Icons.inventory_2_outlined, color: Color(0xFF2563EB)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Adjust Stock — ${product.name}',
+                    style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Current Stock: ${product.stock ?? 0} units',
+                  style: GoogleFonts.inter(fontSize: 13, color: const Color(0xFF4B5563), fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    ChoiceChip(
+                      label: const Text('Add Stock (+)'),
+                      selected: mode == 'add',
+                      onSelected: (sel) => setDlgState(() => mode = 'add'),
+                    ),
+                    const SizedBox(width: 8),
+                    ChoiceChip(
+                      label: const Text('Set New Total (=)'),
+                      selected: mode == 'set',
+                      onSelected: (sel) => setDlgState(() => mode = 'set'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: ctrl,
+                  keyboardType: TextInputType.number,
+                  autofocus: true,
+                  decoration: InputDecoration(
+                    labelText: mode == 'add' ? 'Quantity to Add' : 'New Total Stock Count',
+                    hintText: mode == 'add' ? 'e.g. 20' : 'e.g. 100',
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () async {
+                  final qty = int.tryParse(ctrl.text.trim());
+                  if (qty == null || qty < 0) return;
+                  Navigator.pop(ctx);
+
+                  final res = await ProductService.instance.adjustStock(
+                    id: product.id,
+                    adjustment: mode == 'add' ? qty : null,
+                    newStock: mode == 'set' ? qty : null,
+                    notes: mode == 'add' ? 'Quick restock' : 'Quick set stock',
+                  );
+
+                  if (res['success'] == true) {
+                    final saved = res['product'];
+                    if (saved is Map) {
+                      ProductCatalog.instance.saveProduct(
+                        ProductModel.fromJson(Map<String, dynamic>.from(saved)),
+                      );
+                    }
+                    _showSnackBar('Stock updated successfully!');
+                  } else {
+                    _showSnackBar(res['message']?.toString() ?? 'Failed to update stock');
+                  }
+                },
+                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF2563EB)),
+                child: const Text('Save', style: TextStyle(color: Colors.white)),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -1675,6 +1804,14 @@ class _InventoryScreenState extends State<InventoryScreen>
                                 children: [
                                   Flexible(child: _buildStockToggle(product)),
                                   const SizedBox(width: 2),
+                                  if (product.trackStock)
+                                    _iconAction(
+                                      icon: Icons.add_circle_outline_rounded,
+                                      color: const Color(0xFF10B981),
+                                      tooltip: 'Quick Adjust Stock',
+                                      onPressed: () =>
+                                          _showQuickAdjustStockDialog(product),
+                                    ),
                                   _iconAction(
                                     icon: Icons.edit_outlined,
                                     color: const Color(0xFF3B82F6),
@@ -2902,6 +3039,109 @@ class _InventoryScreenState extends State<InventoryScreen>
                         }
                         return null;
                       },
+                    ),
+                    const SizedBox(height: 18),
+
+                    // ── STOCK MANAGEMENT (Tracked vs Unlimited) ──
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: _trackStock
+                            ? const Color(0xFFEFF6FF)
+                            : const Color(0xFFF9FAFB),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: _trackStock
+                              ? const Color(0xFF93C5FD)
+                              : const Color(0xFFE5E7EB),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                _trackStock
+                                    ? Icons.inventory_2_rounded
+                                    : Icons.all_inclusive_rounded,
+                                size: 20,
+                                color: _trackStock
+                                    ? const Color(0xFF2563EB)
+                                    : const Color(0xFF6B7280),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  'Track Stock Quantity',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                    color: const Color(0xFF1F2937),
+                                  ),
+                                ),
+                              ),
+                              Switch.adaptive(
+                                value: _trackStock,
+                                activeColor: const Color(0xFF2563EB),
+                                onChanged: (val) {
+                                  setState(() {
+                                    _trackStock = val;
+                                    if (!val) {
+                                      _stockCtrl.clear();
+                                    }
+                                  });
+                                },
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            _trackStock
+                                ? 'Counted stock: quantity will deduct when sold and sync across all terminals.'
+                                : 'Stock tracking disabled — product has unlimited / infinite stock.',
+                            style: GoogleFonts.inter(
+                              fontSize: 12,
+                              color: const Color(0xFF6B7280),
+                            ),
+                          ),
+                          if (_trackStock) ...[
+                            const SizedBox(height: 14),
+                            _drawerLabel('Available Stock Quantity *'),
+                            TextFormField(
+                              controller: _stockCtrl,
+                              keyboardType: TextInputType.none,
+                              showCursor: true,
+                              onTap: () => _activateKeyboard(
+                                controller: _stockCtrl,
+                                label: 'Stock Quantity',
+                                isNumeric: true,
+                              ),
+                              style: GoogleFonts.inter(
+                                fontSize: 14,
+                                color: Colors.black,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              decoration: _drawerInputDeco(
+                                'e.g. 50',
+                                isActive: _activeInputCtrl == _stockCtrl &&
+                                    _isKeyboardOpen,
+                              ),
+                              validator: (v) {
+                                if (!_trackStock) return null;
+                                if (v == null || v.trim().isEmpty) {
+                                  return 'Stock quantity required';
+                                }
+                                final parsed = int.tryParse(v.trim());
+                                if (parsed == null || parsed < 0) {
+                                  return 'Enter a valid non-negative integer';
+                                }
+                                return null;
+                              },
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 18),
 

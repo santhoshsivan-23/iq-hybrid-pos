@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { emitToBusiness } = require('../socket');
 
 // ─────────────────────────────────────────
 // ENSURE TABLES & COLUMNS EXIST
@@ -257,6 +258,8 @@ async function formatProduct(p) {
   const product = { ...p };
   product.price = parseFloat(product.price) || 0.0;
   product.product_type = product.product_type || 'normal';
+  product.track_stock = Boolean(product.track_stock);
+  product.stock = product.track_stock ? (parseInt(product.stock, 10) || 0) : null;
   // Rows written before this column existed read as null; the menu treats a
   // product as sellable unless it has been marked otherwise.
   product.stock_status = normalizeStockStatus(product.stock_status);
@@ -291,6 +294,7 @@ async function addProduct(req, res) {
       brand,
       price,
       stock = 0,
+      track_stock = false,
       status = 'Active',
       stock_status,
       image_url,
@@ -325,7 +329,14 @@ async function addProduct(req, res) {
     const trimmedBrand = brand ? String(brand).trim() : null;
     const trimmedImageUrl = normalizeImageUrl(image_url);
     const productPrice = parseFloat(price);
-    const productStock = parseInt(stock, 10) || 0;
+
+    const trackStockBool = track_stock === true || track_stock === 1 || track_stock === '1' || track_stock === 'true';
+    const trackStockVal = trackStockBool ? 1 : 0;
+    const productStock = trackStockBool ? Math.max(0, parseInt(stock, 10) || 0) : 0;
+    const productStockStatus = trackStockBool
+      ? (productStock > 0 ? (stock_status ? normalizeStockStatus(stock_status) : 'InStock') : 'OutOfStock')
+      : normalizeStockStatus(stock_status, 'InStock');
+
     const productStatus = status === 'Inactive' ? 'Inactive' : 'Active';
     const catId = category_id ? parseInt(category_id, 10) : null;
 
@@ -349,8 +360,8 @@ async function addProduct(req, res) {
 
     const [result] = await db.execute(
       `INSERT INTO products
-        (name, subtitle, category_id, sku, barcode, brand, price, stock, status, stock_status, image_url, product_type)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (name, subtitle, category_id, sku, barcode, brand, price, stock, track_stock, status, stock_status, image_url, product_type)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         trimmedName,
         trimmedSubtitle,
@@ -360,14 +371,28 @@ async function addProduct(req, res) {
         trimmedBrand,
         productPrice,
         productStock,
+        trackStockVal,
         productStatus,
-        normalizeStockStatus(stock_status),
+        productStockStatus,
         trimmedImageUrl,
         validProductType,
       ]
     );
 
     const productId = result.insertId;
+    const bId = (req.user && req.user.business_id) ? String(req.user.business_id).trim() : '100';
+
+    if (trackStockBool && productStock > 0) {
+      try {
+        await db.execute(
+          `INSERT INTO stock_movements (business_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
+           VALUES (?, ?, ?, 'Initial', ?, 0, ?, 'Product created')`,
+          [bId, productId, req.user?.id || null, productStock, productStock]
+        );
+      } catch (smErr) {
+        console.error('Failed to log stock movement on addProduct:', smErr.message);
+      }
+    }
 
     // Handle Modifiers
     if (validProductType === 'modifier' && Array.isArray(modifiers) && modifiers.length > 0) {
@@ -406,6 +431,21 @@ async function addProduct(req, res) {
 
     const formattedProduct = await formatProduct(newProd[0]);
 
+    try {
+      emitToBusiness(bId, 'product.created', formattedProduct);
+      if (formattedProduct.track_stock) {
+        emitToBusiness(bId, 'stock.updated', {
+          business_id: bId,
+          updates: [{
+            product_id: formattedProduct.id,
+            stock: formattedProduct.stock,
+            track_stock: true,
+            stock_status: formattedProduct.stock_status,
+          }],
+        });
+      }
+    } catch (_) {}
+
     return res.status(201).json({
       success: true,
       message: 'Product created successfully.',
@@ -425,7 +465,7 @@ async function addProduct(req, res) {
 // ─────────────────────────────────────────
 async function getProducts(req, res) {
   try {
-    const { page = 1, limit = 20, search = '', status = '', category_id = '', product_type = '', product_type_not = '' } = req.query;
+    const { page = 1, limit = 20, search = '', status = '', category_id = '', product_type = '', product_type_not = '', updated_since = '' } = req.query;
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.max(1, parseInt(limit, 10) || 20);
@@ -467,6 +507,14 @@ async function getProducts(req, res) {
     if (product_type_not && ['normal', 'modifier', 'combo'].includes(product_type_not)) {
       whereClauses.push('p.product_type != ?');
       queryParams.push(product_type_not);
+    }
+
+    if (updated_since && String(updated_since).trim() !== '') {
+      const parsedSince = new Date(updated_since);
+      if (!isNaN(parsedSince.getTime())) {
+        whereClauses.push('p.updated_at > ?');
+        queryParams.push(parsedSince);
+      }
     }
 
     if (whereClauses.length > 0) {
@@ -639,6 +687,7 @@ async function updateProduct(req, res) {
       brand,
       price,
       stock,
+      track_stock,
       status,
       stock_status,
       image_url,
@@ -648,7 +697,7 @@ async function updateProduct(req, res) {
     } = req.body;
 
     const [existing] = await db.execute(
-      'SELECT id, stock_status, barcode FROM products WHERE id = ?',
+      'SELECT id, stock, track_stock, stock_status, barcode FROM products WHERE id = ?',
       [id]
     );
     if (existing.length === 0) {
@@ -690,18 +739,36 @@ async function updateProduct(req, res) {
     const trimmedBrand = brand ? String(brand).trim() : null;
     const trimmedImageUrl = image_url === undefined ? normalizeImageUrl(existing[0].image_url) : normalizeImageUrl(image_url);
     const productPrice = parseFloat(price);
-    const productStock = stock !== undefined ? parseInt(stock, 10) : 0;
+
+    const trackStockProvided = track_stock !== undefined;
+    const trackStockBool = trackStockProvided
+      ? (track_stock === true || track_stock === 1 || track_stock === '1' || track_stock === 'true')
+      : Boolean(existing[0].track_stock);
+    const trackStockVal = trackStockBool ? 1 : 0;
+
+    let productStock = 0;
+    if (trackStockBool) {
+      productStock = stock !== undefined ? Math.max(0, parseInt(stock, 10) || 0) : (parseInt(existing[0].stock, 10) || 0);
+    }
+
     const productStatus = status === 'Inactive' ? 'Inactive' : 'Active';
     const catId = category_id ? parseInt(category_id, 10) : null;
 
-    // Availability is left alone when the edit form does not send it. The
-    // product drawer has no availability control — it is toggled from the
-    // Inventory list — so defaulting here would quietly put a sold-out dish
-    // back on the menu every time someone corrected its price.
-    const productStockStatus = normalizeStockStatus(
-      stock_status,
-      normalizeStockStatus(existing[0].stock_status)
-    );
+    let productStockStatus;
+    if (trackStockBool) {
+      if (productStock === 0) {
+        productStockStatus = 'OutOfStock';
+      } else {
+        productStockStatus = stock_status !== undefined
+          ? normalizeStockStatus(stock_status)
+          : (existing[0].stock_status === 'OutOfStock' ? 'InStock' : existing[0].stock_status);
+      }
+    } else {
+      productStockStatus = normalizeStockStatus(
+        stock_status,
+        normalizeStockStatus(existing[0].stock_status)
+      );
+    }
 
     const conflict = await skuConflict(trimmedSku, id);
     if (conflict) {
@@ -723,7 +790,7 @@ async function updateProduct(req, res) {
 
     await db.execute(
       `UPDATE products
-       SET name = ?, subtitle = ?, category_id = ?, sku = ?, barcode = ?, brand = ?, price = ?, stock = ?, status = ?, stock_status = ?, image_url = ?, product_type = ?
+       SET name = ?, subtitle = ?, category_id = ?, sku = ?, barcode = ?, brand = ?, price = ?, stock = ?, track_stock = ?, status = ?, stock_status = ?, image_url = ?, product_type = ?
        WHERE id = ?`,
       [
         trimmedName,
@@ -734,6 +801,7 @@ async function updateProduct(req, res) {
         trimmedBrand,
         productPrice,
         productStock,
+        trackStockVal,
         productStatus,
         productStockStatus,
         trimmedImageUrl,
@@ -741,6 +809,20 @@ async function updateProduct(req, res) {
         id,
       ]
     );
+
+    const bId = (req.user && req.user.business_id) ? String(req.user.business_id).trim() : '100';
+    if (trackStockBool && productStock !== existing[0].stock) {
+      const qtyDiff = productStock - existing[0].stock;
+      try {
+        await db.execute(
+          `INSERT INTO stock_movements (business_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
+           VALUES (?, ?, ?, 'Adjustment', ?, ?, ?, 'Stock updated in product edit')`,
+          [bId, id, req.user?.id || null, qtyDiff, existing[0].stock, productStock]
+        );
+      } catch (smErr) {
+        console.error('Failed to log stock movement on updateProduct:', smErr.message);
+      }
+    }
 
     // Update Modifiers
     await db.execute('DELETE FROM product_modifiers WHERE product_id = ?', [id]);
@@ -781,6 +863,19 @@ async function updateProduct(req, res) {
 
     const formattedProduct = await formatProduct(updated[0]);
 
+    try {
+      emitToBusiness(bId, 'product.updated', formattedProduct);
+      emitToBusiness(bId, 'stock.updated', {
+        business_id: bId,
+        updates: [{
+          product_id: formattedProduct.id,
+          stock: formattedProduct.stock,
+          track_stock: formattedProduct.track_stock,
+          stock_status: formattedProduct.stock_status,
+        }],
+      });
+    } catch (_) {}
+
     return res.status(200).json({
       success: true,
       message: 'Product updated successfully.',
@@ -811,6 +906,11 @@ async function deleteProduct(req, res) {
     }
 
     await db.execute('DELETE FROM products WHERE id = ?', [id]);
+
+    const bId = (req.user && req.user.business_id) ? String(req.user.business_id).trim() : '100';
+    try {
+      emitToBusiness(bId, 'product.deleted', { product_id: parseInt(id, 10) });
+    } catch (_) {}
 
     return res.status(200).json({
       success: true,
@@ -849,7 +949,7 @@ async function updateStockStatus(req, res) {
     }
 
     const [existing] = await db.execute(
-      'SELECT id FROM products WHERE id = ?',
+      'SELECT id, track_stock, stock FROM products WHERE id = ?',
       [id]
     );
     if (existing.length === 0) {
@@ -872,12 +972,27 @@ async function updateStockStatus(req, res) {
       [id]
     );
 
+    const formattedProduct = await formatProduct(rows[0]);
+    const bId = (req.user && req.user.business_id) ? String(req.user.business_id).trim() : '100';
+
+    try {
+      emitToBusiness(bId, 'stock.updated', {
+        business_id: bId,
+        updates: [{
+          product_id: parseInt(id, 10),
+          stock: formattedProduct.stock,
+          track_stock: formattedProduct.track_stock,
+          stock_status: stock_status,
+        }],
+      });
+    } catch (_) {}
+
     return res.status(200).json({
       success: true,
       message: stock_status === 'OutOfStock'
         ? 'Product marked out of stock.'
         : 'Product marked in stock.',
-      product: await formatProduct(rows[0]),
+      product: formattedProduct,
     });
   } catch (error) {
     console.error('updateStockStatus error:', error);
@@ -888,6 +1003,94 @@ async function updateStockStatus(req, res) {
   }
 }
 
+// ─────────────────────────────────────────
+// PATCH /api/products/:id/adjust-stock - Quick stock count adjustment
+// ─────────────────────────────────────────
+async function adjustStock(req, res) {
+  try {
+    const { id } = req.params;
+    const { adjustment, new_stock, notes } = req.body;
+
+    const [rows] = await db.execute(
+      'SELECT id, name, track_stock, stock, stock_status FROM products WHERE id = ?',
+      [id]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Product not found.' });
+    }
+    const product = rows[0];
+    if (!product.track_stock) {
+      return res.status(400).json({ success: false, message: 'Stock tracking is not enabled for this product.' });
+    }
+
+    let finalStock = product.stock;
+    let qtyChanged = 0;
+    let changeType = 'Adjustment';
+
+    if (new_stock !== undefined && new_stock !== null) {
+      const parsedNew = Math.max(0, parseInt(new_stock, 10) || 0);
+      qtyChanged = parsedNew - product.stock;
+      finalStock = parsedNew;
+      changeType = qtyChanged >= 0 ? 'Restock' : 'Adjustment';
+    } else if (adjustment !== undefined && adjustment !== null) {
+      const parsedAdj = parseInt(adjustment, 10) || 0;
+      qtyChanged = parsedAdj;
+      finalStock = Math.max(0, product.stock + parsedAdj);
+      changeType = parsedAdj >= 0 ? 'Restock' : 'Adjustment';
+    } else {
+      return res.status(400).json({ success: false, message: 'adjustment or new_stock is required.' });
+    }
+
+    const newStockStatus = finalStock > 0 ? 'InStock' : 'OutOfStock';
+
+    await db.execute(
+      'UPDATE products SET stock = ?, stock_status = ?, updated_at = NOW() WHERE id = ?',
+      [finalStock, newStockStatus, id]
+    );
+
+    const bId = (req.user && req.user.business_id) ? String(req.user.business_id).trim() : '100';
+    try {
+      await db.execute(
+        `INSERT INTO stock_movements (business_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [bId, id, req.user?.id || null, changeType, qtyChanged, product.stock, finalStock, notes || 'Manual adjustment']
+      );
+    } catch (smErr) {
+      console.error('Failed to log stock movement on adjustStock:', smErr.message);
+    }
+
+    const [updatedRows] = await db.execute(
+      `SELECT p.*, c.name AS category_name
+         FROM products p
+         LEFT JOIN categories c ON p.category_id = c.id
+        WHERE p.id = ?`,
+      [id]
+    );
+    const formatted = await formatProduct(updatedRows[0]);
+
+    try {
+      emitToBusiness(bId, 'stock.updated', {
+        business_id: bId,
+        updates: [{
+          product_id: parseInt(id, 10),
+          stock: finalStock,
+          track_stock: true,
+          stock_status: newStockStatus,
+        }],
+      });
+    } catch (_) {}
+
+    return res.status(200).json({
+      success: true,
+      message: 'Stock updated successfully.',
+      product: formatted,
+    });
+  } catch (error) {
+    console.error('adjustStock error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
 module.exports = {
   addProduct,
   getProducts,
@@ -895,5 +1098,6 @@ module.exports = {
   getProductByBarcode,
   updateProduct,
   updateStockStatus,
+  adjustStock,
   deleteProduct,
 };

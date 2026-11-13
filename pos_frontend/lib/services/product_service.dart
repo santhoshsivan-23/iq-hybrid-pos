@@ -139,6 +139,8 @@ class ProductService {
     String? sku,
     String? brand,
     required double price,
+    int? stock,
+    bool trackStock = false,
     String status = 'Active',
     String? imageUrl,
     String productType = 'normal',
@@ -158,6 +160,8 @@ class ProductService {
               'sku': sku,
               'brand': brand,
               'price': price,
+              'track_stock': trackStock,
+              if (trackStock && stock != null) 'stock': stock,
               'status': status,
               'image_url': imageUrl,
               'product_type': productType,
@@ -186,6 +190,8 @@ class ProductService {
     String? sku,
     String? brand,
     required double price,
+    int? stock,
+    bool trackStock = false,
     String status = 'Active',
     String? imageUrl,
     String productType = 'normal',
@@ -205,6 +211,8 @@ class ProductService {
               'sku': sku,
               'brand': brand,
               'price': price,
+              'track_stock': trackStock,
+              if (trackStock && stock != null) 'stock': stock,
               'status': status,
               'image_url': imageUrl,
               'product_type': productType,
@@ -252,6 +260,37 @@ class ProductService {
       return {
         'success': false,
         'message': 'Could not reach the server to update availability.',
+      };
+    }
+  }
+
+  /// Adjust stock count directly (Restock, manual count change, adjustment).
+  Future<Map<String, dynamic>> adjustStock({
+    required int id,
+    int? adjustment,
+    int? newStock,
+    String? notes,
+  }) async {
+    try {
+      final uri =
+          Uri.parse('${AppConstants.baseUrl}/api/products/$id/adjust-stock');
+      final response = await client
+          .patch(
+            uri,
+            headers: AppConstants.jsonHeaders,
+            body: jsonEncode({
+              if (adjustment != null) 'adjustment': adjustment,
+              if (newStock != null) 'new_stock': newStock,
+              if (notes != null) 'notes': notes,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Could not reach the server to adjust stock: $e',
       };
     }
   }

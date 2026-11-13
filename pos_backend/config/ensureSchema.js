@@ -1012,6 +1012,50 @@ async function ensureCouponSchema() {
   }
 }
 
+/**
+ * Ensure stock management schema:
+ * - Products track_stock column & indexes
+ * - stock_movements audit ledger table
+ */
+async function ensureStockManagementSchema() {
+  try {
+    if (await tableExists('products')) {
+      await ensureColumn(
+        'products',
+        'track_stock',
+        'TINYINT(1) NOT NULL DEFAULT 0 AFTER stock'
+      );
+      await ensureIndex('products', 'idx_products_stock_track', 'status, track_stock, stock');
+      await ensureIndex('products', 'idx_products_updated_at', 'updated_at');
+    }
+
+    if (await tableExists('products') && !(await tableExists('stock_movements'))) {
+      await db.query(`
+        CREATE TABLE stock_movements (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          business_id VARCHAR(50) NOT NULL DEFAULT '100',
+          product_id INT NOT NULL,
+          terminal_id INT NULL,
+          user_id INT NULL,
+          order_id INT NULL,
+          change_type ENUM('Sale', 'Restock', 'Adjustment', 'Cancellation', 'Refund', 'Initial') NOT NULL,
+          quantity_changed INT NOT NULL,
+          previous_stock INT NOT NULL,
+          new_stock INT NOT NULL,
+          notes VARCHAR(255) NULL,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          KEY idx_sm_prod_date (product_id, created_at),
+          KEY idx_sm_biz_date (business_id, created_at),
+          CONSTRAINT fk_sm_prod FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      console.log('🛠️  Created table stock_movements');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureStockManagementSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -1030,6 +1074,7 @@ module.exports = {
   ensureRefundSchema,
   ensureCashFloatSchema,
   ensureCouponSchema,
+  ensureStockManagementSchema,
 };
 
 

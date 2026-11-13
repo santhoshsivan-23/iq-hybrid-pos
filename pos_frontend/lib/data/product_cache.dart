@@ -134,6 +134,14 @@ abstract class ProductCache {
   /// as deleted.
   Future<void> removeProducts(String businessId, List<int> ids);
 
+  /// Direct stock count and status update for one product (e.g. from real-time socket events).
+  Future<void> updateStockDirect(
+    String businessId,
+    int productId,
+    int stock,
+    String stockStatus,
+  );
+
   /// Writes only the categories given, leaving products and other categories
   /// alone. Appended in the order supplied if they are new.
   Future<void> upsertCategories(
@@ -249,6 +257,29 @@ class InMemoryProductCache implements ProductCache {
       categories: current.categories,
       syncedAt: current.syncedAt,
     );
+  }
+
+  @override
+  Future<void> updateStockDirect(
+    String businessId,
+    int productId,
+    int stock,
+    String stockStatus,
+  ) async {
+    final current = await read(businessId);
+    final list = List<ProductModel>.from(current.products);
+    final idx = list.indexWhere((p) => p.id == productId);
+    if (idx >= 0) {
+      list[idx] = list[idx].copyWith(
+        stock: stock,
+        stockStatus: stockStatus,
+      );
+      _byBusiness[businessId] = CachedCatalog(
+        products: List.unmodifiable(list),
+        categories: current.categories,
+        syncedAt: current.syncedAt,
+      );
+    }
   }
 
   @override

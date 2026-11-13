@@ -60,7 +60,9 @@ class SqliteProductCache implements ProductCache {
   /// Bumped to 3 when `local_image_path` was added. Same drop-and-resync
   /// strategy — the next sync refills the column from the freshly downloaded
   /// images, so no migration is needed.
-  static const int _schemaVersion = 3;
+  ///
+  /// Bumped to 4 when `stock` and `track_stock` columns were added.
+  static const int _schemaVersion = 4;
 
   /// Rows per batch commit.
   ///
@@ -143,6 +145,8 @@ class SqliteProductCache implements ProductCache {
         barcode       TEXT,
         brand         TEXT,
         price         REAL    NOT NULL DEFAULT 0,
+        stock         INTEGER NOT NULL DEFAULT 0,
+        track_stock   INTEGER NOT NULL DEFAULT 0,
         status        TEXT    NOT NULL DEFAULT 'Active',
         stock_status  TEXT    NOT NULL DEFAULT 'InStock',
         image_url     TEXT,
@@ -483,6 +487,58 @@ class SqliteProductCache implements ProductCache {
   }
 
   @override
+  Future<void> updateStockDirect(
+    String businessId,
+    int productId,
+    int stock,
+    String stockStatus,
+  ) async {
+    await _fallback.updateStockDirect(businessId, productId, stock, stockStatus);
+
+    await open();
+    final db = _db;
+    if (db == null) return;
+
+    try {
+      final rows = await db.query(
+        'products',
+        columns: const ['payload'],
+        where: 'business_id = ? AND id = ?',
+        whereArgs: [businessId, productId],
+        limit: 1,
+      );
+
+      String? updatedPayload;
+      if (rows.isNotEmpty && rows.first['payload'] is String) {
+        try {
+          final map = jsonDecode(rows.first['payload'] as String) as Map<String, dynamic>;
+          map['stock'] = stock;
+          map['stock_status'] = stockStatus;
+          updatedPayload = jsonEncode(map);
+        } catch (_) {}
+      }
+
+      final values = <String, Object?>{
+        'stock': stock,
+        'stock_status': stockStatus,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      };
+      if (updatedPayload != null) {
+        values['payload'] = updatedPayload;
+      }
+
+      await db.update(
+        'products',
+        values,
+        where: 'business_id = ? AND id = ?',
+        whereArgs: [businessId, productId],
+      );
+    } catch (error) {
+      debugPrint('Product cache updateStockDirect failed: $error');
+    }
+  }
+
+  @override
   Future<void> upsertCategories(
     String businessId,
     List<CategoryModel> categories,
@@ -598,6 +654,8 @@ class SqliteProductCache implements ProductCache {
       'barcode': product.barcode,
       'brand': product.brand,
       'price': product.price,
+      'stock': product.stock ?? 0,
+      'track_stock': product.trackStock ? 1 : 0,
       'status': product.status,
       'stock_status': product.stockStatus,
       'image_url': product.imageUrl,

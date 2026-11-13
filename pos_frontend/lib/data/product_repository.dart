@@ -87,11 +87,8 @@ class ProductRepository {
 
   /// Whether the server can answer "what changed since ...".
   ///
-  /// False: `GET /api/products` takes no `updated_since`, so a Refresh pulls
-  /// the whole catalogue. The delta path below is written and ready — flipping
-  /// this once the endpoint supports the parameter is the entire change, and
-  /// no screen or ViewModel is touched by it.
-  static const bool deltaSyncEnabled = false;
+  /// Enabled now that `GET /api/products` supports `updated_since`.
+  static const bool deltaSyncEnabled = true;
 
   /// How long any one cache operation may take before it is abandoned.
   ///
@@ -277,6 +274,19 @@ class ProductRepository {
       products: enriched,
       categories: categories,
       syncedAt: syncedAt,
+    );
+  }
+
+  /// Direct update of stock quantities in local cache without a full network sync.
+  Future<void> updateStockDirect(
+    String businessId,
+    int productId,
+    int stock,
+    String stockStatus,
+  ) async {
+    await _guard(
+      () => cache.updateStockDirect(businessId, productId, stock, stockStatus),
+      'updateStockDirect',
     );
   }
 

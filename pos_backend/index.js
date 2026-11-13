@@ -44,6 +44,7 @@ const {
   ensureRefundSchema,
   ensureCashFloatSchema,
   ensureCouponSchema,
+  ensureStockManagementSchema,
 } = require('./config/ensureSchema');
 const cryptoUtil = require('./utils/cryptoUtil');
 const { requireAuth } = require('./middleware/requireAuth');
@@ -202,6 +203,8 @@ server.listen(PORT, async () => {
   await ensureCashFloatSchema();
   // Coupon management & redemption snapshot schema
   await ensureCouponSchema();
+  // Stock tracking & movements ledger schema
+  await ensureStockManagementSchema();
 });
 
 

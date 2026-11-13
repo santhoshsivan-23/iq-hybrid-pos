@@ -7,6 +7,7 @@ const {
   getProductByBarcode,
   updateProduct,
   updateStockStatus,
+  adjustStock,
   deleteProduct,
 } = require('../controllers/productController');
 
@@ -19,6 +20,8 @@ router.get('/:id', getProductById);
 router.put('/:id', updateProduct);
 // Inline availability toggle from the Inventory list.
 router.patch('/:id/stock-status', updateStockStatus);
+// Fast stock adjustment endpoint
+router.patch('/:id/adjust-stock', adjustStock);
 router.delete('/:id', deleteProduct);
 
 module.exports = router;

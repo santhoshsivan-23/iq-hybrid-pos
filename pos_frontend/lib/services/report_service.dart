@@ -77,38 +77,74 @@ class ReportService {
   }
 
   /// Fetches Today's Report (Shift Z-Report format aggregated across all
-  /// terminals & shifts for [date], defaulting to today's system date).
-  Future<Map<String, dynamic>> fetchTodaysReport({String? date}) {
-    final d = (date != null && date.isNotEmpty)
-        ? date
-        : formatLocalDate(DateTime.now());
+  /// terminals & shifts for [date] or [startDate]..[endDate]).
+  Future<Map<String, dynamic>> fetchTodaysReport({
+    String? date,
+    String? startDate,
+    String? endDate,
+  }) {
+    final query = <String, String>{};
+    if (startDate != null && startDate.isNotEmpty) {
+      query['startDate'] = startDate;
+      if (endDate != null && endDate.isNotEmpty) {
+        query['endDate'] = endDate;
+      }
+    } else if (date != null && date.isNotEmpty) {
+      query['date'] = date;
+    } else {
+      query['date'] = formatLocalDate(DateTime.now());
+    }
     return _get(
       '/api/reports/today',
-      queryParameters: {'date': d},
+      queryParameters: query,
       fallbackError: "Failed to load Today's Report.",
     );
   }
 
-  /// Fetches today's Product Report grouped by category with refund adjustments.
-  Future<Map<String, dynamic>> fetchProductReport({String? date}) {
-    final d = (date != null && date.isNotEmpty)
-        ? date
-        : formatLocalDate(DateTime.now());
+  /// Fetches Product Report grouped by category with refund adjustments.
+  Future<Map<String, dynamic>> fetchProductReport({
+    String? date,
+    String? startDate,
+    String? endDate,
+  }) {
+    final query = <String, String>{};
+    if (startDate != null && startDate.isNotEmpty) {
+      query['startDate'] = startDate;
+      if (endDate != null && endDate.isNotEmpty) {
+        query['endDate'] = endDate;
+      }
+    } else if (date != null && date.isNotEmpty) {
+      query['date'] = date;
+    } else {
+      query['date'] = formatLocalDate(DateTime.now());
+    }
     return _get(
       '/api/reports/products',
-      queryParameters: {'date': d},
+      queryParameters: query,
       fallbackError: 'Failed to load Product Report.',
     );
   }
 
-  /// Fetches today's Hourly Sales Report excluding hours with zero sales.
-  Future<Map<String, dynamic>> fetchHourlyReport({String? date}) {
-    final d = (date != null && date.isNotEmpty)
-        ? date
-        : formatLocalDate(DateTime.now());
+  /// Fetches Hourly Sales Report excluding hours with zero sales.
+  Future<Map<String, dynamic>> fetchHourlyReport({
+    String? date,
+    String? startDate,
+    String? endDate,
+  }) {
+    final query = <String, String>{};
+    if (startDate != null && startDate.isNotEmpty) {
+      query['startDate'] = startDate;
+      if (endDate != null && endDate.isNotEmpty) {
+        query['endDate'] = endDate;
+      }
+    } else if (date != null && date.isNotEmpty) {
+      query['date'] = date;
+    } else {
+      query['date'] = formatLocalDate(DateTime.now());
+    }
     return _get(
       '/api/reports/hourly',
-      queryParameters: {'date': d},
+      queryParameters: query,
       fallbackError: 'Failed to load Hourly Report.',
     );
   }

@@ -3,6 +3,8 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:socket_io_client/socket_io_client.dart' as io;
 import '../constants/app_constants.dart';
 import '../state/floor_plan_state.dart';
+import '../state/product_catalog.dart';
+import '../models/product_model.dart';
 import 'auth_service.dart';
 import 'terminal_service.dart';
 
@@ -415,6 +417,41 @@ class SocketService {
     socket.on('cash_float:closed', (data) {
       if (data is Map) {
         _cashFloatCtrl.add({'event': 'closed', 'data': Map<String, dynamic>.from(data)});
+      }
+    });
+
+    // ── Stock and inventory updates ───────────────────────
+    socket.on('stock.updated', (data) {
+      if (data is Map && data['updates'] is List) {
+        final updates = (data['updates'] as List)
+            .whereType<Map>()
+            .map((m) => Map<String, dynamic>.from(m))
+            .toList();
+        ProductCatalog.instance.applyStockUpdates(updates);
+      }
+    });
+
+    socket.on('product.created', (data) {
+      ProductCatalog.instance.refresh();
+    });
+
+    socket.on('product.updated', (data) {
+      if (data is Map) {
+        try {
+          final prod = ProductModel.fromJson(Map<String, dynamic>.from(data));
+          ProductCatalog.instance.saveProduct(prod);
+        } catch (_) {
+          ProductCatalog.instance.refresh();
+        }
+      }
+    });
+
+    socket.on('product.deleted', (data) {
+      if (data is Map && data['product_id'] != null) {
+        final id = int.tryParse(data['product_id'].toString());
+        if (id != null) {
+          ProductCatalog.instance.removeProduct(id);
+        }
       }
     });
 

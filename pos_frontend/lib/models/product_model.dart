@@ -32,6 +32,15 @@ class ProductModel {
   /// without counting units.
   final String stockStatus;
 
+  /// Whether stock is tracked as a finite count, or infinite/unlimited.
+  ///
+  /// When false (default): unlimited quantity, no decrement on sale.
+  /// When true: requires non-negative integer stock, decrements upon sale.
+  final bool trackStock;
+
+  /// Current stock level. Null when [trackStock] is false.
+  final int? stock;
+
   final String? imageUrl;
 
   /// The local filesystem path where this product's image has been downloaded
@@ -58,6 +67,8 @@ class ProductModel {
     required this.price,
     this.status = 'Active',
     this.stockStatus = 'InStock',
+    this.trackStock = false,
+    this.stock,
     this.imageUrl,
     this.localImagePath,
     this.productType = 'normal',
@@ -68,6 +79,16 @@ class ProductModel {
   });
 
   factory ProductModel.fromJson(Map<String, dynamic> json) {
+    final trackStockVal = json['track_stock'] == true ||
+        json['track_stock'] == 1 ||
+        json['track_stock'] == '1' ||
+        json['track_stock'] == 'true';
+    final parsedStock = json['stock'] != null
+        ? (json['stock'] is int
+            ? json['stock'] as int
+            : int.tryParse(json['stock'].toString()))
+        : null;
+
     return ProductModel(
       id: json['id'] is int ? json['id'] : int.parse(json['id'].toString()),
       name: json['name'] as String? ?? '',
@@ -90,6 +111,8 @@ class ProductModel {
       // Products created before availability existed come back null, and the
       // safe reading of "unknown" is sellable — not hidden from the menu.
       stockStatus: json['stock_status'] as String? ?? 'InStock',
+      trackStock: trackStockVal,
+      stock: trackStockVal ? (parsedStock ?? 0) : null,
       imageUrl: json['image_url'] as String?,
       localImagePath: json['local_image_path'] as String?,
       productType: json['product_type'] as String? ?? 'normal',
@@ -121,6 +144,8 @@ class ProductModel {
       'price': price,
       'status': status,
       'stock_status': stockStatus,
+      'track_stock': trackStock ? 1 : 0,
+      'stock': stock,
       'image_url': imageUrl,
       'local_image_path': localImagePath,
       'product_type': productType,
@@ -131,18 +156,65 @@ class ProductModel {
     };
   }
 
+  ProductModel copyWith({
+    int? id,
+    String? name,
+    String? subtitle,
+    int? categoryId,
+    String? categoryName,
+    String? sku,
+    String? barcode,
+    String? brand,
+    double? price,
+    String? status,
+    String? stockStatus,
+    bool? trackStock,
+    int? stock,
+    String? imageUrl,
+    String? localImagePath,
+    String? productType,
+    List<ProductModifierModel>? modifiers,
+    List<ProductModel>? comboItems,
+    String? createdAt,
+    String? updatedAt,
+  }) {
+    return ProductModel(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      subtitle: subtitle ?? this.subtitle,
+      categoryId: categoryId ?? this.categoryId,
+      categoryName: categoryName ?? this.categoryName,
+      sku: sku ?? this.sku,
+      barcode: barcode ?? this.barcode,
+      brand: brand ?? this.brand,
+      price: price ?? this.price,
+      status: status ?? this.status,
+      stockStatus: stockStatus ?? this.stockStatus,
+      trackStock: trackStock ?? this.trackStock,
+      stock: stock ?? this.stock,
+      imageUrl: imageUrl ?? this.imageUrl,
+      localImagePath: localImagePath ?? this.localImagePath,
+      productType: productType ?? this.productType,
+      modifiers: modifiers ?? this.modifiers,
+      comboItems: comboItems ?? this.comboItems,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+
   bool get isActive => status == 'Active';
-  bool get isOutOfStock => stockStatus == 'OutOfStock';
+  bool get isOutOfStock => stockStatus == 'OutOfStock' || (trackStock && (stock ?? 0) <= 0);
   bool get isInStock => !isOutOfStock;
+  bool get isUnlimited => !trackStock;
+  int get availableQuantity => trackStock ? (stock ?? 0) : 999999;
 
   /// Absolute network URL resolved against AppConstants.baseUrl.
   String? get resolvedImageUrl => AppConstants.resolveImageUrl(imageUrl);
 
   /// Whether this product may be added to a cart.
   ///
-  /// Both conditions in one place so no ordering screen can check availability
-  /// and forget the Inactive case, or the other way round.
-  bool get isSellable => isActive && isInStock;
+  /// Must be active and in stock (and if tracked, stock must be > 0).
+  bool get isSellable => isActive && isInStock && (isUnlimited || (stock ?? 0) > 0);
 
   /// The value this product's barcode carries, and the value a scan of it
   /// comes back as.

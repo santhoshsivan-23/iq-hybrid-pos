@@ -19,6 +19,40 @@ function resolveTargetDate(rawDate) {
   return target;
 }
 
+function resolveTargetDateRange(query = {}) {
+  const now = new Date();
+  const today = formatLocalDate(now);
+  const rawStart = (query.startDate || query.start_date || query.date || today).toString().trim();
+  const rawEnd = (query.endDate || query.end_date || query.date || rawStart || today).toString().trim();
+
+  let startDate = resolveTargetDate(rawStart);
+  let endDate = resolveTargetDate(rawEnd);
+
+  if (!startDate || !endDate) {
+    return null;
+  }
+
+  if (startDate > endDate) {
+    const tmp = startDate;
+    startDate = endDate;
+    endDate = tmp;
+  }
+
+  const startDt = `${startDate} 00:00:00`;
+  const endDt = `${endDate} 23:59:59`;
+  const isRange = startDate !== endDate;
+  const label = isRange ? `${startDate} to ${endDate}` : startDate;
+
+  return {
+    startDate,
+    endDate,
+    startDt,
+    endDt,
+    isRange,
+    label,
+  };
+}
+
 /**
  * GET /api/reports/today
  *
@@ -29,20 +63,19 @@ function resolveTargetDate(rawDate) {
 async function getTodaysReport(req, res) {
   try {
     const businessId = String(req.user?.business_id || '100').trim();
-    const targetDate = resolveTargetDate(req.query.date);
-    if (!targetDate) {
-      return res.status(400).json({
-        success: false,
-        message: 'Date parameter must use YYYY-MM-DD format.',
-      });
-    }
+      const range = resolveTargetDateRange(req.query);
+      if (!range) {
+        return res.status(400).json({
+          success: false,
+          message: 'Date parameters must use YYYY-MM-DD format.',
+        });
+      }
 
-    const startDt = `${targetDate} 00:00:00`;
-    const endDt = `${targetDate} 23:59:59`;
+      const { startDate, endDate, startDt, endDt, isRange, label } = range;
 
-    // 1. All Completed orders on targetDate across all terminals/shifts
-    const [orderRows] = await db.execute(
-      `SELECT COALESCE(NULLIF(TRIM(payment_method), ''), 'Cash') AS pm,
+      // 1. All Completed orders on targetDate across all terminals/shifts
+      const [orderRows] = await db.execute(
+        `SELECT COALESCE(NULLIF(TRIM(payment_method), ''), 'Cash') AS pm,
               COUNT(*) AS order_count,
               COALESCE(SUM(grand_total), 0) AS total_amount
          FROM orders
@@ -50,49 +83,49 @@ async function getTodaysReport(req, res) {
           AND order_status = 'Completed'
           AND created_at >= ? AND created_at <= ?
         GROUP BY COALESCE(NULLIF(TRIM(payment_method), ''), 'Cash')`,
-      [businessId, startDt, endDt]
-    );
+        [businessId, startDt, endDt]
+      );
 
-    let cashSales = 0;
-    let cashOrderCount = 0;
-    let cardSales = 0;
-    let cardOrderCount = 0;
-    let upiSales = 0;
-    let upiOrderCount = 0;
-    let otherSales = 0;
-    let otherOrderCount = 0;
-    const paymentBreakdown = [];
+      let cashSales = 0;
+      let cashOrderCount = 0;
+      let cardSales = 0;
+      let cardOrderCount = 0;
+      let upiSales = 0;
+      let upiOrderCount = 0;
+      let otherSales = 0;
+      let otherOrderCount = 0;
+      const paymentBreakdown = [];
 
-    for (const row of orderRows) {
-      const methodName = String(row.pm || 'Cash').trim();
-      const pm = methodName.toLowerCase();
-      const amt = round2(row.total_amount);
-      const cnt = Number(row.order_count || 0);
+      for (const row of orderRows) {
+        const methodName = String(row.pm || 'Cash').trim();
+        const pm = methodName.toLowerCase();
+        const amt = round2(row.total_amount);
+        const cnt = Number(row.order_count || 0);
 
-      paymentBreakdown.push({
-        payment_method: methodName,
-        order_count: cnt,
-        total_amount: amt,
-      });
+        paymentBreakdown.push({
+          payment_method: methodName,
+          order_count: cnt,
+          total_amount: amt,
+        });
 
-      if (pm === 'cash') {
-        cashSales = round2(cashSales + amt);
-        cashOrderCount += cnt;
-      } else if (pm.includes('card')) {
-        cardSales = round2(cardSales + amt);
-        cardOrderCount += cnt;
-      } else if (pm.includes('upi') || pm.includes('qr')) {
-        upiSales = round2(upiSales + amt);
-        upiOrderCount += cnt;
-      } else {
-        otherSales = round2(otherSales + amt);
-        otherOrderCount += cnt;
+        if (pm === 'cash') {
+          cashSales = round2(cashSales + amt);
+          cashOrderCount += cnt;
+        } else if (pm.includes('card')) {
+          cardSales = round2(cardSales + amt);
+          cardOrderCount += cnt;
+        } else if (pm.includes('upi') || pm.includes('qr')) {
+          upiSales = round2(upiSales + amt);
+          upiOrderCount += cnt;
+        } else {
+          otherSales = round2(otherSales + amt);
+          otherOrderCount += cnt;
+        }
       }
-    }
 
-    // 2. All Completed refunds on targetDate across all terminals/shifts
-    const [refundRows] = await db.execute(
-      `SELECT LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash'))) AS pm,
+      // 2. All Completed refunds on targetDate across all terminals/shifts
+      const [refundRows] = await db.execute(
+        `SELECT LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash'))) AS pm,
               COUNT(*) AS refund_count,
               COALESCE(SUM(refund_total_amount), 0) AS total_amount
          FROM order_refunds
@@ -100,85 +133,85 @@ async function getTodaysReport(req, res) {
           AND refund_status = 'Completed'
           AND created_at >= ? AND created_at <= ?
         GROUP BY LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash')))`,
-      [businessId, startDt, endDt]
-    );
+        [businessId, startDt, endDt]
+      );
 
-    let cashRefunds = 0;
-    let cashRefundCount = 0;
-    let nonCashRefunds = 0;
-    let nonCashRefundCount = 0;
+      let cashRefunds = 0;
+      let cashRefundCount = 0;
+      let nonCashRefunds = 0;
+      let nonCashRefundCount = 0;
 
-    for (const row of refundRows) {
-      const pm = String(row.pm || 'cash').toLowerCase();
-      const amt = round2(row.total_amount);
-      const cnt = Number(row.refund_count || 0);
-      if (pm === 'cash') {
-        cashRefunds = round2(cashRefunds + amt);
-        cashRefundCount += cnt;
-      } else {
-        nonCashRefunds = round2(nonCashRefunds + amt);
-        nonCashRefundCount += cnt;
+      for (const row of refundRows) {
+        const pm = String(row.pm || 'cash').toLowerCase();
+        const amt = round2(row.total_amount);
+        const cnt = Number(row.refund_count || 0);
+        if (pm === 'cash') {
+          cashRefunds = round2(cashRefunds + amt);
+          cashRefundCount += cnt;
+        } else {
+          nonCashRefunds = round2(nonCashRefunds + amt);
+          nonCashRefundCount += cnt;
+        }
       }
-    }
 
-    const totalRefunds = round2(cashRefunds + nonCashRefunds);
-    const totalRefundCount = cashRefundCount + nonCashRefundCount;
+      const totalRefunds = round2(cashRefunds + nonCashRefunds);
+      const totalRefundCount = cashRefundCount + nonCashRefundCount;
 
-    // 3. Cash float transactions recorded on targetDate (no shift filtering)
-    const [txRows] = await db.execute(
-      `SELECT transaction_type,
+      // 3. Cash float transactions recorded on targetDate (no shift filtering)
+      const [txRows] = await db.execute(
+        `SELECT transaction_type,
               COALESCE(SUM(amount), 0) AS total_amount,
               COUNT(*) AS tx_count
          FROM cash_float_transactions
         WHERE business_id = ?
           AND created_at >= ? AND created_at <= ?
         GROUP BY transaction_type`,
-      [businessId, startDt, endDt]
-    );
+        [businessId, startDt, endDt]
+      );
 
-    let openingFloat = 0;
-    let cashIn = 0;
-    let cashOut = 0;
-    let closingCountSum = 0;
-    let closingCountTx = 0;
+      let openingFloat = 0;
+      let cashIn = 0;
+      let cashOut = 0;
+      let closingCountSum = 0;
+      let closingCountTx = 0;
 
-    for (const row of txRows) {
-      const amt = round2(row.total_amount);
-      const cnt = Number(row.tx_count || 0);
-      if (row.transaction_type === 'Opening Float') {
-        openingFloat = round2(openingFloat + amt);
-      } else if (row.transaction_type === 'Cash In') {
-        cashIn = round2(cashIn + amt);
-      } else if (row.transaction_type === 'Cash Out' || row.transaction_type === 'Safe Drop') {
-        cashOut = round2(cashOut + amt);
-      } else if (row.transaction_type === 'Closing Count') {
-        closingCountSum = round2(closingCountSum + amt);
-        closingCountTx += cnt;
+      for (const row of txRows) {
+        const amt = round2(row.total_amount);
+        const cnt = Number(row.tx_count || 0);
+        if (row.transaction_type === 'Opening Float') {
+          openingFloat = round2(openingFloat + amt);
+        } else if (row.transaction_type === 'Cash In') {
+          cashIn = round2(cashIn + amt);
+        } else if (row.transaction_type === 'Cash Out' || row.transaction_type === 'Safe Drop') {
+          cashOut = round2(cashOut + amt);
+        } else if (row.transaction_type === 'Closing Count') {
+          closingCountSum = round2(closingCountSum + amt);
+          closingCountTx += cnt;
+        }
       }
-    }
 
-    // Determine whether register has an open shift so Actual/Variance mirror Shift History accurately
-    const [openShiftRows] = await db.execute(
-      `SELECT COUNT(*) AS cnt FROM cash_shifts WHERE business_id = ? AND status = 'Open'`,
-      [businessId]
-    );
-    const hasOpenShift = Number(openShiftRows[0]?.cnt || 0) > 0;
+      // Determine whether register has an open shift so Actual/Variance mirror Shift History accurately
+      const [openShiftRows] = await db.execute(
+        `SELECT COUNT(*) AS cnt FROM cash_shifts WHERE business_id = ? AND status = 'Open'`,
+        [businessId]
+      );
+      const hasOpenShift = Number(openShiftRows[0]?.cnt || 0) > 0;
 
-    const expectedCash = round2(
-      openingFloat + cashIn - cashOut + cashSales - cashRefunds
-    );
+      const expectedCash = round2(
+        openingFloat + cashIn - cashOut + cashSales - cashRefunds
+      );
 
-    const actualCash = !hasOpenShift && closingCountTx > 0 ? closingCountSum : null;
-    const discrepancy = actualCash !== null ? round2(actualCash - expectedCash) : null;
+      const actualCash = !hasOpenShift && closingCountTx > 0 ? closingCountSum : null;
+      const discrepancy = actualCash !== null ? round2(actualCash - expectedCash) : null;
 
-    const grossSales = round2(cashSales + cardSales + upiSales + otherSales);
-    const netSales = round2(grossSales - totalRefunds);
-    const totalOrderCount =
-      cashOrderCount + cardOrderCount + upiOrderCount + otherOrderCount;
+      const grossSales = round2(cashSales + cardSales + upiSales + otherSales);
+      const netSales = round2(grossSales - totalRefunds);
+      const totalOrderCount =
+        cashOrderCount + cardOrderCount + upiOrderCount + otherOrderCount;
 
-    // 4. Discount, Coupon Breakdown & Total Revenue metrics across all completed orders on targetDate
-    const [revenueRows] = await db.execute(
-      `SELECT ord.id,
+      // 4. Discount, Coupon Breakdown & Total Revenue metrics across all completed orders on targetDate
+      const [revenueRows] = await db.execute(
+        `SELECT ord.id,
               ord.subtotal,
               ord.discount_amount,
               ord.coupon_discount_amount,
@@ -222,63 +255,65 @@ async function getTodaysReport(req, res) {
          ) ord
          LEFT JOIN sales_coupon_details scd ON scd.sale_id = ord.id
          LEFT JOIN coupons c ON c.id = COALESCE(scd.coupon_id, ord.applied_coupon_id)`,
-      [businessId, startDt, endDt]
-    );
-    const zReportRevenue = computeZReportRevenueFromOrders(revenueRows);
+        [businessId, startDt, endDt]
+      );
+      const zReportRevenue = computeZReportRevenueFromOrders(revenueRows);
 
-    return res.status(200).json({
-      success: true,
-      date: targetDate,
-      summary: {
-        shift_id: null,
-        shift_number: `TODAY (${targetDate})`,
-        terminal_id: null,
-        terminal_name: 'All Terminals',
-        terminal_type: 'All',
-        is_terminal_report: false,
-        status: hasOpenShift ? 'Open' : 'Closed',
-        opened_at: startDt,
-        closed_at: hasOpenShift ? null : endDt,
-        opened_by: 'All Staff',
-        closed_by: hasOpenShift ? 'Active' : 'All Staff',
-        opening_float: openingFloat,
-        cash_in: cashIn,
-        cash_out: cashOut,
-        cash_sales: cashSales,
-        cash_order_count: cashOrderCount,
-        cash_refunds: cashRefunds,
-        cash_refund_count: cashRefundCount,
-        non_cash_refunds: nonCashRefunds,
-        non_cash_refund_count: nonCashRefundCount,
-        total_refunds: totalRefunds,
-        total_refund_count: totalRefundCount,
-        card_sales: cardSales,
-        card_order_count: cardOrderCount,
-        upi_sales: upiSales,
-        upi_order_count: upiOrderCount,
-        other_sales: otherSales,
-        other_order_count: otherOrderCount,
-        total_order_count: totalOrderCount,
-        payment_breakdown: paymentBreakdown,
-        gross_sales: grossSales,
-        net_sales: netSales,
-        z_report_revenue: zReportRevenue,
-        expected_cash: expectedCash,
-        actual_cash: actualCash,
-        discrepancy,
-        denominations: {},
-        closing_notes: null,
-      },
-    });
-  } catch (error) {
-    console.error('getTodaysReport error:', error);
-    return res.status(500).json({
-      success: false,
-      message: "Failed to generate Today's Report.",
-      error: error.message,
-    });
+      return res.status(200).json({
+        success: true,
+        date: label,
+        startDate,
+        endDate,
+        summary: {
+          shift_id: null,
+          shift_number: isRange ? `SUMMARY (${startDate} to ${endDate})` : `TODAY (${startDate})`,
+          terminal_id: null,
+          terminal_name: 'All Terminals',
+          terminal_type: 'All',
+          is_terminal_report: false,
+          status: hasOpenShift ? 'Open' : 'Closed',
+          opened_at: startDt,
+          closed_at: hasOpenShift ? null : endDt,
+          opened_by: 'All Staff',
+          closed_by: hasOpenShift ? 'Active' : 'All Staff',
+          opening_float: openingFloat,
+          cash_in: cashIn,
+          cash_out: cashOut,
+          cash_sales: cashSales,
+          cash_order_count: cashOrderCount,
+          cash_refunds: cashRefunds,
+          cash_refund_count: cashRefundCount,
+          non_cash_refunds: nonCashRefunds,
+          non_cash_refund_count: nonCashRefundCount,
+          total_refunds: totalRefunds,
+          total_refund_count: totalRefundCount,
+          card_sales: cardSales,
+          card_order_count: cardOrderCount,
+          upi_sales: upiSales,
+          upi_order_count: upiOrderCount,
+          other_sales: otherSales,
+          other_order_count: otherOrderCount,
+          total_order_count: totalOrderCount,
+          payment_breakdown: paymentBreakdown,
+          gross_sales: grossSales,
+          net_sales: netSales,
+          z_report_revenue: zReportRevenue,
+          expected_cash: expectedCash,
+          actual_cash: actualCash,
+          discrepancy,
+          denominations: {},
+          closing_notes: null,
+        },
+      });
+    } catch (error) {
+      console.error('getTodaysReport error:', error);
+      return res.status(500).json({
+        success: false,
+        message: "Failed to generate Today's Report.",
+        error: error.message,
+      });
+    }
   }
-}
 
 /**
  * GET /api/reports/products
@@ -291,42 +326,41 @@ async function getTodaysReport(req, res) {
  * - Total Sales Amount (excluding refunded amount)
  */
 async function getProductReport(req, res) {
-  try {
-    const businessId = String(req.user?.business_id || '100').trim();
-    const targetDate = resolveTargetDate(req.query.date);
-    if (!targetDate) {
-      return res.status(400).json({
-        success: false,
-        message: 'Date parameter must use YYYY-MM-DD format.',
-      });
-    }
+    try {
+      const businessId = String(req.user?.business_id || '100').trim();
+        const range = resolveTargetDateRange(req.query);
+        if (!range) {
+          return res.status(400).json({
+            success: false,
+            message: 'Date parameters must use YYYY-MM-DD format.',
+          });
+        }
 
-    const startDt = `${targetDate} 00:00:00`;
-    const endDt = `${targetDate} 23:59:59`;
+        const { startDate, endDate, startDt, endDt, label } = range;
 
-    // Preload product->category dictionary to prevent duplicate rows from OR joins
-    const [catalogRows] = await db.execute(
-      `SELECT p.id,
+        // Preload product->category dictionary to prevent duplicate rows from OR joins
+        const [catalogRows] = await db.execute(
+          `SELECT p.id,
               p.name,
               p.category_id,
               COALESCE(NULLIF(TRIM(c.name), ''), 'General') AS category_name
          FROM products p
          LEFT JOIN categories c ON p.category_id = c.id`
-    );
+        );
 
-    const productById = new Map();
-    const productByName = new Map();
-    for (const p of catalogRows) {
-      productById.set(Number(p.id), p);
-      const nameKey = String(p.name || '').trim().toLowerCase();
-      if (nameKey && !productByName.has(nameKey)) {
-        productByName.set(nameKey, p);
-      }
-    }
+        const productById = new Map();
+        const productByName = new Map();
+        for (const p of catalogRows) {
+          productById.set(Number(p.id), p);
+          const nameKey = String(p.name || '').trim().toLowerCase();
+          if (nameKey && !productByName.has(nameKey)) {
+            productByName.set(nameKey, p);
+          }
+        }
 
-    // Fetch completed order item rows for targetDate
-    const [itemRows] = await db.execute(
-      `SELECT oi.id,
+        // Fetch completed order item rows for targetDate
+        const [itemRows] = await db.execute(
+          `SELECT oi.id,
               oi.order_id,
               oi.product_id,
               oi.product_name,
@@ -340,126 +374,128 @@ async function getProductReport(req, res) {
           AND o.order_status = 'Completed'
           AND o.created_at >= ? AND o.created_at <= ?
         ORDER BY oi.id ASC`,
-      [businessId, startDt, endDt]
-    );
-
-    const categoryMap = new Map();
-    let totalQtySold = 0;
-    let totalRefundQty = 0;
-    let totalNetQty = 0;
-    let totalProductSales = 0;
-    let totalProducts = 0;
-
-    for (const row of itemRows) {
-      const pid = row.product_id != null ? Number(row.product_id) : null;
-      const rawName = String(row.product_name || 'Product');
-      const baseName = rawName.split('\n')[0].trim() || 'Product';
-      const baseNameLower = baseName.toLowerCase();
-
-      const matchedProd =
-        (pid && productById.get(pid)) || productByName.get(baseNameLower) || null;
-
-      const catId = matchedProd?.category_id != null ? Number(matchedProd.category_id) : 0;
-      const catName = matchedProd?.category_name
-        ? String(matchedProd.category_name).trim()
-        : 'General';
-      const displayName = matchedProd?.name
-        ? String(matchedProd.name).trim()
-        : baseName;
-
-      const qty = Math.max(0, parseInt(row.quantity, 10) || 0);
-      const refQty = Math.min(qty, Math.max(0, parseInt(row.refunded_quantity, 10) || 0));
-      const netQty = Math.max(0, qty - refQty);
-      const price = Number(row.price) || 0;
-      const lineGross = row.total != null ? Number(row.total) : qty * price;
-      const lineNet = round2(Math.max(0, lineGross - refQty * price));
-
-      if (!categoryMap.has(catName)) {
-        categoryMap.set(catName, {
-          category_id: catId,
-          category_name: catName,
-          total_qty: 0,
-          total_refund_qty: 0,
-          total_net_qty: 0,
-          total_amount: 0,
-          productsMap: new Map(),
-        });
-      }
-      const catEntry = categoryMap.get(catName);
-      const prodKey = pid && pid > 0 ? `id:${pid}` : `name:${displayName.toLowerCase()}`;
-
-      if (!catEntry.productsMap.has(prodKey)) {
-        catEntry.productsMap.set(prodKey, {
-          product_id: pid,
-          product_name: displayName,
-          qty_sold: 0,
-          refund_qty: 0,
-          net_qty: 0,
-          net_amount: 0,
-        });
-        totalProducts += 1;
-      }
-
-      const prodEntry = catEntry.productsMap.get(prodKey);
-      prodEntry.qty_sold += qty;
-      prodEntry.refund_qty += refQty;
-      prodEntry.net_qty += netQty;
-      prodEntry.net_amount = round2(prodEntry.net_amount + lineNet);
-
-      catEntry.total_qty += qty;
-      catEntry.total_refund_qty += refQty;
-      catEntry.total_net_qty += netQty;
-      catEntry.total_amount = round2(catEntry.total_amount + lineNet);
-
-      totalQtySold += qty;
-      totalRefundQty += refQty;
-      totalNetQty += netQty;
-      totalProductSales = round2(totalProductSales + lineNet);
-    }
-
-    const categories = Array.from(categoryMap.values())
-      .map((c) => {
-        const products = Array.from(c.productsMap.values()).sort((a, b) =>
-          a.product_name.localeCompare(b.product_name)
+          [businessId, startDt, endDt]
         );
-        return {
-          category_id: c.category_id,
-          category_name: c.category_name,
-          total_qty: c.total_qty,
-          total_refund_qty: c.total_refund_qty,
-          total_net_qty: c.total_net_qty,
-          total_amount: round2(c.total_amount),
-          products,
-        };
-      })
-      .sort((a, b) => {
-        if (a.category_name === 'General' && b.category_name !== 'General') return 1;
-        if (b.category_name === 'General' && a.category_name !== 'General') return -1;
-        return a.category_name.localeCompare(b.category_name);
-      });
 
-    return res.status(200).json({
-      success: true,
-      date: targetDate,
-      categories,
-      summary: {
-        total_categories: categories.length,
-        total_products: totalProducts,
-        total_qty: totalQtySold,
-        total_refund_qty: totalRefundQty,
-        total_net_qty: totalNetQty,
-        total_product_sales: round2(totalProductSales),
-      },
-    });
-  } catch (error) {
-    console.error('getProductReport error:', error);
-    return res.status(500).json({
-      success: false,
-      message: 'Failed to generate Product Report.',
-      error: error.message,
-    });
-  }
-}
+        const categoryMap = new Map();
+        let totalQtySold = 0;
+        let totalRefundQty = 0;
+        let totalNetQty = 0;
+        let totalProductSales = 0;
+        let totalProducts = 0;
+
+        for (const row of itemRows) {
+          const pid = row.product_id != null ? Number(row.product_id) : null;
+          const rawName = String(row.product_name || 'Product');
+          const baseName = rawName.split('\n')[0].trim() || 'Product';
+          const baseNameLower = baseName.toLowerCase();
+
+          const matchedProd =
+            (pid && productById.get(pid)) || productByName.get(baseNameLower) || null;
+
+          const catId = matchedProd?.category_id != null ? Number(matchedProd.category_id) : 0;
+          const catName = matchedProd?.category_name
+            ? String(matchedProd.category_name).trim()
+            : 'General';
+          const displayName = matchedProd?.name
+            ? String(matchedProd.name).trim()
+            : baseName;
+
+          const qty = Math.max(0, parseInt(row.quantity, 10) || 0);
+          const refQty = Math.min(qty, Math.max(0, parseInt(row.refunded_quantity, 10) || 0));
+          const netQty = Math.max(0, qty - refQty);
+          const price = Number(row.price) || 0;
+          const lineGross = row.total != null ? Number(row.total) : qty * price;
+          const lineNet = round2(Math.max(0, lineGross - refQty * price));
+
+          if (!categoryMap.has(catName)) {
+            categoryMap.set(catName, {
+              category_id: catId,
+              category_name: catName,
+              total_qty: 0,
+              total_refund_qty: 0,
+              total_net_qty: 0,
+              total_amount: 0,
+              productsMap: new Map(),
+            });
+          }
+          const catEntry = categoryMap.get(catName);
+          const prodKey = pid && pid > 0 ? `id:${pid}` : `name:${displayName.toLowerCase()}`;
+
+          if (!catEntry.productsMap.has(prodKey)) {
+            catEntry.productsMap.set(prodKey, {
+              product_id: pid,
+              product_name: displayName,
+              qty_sold: 0,
+              refund_qty: 0,
+              net_qty: 0,
+              net_amount: 0,
+            });
+            totalProducts += 1;
+          }
+
+          const prodEntry = catEntry.productsMap.get(prodKey);
+          prodEntry.qty_sold += qty;
+          prodEntry.refund_qty += refQty;
+          prodEntry.net_qty += netQty;
+          prodEntry.net_amount = round2(prodEntry.net_amount + lineNet);
+
+          catEntry.total_qty += qty;
+          catEntry.total_refund_qty += refQty;
+          catEntry.total_net_qty += netQty;
+          catEntry.total_amount = round2(catEntry.total_amount + lineNet);
+
+          totalQtySold += qty;
+          totalRefundQty += refQty;
+          totalNetQty += netQty;
+          totalProductSales = round2(totalProductSales + lineNet);
+        }
+
+        const categories = Array.from(categoryMap.values())
+          .map((c) => {
+            const products = Array.from(c.productsMap.values()).sort((a, b) =>
+              a.product_name.localeCompare(b.product_name)
+            );
+            return {
+              category_id: c.category_id,
+              category_name: c.category_name,
+              total_qty: c.total_qty,
+              total_refund_qty: c.total_refund_qty,
+              total_net_qty: c.total_net_qty,
+              total_amount: round2(c.total_amount),
+              products,
+            };
+          })
+          .sort((a, b) => {
+            if (a.category_name === 'General' && b.category_name !== 'General') return 1;
+            if (b.category_name === 'General' && a.category_name !== 'General') return -1;
+            return a.category_name.localeCompare(b.category_name);
+          });
+
+        return res.status(200).json({
+          success: true,
+          date: label,
+          startDate,
+          endDate,
+          categories,
+          summary: {
+            total_categories: categories.length,
+            total_products: totalProducts,
+            total_qty: totalQtySold,
+            total_refund_qty: totalRefundQty,
+            total_net_qty: totalNetQty,
+            total_product_sales: round2(totalProductSales),
+          },
+        });
+      } catch (error) {
+        console.error('getProductReport error:', error);
+        return res.status(500).json({
+          success: false,
+          message: 'Failed to generate Product Report.',
+          error: error.message,
+        });
+      }
+    }
 
 /**
  * GET /api/reports/hourly
@@ -473,21 +509,20 @@ async function getProductReport(req, res) {
  * Only hours with recorded sales activity are returned.
  */
 async function getHourlyReport(req, res) {
-  try {
-    const businessId = String(req.user?.business_id || '100').trim();
-    const targetDate = resolveTargetDate(req.query.date);
-    if (!targetDate) {
-      return res.status(400).json({
-        success: false,
-        message: 'Date parameter must use YYYY-MM-DD format.',
-      });
-    }
+      try {
+        const businessId = String(req.user?.business_id || '100').trim();
+          const range = resolveTargetDateRange(req.query);
+          if (!range) {
+            return res.status(400).json({
+              success: false,
+              message: 'Date parameters must use YYYY-MM-DD format.',
+            });
+          }
 
-    const startDt = `${targetDate} 00:00:00`;
-    const endDt = `${targetDate} 23:59:59`;
+          const { startDate, endDate, startDt, endDt, label } = range;
 
-    const [rows] = await db.execute(
-      `SELECT
+          const [rows] = await db.execute(
+            `SELECT
          HOUR(created_at) AS hour_num,
          COUNT(*) AS order_count,
          COALESCE(SUM(GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0))), 0) AS gross_sales,
@@ -512,74 +547,76 @@ async function getHourlyReport(req, res) {
       GROUP BY HOUR(created_at)
      HAVING COUNT(*) > 0
       ORDER BY hour_num ASC`,
-      [businessId, startDt, endDt]
-    );
+            [businessId, startDt, endDt]
+          );
 
-    let totalOrders = 0;
-    let totalGross = 0;
-    let totalGst = 0;
-    let totalDiscount = 0;
-    let totalCoupon = 0;
-    let totalNet = 0;
+          let totalOrders = 0;
+          let totalGross = 0;
+          let totalGst = 0;
+          let totalDiscount = 0;
+          let totalCoupon = 0;
+          let totalNet = 0;
 
-    const hours = rows.map((r) => {
-      const hour = Number(r.hour_num);
-      const nextHour = (hour + 1) % 24;
-      const startLabel = `${String(hour).padStart(2, '0')}:00`;
-      const endLabel = `${String(nextHour).padStart(2, '0')}:00`;
-      const orderCount = Number(r.order_count || 0);
-      const grossSales = round2(r.gross_sales);
-      const gst = round2(r.gst);
-      const discount = round2(r.discount);
-      const coupon = round2(r.coupon);
-      const netSales = round2(r.net_sales);
+          const hours = rows.map((r) => {
+            const hour = Number(r.hour_num);
+            const nextHour = (hour + 1) % 24;
+            const startLabel = `${String(hour).padStart(2, '0')}:00`;
+            const endLabel = `${String(nextHour).padStart(2, '0')}:00`;
+            const orderCount = Number(r.order_count || 0);
+            const grossSales = round2(r.gross_sales);
+            const gst = round2(r.gst);
+            const discount = round2(r.discount);
+            const coupon = round2(r.coupon);
+            const netSales = round2(r.net_sales);
 
-      totalOrders += orderCount;
-      totalGross = round2(totalGross + grossSales);
-      totalGst = round2(totalGst + gst);
-      totalDiscount = round2(totalDiscount + discount);
-      totalCoupon = round2(totalCoupon + coupon);
-      totalNet = round2(totalNet + netSales);
+            totalOrders += orderCount;
+            totalGross = round2(totalGross + grossSales);
+            totalGst = round2(totalGst + gst);
+            totalDiscount = round2(totalDiscount + discount);
+            totalCoupon = round2(totalCoupon + coupon);
+            totalNet = round2(totalNet + netSales);
 
-      return {
-        hour,
-        label: `${startLabel} - ${endLabel}`,
-        order_count: orderCount,
-        gross_sales: grossSales,
-        gst,
-        discount,
-        coupon,
-        net_sales: netSales,
-      };
-    });
+            return {
+              hour,
+              label: `${startLabel} - ${endLabel}`,
+              order_count: orderCount,
+              gross_sales: grossSales,
+              gst,
+              discount,
+              coupon,
+              net_sales: netSales,
+            };
+          });
 
-    return res.status(200).json({
-      success: true,
-      date: targetDate,
-      hours,
-      summary: {
-        active_hours: hours.length,
-        total_orders: totalOrders,
-        gross_sales: totalGross,
-        gst: totalGst,
-        discount: totalDiscount,
-        coupon: totalCoupon,
-        net_sales: totalNet,
-      },
-    });
-  } catch (error) {
-    console.error('getHourlyReport error:', error);
-    return res.status(500).json({
-      success: false,
-      message: 'Failed to generate Hourly Report.',
-      error: error.message,
-    });
-  }
-}
+          return res.status(200).json({
+            success: true,
+            date: label,
+            startDate,
+            endDate,
+            hours,
+            summary: {
+              active_hours: hours.length,
+              total_orders: totalOrders,
+              gross_sales: totalGross,
+              gst: totalGst,
+              discount: totalDiscount,
+              coupon: totalCoupon,
+              net_sales: totalNet,
+            },
+          });
+        } catch (error) {
+          console.error('getHourlyReport error:', error);
+          return res.status(500).json({
+            success: false,
+            message: 'Failed to generate Hourly Report.',
+            error: error.message,
+          });
+        }
+      }
 
 module.exports = {
-  getTodaysReport,
-  getProductReport,
-  getHourlyReport,
-};
+        getTodaysReport,
+        getProductReport,
+        getHourlyReport,
+      };
 

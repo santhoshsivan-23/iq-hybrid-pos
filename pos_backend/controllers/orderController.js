@@ -556,6 +556,7 @@ async function createOrder(req, res) {
     // Set when this call folds into a table's already-open order, which decides
     // whether the broadcast below is order.created or order.updated.
     let existingOrderId = null;
+    const previousItemQuantities = new Map();
 
     if (typeVal === 'DineIn' && tId && statusVal === 'KitchenIn') {
       const [existingOrders] = await conn.execute(
@@ -593,6 +594,15 @@ async function createOrder(req, res) {
             orderId,
           ]
         );
+
+        // Capture previous line item quantities to compute delta deduction
+        const [oldItems] = await conn.execute(
+          'SELECT product_id, SUM(quantity) AS total_qty FROM order_items WHERE order_id = ? AND product_id IS NOT NULL GROUP BY product_id',
+          [orderId]
+        );
+        for (const row of oldItems) {
+          previousItemQuantities.set(row.product_id, parseInt(row.total_qty, 10) || 0);
+        }
 
         // Clear existing items to insert updated list
         await conn.execute('DELETE FROM order_items WHERE order_id = ?', [orderId]);
@@ -681,7 +691,81 @@ async function createOrder(req, res) {
       );
     }
 
+    // Deduct stock for tracked products (or adjust delta for existing DineIn orders)
+    const stockUpdatesToBroadcast = [];
+    if (statusVal !== 'Cancelled') {
+      const newItemQuantities = new Map();
+      for (const item of normalizedItems) {
+        if (item.product_id) {
+          newItemQuantities.set(item.product_id, (newItemQuantities.get(item.product_id) || 0) + item.quantity);
+        }
+      }
+
+      const allProductIds = new Set([...previousItemQuantities.keys(), ...newItemQuantities.keys()]);
+
+      for (const prodId of allProductIds) {
+        const oldQty = previousItemQuantities.get(prodId) || 0;
+        const newQty = newItemQuantities.get(prodId) || 0;
+        const delta = newQty - oldQty; // >0 deduct stock, <0 restore stock
+
+        if (delta === 0) continue;
+
+        const [prods] = await conn.execute(
+          'SELECT id, name, track_stock, stock, stock_status FROM products WHERE id = ? FOR UPDATE',
+          [prodId]
+        );
+        if (prods.length === 0) continue;
+
+        const prod = prods[0];
+        if (prod.track_stock === 1) {
+          const newStock = Math.max(0, prod.stock - delta);
+          const newStockStatus = newStock === 0 ? 'OutOfStock' : (prod.stock_status === 'OutOfStock' ? 'InStock' : prod.stock_status);
+
+          await conn.execute(
+            'UPDATE products SET stock = ?, stock_status = ?, updated_at = NOW() WHERE id = ?',
+            [newStock, newStockStatus, prodId]
+          );
+
+          await conn.execute(
+            `INSERT INTO stock_movements 
+              (business_id, product_id, terminal_id, user_id, order_id, change_type, quantity_changed, previous_stock, new_stock, notes)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              businessId,
+              prodId,
+              termId,
+              userId,
+              orderId,
+              delta > 0 ? 'Sale' : 'Restock',
+              -delta,
+              prod.stock,
+              newStock,
+              delta > 0 ? `Sold in Order #${finalOrderNum}` : `Item removed in Order #${finalOrderNum}`,
+            ]
+          );
+
+          stockUpdatesToBroadcast.push({
+            product_id: prodId,
+            stock: newStock,
+            track_stock: true,
+            stock_status: newStockStatus,
+          });
+        }
+      }
+    }
+
     await conn.commit();
+
+    if (stockUpdatesToBroadcast.length > 0) {
+      try {
+        emitToBusiness(businessId, 'stock.updated', {
+          business_id: businessId,
+          updates: stockUpdatesToBroadcast,
+        });
+      } catch (stockEmitErr) {
+        console.error('stock broadcast error:', stockEmitErr.message);
+      }
+    }
 
     // Seat the table before the broadcast so floor-plan refetch sees Reserved.
     if (typeVal === 'DineIn' && tId && (statusVal === 'KitchenIn' || statusVal === 'Pending')) {
@@ -1119,10 +1203,10 @@ async function updateOrderStatus(req, res) {
       const hasItems = orderItemRows.length > 0;
       const effectiveSubtotal = hasItems
         ? orderItemRows.reduce((sum, it) => {
-            const p = Math.max(0, parseFloat(it.price) || 0);
-            const q = parseInt(it.quantity, 10) || 1;
-            return round2(sum + round2(p * q));
-          }, 0)
+          const p = Math.max(0, parseFloat(it.price) || 0);
+          const q = parseInt(it.quantity, 10) || 1;
+          return round2(sum + round2(p * q));
+        }, 0)
         : nextSubtotal;
       const effectiveTotalQty = hasItems
         ? orderItemRows.reduce((sum, it) => sum + (parseInt(it.quantity, 10) || 0), 0)
@@ -1278,7 +1362,71 @@ async function updateOrderStatus(req, res) {
       ]
     );
 
+    // Restore stock if transitioning to Cancelled
+    const stockUpdatesOnStatusChange = [];
+    if (order_status === 'Cancelled' && orderRow.order_status !== 'Cancelled') {
+      const [orderItemRows] = await conn.execute(
+        'SELECT product_id, SUM(quantity) as total_qty FROM order_items WHERE order_id = ? AND product_id IS NOT NULL GROUP BY product_id',
+        [orderIdNum]
+      );
+      for (const item of orderItemRows) {
+        const prodId = item.product_id;
+        const qtyToRestore = parseInt(item.total_qty, 10) || 0;
+        if (qtyToRestore <= 0) continue;
+
+        const [prods] = await conn.execute(
+          'SELECT id, name, track_stock, stock, stock_status FROM products WHERE id = ? FOR UPDATE',
+          [prodId]
+        );
+        if (prods.length > 0 && prods[0].track_stock === 1) {
+          const prod = prods[0];
+          const newStock = prod.stock + qtyToRestore;
+          const newStockStatus = newStock > 0 ? (prod.stock_status === 'OutOfStock' ? 'InStock' : prod.stock_status) : prod.stock_status;
+
+          await conn.execute(
+            'UPDATE products SET stock = ?, stock_status = ?, updated_at = NOW() WHERE id = ?',
+            [newStock, newStockStatus, prodId]
+          );
+
+          await conn.execute(
+            `INSERT INTO stock_movements 
+              (business_id, product_id, terminal_id, user_id, order_id, change_type, quantity_changed, previous_stock, new_stock, notes)
+             VALUES (?, ?, ?, ?, ?, 'Cancellation', ?, ?, ?, ?)`,
+            [
+              orderBusinessId,
+              prodId,
+              actingTermOnUpdate?.id ?? null,
+              req.user?.id ?? null,
+              orderIdNum,
+              qtyToRestore,
+              prod.stock,
+              newStock,
+              `Restocked from Cancelled Order #${orderRow.order_number}`
+            ]
+          );
+
+          stockUpdatesOnStatusChange.push({
+            product_id: prodId,
+            stock: newStock,
+            track_stock: true,
+            stock_status: newStockStatus,
+          });
+        }
+      }
+    }
+
     await conn.commit();
+
+    if (stockUpdatesOnStatusChange.length > 0) {
+      try {
+        emitToBusiness(orderBusinessId, 'stock.updated', {
+          business_id: orderBusinessId,
+          updates: stockUpdatesOnStatusChange,
+        });
+      } catch (stockEmitErr) {
+        console.error('stock broadcast error on cancellation:', stockEmitErr.message);
+      }
+    }
 
     // Fetch committed order + coupon snapshot for table reset and socket broadcast
     try {
@@ -2625,7 +2773,69 @@ async function processRefund(req, res) {
       ]
     );
 
+    // 10. Restore stock for refunded items (unless restock is explicitly false)
+    const shouldRestock = safeBody.restock !== false;
+    const stockUpdatesOnRefund = [];
+
+    if (shouldRestock) {
+      for (const { order_item_id, refund_quantity } of refundedLines) {
+        const itemRow = itemMap.get(order_item_id) || dbItems.find(it => it.id === order_item_id);
+        if (itemRow && itemRow.product_id && refund_quantity > 0) {
+          const prodId = itemRow.product_id;
+          const [prods] = await conn.execute(
+            'SELECT id, name, track_stock, stock, stock_status FROM products WHERE id = ? FOR UPDATE',
+            [prodId]
+          );
+          if (prods.length > 0 && prods[0].track_stock === 1) {
+            const prod = prods[0];
+            const newStock = prod.stock + refund_quantity;
+            const newStockStatus = newStock > 0 ? (prod.stock_status === 'OutOfStock' ? 'InStock' : prod.stock_status) : prod.stock_status;
+
+            await conn.execute(
+              'UPDATE products SET stock = ?, stock_status = ?, updated_at = NOW() WHERE id = ?',
+              [newStock, newStockStatus, prodId]
+            );
+
+            await conn.execute(
+              `INSERT INTO stock_movements 
+                (business_id, product_id, terminal_id, user_id, order_id, change_type, quantity_changed, previous_stock, new_stock, notes)
+               VALUES (?, ?, ?, ?, ?, 'Refund', ?, ?, ?, ?)`,
+              [
+                businessId,
+                prodId,
+                termId,
+                userId,
+                orderId,
+                refund_quantity,
+                prod.stock,
+                newStock,
+                `Restocked from Refund #${refundNumber}`
+              ]
+            );
+
+            stockUpdatesOnRefund.push({
+              product_id: prodId,
+              stock: newStock,
+              track_stock: true,
+              stock_status: newStockStatus,
+            });
+          }
+        }
+      }
+    }
+
     await conn.commit();
+
+    if (stockUpdatesOnRefund.length > 0) {
+      try {
+        emitToBusiness(businessId, 'stock.updated', {
+          business_id: businessId,
+          updates: stockUpdatesOnRefund,
+        });
+      } catch (stockEmitErr) {
+        console.error('stock broadcast error on refund:', stockEmitErr.message);
+      }
+    }
 
     // 10. Broadcast via socket
     try {

@@ -9,6 +9,7 @@ import '../services/print_gate.dart';
 import '../services/receipt_service.dart';
 import '../services/report_service.dart';
 import '../services/terminal_service.dart';
+import '../widgets/date_range_picker_popup.dart';
 import '../widgets/thermal_receipt_preview.dart';
 
 enum _ReportOption {
@@ -83,6 +84,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
   String? _errorMessage;
   String _printedAtStamp = '';
 
+  // ── Date Range Filter state ──
+  late DateTime _startDate;
+  late DateTime _endDate;
+
   // ── Today's Report state ──
   Map<String, dynamic>? _todaysSummary;
 
@@ -100,7 +105,51 @@ class _ReportsScreenState extends State<ReportsScreen> {
   List<Map<String, dynamic>> _hourlyRows = const [];
   Map<String, dynamic> _hourlySummary = const {};
 
+  String _formatDateYMD(DateTime dt) {
+    final y = dt.year.toString().padLeft(4, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  String _formatDateDMY(DateTime dt) {
+    final y = dt.year.toString().padLeft(4, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    return '$d-$m-$y';
+  }
+
+  String get _dateRangeQueryStart => _formatDateYMD(_startDate);
+  String get _dateRangeQueryEnd => _formatDateYMD(_endDate);
+  bool get _isMultiDayRange => _dateRangeQueryStart != _dateRangeQueryEnd;
+  String get _dateDisplayLabel => _isMultiDayRange
+      ? '${_formatDateDMY(_startDate)}  →  ${_formatDateDMY(_endDate)}'
+      : _formatDateDMY(_startDate);
+
   String get _todayDateStr => ReportService.formatLocalDate(DateTime.now());
+
+  Future<void> _pickDateRange() async {
+    final picked = await showDialog<DateTimeRange>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+        child: CompactDateRangePickerPopup(
+          initialStartDate: _startDate,
+          initialEndDate: _endDate,
+        ),
+      ),
+    );
+
+    if (picked == null) return;
+    setState(() {
+      _startDate = picked.start;
+      _endDate = picked.end;
+    });
+    await _refreshCurrentReport();
+  }
 
   String _formatNowStamp() {
     final now = DateTime.now();
@@ -113,6 +162,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
   @override
   void initState() {
     super.initState();
+    final now = DateTime.now();
+    _startDate = DateTime(now.year, now.month, now.day);
+    _endDate = DateTime(now.year, now.month, now.day);
     _printedAtStamp = _formatNowStamp();
     _initScreen();
   }
@@ -148,7 +200,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
       _printedAtStamp = _formatNowStamp();
     });
 
-    final res = await ReportService.instance.fetchTodaysReport(date: _todayDateStr);
+    final res = await ReportService.instance.fetchTodaysReport(
+      startDate: _dateRangeQueryStart,
+      endDate: _dateRangeQueryEnd,
+    );
     if (!mounted) return;
 
     if (res['success'] == true && res['summary'] is Map) {
@@ -174,8 +229,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
       _printedAtStamp = _formatNowStamp();
     });
 
-    final targetDate = _todayDateStr;
-    final res = await ReportService.instance.fetchProductReport(date: targetDate);
+    final res = await ReportService.instance.fetchProductReport(
+      startDate: _dateRangeQueryStart,
+      endDate: _dateRangeQueryEnd,
+    );
     if (!mounted) return;
 
     if (res['success'] == true) {
@@ -190,7 +247,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
       setState(() {
         _isLoading = false;
-        _productDate = res['date']?.toString() ?? targetDate;
+        _productDate = res['date']?.toString() ?? _dateDisplayLabel;
         _productCategories = cats;
         _productSummary = sum;
       });
@@ -213,8 +270,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
       _printedAtStamp = _formatNowStamp();
     });
 
-    final targetDate = _todayDateStr;
-    final res = await ReportService.instance.fetchHourlyReport(date: targetDate);
+    final res = await ReportService.instance.fetchHourlyReport(
+      startDate: _dateRangeQueryStart,
+      endDate: _dateRangeQueryEnd,
+    );
     if (!mounted) return;
 
     if (res['success'] == true) {
@@ -230,7 +289,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
       setState(() {
         _isLoading = false;
-        _hourlyDate = res['date']?.toString() ?? targetDate;
+        _hourlyDate = res['date']?.toString() ?? _dateDisplayLabel;
         _hourlyRows = hours;
         _hourlySummary = sum;
       });
@@ -254,10 +313,11 @@ class _ReportsScreenState extends State<ReportsScreen> {
       _printedAtStamp = _formatNowStamp();
     });
 
-    final todayStr = _todayDateStr;
+    final startStr = _dateRangeQueryStart;
+    final endStr = _dateRangeQueryEnd;
     final res = await CashFloatService.instance.fetchTerminalShiftReport(
-      startDate: todayStr,
-      endDate: todayStr,
+      startDate: startStr,
+      endDate: endStr,
       terminalId: terminal.id,
     );
     if (!mounted) return;
@@ -315,11 +375,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
     if (!mounted) return;
 
+    final dateRangeLabel = _isMultiDayRange ? '$startStr to $endStr' : startStr;
     summary ??= _buildTerminalSummaryFromReport(
       terminal: terminal,
       selectedTerminal: selectedTermMap,
       shifts: shifts,
-      todayStr: todayStr,
+      dateRangeLabel: dateRangeLabel,
     );
 
     setState(() {
@@ -332,7 +393,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
     required TerminalModel terminal,
     required Map<String, dynamic> selectedTerminal,
     required List<Map<String, dynamic>> shifts,
-    required String todayStr,
+    required String dateRangeLabel,
   }) {
     final rawSum = selectedTerminal['summary'];
     final sum = rawSum is Map
@@ -341,9 +402,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
     final anyOpen = shifts.any((s) => s['status']?.toString() == 'Open');
     final shiftNumber = shifts.isEmpty
-        ? 'NO SHIFTS ($todayStr)'
+        ? 'NO SHIFTS ($dateRangeLabel)'
         : (shifts.length == 1
-            ? (shifts.first['shift_number']?.toString() ?? 'TODAY')
+            ? (shifts.first['shift_number']?.toString() ?? dateRangeLabel)
             : 'ALL SHIFTS (${shifts.length})');
 
     String? openedAt;
@@ -389,7 +450,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
           selectedTerminal['terminal_type']?.toString() ?? terminal.terminalType,
       'is_terminal_report': true,
       'status': shifts.isEmpty ? 'Closed' : (anyOpen ? 'Open' : 'Closed'),
-      'opened_at': openedAt ?? '$todayStr 00:00:00',
+      'opened_at': openedAt ?? '$_dateRangeQueryStart 00:00:00',
       'closed_at': closedAt,
       'opened_by': openedBy,
       'closed_by': closedBy,
@@ -919,6 +980,56 @@ class _ReportsScreenState extends State<ReportsScreen> {
     );
   }
 
+  Widget _buildDateRangeSelector() {
+    final hasRange = _isMultiDayRange;
+    final label = _dateDisplayLabel;
+
+    return MouseRegion(
+      cursor: _isLoading ? SystemMouseCursors.basic : SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: _isLoading ? null : _pickDateRange,
+        child: Container(
+          height: 40,
+          padding: const EdgeInsets.symmetric(horizontal: 13),
+          decoration: BoxDecoration(
+            color: hasRange ? AppConstants.posGreenLight : AppConstants.posSurface,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: hasRange
+                  ? AppConstants.posGreenBorder
+                  : AppConstants.posBorderMedium,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.date_range_rounded,
+                size: 16,
+                color: AppConstants.posGreenDark,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                label,
+                style: GoogleFonts.inter(
+                  fontSize: 12.5,
+                  fontWeight: hasRange ? FontWeight.w600 : FontWeight.w500,
+                  color: hasRange ? AppConstants.posTextDark : AppConstants.posTextMedium,
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 19,
+                color: AppConstants.posGreenDark,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildRightHeader() {
     final activeMeta =
         _kReportOptions.firstWhere((e) => e.option == _selectedOption);
@@ -982,8 +1093,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 Text(
                   _selectedOption == _ReportOption.terminalShiftReport &&
                           _selectedTerminal != null
-                      ? 'Terminal: ${_selectedTerminal!.terminalName} (${_selectedTerminal!.terminalType})  •  Date: $_todayDateStr'
-                      : 'Current System Date: $_todayDateStr  •  Receipt Preview',
+                      ? 'Terminal: ${_selectedTerminal!.terminalName} (${_selectedTerminal!.terminalType})  •  Date: $_dateDisplayLabel'
+                      : 'Date: $_dateDisplayLabel  •  Receipt Preview',
                   style: GoogleFonts.inter(
                     fontSize: 12,
                     color: AppConstants.posTextLight,
@@ -1021,6 +1132,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
                   ),
                   const SizedBox(width: 10),
                 ],
+                _buildDateRangeSelector(),
+                const SizedBox(width: 10),
                 SizedBox(
                   height: 40,
                   child: OutlinedButton.icon(
@@ -1173,7 +1286,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
               ),
               const SizedBox(height: 6),
               Text(
-                'Choose a Primary or Sub terminal to load its Terminal Shift Z-Report for $_todayDateStr.',
+                'Choose a Primary or Sub terminal to load its Terminal Shift Z-Report for $_dateDisplayLabel.',
                 textAlign: TextAlign.center,
                 style: GoogleFonts.inter(
                   fontSize: 13,

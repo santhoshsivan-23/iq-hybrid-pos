@@ -57,6 +57,11 @@
     { value: 'OutOfStock', label: 'Out of Stock' },
   ];
 
+  var TRACK_STOCK_OPTIONS = [
+    { value: 'false', label: 'Disabled (Unlimited Stock)' },
+    { value: 'true', label: 'Enabled (Track Stock Quantity)' },
+  ];
+
   /**
    * Every column the product form writes, in the order it is presented.
    *
@@ -70,7 +75,8 @@
     { key: 'subtitle', label: 'Subtitle', type: 'text', maxlength: 255, placeholder: 'Serves one' },
     { key: 'sku', label: 'SKU', type: 'text', maxlength: 100, placeholder: 'SKU-001' },
     { key: 'brand', label: 'Brand', type: 'text', maxlength: 100, placeholder: 'House' },
-    { key: 'stock', label: 'Stock', type: 'number', step: '1', min: '0', placeholder: '0' },
+    { key: 'track_stock', label: 'Track Stock', type: 'select', options: TRACK_STOCK_OPTIONS, def: 'false' },
+    { key: 'stock', label: 'Stock Quantity', type: 'number', step: '1', min: '0', placeholder: '0' },
     { key: 'status', label: 'Status', type: 'select', options: STATUSES, def: 'Active' },
     { key: 'stock_status', label: 'Availability', type: 'select', options: STOCK_STATUSES, def: 'InStock' },
     { key: 'image_url', label: 'Image', type: 'image' },
@@ -85,6 +91,7 @@
       subtitle: '',
       sku: '',
       brand: '',
+      track_stock: 'false',
       stock: '',
       status: 'Active',
       stock_status: 'InStock',
@@ -120,7 +127,9 @@
     draft.subtitle = row.subtitle || '';
     draft.sku = row.sku || '';
     draft.brand = row.brand || '';
-    draft.stock = row.stock === null || row.stock === undefined ? '' : String(row.stock);
+    var isTracked = row.track_stock === true || row.track_stock === 1 || row.track_stock === '1' || row.track_stock === 'true';
+    draft.track_stock = isTracked ? 'true' : 'false';
+    draft.stock = isTracked && row.stock !== null && row.stock !== undefined ? String(row.stock) : '';
     draft.status = row.status === 'Inactive' ? 'Inactive' : 'Active';
     draft.stock_status = row.stock_status === 'OutOfStock' ? 'OutOfStock' : 'InStock';
     draft.image_url = normalizeImageUrl(row.image_url || '');
@@ -224,9 +233,14 @@
       errors.push('Price cannot be negative.');
     }
 
+    var isTracked = draft.track_stock === true || draft.track_stock === 'true' || draft.track_stock === 1 || draft.track_stock === '1';
     var stockText = String(draft.stock === null || draft.stock === undefined ? '' : draft.stock).trim();
-    if (stockText !== '' && (isNaN(parseInt(stockText, 10)) || parseInt(stockText, 10) < 0)) {
-      errors.push('Stock must be a whole number of zero or more.');
+    if (isTracked) {
+      if (stockText === '') {
+        errors.push('Stock quantity is required when stock tracking is enabled.');
+      } else if (isNaN(parseInt(stockText, 10)) || parseInt(stockText, 10) < 0) {
+        errors.push('Stock must be a whole number of zero or more.');
+      }
     }
 
     if (draft._uploading > 0) {
@@ -264,6 +278,7 @@
    * switched between types carry the leftovers of the one before it.
    */
   function toPayload(draft) {
+    var isTracked = draft.track_stock === true || draft.track_stock === 'true' || draft.track_stock === 1 || draft.track_stock === '1';
     var body = {
       name: String(draft.name || '').trim(),
       subtitle: String(draft.subtitle || '').trim() || null,
@@ -273,7 +288,8 @@
       sku: String(draft.sku || '').trim() || null,
       brand: String(draft.brand || '').trim() || null,
       price: parseFloat(draft.price),
-      stock: String(draft.stock || '').trim() === '' ? 0 : parseInt(draft.stock, 10),
+      track_stock: isTracked,
+      stock: isTracked ? (String(draft.stock || '').trim() === '' ? 0 : Math.max(0, parseInt(draft.stock, 10) || 0)) : 0,
       status: draft.status === 'Inactive' ? 'Inactive' : 'Active',
       stock_status: draft.stock_status === 'OutOfStock' ? 'OutOfStock' : 'InStock',
       image_url: String(draft.image_url || '').trim() || null,
@@ -370,6 +386,7 @@
     PRODUCT_TYPES: PRODUCT_TYPES,
     STATUSES: STATUSES,
     STOCK_STATUSES: STOCK_STATUSES,
+    TRACK_STOCK_OPTIONS: TRACK_STOCK_OPTIONS,
     FIELDS: FIELDS,
     emptyProduct: emptyProduct,
     fromApi: fromApi,

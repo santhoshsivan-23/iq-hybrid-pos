@@ -7,7 +7,6 @@ import '../data/product_repository.dart';
 import '../models/category_model.dart';
 import '../models/product_model.dart';
 import '../services/auth_service.dart';
-import '../services/image_sync_service.dart';
 import '../services/product_lookup_service.dart';
 
 // ══════════════════════════════════════════════════════
@@ -316,6 +315,61 @@ class ProductCatalog extends ChangeNotifier {
     await repository.saveProduct(_businessId, product);
   }
 
+  /// Applies real-time stock updates received from WebSockets or order completion
+  /// without re-downloading the entire catalog.
+  Future<void> applyStockUpdates(List<Map<String, dynamic>> updates) async {
+    if (updates.isEmpty) return;
+
+    final byId = {for (final p in _products) p.id: p};
+    bool changed = false;
+
+    for (final raw in updates) {
+      final prodId = raw['product_id'] is int
+          ? raw['product_id'] as int
+          : int.tryParse(raw['product_id']?.toString() ?? '');
+      if (prodId == null || !byId.containsKey(prodId)) continue;
+
+      final current = byId[prodId]!;
+      final newStock = raw['stock'] != null
+          ? (raw['stock'] is int
+              ? raw['stock'] as int
+              : int.tryParse(raw['stock'].toString()))
+          : null;
+      final newStockStatus =
+          raw['stock_status'] as String? ?? current.stockStatus;
+      final trackStockRaw = raw['track_stock'];
+      final newTrackStock = trackStockRaw != null
+          ? (trackStockRaw == true ||
+              trackStockRaw == 1 ||
+              trackStockRaw == '1' ||
+              trackStockRaw == 'true')
+          : current.trackStock;
+
+      final modified = current.copyWith(
+        stock: newStock,
+        trackStock: newTrackStock,
+        stockStatus: newStockStatus,
+      );
+
+      byId[prodId] = modified;
+      changed = true;
+
+      // Update SQLite cache row asynchronously
+      unawaited(
+        repository.updateStockDirect(
+          _businessId,
+          prodId,
+          newStock ?? 0,
+          newStockStatus,
+        ),
+      );
+    }
+
+    if (changed) {
+      _republish(products: byId.values.toList(growable: false));
+    }
+  }
+
   /// Removes one product, everywhere.
   Future<void> removeProduct(int id) async {
     if (!_byId.containsKey(id)) return;
@@ -505,7 +559,7 @@ class ProductCatalog extends ChangeNotifier {
     String query = '',
   }) {
     final trimmed = query.trim().toLowerCase();
-    final key = '$categoryName $trimmed';
+    final key = '$categoryName\u0000$trimmed';
     if (_filterKey == key) return _filterResult;
 
     final all = categoryName == kAllCategories;
