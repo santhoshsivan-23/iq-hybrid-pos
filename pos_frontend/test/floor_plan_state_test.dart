@@ -117,6 +117,8 @@ FloorPlanState _buildState({
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   setUp(() async {
     await FloorPlanState.instance.resetForTests();
   });

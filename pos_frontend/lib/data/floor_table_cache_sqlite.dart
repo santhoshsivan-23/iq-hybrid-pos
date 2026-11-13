@@ -44,7 +44,7 @@ class SqliteFloorTableCache implements FloorTableCache {
 
   /// Schema version. Bump + drop-and-resync on structural changes; no migration
   /// needed since rows are server copies and can always be re-fetched.
-  static const int _schemaVersion = 1;
+  static const int _schemaVersion = 2;
 
   static const int _batchSize = 200;
 
@@ -188,6 +188,10 @@ class SqliteFloorTableCache implements FloorTableCache {
 
       final tables = tableRows.map((r) {
         final payload = jsonDecode(r['payload'] as String) as Map<String, dynamic>;
+        final rawShape = payload['shape'] as String? ?? 'Square';
+        final double defaultW = rawShape == 'Rectangle' ? 140.0 : 100.0;
+        final double defaultH = rawShape == 'Rectangle' ? 90.0 : 100.0;
+
         // Merge live status columns over the payload (payload may be stale
         // if only updateTableStatus was called after the last full sync).
         return TableModel(
@@ -196,6 +200,11 @@ class SqliteFloorTableCache implements FloorTableCache {
           floorName: r['floor_name'] as String?,
           tableName: r['table_name'] as String,
           status: r['status'] as String,
+          shape: rawShape,
+          positionX: (payload['position_x'] as num?)?.toDouble() ?? 0.0,
+          positionY: (payload['position_y'] as num?)?.toDouble() ?? 0.0,
+          width: (payload['width'] as num?)?.toDouble() ?? defaultW,
+          height: (payload['height'] as num?)?.toDouble() ?? defaultH,
           hasActiveOrder: (r['has_active_order'] as int) == 1,
           activeOrderId: r['active_order_id'] as int?,
           activeOrderNumber: r['active_order_number'] as String?,

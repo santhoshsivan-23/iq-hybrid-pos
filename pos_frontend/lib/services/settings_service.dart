@@ -25,6 +25,9 @@ class SettingsService {
   static const String prefOdsGridColumnsKey = 'configured_ods_card_grid_columns';
   static const String prefKdsGridColumnsKey = 'configured_kds_card_grid_columns';
   static const String prefKdsOrientationKey = 'configured_kds_orientation';
+  static const String prefFloorPlanModeKey = 'configured_floor_plan_mode';
+  static const String kFloorPlanModeFixed = 'fixed';
+  static const String kFloorPlanModeMovable = 'movable';
 
   // ── SQLite DB for local persistent settings ───────────────────────
   static Database? _sqliteDb;
@@ -454,6 +457,43 @@ class SettingsService {
           'setting_value': orientation,
         }),
       ).timeout(const Duration(seconds: 5));
+    } catch (_) {}
+
+    return true;
+  }
+
+  // ── Floor Plan Display Mode ──────────────────────────────────────
+  /// Get floor plan display mode ('fixed' or 'movable'; default 'fixed')
+  Future<String> getFloorPlanMode() async {
+    // 1. Try SQLite first
+    final sqliteVal = await _getSqliteValue('floor_plan_mode');
+    if (sqliteVal != null && (sqliteVal == kFloorPlanModeFixed || sqliteVal == kFloorPlanModeMovable)) {
+      return sqliteVal;
+    }
+
+    // 2. Fallback to SharedPreferences
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final mode = prefs.getString(prefFloorPlanModeKey);
+      if (mode != null && (mode == kFloorPlanModeFixed || mode == kFloorPlanModeMovable)) {
+        return mode;
+      }
+    } catch (_) {}
+
+    return kFloorPlanModeFixed; // Default Fixed
+  }
+
+  /// Save floor plan display mode ('fixed' or 'movable') to SQLite and SharedPreferences
+  Future<bool> setFloorPlanMode(String mode) async {
+    if (mode != kFloorPlanModeFixed && mode != kFloorPlanModeMovable) return false;
+
+    // 1. Save to SQLite
+    await _setSqliteValue('floor_plan_mode', mode);
+
+    // 2. Save to SharedPreferences
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(prefFloorPlanModeKey, mode);
     } catch (_) {}
 
     return true;
@@ -1359,18 +1399,11 @@ class SettingsService {
       final idx = existing.indexWhere((t) => t.id == tableId);
       if (idx == -1) return;
       final t = existing[idx];
-      existing[idx] = TableModel(
-        id: t.id,
-        floorId: t.floorId,
-        floorName: t.floorName,
-        tableName: t.tableName,
+      existing[idx] = t.copyWith(
         status: status,
         hasActiveOrder: hasActiveOrder,
         activeOrderId: hasActiveOrder ? activeOrderId : null,
         activeOrderNumber: hasActiveOrder ? activeOrderNumber : null,
-        qrUrl: t.qrUrl,
-        qrDataUrl: t.qrDataUrl,
-        createdAt: t.createdAt,
       );
       await saveLocalTables(existing);
     } catch (_) {}

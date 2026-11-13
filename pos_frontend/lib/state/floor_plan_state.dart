@@ -159,6 +159,11 @@ class FloorPlanState extends ChangeNotifier {
       _applyFromSync(result);
       _status = FloorPlanStatus.ready;
       _lastError = null;
+      try {
+        final settings = SettingsService.instance;
+        await settings.saveLocalFloors(result.floors);
+        await settings.saveLocalTables(result.tables);
+      } catch (_) {}
     } else {
       _lastError = result.message;
       _status = FloorPlanStatus.ready; // show whatever we have (still empty)
@@ -192,6 +197,12 @@ class FloorPlanState extends ChangeNotifier {
         syncedAt: effectiveSyncedAt,
       );
     }
+
+    try {
+      final settings = SettingsService.instance;
+      await settings.saveLocalFloors(floors);
+      await settings.saveLocalTables(tables);
+    } catch (_) {}
   }
 
   /// Stores already-synced floors and tables into the local repository cache
@@ -243,12 +254,8 @@ class FloorPlanState extends ChangeNotifier {
       notifyListeners();
       try {
         final settings = SettingsService.instance;
-        if (await settings.hasSyncedFloors()) {
-          await settings.saveLocalFloors(result.floors);
-        }
-        if (await settings.hasSyncedTables()) {
-          await settings.saveLocalTables(result.tables);
-        }
+        await settings.saveLocalFloors(result.floors);
+        await settings.saveLocalTables(result.tables);
       } catch (_) {}
       return true;
     } else {
@@ -273,18 +280,11 @@ class FloorPlanState extends ChangeNotifier {
     required int orderId,
     required String orderNumber,
   }) async {
-    await _mutateTable(tableId, (t) => TableModel(
-          id: t.id,
-          floorId: t.floorId,
-          floorName: t.floorName,
-          tableName: t.tableName,
+    await _mutateTable(tableId, (t) => t.copyWith(
           status: 'Reserved',
           hasActiveOrder: true,
           activeOrderId: orderId,
           activeOrderNumber: orderNumber,
-          qrUrl: t.qrUrl,
-          qrDataUrl: t.qrDataUrl,
-          createdAt: t.createdAt,
         ));
 
     await _persistTableStatus(
@@ -300,18 +300,10 @@ class FloorPlanState extends ChangeNotifier {
   ///
   /// Marks the table as Available locally and in SQLite. No API call.
   Future<void> onTableReleased({required int tableId}) async {
-    await _mutateTable(tableId, (t) => TableModel(
-          id: t.id,
-          floorId: t.floorId,
-          floorName: t.floorName,
-          tableName: t.tableName,
+    await _mutateTable(tableId, (t) => t.copyWith(
           status: 'Available',
           hasActiveOrder: false,
-          activeOrderId: null,
-          activeOrderNumber: null,
-          qrUrl: t.qrUrl,
-          qrDataUrl: t.qrDataUrl,
-          createdAt: t.createdAt,
+          clearActiveOrder: true,
         ));
 
     await _persistTableStatus(
@@ -329,23 +321,11 @@ class FloorPlanState extends ChangeNotifier {
     required int tableId,
     required String status,
   }) async {
-    final existing = _tableById[tableId];
-    await _mutateTable(tableId, (t) => TableModel(
-          id: t.id,
-          floorId: t.floorId,
-          floorName: t.floorName,
-          tableName: t.tableName,
+    await _mutateTable(tableId, (t) => t.copyWith(
           status: status,
-          // If we're releasing a reservation manually, clear active order
-          // state as well — the toggle only applies to non-kitchen tables.
-          hasActiveOrder: existing?.hasActiveOrder ?? false,
-          activeOrderId: existing?.activeOrderId,
-          activeOrderNumber: existing?.activeOrderNumber,
-          qrUrl: t.qrUrl,
-          qrDataUrl: t.qrDataUrl,
-          createdAt: t.createdAt,
         ));
 
+    final existing = _tableById[tableId];
     await _persistTableStatus(
       tableId: tableId,
       status: status,
@@ -377,19 +357,13 @@ class FloorPlanState extends ChangeNotifier {
     final activeOrderNumber = data['active_order_number'] as String?;
 
     if (status != null) {
-      await _mutateTable(tableId, (t) => TableModel(
-            id: t.id,
-            floorId: t.floorId,
-            floorName: t.floorName,
-            tableName: t.tableName,
+      await _mutateTable(tableId, (t) => t.copyWith(
             status: status,
             hasActiveOrder: hasActiveOrder,
             activeOrderId: hasActiveOrder ? (activeOrderId ?? t.activeOrderId) : null,
             activeOrderNumber:
                 hasActiveOrder ? (activeOrderNumber ?? t.activeOrderNumber) : null,
-            qrUrl: t.qrUrl,
-            qrDataUrl: t.qrDataUrl,
-            createdAt: t.createdAt,
+            clearActiveOrder: !hasActiveOrder,
           ));
 
       await _persistTableStatus(
@@ -417,18 +391,12 @@ class FloorPlanState extends ChangeNotifier {
     final activeId = isClosed ? null : event.orderId;
     final activeNum = isClosed ? null : event.orderNumber;
 
-    await _mutateTable(tableId, (t) => TableModel(
-          id: t.id,
-          floorId: t.floorId,
-          floorName: t.floorName,
-          tableName: t.tableName,
+    await _mutateTable(tableId, (t) => t.copyWith(
           status: targetStatus,
           hasActiveOrder: hasActive,
           activeOrderId: activeId,
           activeOrderNumber: activeNum,
-          qrUrl: t.qrUrl,
-          qrDataUrl: t.qrDataUrl,
-          createdAt: t.createdAt,
+          clearActiveOrder: isClosed,
         ));
 
     await _persistTableStatus(

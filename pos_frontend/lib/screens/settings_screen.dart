@@ -11,6 +11,7 @@ import '../services/image_sync_service.dart';
 import '../services/settings_service.dart';
 import '../services/table_qr_pdf_service.dart';
 import '../services/report_email_service.dart';
+import '../state/floor_plan_state.dart';
 
 // ══════════════════════════════════════════════════════
 //  SETTINGS & POS CONFIGURATION
@@ -65,6 +66,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _isLoadingTables = false;
   List<TableModel> _tables = [];
   _CardFeedback? _floorFeedback;
+
+  // ── Floor Plan Management & Preview State ────────────────
+  bool _isUpdatingFloorPlan = false;
+  FloorModel? _selectedFpFloor;
+  DateTime? _floorPlanLastUpdatedAt;
+  _CardFeedback? _fpFeedback;
+  String _floorPlanMode = SettingsService.kFloorPlanModeFixed;
 
   // ── Card 3: Tax percentage ──────────────────────────────
   bool _isLoadingTax = true;
@@ -251,6 +259,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadFloors() async {
     setState(() => _isLoadingFloors = true);
     final res = await FloorTableService.instance.getFloors();
+    final fpMode = await SettingsService.instance.getFloorPlanMode();
     if (!mounted) return;
 
     final loaded = res['success'] == true ? res['floors'] as List<FloorModel> : <FloorModel>[];
@@ -267,6 +276,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {
       _floors = loaded;
       _selectedFloor = nextSelection;
+      _floorPlanMode = fpMode;
+      if (_selectedFpFloor == null && loaded.isNotEmpty) {
+        _selectedFpFloor = loaded.first;
+      }
       _isLoadingFloors = false;
       if (res['success'] != true) {
         _floorFeedback = const _CardFeedback('Could not load floors.', isError: true);
@@ -990,6 +1003,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _buildProductGridSettingsCard(),
                   const SizedBox(height: 24),
                   _buildFloorAndTableManagementCard(),
+                  const SizedBox(height: 24),
+                  _buildFloorPlanSettingsCard(),
                   const SizedBox(height: 24),
                   _buildSmartOrderingCard(),
                   const SizedBox(height: 24),
@@ -2188,6 +2203,646 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   // ══════════════════════════════════════════════════
+  //  CARD — FLOOR PLAN MANAGEMENT & VISUAL PREVIEW
+  // ══════════════════════════════════════════════════
+
+  Future<void> _updateFloorPlan() async {
+    setState(() {
+      _isUpdatingFloorPlan = true;
+      _fpFeedback = null;
+    });
+
+    try {
+      final ok = await FloorPlanState.instance.refresh();
+      if (!mounted) return;
+
+      if (ok) {
+        final loadedFloors = FloorPlanState.instance.floors;
+        final loadedTables = FloorPlanState.instance.tables;
+        setState(() {
+          _floors = loadedFloors;
+          _tables = loadedTables;
+          _floorPlanLastUpdatedAt = FloorPlanState.instance.lastSyncedAt ?? DateTime.now();
+          _isUpdatingFloorPlan = false;
+          _fpFeedback = const _CardFeedback(
+            'Floor plan layout updated successfully from server and stored in application memory.',
+            isError: false,
+          );
+          if (_selectedFpFloor == null && loadedFloors.isNotEmpty) {
+            _selectedFpFloor = loadedFloors.first;
+          } else if (_selectedFpFloor != null) {
+            _selectedFpFloor = loadedFloors.firstWhere(
+              (f) => f.id == _selectedFpFloor!.id,
+              orElse: () => loadedFloors.first,
+            );
+          }
+        });
+      } else {
+        setState(() {
+          _isUpdatingFloorPlan = false;
+          _fpFeedback = _CardFeedback(
+            FloorPlanState.instance.lastError ?? 'Failed to update floor plan from server.',
+            isError: true,
+          );
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isUpdatingFloorPlan = false;
+        _fpFeedback = _CardFeedback('Error updating floor plan: $e', isError: true);
+      });
+    }
+  }
+
+  Widget _buildFloorPlanSettingsCard() {
+    final currentFloor = _selectedFpFloor ?? (_floors.isNotEmpty ? _floors.first : null);
+    final inMemoryTables = currentFloor != null
+        ? FloorPlanState.instance.tablesForFloor(currentFloor.id)
+        : <TableModel>[];
+    final tables = inMemoryTables.isNotEmpty
+        ? inMemoryTables
+        : (currentFloor != null ? _tables.where((t) => t.floorId == currentFloor.id).toList() : <TableModel>[]);
+
+    String lastUpdatedText() {
+      if (_floorPlanLastUpdatedAt == null) return 'Stored in Memory';
+      final dt = _floorPlanLastUpdatedAt!.toLocal();
+      final h = dt.hour.toString().padLeft(2, '0');
+      final m = dt.minute.toString().padLeft(2, '0');
+      final s = dt.second.toString().padLeft(2, '0');
+      return 'Last updated: $h:$m:$s';
+    }
+
+    return _configCard(
+      icon: Icons.architecture_rounded,
+      title: 'Floor Plan Management',
+      subtitle:
+          'Synchronize the restaurant visual floor plan layout from Admin Panel into application memory.',
+      headerAction: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF1F5F9),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: AppConstants.posBorderMedium),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.memory_rounded, size: 14, color: Color(0xFF64748B)),
+                const SizedBox(width: 6),
+                Text(
+                  lastUpdatedText(),
+                  style: GoogleFonts.inter(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: const Color(0xFF475569),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          ElevatedButton.icon(
+            onPressed: _isUpdatingFloorPlan ? null : _updateFloorPlan,
+            icon: _isUpdatingFloorPlan
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                    ),
+                  )
+                : const Icon(Icons.sync_rounded, size: 16, color: Colors.white),
+            label: Text(
+              _isUpdatingFloorPlan ? 'Updating...' : 'Update Floor Plan',
+              style: GoogleFonts.inter(
+                color: Colors.white,
+                fontWeight: FontWeight.w700,
+                fontSize: 13,
+              ),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.posGreen,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Guidance banner
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF0FDF4),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFBBF7D0)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.info_outline_rounded, size: 18, color: Color(0xFF16A34A)),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Table positions and shapes configured in Admin Panel are stored in memory. Clicking "Update Floor Plan" downloads the latest layout. The Dine-In screen displays this layout with zero network requests.',
+                    style: GoogleFonts.inter(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      color: const Color(0xFF166534),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
+
+          // ── Floor Plan Display Mode Selector ──────────────────
+          _buildFloorPlanModeSelector(),
+          const SizedBox(height: 20),
+
+          // Floor selector tabs
+          if (_floors.isNotEmpty) ...[
+            Row(
+              children: [
+                Text(
+                  'Select Floor Preview:',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: _floors.map((f) {
+                        final isSelected = currentFloor?.id == f.id;
+                        final count = FloorPlanState.instance.tablesForFloor(f.id).length;
+                        final displayCount = count > 0 ? count : _tables.where((t) => t.floorId == f.id).length;
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: InkWell(
+                            onTap: () => setState(() => _selectedFpFloor = f),
+                            borderRadius: BorderRadius.circular(20),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                              decoration: BoxDecoration(
+                                color: isSelected ? AppConstants.posGreen : Colors.white,
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(
+                                  color: isSelected ? AppConstants.posGreen : AppConstants.posBorderMedium,
+                                ),
+                              ),
+                              child: Text(
+                                '${f.name} ($displayCount)',
+                                style: GoogleFonts.inter(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: isSelected ? Colors.white : AppConstants.posTextDark,
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+          ],
+
+          // Visual Floor Plan preview workspace
+          _buildFloorPlanPreviewWorkspace(currentFloor, tables),
+        ],
+      ),
+      footer: _fpFeedback != null ? _feedbackMessage(_fpFeedback!) : null,
+    );
+  }
+
+  Widget _buildFloorPlanModeSelector() {
+    final isFixed = _floorPlanMode == SettingsService.kFloorPlanModeFixed;
+    final isMovable = _floorPlanMode == SettingsService.kFloorPlanModeMovable;
+
+    Widget modeOption({
+      required String label,
+      required String description,
+      required IconData icon,
+      required bool selected,
+      required VoidCallback onTap,
+    }) {
+      return Expanded(
+        child: GestureDetector(
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: selected ? const Color(0xFFF0FDF4) : const Color(0xFFF9FAFB),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: selected ? AppConstants.posGreen : const Color(0xFFE5E7EB),
+                width: selected ? 2.0 : 1.0,
+              ),
+              boxShadow: selected
+                  ? [BoxShadow(color: AppConstants.posGreen.withValues(alpha: 0.12), blurRadius: 8, offset: const Offset(0, 2))]
+                  : [],
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: selected ? AppConstants.posGreen : const Color(0xFFE5E7EB),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(icon, size: 18, color: selected ? Colors.white : const Color(0xFF9CA3AF)),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            label,
+                            style: GoogleFonts.inter(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: selected ? AppConstants.posGreen : AppConstants.posTextDark,
+                            ),
+                          ),
+                          if (selected) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: AppConstants.posGreen,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                'Active',
+                                style: GoogleFonts.inter(fontSize: 9.5, fontWeight: FontWeight.w700, color: Colors.white),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        description,
+                        style: GoogleFonts.inter(fontSize: 11, color: AppConstants.posTextMedium, height: 1.3),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Icon(
+                  selected ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded,
+                  size: 20,
+                  color: selected ? AppConstants.posGreen : const Color(0xFF9CA3AF),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Floor Plan Display Mode',
+          style: GoogleFonts.inter(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: AppConstants.posTextDark,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Choose how the floor plan canvas behaves in the Dine-In screen.',
+          style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            modeOption(
+              label: 'Fixed Mode',
+              description: 'Grid fills available width. Vertical scroll only. Canvas is not draggable.',
+              icon: Icons.lock_outline_rounded,
+              selected: isFixed,
+              onTap: () async {
+                if (isFixed) return;
+                final ok = await SettingsService.instance.setFloorPlanMode(SettingsService.kFloorPlanModeFixed);
+                if (ok && mounted) setState(() => _floorPlanMode = SettingsService.kFloorPlanModeFixed);
+              },
+            ),
+            const SizedBox(width: 12),
+            modeOption(
+              label: 'Movable Mode',
+              description: 'Entire floor plan block is draggable and zoomable as one unit.',
+              icon: Icons.open_with_rounded,
+              selected: isMovable,
+              onTap: () async {
+                if (isMovable) return;
+                final ok = await SettingsService.instance.setFloorPlanMode(SettingsService.kFloorPlanModeMovable);
+                if (ok && mounted) setState(() => _floorPlanMode = SettingsService.kFloorPlanModeMovable);
+              },
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFloorPlanPreviewWorkspace(FloorModel? floor, List<TableModel> tables) {
+    if (floor == null) {
+      return Container(
+        height: 200,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: const Color(0xFFF8FAFC),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppConstants.posBorderMedium),
+        ),
+        child: Text(
+          'No floors available. Create a floor in the Floor & Table Management card first.',
+          style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
+        ),
+      );
+    }
+
+    if (tables.isEmpty) {
+      return Container(
+        height: 240,
+        width: double.infinity,
+        padding: const EdgeInsets.all(24),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: const Color(0xFFF8FAFC),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppConstants.posBorderMedium),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.table_restaurant_outlined, size: 42, color: Color(0xFF94A3B8)),
+            const SizedBox(height: 12),
+            Text(
+              'No tables found for ${floor.name}',
+              style: GoogleFonts.inter(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: AppConstants.posTextDark,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Click "Update Floor Plan" above to fetch tables configured in the Admin Panel.',
+              style: GoogleFonts.inter(fontSize: 12.5, color: AppConstants.posTextMedium),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final double canvasWidth = floor.canvasWidth > 0 ? floor.canvasWidth.toDouble() : 1200.0;
+    final double canvasHeight = floor.canvasHeight > 0 ? floor.canvasHeight.toDouble() : 800.0;
+    final bool isFixedMode = _floorPlanMode == SettingsService.kFloorPlanModeFixed;
+
+    // Build the inner table stack (shared between both modes)
+    Widget buildTableStack(double effectiveWidth, double effectiveHeight) {
+      return Container(
+        width: effectiveWidth,
+        height: effectiveHeight,
+        decoration: BoxDecoration(
+          color: Colors.white,
+          border: Border.all(color: const Color(0xFFCBD5E1), width: 2),
+          borderRadius: BorderRadius.circular(8),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x0F000000),
+              blurRadius: 16,
+              offset: Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Stack(
+          children: [
+            // Background grid
+            Positioned.fill(
+              child: CustomPaint(
+                painter: _GridBackgroundPainter(),
+              ),
+            ),
+            // Tables
+            for (var i = 0; i < tables.length; i++)
+              () {
+                final table = tables[i];
+                final allAtZero = tables.length > 1 &&
+                    tables.every((t) => t.positionX == 0.0 && t.positionY == 0.0);
+                double left = table.positionX;
+                double top = table.positionY;
+                if (allAtZero || (left == 0.0 && top == 0.0 && i > 0)) {
+                  final col = i % 5;
+                  final row = i ~/ 5;
+                  final w = table.width > 0 ? table.width : (table.shape.toLowerCase() == 'rectangle' ? 140.0 : 100.0);
+                  final h = table.height > 0 ? table.height : (table.shape.toLowerCase() == 'rectangle' ? 90.0 : 100.0);
+                  left = 40.0 + col * (w + 30.0);
+                  top = 40.0 + row * (h + 30.0);
+                }
+                return Positioned(
+                  left: left,
+                  top: top,
+                  width: table.width,
+                  height: table.height,
+                  child: _buildVisualTableWidget(table),
+                );
+              }(),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppConstants.posBorderMedium),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Canvas header info
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(12)),
+              border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0))),
+            ),
+            child: Row(
+              children: [
+                Text(
+                  '${floor.name} (${tables.length} tables)',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                const Spacer(),
+                Icon(
+                  isFixedMode ? Icons.lock_outline_rounded : Icons.pinch_rounded,
+                  size: 16,
+                  color: const Color(0xFF64748B),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  isFixedMode
+                      ? 'Fixed Canvas: Full width · Vertical scroll only'
+                      : 'Interactive Canvas: Scroll or drag to pan · Pinch to zoom',
+                  style: GoogleFonts.inter(fontSize: 11.5, color: const Color(0xFF64748B)),
+                ),
+              ],
+            ),
+          ),
+
+          // Viewport — Fixed or Movable
+          SizedBox(
+            height: 520,
+            width: double.infinity,
+            child: ClipRect(
+              child: isFixedMode
+                  ? LayoutBuilder(
+                      builder: (context, constraints) {
+                        final availableWidth = constraints.maxWidth;
+                        // Scale tables proportionally if needed, or use canvas height
+                        final maxBottom = tables.fold<double>(0.0, (prev, t) {
+                          final tBottom = t.positionY + t.height;
+                          return tBottom > prev ? tBottom : prev;
+                        });
+                        final effectiveHeight = (maxBottom + 60.0).clamp(constraints.maxHeight, canvasHeight + 200.0);
+                        return SingleChildScrollView(
+                          scrollDirection: Axis.vertical,
+                          child: buildTableStack(availableWidth, effectiveHeight),
+                        );
+                      },
+                    )
+                  : InteractiveViewer(
+                      boundaryMargin: const EdgeInsets.all(100),
+                      minScale: 0.35,
+                      maxScale: 2.5,
+                      constrained: false,
+                      child: buildTableStack(canvasWidth, canvasHeight),
+                    ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVisualTableWidget(TableModel table) {
+    final bool isCircle = table.shape.toLowerCase() == 'circle';
+    final Color statusColor = table.hasActiveOrder
+        ? const Color(0xFFF97316)
+        : (table.status == 'Reserved'
+            ? const Color(0xFF64748B)
+            : AppConstants.posGreen);
+
+    final Color statusBg = table.hasActiveOrder
+        ? const Color(0xFFFFF7ED)
+        : (table.status == 'Reserved'
+            ? const Color(0xFFF8FAFC)
+            : const Color(0xFFF0FDF4));
+
+    final String statusLabel = table.hasActiveOrder
+        ? 'Occupied'
+        : table.status;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: statusBg,
+        shape: isCircle ? BoxShape.circle : BoxShape.rectangle,
+        borderRadius: isCircle ? null : BorderRadius.circular(12),
+        border: Border.all(color: statusColor, width: 2),
+        boxShadow: [
+          BoxShadow(
+            color: statusColor.withValues(alpha: 0.15),
+            blurRadius: 6,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                table.tableName,
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                  color: AppConstants.posTextDark,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  statusLabel,
+                  style: GoogleFonts.inter(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w700,
+                    color: statusColor,
+                  ),
+                ),
+              ),
+              if (table.activeOrderNumber != null && table.activeOrderNumber!.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  '#${table.activeOrderNumber}',
+                  style: GoogleFonts.inter(
+                    fontSize: 9,
+                    fontWeight: FontWeight.w600,
+                    color: const Color(0xFFEA580C),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ══════════════════════════════════════════════════
   //  CARD 4 — SMART ORDERING & CUSTOMER SETTINGS
   // ══════════════════════════════════════════════════
 
@@ -2505,5 +3160,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 }
+
+class _GridBackgroundPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFFE2E8F0)
+      ..strokeWidth = 1.0;
+
+    const double step = 20.0;
+    for (double x = 0; x <= size.width; x += step) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
+    }
+    for (double y = 0; y <= size.height; y += step) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
 
 

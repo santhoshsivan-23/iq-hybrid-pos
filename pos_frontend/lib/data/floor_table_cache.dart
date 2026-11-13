@@ -163,18 +163,12 @@ class InMemoryFloorTableCache implements FloorTableCache {
     final current = await read(businessId);
     final updated = current.tables.map((t) {
       if (t.id != tableId) return t;
-      return TableModel(
-        id: t.id,
-        floorId: t.floorId,
-        floorName: t.floorName,
-        tableName: t.tableName,
+      return t.copyWith(
         status: status,
         hasActiveOrder: hasActiveOrder,
         activeOrderId: hasActiveOrder ? (activeOrderId ?? t.activeOrderId) : null,
         activeOrderNumber: hasActiveOrder ? (activeOrderNumber ?? t.activeOrderNumber) : null,
-        qrUrl: t.qrUrl,
-        qrDataUrl: t.qrDataUrl,
-        createdAt: t.createdAt,
+        clearActiveOrder: !hasActiveOrder,
       );
     }).toList();
     _byBusiness[businessId] = CachedFloorPlan(

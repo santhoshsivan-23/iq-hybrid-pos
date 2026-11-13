@@ -141,9 +141,90 @@ async function deleteFloor(req, res) {
   }
 }
 
+// PUT /api/floors/:id/floor-plan - Save visual floor plan layout (table positions, shapes, sizes)
+async function saveFloorPlanLayout(req, res) {
+  let connection;
+  try {
+    const { id } = req.params;
+    const floorId = parseInt(id, 10);
+    if (isNaN(floorId)) {
+      return res.status(400).json({ success: false, message: 'Invalid floor ID.' });
+    }
+
+    const { tables, canvas_width, canvas_height } = req.body;
+
+    if (!Array.isArray(tables)) {
+      return res.status(400).json({ success: false, message: 'tables must be an array.' });
+    }
+
+    // Check floor exists
+    const [floorRows] = await db.execute('SELECT id FROM floors WHERE id = ?', [floorId]);
+    if (floorRows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Floor not found.' });
+    }
+
+    connection = await db.getConnection();
+    await connection.beginTransaction();
+
+    // Optionally update canvas dimensions if provided
+    if (canvas_width && canvas_height) {
+      const cw = parseInt(canvas_width, 10);
+      const ch = parseInt(canvas_height, 10);
+      if (!isNaN(cw) && !isNaN(ch) && cw > 0 && ch > 0) {
+        await connection.execute(
+          'UPDATE floors SET canvas_width = ?, canvas_height = ? WHERE id = ?',
+          [cw, ch, floorId]
+        );
+      }
+    }
+
+    const allowedShapes = ['Square', 'Rectangle', 'Circle'];
+
+    for (const t of tables) {
+      const tableId = parseInt(t.id, 10);
+      if (isNaN(tableId)) continue;
+
+      const posX = !isNaN(parseFloat(t.position_x)) ? parseFloat(t.position_x) : 0.0;
+      const posY = !isNaN(parseFloat(t.position_y)) ? parseFloat(t.position_y) : 0.0;
+      const width = !isNaN(parseFloat(t.width)) && parseFloat(t.width) > 0 ? parseFloat(t.width) : 100.0;
+      const height = !isNaN(parseFloat(t.height)) && parseFloat(t.height) > 0 ? parseFloat(t.height) : 100.0;
+      const shape = allowedShapes.includes(t.shape) ? t.shape : 'Square';
+
+      await connection.execute(
+        `UPDATE tables 
+         SET shape = ?, position_x = ?, position_y = ?, width = ?, height = ? 
+         WHERE id = ? AND floor_id = ?`,
+        [shape, posX, posY, width, height, tableId, floorId]
+      );
+    }
+
+    await connection.commit();
+    connection.release();
+    connection = null;
+
+    // Strict Requirement: ZERO Socket.IO emission here! Floor plan updates are strictly manual via POS Settings.
+
+    return res.status(200).json({
+      success: true,
+      message: 'Floor plan layout saved successfully.',
+    });
+  } catch (error) {
+    if (connection) {
+      await connection.rollback();
+      connection.release();
+    }
+    console.error('saveFloorPlanLayout error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Internal server error while saving floor plan layout.',
+    });
+  }
+}
+
 module.exports = {
   addFloor,
   getFloors,
   updateFloor,
   deleteFloor,
+  saveFloorPlanLayout,
 };

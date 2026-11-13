@@ -125,10 +125,14 @@ class FloorTableRepository {
         );
       }
 
+      if (tablesResult['success'] != true) {
+        return FloorPlanSyncResult.failure(
+          tablesResult['message'] as String? ?? 'Failed to fetch tables',
+        );
+      }
+
       final floors = (floorsResult['floors'] as List<dynamic>).cast<FloorModel>();
-      final tables = tablesResult['success'] == true
-          ? (tablesResult['tables'] as List<dynamic>).cast<TableModel>()
-          : <TableModel>[];
+      final tables = (tablesResult['tables'] as List<dynamic>).cast<TableModel>();
 
       final syncedAt = DateTime.now();
 

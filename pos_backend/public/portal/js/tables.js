@@ -33,6 +33,7 @@
   var modalAlert = document.getElementById('modal-alert');
   var floorSelect = document.getElementById('table-floor');
   var tableNameInput = document.getElementById('table-name');
+  var tableShapeSelect = document.getElementById('table-shape');
   var tableStatusSelect = document.getElementById('table-status');
   var modalSaveBtn = document.getElementById('modal-save');
   var modalCancelBtn = document.getElementById('modal-cancel');
@@ -112,7 +113,26 @@
         '</button>';
     });
 
+    if (tablesState.selectedFloorId !== 'all') {
+      var currentFloor = tablesState.floors.find(function (f) {
+        return String(f.id) === String(tablesState.selectedFloorId);
+      });
+      if (currentFloor) {
+        tabsHtml +=
+          '<button class="btn btn-secondary btn-sm" id="tab-fp-btn" style="margin-left: auto; display: flex; align-items: center; gap: 4px;" title="Open Floor Plan for ' + escapeHtml(currentFloor.name) + '">' +
+          '<span>📐</span><span>Floor Plan (' + escapeHtml(currentFloor.name) + ')</span>' +
+          '</button>';
+      }
+    }
+
     floorTabsHost.innerHTML = tabsHtml;
+
+    var tabFpBtn = document.getElementById('tab-fp-btn');
+    if (tabFpBtn) {
+      tabFpBtn.addEventListener('click', function () {
+        openFloorPlanModal(tablesState.selectedFloorId);
+      });
+    }
 
     floorTabsHost.querySelectorAll('.floor-tab').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -340,6 +360,7 @@
 
     tableNameInput.value = '';
     tableStatusSelect.value = 'Available';
+    if (tableShapeSelect) tableShapeSelect.value = 'Square';
 
     // Pre-select active floor tab if one is chosen, otherwise show placeholder
     var preselectedFloorId = tablesState.selectedFloorId !== 'all' ? tablesState.selectedFloorId : null;
@@ -368,6 +389,7 @@
     renderFloorSelect(table.floor_id);
     tableNameInput.value = table.table_name || '';
     tableStatusSelect.value = table.status || 'Available';
+    if (tableShapeSelect) tableShapeSelect.value = table.shape || 'Square';
 
     Portal.openModal('table-modal');
     tableNameInput.focus();
@@ -392,6 +414,7 @@
       var floorVal = floorSelect.value;
       var nameVal = tableNameInput.value.trim();
       var statusVal = tableStatusSelect.value || 'Available';
+      var shapeVal = tableShapeSelect ? tableShapeSelect.value : 'Square';
 
       if (!floorVal || isNaN(parseInt(floorVal, 10))) {
         showModalAlert('Please select a floor.');
@@ -410,6 +433,7 @@
         floor_id: fid,
         table_name: nameVal,
         status: statusVal,
+        shape: shapeVal,
       };
 
       var isEdit = !!tablesState.editingTableId;
@@ -535,6 +559,534 @@
         tablesState.page = 1;
         renderTables();
       }, 250);
+    });
+  }
+
+  // ── Floor Plan Editor ─────────────────────────────────
+  var openFloorPlanBtn = document.getElementById('open-floor-plan-btn');
+  var fpModalCloseBtn = document.getElementById('fp-modal-close');
+  var fpCloseBtn = document.getElementById('fp-close-btn');
+  var fpFloorSelect = document.getElementById('fp-floor-select');
+  var fpSaveBtn = document.getElementById('fp-save-btn');
+  var fpCanvas = document.getElementById('fp-canvas');
+  var fpViewport = document.getElementById('fp-viewport');
+  var fpAutoArrangeBtn = document.getElementById('fp-auto-arrange');
+  var fpSnapToggleBtn = document.getElementById('fp-snap-toggle');
+  var fpSnapStatus = document.getElementById('fp-snap-status');
+  var fpStatsCount = document.getElementById('fp-stats-count');
+
+  // Alignment buttons
+  var fpAlignLeft = document.getElementById('fp-align-left');
+  var fpAlignCenter = document.getElementById('fp-align-center');
+  var fpAlignRight = document.getElementById('fp-align-right');
+  var fpAlignTop = document.getElementById('fp-align-top');
+  var fpAlignMiddle = document.getElementById('fp-align-middle');
+  var fpAlignBottom = document.getElementById('fp-align-bottom');
+
+  // Inspector controls
+  var fpSelectedInspector = document.getElementById('fp-selected-inspector');
+  var fpSelectedName = document.getElementById('fp-selected-name');
+  var fpSelectedShape = document.getElementById('fp-selected-shape');
+  var fpSelectedW = document.getElementById('fp-selected-w');
+  var fpSelectedH = document.getElementById('fp-selected-h');
+  var fpSelectedX = document.getElementById('fp-selected-x');
+  var fpSelectedY = document.getElementById('fp-selected-y');
+
+  var fpState = {
+    currentFloorId: null,
+    tables: [],
+    selectedTableId: null,
+    snapToGrid: true,
+    gridSize: 20,
+    canvasWidth: 1200,
+    canvasHeight: 800,
+  };
+
+  function openFloorPlanModal(initialFloorId) {
+    var floorId = initialFloorId;
+    if (!floorId || floorId === 'all') {
+      if (tablesState.selectedFloorId !== 'all') {
+        floorId = tablesState.selectedFloorId;
+      } else if (tablesState.floors && tablesState.floors.length > 0) {
+        floorId = String(tablesState.floors[0].id);
+      }
+    }
+
+    if (!floorId) {
+      toast('Please create at least one floor first.', 'error');
+      return;
+    }
+
+    // Populate floor select
+    if (fpFloorSelect) {
+      var opts = '';
+      tablesState.floors.forEach(function (f) {
+        opts +=
+          '<option value="' + f.id + '"' + (String(f.id) === String(floorId) ? ' selected' : '') + '>' +
+          escapeHtml(f.name) +
+          '</option>';
+      });
+      fpFloorSelect.innerHTML = opts;
+    }
+
+    switchFloorPlanFloor(floorId);
+    Portal.openModal('floor-plan-modal');
+  }
+
+  function closeFloorPlanModal() {
+    Portal.closeModal('floor-plan-modal');
+    fpState.selectedTableId = null;
+    updateFpInspector();
+  }
+
+  function switchFloorPlanFloor(floorId) {
+    fpState.currentFloorId = String(floorId);
+    fpState.selectedTableId = null;
+
+    // Filter tables belonging to this floor and clone them
+    var rawTables = tablesState.tables.filter(function (t) {
+      return String(t.floor_id) === String(floorId);
+    });
+
+    fpState.tables = rawTables.map(function (t) {
+      var shape = t.shape || 'Square';
+      var w = parseFloat(t.width) || (shape === 'Rectangle' ? 140 : 100);
+      var h = parseFloat(t.height) || (shape === 'Rectangle' ? 90 : 100);
+      var x = parseFloat(t.position_x) || 0;
+      var y = parseFloat(t.position_y) || 0;
+      return {
+        id: t.id,
+        table_name: t.table_name,
+        status: t.status || 'Available',
+        shape: shape,
+        position_x: x,
+        position_y: y,
+        width: w,
+        height: h,
+        has_active_order: Boolean(t.has_active_order),
+      };
+    });
+
+    // Check if tables are all unpositioned at (0, 0)
+    var allZero = fpState.tables.length > 1 && fpState.tables.every(function (t) {
+      return t.position_x === 0 && t.position_y === 0;
+    });
+
+    if (allZero) {
+      autoArrangeFloorPlanTables();
+    } else {
+      renderFloorPlanCanvas();
+    }
+
+    updateFpInspector();
+  }
+
+  function renderFloorPlanCanvas() {
+    if (!fpCanvas) return;
+    fpCanvas.innerHTML = '';
+
+    if (fpStatsCount) {
+      fpStatsCount.textContent = fpState.tables.length + ' table' + (fpState.tables.length === 1 ? '' : 's');
+    }
+
+    fpState.tables.forEach(function (table) {
+      var el = document.createElement('div');
+      el.className = 'fp-table shape-' + table.shape + (fpState.selectedTableId === table.id ? ' selected' : '');
+      el.setAttribute('data-id', table.id);
+      el.style.left = table.position_x + 'px';
+      el.style.top = table.position_y + 'px';
+      el.style.width = table.width + 'px';
+      el.style.height = table.height + 'px';
+
+      var statusText = table.has_active_order ? 'Occupied' : table.status;
+      var statusClass = table.has_active_order ? 'status-Occupied' : ('status-' + table.status);
+
+      el.innerHTML =
+        '<div class="fp-table-name">' + escapeHtml(table.table_name) + '</div>' +
+        '<div class="fp-table-status ' + statusClass + '">' + statusText + '</div>' +
+        '<div class="fp-resize-handle" title="Drag to resize"></div>';
+
+      // Attach Drag & Drop handlers
+      attachTableDragEvents(el, table);
+
+      fpCanvas.appendChild(el);
+    });
+  }
+
+  function attachTableDragEvents(el, table) {
+    el.addEventListener('mousedown', function (e) {
+      // Don't drag if clicked on resize handle
+      if (e.target && e.target.classList.contains('fp-resize-handle')) {
+        startTableResize(e, table, el);
+        return;
+      }
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      selectFpTable(table.id);
+
+      var startMouseX = e.clientX;
+      var startMouseY = e.clientY;
+      var startPosX = table.position_x;
+      var startPosY = table.position_y;
+
+      function onMouseMove(ev) {
+        var dx = ev.clientX - startMouseX;
+        var dy = ev.clientY - startMouseY;
+
+        var newX = startPosX + dx;
+        var newY = startPosY + dy;
+
+        if (fpState.snapToGrid) {
+          newX = Math.round(newX / fpState.gridSize) * fpState.gridSize;
+          newY = Math.round(newY / fpState.gridSize) * fpState.gridSize;
+        }
+
+        // Clamp inside canvas bounds
+        var maxX = fpState.canvasWidth - table.width;
+        var maxY = fpState.canvasHeight - table.height;
+        newX = Math.max(0, Math.min(newX, maxX));
+        newY = Math.max(0, Math.min(newY, maxY));
+
+        table.position_x = newX;
+        table.position_y = newY;
+
+        el.style.left = newX + 'px';
+        el.style.top = newY + 'px';
+
+        if (fpSelectedX) fpSelectedX.value = Math.round(newX);
+        if (fpSelectedY) fpSelectedY.value = Math.round(newY);
+      }
+
+      function onMouseUp() {
+        window.removeEventListener('mousemove', onMouseMove);
+        window.removeEventListener('mouseup', onMouseUp);
+      }
+
+      window.addEventListener('mousemove', onMouseMove);
+      window.addEventListener('mouseup', onMouseUp);
+    });
+  }
+
+  function startTableResize(e, table, el) {
+    e.preventDefault();
+    e.stopPropagation();
+
+    selectFpTable(table.id);
+
+    var startMouseX = e.clientX;
+    var startMouseY = e.clientY;
+    var startWidth = table.width;
+    var startHeight = table.height;
+
+    function onMouseMove(ev) {
+      var dx = ev.clientX - startMouseX;
+      var dy = ev.clientY - startMouseY;
+
+      var newW, newH;
+
+      if (table.shape === 'Circle' || table.shape === 'Square') {
+        var maxDelta = Math.max(dx, dy);
+        var size = startWidth + maxDelta;
+        if (fpState.snapToGrid) {
+          size = Math.round(size / fpState.gridSize) * fpState.gridSize;
+        }
+        size = Math.max(60, Math.min(size, 360));
+        newW = size;
+        newH = size;
+      } else {
+        newW = startWidth + dx;
+        newH = startHeight + dy;
+        if (fpState.snapToGrid) {
+          newW = Math.round(newW / fpState.gridSize) * fpState.gridSize;
+          newH = Math.round(newH / fpState.gridSize) * fpState.gridSize;
+        }
+        newW = Math.max(70, Math.min(newW, 400));
+        newH = Math.max(50, Math.min(newH, 300));
+      }
+
+      // Check canvas bounds
+      if (table.position_x + newW > fpState.canvasWidth) {
+        newW = fpState.canvasWidth - table.position_x;
+      }
+      if (table.position_y + newH > fpState.canvasHeight) {
+        newH = fpState.canvasHeight - table.position_y;
+      }
+
+      table.width = newW;
+      table.height = newH;
+
+      el.style.width = newW + 'px';
+      el.style.height = newH + 'px';
+
+      if (fpSelectedW) fpSelectedW.value = Math.round(newW);
+      if (fpSelectedH) fpSelectedH.value = Math.round(newH);
+    }
+
+    function onMouseUp() {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    }
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  }
+
+  function selectFpTable(tableId) {
+    fpState.selectedTableId = tableId;
+
+    if (fpCanvas) {
+      fpCanvas.querySelectorAll('.fp-table').forEach(function (node) {
+        if (String(node.getAttribute('data-id')) === String(tableId)) {
+          node.classList.add('selected');
+        } else {
+          node.classList.remove('selected');
+        }
+      });
+    }
+
+    updateFpInspector();
+  }
+
+  function updateFpInspector() {
+    if (!fpSelectedInspector) return;
+
+    var selected = fpState.tables.find(function (t) {
+      return t.id === fpState.selectedTableId;
+    });
+
+    if (!selected) {
+      fpSelectedInspector.style.opacity = '0.5';
+      fpSelectedInspector.style.pointerEvents = 'none';
+      if (fpSelectedName) fpSelectedName.textContent = '—';
+      if (fpSelectedW) fpSelectedW.value = '';
+      if (fpSelectedH) fpSelectedH.value = '';
+      if (fpSelectedX) fpSelectedX.value = '';
+      if (fpSelectedY) fpSelectedY.value = '';
+      return;
+    }
+
+    fpSelectedInspector.style.opacity = '1';
+    fpSelectedInspector.style.pointerEvents = 'auto';
+    if (fpSelectedName) fpSelectedName.textContent = selected.table_name;
+    if (fpSelectedShape) fpSelectedShape.value = selected.shape;
+    if (fpSelectedW) fpSelectedW.value = Math.round(selected.width);
+    if (fpSelectedH) fpSelectedH.value = Math.round(selected.height);
+    if (fpSelectedX) fpSelectedX.value = Math.round(selected.position_x);
+    if (fpSelectedY) fpSelectedY.value = Math.round(selected.position_y);
+  }
+
+  function autoArrangeFloorPlanTables() {
+    var cols = 5;
+    var startX = 40;
+    var startY = 40;
+    var gapX = 30;
+    var gapY = 30;
+
+    fpState.tables.forEach(function (t, i) {
+      var col = i % cols;
+      var row = Math.floor(i / cols);
+
+      var defaultW = t.shape === 'Rectangle' ? 140 : 100;
+      var defaultH = t.shape === 'Rectangle' ? 90 : 100;
+
+      t.width = t.width || defaultW;
+      t.height = t.height || defaultH;
+      t.position_x = startX + col * (defaultW + gapX);
+      t.position_y = startY + row * (defaultH + gapY);
+    });
+
+    renderFloorPlanCanvas();
+  }
+
+  // Inspector Change Handlers
+  if (fpSelectedShape) {
+    fpSelectedShape.addEventListener('change', function () {
+      var selected = fpState.tables.find(function (t) {
+        return t.id === fpState.selectedTableId;
+      });
+      if (!selected) return;
+
+      selected.shape = fpSelectedShape.value;
+      if (selected.shape === 'Rectangle' && selected.width === selected.height) {
+        selected.width = 140;
+        selected.height = 90;
+      } else if (selected.shape !== 'Rectangle' && selected.width !== selected.height) {
+        var size = Math.max(selected.width, selected.height);
+        selected.width = size;
+        selected.height = size;
+      }
+
+      renderFloorPlanCanvas();
+      updateFpInspector();
+    });
+  }
+
+  function handleInspectorDimensionChange() {
+    var selected = fpState.tables.find(function (t) {
+      return t.id === fpState.selectedTableId;
+    });
+    if (!selected) return;
+
+    var w = parseFloat(fpSelectedW.value) || selected.width;
+    var h = parseFloat(fpSelectedH.value) || selected.height;
+    var x = parseFloat(fpSelectedX.value) || selected.position_x;
+    var y = parseFloat(fpSelectedY.value) || selected.position_y;
+
+    selected.width = Math.max(50, Math.min(w, fpState.canvasWidth));
+    selected.height = Math.max(50, Math.min(h, fpState.canvasHeight));
+    selected.position_x = Math.max(0, Math.min(x, fpState.canvasWidth - selected.width));
+    selected.position_y = Math.max(0, Math.min(y, fpState.canvasHeight - selected.height));
+
+    var el = fpCanvas.querySelector('.fp-table[data-id="' + selected.id + '"]');
+    if (el) {
+      el.style.left = selected.position_x + 'px';
+      el.style.top = selected.position_y + 'px';
+      el.style.width = selected.width + 'px';
+      el.style.height = selected.height + 'px';
+    }
+  }
+
+  if (fpSelectedW) fpSelectedW.addEventListener('input', handleInspectorDimensionChange);
+  if (fpSelectedH) fpSelectedH.addEventListener('input', handleInspectorDimensionChange);
+  if (fpSelectedX) fpSelectedX.addEventListener('input', handleInspectorDimensionChange);
+  if (fpSelectedY) fpSelectedY.addEventListener('input', handleInspectorDimensionChange);
+
+  // Alignment Toolbar Handlers
+  function alignSelectedTable(type) {
+    var selected = fpState.tables.find(function (t) {
+      return t.id === fpState.selectedTableId;
+    });
+    if (!selected) {
+      toast('Select a table to align.', 'error');
+      return;
+    }
+
+    if (type === 'left') {
+      selected.position_x = 20;
+    } else if (type === 'center') {
+      selected.position_x = Math.round((fpState.canvasWidth - selected.width) / 2);
+    } else if (type === 'right') {
+      selected.position_x = fpState.canvasWidth - selected.width - 20;
+    } else if (type === 'top') {
+      selected.position_y = 20;
+    } else if (type === 'middle') {
+      selected.position_y = Math.round((fpState.canvasHeight - selected.height) / 2);
+    } else if (type === 'bottom') {
+      selected.position_y = fpState.canvasHeight - selected.height - 20;
+    }
+
+    if (fpState.snapToGrid) {
+      selected.position_x = Math.round(selected.position_x / fpState.gridSize) * fpState.gridSize;
+      selected.position_y = Math.round(selected.position_y / fpState.gridSize) * fpState.gridSize;
+    }
+
+    var el = fpCanvas.querySelector('.fp-table[data-id="' + selected.id + '"]');
+    if (el) {
+      el.style.left = selected.position_x + 'px';
+      el.style.top = selected.position_y + 'px';
+    }
+    updateFpInspector();
+  }
+
+  if (fpAlignLeft) fpAlignLeft.addEventListener('click', function () { alignSelectedTable('left'); });
+  if (fpAlignCenter) fpAlignCenter.addEventListener('click', function () { alignSelectedTable('center'); });
+  if (fpAlignRight) fpAlignRight.addEventListener('click', function () { alignSelectedTable('right'); });
+  if (fpAlignTop) fpAlignTop.addEventListener('click', function () { alignSelectedTable('top'); });
+  if (fpAlignMiddle) fpAlignMiddle.addEventListener('click', function () { alignSelectedTable('middle'); });
+  if (fpAlignBottom) fpAlignBottom.addEventListener('click', function () { alignSelectedTable('bottom'); });
+
+  if (fpAutoArrangeBtn) {
+    fpAutoArrangeBtn.addEventListener('click', function () {
+      autoArrangeFloorPlanTables();
+      toast('Tables auto-arranged in a neat grid.');
+    });
+  }
+
+  if (fpSnapToggleBtn) {
+    fpSnapToggleBtn.addEventListener('click', function () {
+      fpState.snapToGrid = !fpState.snapToGrid;
+      if (fpSnapStatus) {
+        fpSnapStatus.textContent = fpState.snapToGrid ? 'ON' : 'OFF';
+        fpSnapStatus.style.color = fpState.snapToGrid ? 'var(--green-dark)' : 'var(--text-med)';
+      }
+    });
+  }
+
+  if (fpFloorSelect) {
+    fpFloorSelect.addEventListener('change', function () {
+      switchFloorPlanFloor(fpFloorSelect.value);
+    });
+  }
+
+  // Save Floor Plan
+  if (fpSaveBtn) {
+    fpSaveBtn.addEventListener('click', function () {
+      if (!fpState.currentFloorId) return;
+
+      fpSaveBtn.disabled = true;
+      fpSaveBtn.textContent = 'Saving…';
+
+      var payload = {
+        canvas_width: fpState.canvasWidth,
+        canvas_height: fpState.canvasHeight,
+        tables: fpState.tables.map(function (t) {
+          return {
+            id: t.id,
+            shape: t.shape,
+            position_x: t.position_x,
+            position_y: t.position_y,
+            width: t.width,
+            height: t.height,
+          };
+        }),
+      };
+
+      Api.put('/api/floors/' + fpState.currentFloorId + '/floor-plan', payload)
+        .then(function () {
+          toast('Floor plan layout saved successfully.');
+
+          // Update tables in tablesState
+          payload.tables.forEach(function (pt) {
+            var match = tablesState.tables.find(function (t) { return t.id === pt.id; });
+            if (match) {
+              match.shape = pt.shape;
+              match.position_x = pt.position_x;
+              match.position_y = pt.position_y;
+              match.width = pt.width;
+              match.height = pt.height;
+            }
+          });
+
+          renderTables();
+        })
+        .catch(function (err) {
+          toast(err.message || 'Failed to save floor plan.', 'error');
+        })
+        .finally(function () {
+          fpSaveBtn.disabled = false;
+          fpSaveBtn.textContent = '💾 Save Floor Plan';
+        });
+    });
+  }
+
+  if (openFloorPlanBtn) {
+    openFloorPlanBtn.addEventListener('click', function () {
+      openFloorPlanModal(tablesState.selectedFloorId);
+    });
+  }
+
+  if (fpModalCloseBtn) fpModalCloseBtn.addEventListener('click', closeFloorPlanModal);
+  if (fpCloseBtn) fpCloseBtn.addEventListener('click', closeFloorPlanModal);
+  Portal.bindModalDismiss('floor-plan-modal', closeFloorPlanModal);
+
+  // Deselect table when clicking empty canvas
+  if (fpCanvas) {
+    fpCanvas.addEventListener('mousedown', function (e) {
+      if (e.target === fpCanvas) {
+        selectFpTable(null);
+      }
     });
   }
 

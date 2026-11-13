@@ -69,9 +69,9 @@ class FloorTableService {
 
         // Keep local SQLite + SharedPreferences caches in sync as well.
         await SettingsService.instance.saveFloorsToSqlite(floors);
-        if (await SettingsService.instance.hasSyncedFloors()) {
+        try {
           await SettingsService.instance.saveLocalFloors(floors);
-        }
+        } catch (_) {}
 
         return {'success': true, 'floors': floors};
       } else {
@@ -226,9 +226,10 @@ class FloorTableService {
         final tables = rawList
             .map((item) => TableModel.fromJson(item as Map<String, dynamic>))
             .toList();
-        if (floorId == null &&
-            await SettingsService.instance.hasSyncedTables()) {
-          await SettingsService.instance.saveLocalTables(tables);
+        if (floorId == null) {
+          try {
+            await SettingsService.instance.saveLocalTables(tables);
+          } catch (_) {}
         }
         return {'success': true, 'tables': tables};
       } else {

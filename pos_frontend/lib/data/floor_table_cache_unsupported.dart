@@ -1,4 +1,3 @@
-import '../models/floor_table_model.dart';
 import 'floor_table_cache.dart';
 
 /// Returns the in-memory fallback on platforms with no SQLite.

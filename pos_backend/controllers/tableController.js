@@ -19,7 +19,16 @@ async function getBaseSmartOrderingUrl() {
 // POST /api/tables - Add Table
 async function addTable(req, res) {
   try {
-    const { floor_id, table_name, status = 'Available' } = req.body;
+    const {
+      floor_id,
+      table_name,
+      status = 'Available',
+      shape = 'Square',
+      width,
+      height,
+      position_x,
+      position_y,
+    } = req.body;
 
     if (!floor_id || isNaN(parseInt(floor_id, 10))) {
       return res.status(400).json({
@@ -39,6 +48,26 @@ async function addTable(req, res) {
     const name = String(table_name).trim();
     const tableStatus = status === 'Reserved' ? 'Reserved' : 'Available';
 
+    // Shape & Dimensions validation
+    const allowedShapes = ['Square', 'Rectangle', 'Circle'];
+    const tableShape = allowedShapes.includes(shape) ? shape : 'Square';
+
+    const defaultWidth = tableShape === 'Rectangle' ? 140.0 : 100.0;
+    const defaultHeight = tableShape === 'Rectangle' ? 90.0 : 100.0;
+
+    const tWidth = width !== undefined && !isNaN(parseFloat(width)) && parseFloat(width) > 0
+      ? parseFloat(width)
+      : defaultWidth;
+    const tHeight = height !== undefined && !isNaN(parseFloat(height)) && parseFloat(height) > 0
+      ? parseFloat(height)
+      : defaultHeight;
+    const posX = position_x !== undefined && !isNaN(parseFloat(position_x))
+      ? parseFloat(position_x)
+      : 0.0;
+    const posY = position_y !== undefined && !isNaN(parseFloat(position_y))
+      ? parseFloat(position_y)
+      : 0.0;
+
     // Verify floor exists
     const [floor] = await db.execute('SELECT id FROM floors WHERE id = ?', [fid]);
     if (floor.length === 0) {
@@ -49,8 +78,9 @@ async function addTable(req, res) {
     }
 
     const [result] = await db.execute(
-      'INSERT INTO tables (floor_id, table_name, status) VALUES (?, ?, ?)',
-      [fid, name, tableStatus]
+      `INSERT INTO tables (floor_id, table_name, status, shape, position_x, position_y, width, height) 
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [fid, name, tableStatus, tableShape, posX, posY, tWidth, tHeight]
     );
 
     const [newTable] = await db.execute(
@@ -247,7 +277,7 @@ async function getTableQR(req, res) {
 async function updateTable(req, res) {
   try {
     const { id } = req.params;
-    const { floor_id, table_name } = req.body;
+    const { floor_id, table_name, shape, width, height, position_x, position_y } = req.body;
 
     if (!table_name || String(table_name).trim() === '') {
       return res.status(400).json({
@@ -266,6 +296,9 @@ async function updateTable(req, res) {
       });
     }
 
+    const updateFields = ['table_name = ?'];
+    const updateParams = [name];
+
     if (floor_id) {
       const fid = parseInt(floor_id, 10);
       if (isNaN(fid)) {
@@ -281,14 +314,38 @@ async function updateTable(req, res) {
           message: 'Floor not found.',
         });
       }
-      await db.execute('UPDATE tables SET floor_id = ?, table_name = ? WHERE id = ?', [
-        fid,
-        name,
-        id,
-      ]);
-    } else {
-      await db.execute('UPDATE tables SET table_name = ? WHERE id = ?', [name, id]);
+      updateFields.push('floor_id = ?');
+      updateParams.push(fid);
     }
+
+    const allowedShapes = ['Square', 'Rectangle', 'Circle'];
+    if (shape && allowedShapes.includes(shape)) {
+      updateFields.push('shape = ?');
+      updateParams.push(shape);
+    }
+
+    if (width !== undefined && !isNaN(parseFloat(width)) && parseFloat(width) > 0) {
+      updateFields.push('width = ?');
+      updateParams.push(parseFloat(width));
+    }
+
+    if (height !== undefined && !isNaN(parseFloat(height)) && parseFloat(height) > 0) {
+      updateFields.push('height = ?');
+      updateParams.push(parseFloat(height));
+    }
+
+    if (position_x !== undefined && !isNaN(parseFloat(position_x))) {
+      updateFields.push('position_x = ?');
+      updateParams.push(parseFloat(position_x));
+    }
+
+    if (position_y !== undefined && !isNaN(parseFloat(position_y))) {
+      updateFields.push('position_y = ?');
+      updateParams.push(parseFloat(position_y));
+    }
+
+    updateParams.push(id);
+    await db.execute(`UPDATE tables SET ${updateFields.join(', ')} WHERE id = ?`, updateParams);
 
     const [updated] = await db.execute(
       `SELECT t.*, f.name AS floor_name 
