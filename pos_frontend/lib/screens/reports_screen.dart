@@ -990,7 +990,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
         onTap: _isLoading ? null : _pickDateRange,
         child: Container(
           height: 40,
-          padding: const EdgeInsets.symmetric(horizontal: 13),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             color: hasRange ? AppConstants.posGreenLight : AppConstants.posSurface,
             borderRadius: BorderRadius.circular(10),
@@ -1005,22 +1005,22 @@ class _ReportsScreenState extends State<ReportsScreen> {
             children: [
               const Icon(
                 Icons.date_range_rounded,
-                size: 16,
+                size: 15,
                 color: AppConstants.posGreenDark,
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               Text(
                 label,
                 style: GoogleFonts.inter(
-                  fontSize: 12.5,
+                  fontSize: 12,
                   fontWeight: hasRange ? FontWeight.w600 : FontWeight.w500,
                   color: hasRange ? AppConstants.posTextDark : AppConstants.posTextMedium,
                 ),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 4),
               const Icon(
                 Icons.keyboard_arrow_down_rounded,
-                size: 19,
+                size: 18,
                 color: AppConstants.posGreenDark,
               ),
             ],
@@ -1102,10 +1102,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 ),
               ],
             ),
-            Row(
-              mainAxisSize: MainAxisSize.min,
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                if (_selectedOption == _ReportOption.terminalShiftReport) ...[
+                if (_selectedOption == _ReportOption.terminalShiftReport)
                   SizedBox(
                     height: 40,
                     child: OutlinedButton.icon(
@@ -1117,12 +1119,13 @@ class _ReportsScreenState extends State<ReportsScreen> {
                             ? 'Select Terminal'
                             : 'Change Terminal',
                         style: GoogleFonts.inter(
-                          fontSize: 12.5,
+                          fontSize: 12,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: AppConstants.posTextDark,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
                         side: const BorderSide(
                             color: AppConstants.posBorderMedium),
                         shape: RoundedRectangleBorder(
@@ -1130,10 +1133,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                ],
                 _buildDateRangeSelector(),
-                const SizedBox(width: 10),
                 SizedBox(
                   height: 40,
                   child: OutlinedButton.icon(
@@ -1142,20 +1142,20 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     label: Text(
                       'Refresh',
                       style: GoogleFonts.inter(
-                        fontSize: 12.5,
+                        fontSize: 12,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: AppConstants.posGreenDark,
                       backgroundColor: AppConstants.posGreenLight,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
                       side: const BorderSide(color: AppConstants.posGreenBorder),
                       shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(10)),
                     ),
                   ),
                 ),
-                const SizedBox(width: 10),
                 SizedBox(
                   height: 40,
                   child: ElevatedButton.icon(
@@ -1175,7 +1175,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     label: Text(
                       _isPrinting ? 'Printing...' : 'Print Report',
                       style: GoogleFonts.inter(
-                        fontSize: 12.5,
+                        fontSize: 12,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
@@ -1183,7 +1183,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                       backgroundColor: AppConstants.posGreen,
                       foregroundColor: Colors.white,
                       elevation: 0,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
                       shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(10)),
                     ),

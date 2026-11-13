@@ -1222,6 +1222,7 @@ List<ThermalReceiptLine> buildProductReportLines({
     if (val is num) return val.toDouble();
     return double.tryParse(val.toString()) ?? 0.0;
   }
+
   int parseIntVal(dynamic val) {
     if (val == null) return 0;
     if (val is int) return val;
@@ -1247,7 +1248,7 @@ List<ThermalReceiptLine> buildProductReportLines({
       doubleSize: true,
     ),
     const ThermalReceiptLine(
-      "TODAY'S CATEGORY & PRODUCT SALES",
+      'CATEGORY & PRODUCT SALES SUMMARY',
       align: ThermalLineAlign.center,
       bold: true,
     ),
@@ -1260,14 +1261,25 @@ List<ThermalReceiptLine> buildProductReportLines({
   if (categories.isEmpty) {
     lines.addAll([
       const ThermalReceiptLine(
-        'No product sales recorded for today.',
+        'No product sales recorded for this period.',
         align: ThermalLineAlign.center,
       ),
       ThermalReceiptLine(sep, isSeparator: true),
     ]);
   } else {
-    final metricCol = width >= 48 ? 22 : 12;
-    final metricIndent = ' ' * metricCol;
+    // Column configuration based on paper width
+    // 80mm (width >= 48): Qty: 4, RQty: 5, Price: 11, Item: 28 (total 48)
+    // 58mm (width = 32):  Qty: 4, RQty: 5, Price: 9,  Item: 14 (total 32)
+    const qtyWidth = 4;
+    const rqtyWidth = 5;
+    final priceWidth = width >= 48 ? 11 : 9;
+    final itemWidth = width - qtyWidth - rqtyWidth - priceWidth;
+    final emptyPrefix = ' ' * (qtyWidth + rqtyWidth);
+
+    final tableHeader = 'Qty'.padRight(qtyWidth) +
+        'RQty'.padRight(rqtyWidth) +
+        'Item'.padRight(itemWidth) +
+        'Price'.padLeft(priceWidth);
 
     for (var cIdx = 0; cIdx < categories.length; cIdx++) {
       final cat = categories[cIdx];
@@ -1278,48 +1290,115 @@ List<ThermalReceiptLine> buildProductReportLines({
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
 
+      // Compute or retrieve category totals
+      var catQtySold = parseNum(cat['total_qty']);
+      var catRefundQty = parseIntVal(cat['total_refund_qty']);
+      var catSubTotal = parseNum(cat['total_amount'] ?? cat['total_sales']);
+
+      if (catQtySold == 0 && products.isNotEmpty) {
+        for (final p in products) {
+          catQtySold += parseNum(p['qty_sold']);
+          catRefundQty += parseIntVal(p['refund_qty']);
+          catSubTotal += parseNum(p['net_amount']);
+        }
+      }
+
+      final qtyLabel = catQtySold == catQtySold.toInt()
+          ? '${catQtySold.toInt()}'
+          : catQtySold.toStringAsFixed(1);
+
       if (cIdx > 0) {
         lines.add(const ThermalReceiptLine(''));
       }
-      lines.add(ThermalReceiptLine('Category: $catName', bold: true));
+
+      // 1. Category Heading (e.g. "Sharing Dishes - 3")
+      lines.add(ThermalReceiptLine('$catName - $qtyLabel', bold: true));
       lines.add(ThermalReceiptLine(sep, isSeparator: true));
 
-      for (var pIdx = 0; pIdx < products.length; pIdx++) {
-        final prod = products[pIdx];
+      // 2. Column Headers
+      lines.add(ThermalReceiptLine(tableHeader, bold: true));
+      lines.add(ThermalReceiptLine(sep, isSeparator: true));
+
+      // 3. Product Rows
+      for (final prod in products) {
         final prodName = prod['product_name']?.toString() ?? 'Product';
-        final qtySold = parseIntVal(prod['qty_sold']);
-        final refundQty = parseIntVal(prod['refund_qty']);
-        final netQty = parseIntVal(prod['net_qty']);
+        final qty = parseIntVal(prod['qty_sold']);
+        final rqty = parseIntVal(prod['refund_qty']);
         final netAmount = parseNum(prod['net_amount']);
 
-        if (prodName.length < metricCol) {
+        final qtyStr = '$qty'.padRight(qtyWidth);
+        final rqtyStr = '$rqty'.padRight(rqtyWidth);
+        final priceStr = formatRs(netAmount).padLeft(priceWidth);
+
+        final wrappedItemLines = _wrapThermalText(prodName, itemWidth);
+        if (wrappedItemLines.isEmpty) {
           lines.add(ThermalReceiptLine(
-            '${prodName.padRight(metricCol)}Qty: $qtySold',
-            bold: true,
+            qtyStr + rqtyStr + ''.padRight(itemWidth) + priceStr,
           ));
         } else {
-          for (final wLine in _wrapThermalText(prodName, width)) {
-            lines.add(ThermalReceiptLine(wLine, bold: true));
+          lines.add(ThermalReceiptLine(
+            qtyStr + rqtyStr + wrappedItemLines[0].padRight(itemWidth) + priceStr,
+          ));
+          for (var i = 1; i < wrappedItemLines.length; i++) {
+            lines.add(ThermalReceiptLine(
+              emptyPrefix +
+                  wrappedItemLines[i].padRight(itemWidth) +
+                  (' ' * priceWidth),
+            ));
           }
-          lines.add(ThermalReceiptLine('${metricIndent}Qty: $qtySold'));
-        }
-        lines.add(ThermalReceiptLine('${metricIndent}Refund Qty: $refundQty'));
-        lines.add(ThermalReceiptLine('${metricIndent}Net Qty: $netQty'));
-        lines.add(ThermalReceiptLine(
-          '${metricIndent}Amount: ${formatRs(netAmount)}',
-          bold: true,
-        ));
-        if (pIdx < products.length - 1) {
-          lines.add(const ThermalReceiptLine(''));
         }
       }
 
+      // 4. Category Summary
+      lines.add(ThermalReceiptLine(sep, isSeparator: true));
+      lines.add(ThermalReceiptLine(
+        padLine('Total Qty', catQtySold.toStringAsFixed(1), width),
+      ));
+      lines.add(ThermalReceiptLine(
+        padLine('Total Return Qty', '$catRefundQty', width),
+      ));
+      lines.add(ThermalReceiptLine(
+        padLine('Sub Total', formatRs(catSubTotal), width),
+        bold: true,
+      ));
       lines.add(ThermalReceiptLine(sep, isSeparator: true));
     }
   }
 
+  // 5. Overall Report Summary
+  final totalCategories = summary['total_categories'] ?? categories.length;
+  final totalProducts = summary['total_products'] ?? 0;
+  final totalQtySold = parseNum(summary['total_qty'] ?? summary['total_qty_sold']);
+  final totalRefundQty = parseIntVal(summary['total_refund_qty']);
+  final totalNetQty = parseNum(summary['total_net_qty']);
+
   lines.addAll([
     ThermalReceiptLine(dSep, isSeparator: true),
+    const ThermalReceiptLine(
+      'OVERALL PRODUCT SALES SUMMARY',
+      align: ThermalLineAlign.center,
+      bold: true,
+    ),
+    ThermalReceiptLine(dSep, isSeparator: true),
+    ThermalReceiptLine(
+      padLine('Total Categories:', '$totalCategories', width),
+    ),
+    ThermalReceiptLine(
+      padLine('Total Products:', '$totalProducts', width),
+    ),
+    if (totalQtySold > 0)
+      ThermalReceiptLine(
+        padLine('Total Sold Qty:', totalQtySold.toStringAsFixed(1), width),
+      ),
+    if (totalRefundQty > 0)
+      ThermalReceiptLine(
+        padLine('Total Returned Qty:', '$totalRefundQty', width),
+      ),
+    if (totalNetQty > 0)
+      ThermalReceiptLine(
+        padLine('Total Net Qty:', totalNetQty.toStringAsFixed(1), width),
+      ),
+    ThermalReceiptLine(sep, isSeparator: true),
     ThermalReceiptLine(
       padLine('Total Product Sales:', formatRs(totalProductSales), width),
       bold: true,

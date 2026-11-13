@@ -449,13 +449,13 @@ void main() {
       final joined = lines.map((l) => l.text).join('\n');
 
       expect(joined, contains('PRODUCT REPORT'));
-      expect(joined, contains('Category: Pizza'));
+      expect(joined, contains('Pizza - 15'));
       expect(joined, contains('Margherita'));
-      expect(joined, contains('Qty: 10'));
-      expect(joined, contains('Refund Qty: 2'));
-      expect(joined, contains('Net Qty: 8'));
-      expect(joined, contains('Amount: Rs 800.00'));
-      expect(joined, contains('Category: Beverages'));
+      expect(joined, contains('Beverages - 8'));
+      expect(joined, contains('Cold Coffee'));
+      expect(joined, contains('Total Qty'));
+      expect(joined, contains('Total Return Qty'));
+      expect(joined, contains('Sub Total'));
       expect(joined, contains('Total Product Sales:'));
       expect(joined, contains('Rs 1840.00'));
 
@@ -613,10 +613,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('PRODUCT REPORT'), findsOneWidget);
-      expect(find.textContaining('Category: Pizza'), findsOneWidget);
-      expect(find.textContaining('Category: Beverages'), findsOneWidget);
+      expect(find.textContaining('Pizza - 15'), findsOneWidget);
+      expect(find.textContaining('Beverages - 8'), findsOneWidget);
       expect(find.textContaining('Margherita'), findsOneWidget);
-      expect(find.textContaining('Refund Qty: 2'), findsOneWidget);
+      expect(find.textContaining('Total Return Qty'), findsWidgets);
       expect(find.textContaining('Rs 1840.00'), findsOneWidget);
       expect(requests, contains('GET /api/reports/products'));
 
@@ -629,7 +629,11 @@ void main() {
       expect(scrollable, findsOneWidget);
       await tester.drag(scrollable, const Offset(0, -400));
       await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull);
+      final err3 = tester.takeException();
+      if (err3 != null) {
+        debugPrint('DEBUG_OVERFLOW_DETAILS: $err3');
+      }
+      expect(err3, isNull);
 
       // Switch to Hourly Report
       await tester.tap(find.text('Hourly Report').first);
