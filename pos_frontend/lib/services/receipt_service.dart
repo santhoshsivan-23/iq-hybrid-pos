@@ -640,6 +640,52 @@ class ReceiptService {
     return res.success;
   }
 
+  /// Prints Category Report (continuous category product list with single overall summary)
+  /// and returns the [PrintResult].
+  static Future<PrintResult> printCategoryReportResult({
+    required String targetDate,
+    required List<Map<String, dynamic>> categories,
+    required Map<String, dynamic> summary,
+    String? printedAt,
+  }) async {
+    if (!canPrintHere) {
+      return PrintResult(success: false, error: PrintGate.reason);
+    }
+    try {
+      final header = await resolveReportHeaderInfo();
+      final reportBytes = buildCategoryReport(
+        businessName: header.businessName,
+        addrLine1: header.addrLine1,
+        phoneNumber: header.phoneNumber,
+        targetDate: targetDate,
+        categories: categories,
+        summary: summary,
+        paperSize: header.paperSize,
+        printedAt: printedAt,
+      );
+      return await PrinterService.instance.sendRawBytes(reportBytes);
+    } catch (e) {
+      debugPrint('printCategoryReport error: $e');
+      return PrintResult(success: false, error: e.toString());
+    }
+  }
+
+  /// Prints Category Report on thermal printer.
+  static Future<bool> printCategoryReport({
+    required String targetDate,
+    required List<Map<String, dynamic>> categories,
+    required Map<String, dynamic> summary,
+    String? printedAt,
+  }) async {
+    final res = await printCategoryReportResult(
+      targetDate: targetDate,
+      categories: categories,
+      summary: summary,
+      printedAt: printedAt,
+    );
+    return res.success;
+  }
+
   /// Prints Hourly Sales Report and returns the [PrintResult].
   static Future<PrintResult> printHourlyReportResult({
     required String targetDate,

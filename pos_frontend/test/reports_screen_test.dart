@@ -18,6 +18,7 @@ import 'package:flutter_frontend/services/printer_service.dart';
 import 'package:flutter_frontend/services/report_service.dart';
 import 'package:flutter_frontend/services/terminal_service.dart';
 import 'package:flutter_frontend/widgets/app_header.dart';
+import 'package:flutter_frontend/widgets/date_range_picker_popup.dart';
 import 'package:flutter_frontend/widgets/thermal_receipt_preview.dart';
 
 const _testUser = UserModel(
@@ -253,6 +254,9 @@ void _installMockClients({
     if (req.url.path == '/api/reports/hourly') {
       return http.Response(jsonEncode(_sampleHourlyPayload()), 200);
     }
+    if (req.url.path == '/api/reports/category') {
+      return http.Response(jsonEncode(_sampleProductPayload()), 200);
+    }
     if (req.url.path == '/api/terminals') {
       return http.Response(
         jsonEncode({
@@ -472,6 +476,46 @@ void main() {
       expect(bytes58, isNotEmpty);
     });
 
+    test('buildCategoryReportLines formats continuous product table without category headings, and has single overall summary', () {
+      final payload = _sampleProductPayload();
+      final lines = buildCategoryReportLines(
+        businessName: 'IQ Bistro Test',
+        targetDate: payload['date'] as String,
+        categories: (payload['categories'] as List)
+            .cast<Map<String, dynamic>>(),
+        summary: payload['summary'] as Map<String, dynamic>,
+        paperSize: PaperSize.mm80,
+        printedAt: '2026-11-12 18:00',
+      );
+      final joined = lines.map((l) => l.text).join('\n');
+
+      expect(joined, contains('CATEGORY REPORT'));
+      expect(joined, contains('CATEGORY SALES SUMMARY'));
+      expect(joined, contains('Margherita'));
+      expect(joined, contains('Pepperoni Feast'));
+      expect(joined, contains('Cold Coffee'));
+      // Must NOT contain category headings
+      expect(joined, isNot(contains('Pizza -')));
+      expect(joined, isNot(contains('Beverages -')));
+      // Bottom summary
+      expect(joined, contains('Total Qty'));
+      expect(joined, contains('Total Return Qty'));
+      expect(joined, contains('Sub Total'));
+      expect(joined, contains('Rs 1840.00'));
+
+      // 58mm build
+      final bytes58 = buildCategoryReport(
+        businessName: 'IQ Bistro Test',
+        targetDate: payload['date'] as String,
+        categories: (payload['categories'] as List)
+            .cast<Map<String, dynamic>>(),
+        summary: payload['summary'] as Map<String, dynamic>,
+        paperSize: PaperSize.mm58,
+        printedAt: '2026-11-12 18:00',
+      );
+      expect(bytes58, isNotEmpty);
+    });
+
     test('buildHourlyReportLines prints active hours with Gross Sales, GST, Discount, Coupon, Net Sales and daily totals', () {
       final payload = _sampleHourlyPayload();
       final lines = buildHourlyReportLines(
@@ -649,46 +693,36 @@ void main() {
       expect(find.textContaining('Net Sales:'), findsWidgets);
       expect(requests, contains('GET /api/reports/hourly'));
 
-      // Click Terminal Shift Report -> opens Select Terminal dialog
-      await tester.tap(find.text('Terminal Shift Report').first);
+      // Switch to Category Report
+      await tester.tap(find.text('Category Report').first);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('CATEGORY REPORT'), findsOneWidget);
+      expect(find.textContaining('CATEGORY SALES SUMMARY'), findsOneWidget);
+      expect(find.textContaining('Margherita'), findsOneWidget);
+      expect(find.textContaining('Pepperoni Feast'), findsOneWidget);
+      expect(find.textContaining('Cold Coffee'), findsOneWidget);
+      // No category headings in Category Report
+      expect(find.textContaining('Pizza - 15'), findsNothing);
+      expect(find.textContaining('Beverages - 8'), findsNothing);
+      expect(find.textContaining('Total Qty'), findsOneWidget);
+      expect(find.textContaining('Total Return Qty'), findsOneWidget);
+      expect(find.textContaining('Sub Total'), findsOneWidget);
+      expect(find.textContaining('Rs 1840.00'), findsOneWidget);
+      expect(requests, contains('GET /api/reports/category'));
+
+      // Test Date Range Selector trigger
+      final dateTrigger = find.byKey(const ValueKey('reports_date_range_selector'));
+      expect(dateTrigger, findsOneWidget);
+      await tester.tap(dateTrigger);
       await tester.pumpAndSettle();
 
       expect(find.byType(Dialog), findsOneWidget);
-      expect(
-        find.descendant(
-          of: find.byType(Dialog),
-          matching: find.text('Select Terminal'),
-        ),
-        findsOneWidget,
-      );
-      expect(find.text('Front Counter POS'), findsOneWidget);
-      expect(find.text('Patio Handheld'), findsOneWidget);
+      expect(find.byType(CompactDateRangePickerPopup), findsOneWidget);
 
-      // Pick Patio Handheld (Sub terminal)
-      await tester.tap(find.text('Patio Handheld'));
+      // Close date picker dialog by tapping Cancel
+      await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
-
-      expect(find.textContaining('TERMINAL Z-REPORT'), findsOneWidget);
-      expect(find.textContaining('Patio Handheld (Sub)'), findsWidgets);
-      expect(find.textContaining('SHIFT-55'), findsWidgets);
-      expect(find.textContaining('Expected in Drawer:'), findsOneWidget);
-      expect(find.textContaining('--- DISCOUNT ---'), findsOneWidget);
-      expect(find.textContaining('--- COUPONS ---'), findsOneWidget);
-      expect(find.textContaining('1. COUPON DISCOUNT'), findsOneWidget);
-      expect(find.textContaining('Sub Deal'), findsOneWidget);
-      expect(find.textContaining('2. COUPON PROMO CODE'), findsOneWidget);
-      expect(find.textContaining('TERM10'), findsOneWidget);
-      expect(find.textContaining('3. COUPON VOUCHER'), findsOneWidget);
-      expect(find.textContaining('Gift Card'), findsOneWidget);
-      expect(find.textContaining('TOTAL COUPONS:'), findsOneWidget);
-      expect(find.textContaining('--- TOTAL SHIFT REVENUE ---'), findsOneWidget);
-      expect(find.textContaining('GROSS SALES:'), findsOneWidget);
-      expect(find.textContaining('GST:'), findsOneWidget);
-      expect(find.textContaining('NET SALES:'), findsOneWidget);
-      expect(find.textContaining('TOTAL COLLECTION:'), findsOneWidget);
-      expect(find.textContaining('Rs 332.50'), findsWidgets);
-      expect(requests, contains('GET /api/cash-float/terminal-report'));
-      expect(requests, contains('GET /api/cash-float/summary/55'));
     });
 
     testWidgets('Print Report respects PrintGate on Sub terminal and reports missing printer cleanly on Primary', (tester) async {

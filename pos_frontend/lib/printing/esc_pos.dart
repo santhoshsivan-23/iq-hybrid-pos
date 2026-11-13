@@ -1434,6 +1434,186 @@ Uint8List buildProductReport({
   );
 }
 
+/// Builds formatted lines for Category Report in one continuous section
+/// using the same receipt-style columns as Product Report (Qty, RQty, Item, Price)
+/// without individual category headings, separators, or subtotals, and with
+/// a single overall summary at the bottom (Total Qty, Total Return Qty, Sub Total).
+List<ThermalReceiptLine> buildCategoryReportLines({
+  required String businessName,
+  String? addrLine1,
+  String? phoneNumber,
+  required String targetDate,
+  required List<Map<String, dynamic>> categories,
+  required Map<String, dynamic> summary,
+  String paperSize = PaperSize.mm80,
+  String? printedAt,
+}) {
+  final width = charsPerLine[paperSize] ?? 48;
+  final sep = '-' * width;
+  final dSep = '=' * width;
+
+  String formatRs(num? amt) => 'Rs ${(amt ?? 0).toDouble().toStringAsFixed(2)}';
+  double parseNum(dynamic val) {
+    if (val == null) return 0.0;
+    if (val is num) return val.toDouble();
+    return double.tryParse(val.toString()) ?? 0.0;
+  }
+
+  int parseIntVal(dynamic val) {
+    if (val == null) return 0;
+    if (val is int) return val;
+    if (val is num) return val.toInt();
+    return int.tryParse(val.toString()) ?? 0;
+  }
+
+  final nowStr = printedAt ?? DateTime.now().toString().substring(0, 16);
+
+  // Flatten all products across all categories
+  final allProducts = <Map<String, dynamic>>[];
+  for (final cat in categories) {
+    final rawProds = cat['products'] as List? ?? [];
+    for (final p in rawProds.whereType<Map>()) {
+      allProducts.add(Map<String, dynamic>.from(p));
+    }
+  }
+
+  // Calculate or retrieve overall totals
+  var totalQtySold = parseNum(summary['total_qty'] ?? summary['total_qty_sold']);
+  var totalRefundQty = parseIntVal(summary['total_refund_qty']);
+  var totalProductSales = parseNum(summary['total_product_sales'] ?? summary['subtotal'] ?? summary['total_sales']);
+
+  if (totalQtySold == 0 && allProducts.isNotEmpty) {
+    for (final p in allProducts) {
+      totalQtySold += parseNum(p['qty_sold']);
+      totalRefundQty += parseIntVal(p['refund_qty']);
+      totalProductSales += parseNum(p['net_amount']);
+    }
+  }
+
+  final lines = <ThermalReceiptLine>[
+    if (businessName.isNotEmpty)
+      ThermalReceiptLine(businessName, align: ThermalLineAlign.center, bold: true),
+    if (addrLine1 != null && addrLine1.isNotEmpty)
+      ThermalReceiptLine(addrLine1, align: ThermalLineAlign.center),
+    if (phoneNumber != null && phoneNumber.isNotEmpty)
+      ThermalReceiptLine('Tel: $phoneNumber', align: ThermalLineAlign.center),
+    ThermalReceiptLine(dSep, align: ThermalLineAlign.center, isSeparator: true),
+    const ThermalReceiptLine(
+      'CATEGORY REPORT',
+      align: ThermalLineAlign.center,
+      bold: true,
+      doubleSize: true,
+    ),
+    const ThermalReceiptLine(
+      'CATEGORY SALES SUMMARY',
+      align: ThermalLineAlign.center,
+      bold: true,
+    ),
+    ThermalReceiptLine(dSep, align: ThermalLineAlign.center, isSeparator: true),
+    ThermalReceiptLine(padLine('Date:', targetDate, width)),
+    ThermalReceiptLine(padLine('Printed At:', nowStr, width)),
+    ThermalReceiptLine(dSep, isSeparator: true),
+  ];
+
+  // Column configuration based on paper width
+  // 80mm (width >= 48): Qty: 4, RQty: 5, Price: 11, Item: 28 (total 48)
+  // 58mm (width = 32):  Qty: 4, RQty: 5, Price: 9,  Item: 14 (total 32)
+  const qtyWidth = 4;
+  const rqtyWidth = 5;
+  final priceWidth = width >= 48 ? 11 : 9;
+  final itemWidth = width - qtyWidth - rqtyWidth - priceWidth;
+  final emptyPrefix = ' ' * (qtyWidth + rqtyWidth);
+
+  final tableHeader = 'Qty'.padRight(qtyWidth) +
+      'RQty'.padRight(rqtyWidth) +
+      'Item'.padRight(itemWidth) +
+      'Price'.padLeft(priceWidth);
+
+  lines.add(ThermalReceiptLine(tableHeader, bold: true));
+  lines.add(ThermalReceiptLine(sep, isSeparator: true));
+
+  if (allProducts.isEmpty) {
+    lines.addAll([
+      const ThermalReceiptLine(
+        'No category sales recorded for this period.',
+        align: ThermalLineAlign.center,
+      ),
+      ThermalReceiptLine(sep, isSeparator: true),
+    ]);
+  } else {
+    // Render all products continuously without category headings or dividers
+    for (final prod in allProducts) {
+      final prodName = prod['product_name']?.toString() ?? 'Product';
+      final qty = parseIntVal(prod['qty_sold']);
+      final rqty = parseIntVal(prod['refund_qty']);
+      final netAmount = parseNum(prod['net_amount']);
+
+      final qtyStr = '$qty'.padRight(qtyWidth);
+      final rqtyStr = '$rqty'.padRight(rqtyWidth);
+      final priceStr = formatRs(netAmount).padLeft(priceWidth);
+
+      final wrappedItemLines = _wrapThermalText(prodName, itemWidth);
+      if (wrappedItemLines.isEmpty) {
+        lines.add(ThermalReceiptLine(
+          qtyStr + rqtyStr + ''.padRight(itemWidth) + priceStr,
+        ));
+      } else {
+        lines.add(ThermalReceiptLine(
+          qtyStr + rqtyStr + wrappedItemLines[0].padRight(itemWidth) + priceStr,
+        ));
+        for (var i = 1; i < wrappedItemLines.length; i++) {
+          lines.add(ThermalReceiptLine(
+            emptyPrefix +
+                wrappedItemLines[i].padRight(itemWidth) +
+                (' ' * priceWidth),
+          ));
+        }
+      }
+    }
+  }
+
+  // Single overall summary at the bottom
+  lines.add(ThermalReceiptLine(sep, isSeparator: true));
+  lines.add(ThermalReceiptLine(
+    padLine('Total Qty', totalQtySold.toStringAsFixed(1), width),
+  ));
+  lines.add(ThermalReceiptLine(
+    padLine('Total Return Qty', '$totalRefundQty', width),
+  ));
+  lines.add(ThermalReceiptLine(
+    padLine('Sub Total', formatRs(totalProductSales), width),
+    bold: true,
+  ));
+  lines.add(ThermalReceiptLine(dSep, isSeparator: true));
+
+  return lines;
+}
+
+/// Builds ESC/POS thermal print bytes for Category Report.
+Uint8List buildCategoryReport({
+  required String businessName,
+  String? addrLine1,
+  String? phoneNumber,
+  required String targetDate,
+  required List<Map<String, dynamic>> categories,
+  required Map<String, dynamic> summary,
+  String paperSize = PaperSize.mm80,
+  String? printedAt,
+}) {
+  return encodeThermalReceiptLines(
+    buildCategoryReportLines(
+      businessName: businessName,
+      addrLine1: addrLine1,
+      phoneNumber: phoneNumber,
+      targetDate: targetDate,
+      categories: categories,
+      summary: summary,
+      paperSize: paperSize,
+      printedAt: printedAt,
+    ),
+  );
+}
+
 /// Builds formatted lines for Hourly Report (only hours with recorded sales).
 List<ThermalReceiptLine> buildHourlyReportLines({
   required String businessName,

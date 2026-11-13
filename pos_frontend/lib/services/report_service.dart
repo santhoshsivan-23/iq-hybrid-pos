@@ -148,5 +148,29 @@ class ReportService {
       fallbackError: 'Failed to load Hourly Report.',
     );
   }
+
+  /// Fetches Category Report (products and categories for continuous listing).
+  Future<Map<String, dynamic>> fetchCategoryReport({
+    String? date,
+    String? startDate,
+    String? endDate,
+  }) {
+    final query = <String, String>{};
+    if (startDate != null && startDate.isNotEmpty) {
+      query['startDate'] = startDate;
+      if (endDate != null && endDate.isNotEmpty) {
+        query['endDate'] = endDate;
+      }
+    } else if (date != null && date.isNotEmpty) {
+      query['date'] = date;
+    } else {
+      query['date'] = formatLocalDate(DateTime.now());
+    }
+    return _get(
+      '/api/reports/category',
+      queryParameters: query,
+      fallbackError: 'Failed to load Category Report.',
+    );
+  }
 }
 

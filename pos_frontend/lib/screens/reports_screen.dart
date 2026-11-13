@@ -2,20 +2,17 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../constants/app_constants.dart';
-import '../models/terminal_model.dart';
 import '../printing/esc_pos.dart';
-import '../services/cash_float_service.dart';
 import '../services/print_gate.dart';
 import '../services/receipt_service.dart';
 import '../services/report_service.dart';
-import '../services/terminal_service.dart';
 import '../widgets/date_range_picker_popup.dart';
 import '../widgets/thermal_receipt_preview.dart';
 
 enum _ReportOption {
   todaysReport,
   productReport,
-  terminalShiftReport,
+  categoryReport,
   hourlyReport,
 }
 
@@ -47,10 +44,10 @@ const List<_ReportNavMeta> _kReportOptions = [
     icon: Icons.inventory_2_rounded,
   ),
   _ReportNavMeta(
-    option: _ReportOption.terminalShiftReport,
-    title: 'Terminal Shift Report',
-    subtitle: 'Select a terminal to view & print its Terminal Z-Report',
-    icon: Icons.point_of_sale_rounded,
+    option: _ReportOption.categoryReport,
+    title: 'Category Report',
+    subtitle: 'Continuous product sales & returns list with overall totals',
+    icon: Icons.category_rounded,
   ),
   _ReportNavMeta(
     option: _ReportOption.hourlyReport,
@@ -96,9 +93,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
   List<Map<String, dynamic>> _productCategories = const [];
   Map<String, dynamic> _productSummary = const {};
 
-  // ── Terminal Shift Report state ──
-  TerminalModel? _selectedTerminal;
-  Map<String, dynamic>? _terminalSummary;
+  // ── Category Report state ──
+  String _categoryDate = '';
+  List<Map<String, dynamic>> _categoryCategories = const [];
+  Map<String, dynamic> _categorySummary = const {};
 
   // ── Hourly Report state ──
   String _hourlyDate = '';
@@ -304,175 +302,52 @@ class _ReportsScreenState extends State<ReportsScreen> {
     }
   }
 
-  Future<void> _loadTerminalShiftReport(TerminalModel terminal) async {
+  Future<void> _loadCategoryReport() async {
     if (!mounted) return;
     setState(() {
-      _selectedTerminal = terminal;
       _isLoading = true;
       _errorMessage = null;
       _printedAtStamp = _formatNowStamp();
     });
 
-    final startStr = _dateRangeQueryStart;
-    final endStr = _dateRangeQueryEnd;
-    final res = await CashFloatService.instance.fetchTerminalShiftReport(
-      startDate: startStr,
-      endDate: endStr,
-      terminalId: terminal.id,
+    final res = await ReportService.instance.fetchCategoryReport(
+      startDate: _dateRangeQueryStart,
+      endDate: _dateRangeQueryEnd,
     );
     if (!mounted) return;
 
-    if (res['success'] != true) {
+    if (res['success'] == true) {
+      final rawCats = res['categories'] as List? ?? [];
+      final cats = rawCats
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      final rawSum = res['summary'];
+      final sum =
+          rawSum is Map ? Map<String, dynamic>.from(rawSum) : <String, dynamic>{};
+
       setState(() {
         _isLoading = false;
-        _terminalSummary = null;
-        _errorMessage = res['message']?.toString() ??
-            'Failed to load Terminal Shift Report.';
+        _categoryDate = res['date']?.toString() ?? _dateDisplayLabel;
+        _categoryCategories = cats;
+        _categorySummary = sum;
       });
-      return;
-    }
-
-    Map<String, dynamic>? selectedTermMap;
-    if (res['selected_terminal'] is Map) {
-      selectedTermMap =
-          Map<String, dynamic>.from(res['selected_terminal'] as Map);
-    } else if (res['terminals'] is List) {
-      for (final t in (res['terminals'] as List).whereType<Map>()) {
-        if (AppConstants.parseInt(t['terminal_id']) == terminal.id) {
-          selectedTermMap = Map<String, dynamic>.from(t);
-          break;
-        }
-      }
-    }
-
-    if (selectedTermMap == null) {
+    } else {
       setState(() {
         _isLoading = false;
-        _terminalSummary = null;
+        _categoryCategories = const [];
+        _categorySummary = const {};
         _errorMessage =
-            'No terminal shift report data found for ${terminal.terminalName}.';
+            res['message']?.toString() ?? 'Failed to load Category Report.';
       });
-      return;
     }
-
-    final rawShifts = res['shifts'] as List? ??
-        (selectedTermMap['shifts'] as List? ?? const []);
-    final shifts = rawShifts
-        .whereType<Map>()
-        .map((e) => Map<String, dynamic>.from(e))
-        .toList();
-
-    Map<String, dynamic>? summary;
-    if (shifts.length == 1) {
-      final shiftId = AppConstants.parseInt(shifts.first['id']);
-      if (shiftId > 0) {
-        summary = await CashFloatService.instance.fetchShiftSummary(
-          shiftId,
-          terminalId: terminal.id,
-        );
-      }
-    }
-
-    if (!mounted) return;
-
-    final dateRangeLabel = _isMultiDayRange ? '$startStr to $endStr' : startStr;
-    summary ??= _buildTerminalSummaryFromReport(
-      terminal: terminal,
-      selectedTerminal: selectedTermMap,
-      shifts: shifts,
-      dateRangeLabel: dateRangeLabel,
-    );
-
-    setState(() {
-      _isLoading = false;
-      _terminalSummary = summary;
-    });
-  }
-
-  Map<String, dynamic> _buildTerminalSummaryFromReport({
-    required TerminalModel terminal,
-    required Map<String, dynamic> selectedTerminal,
-    required List<Map<String, dynamic>> shifts,
-    required String dateRangeLabel,
-  }) {
-    final rawSum = selectedTerminal['summary'];
-    final sum = rawSum is Map
-        ? Map<String, dynamic>.from(rawSum)
-        : <String, dynamic>{};
-
-    final anyOpen = shifts.any((s) => s['status']?.toString() == 'Open');
-    final shiftNumber = shifts.isEmpty
-        ? 'NO SHIFTS ($dateRangeLabel)'
-        : (shifts.length == 1
-            ? (shifts.first['shift_number']?.toString() ?? dateRangeLabel)
-            : 'ALL SHIFTS (${shifts.length})');
-
-    String? openedAt;
-    String? closedAt;
-    String openedBy = 'Staff';
-    String closedBy = anyOpen ? 'Active' : 'Staff';
-    if (shifts.isNotEmpty) {
-      openedAt = shifts.last['opened_at']?.toString();
-      openedBy = shifts.last['opened_by_username']?.toString() ?? 'Staff';
-      if (!anyOpen) {
-        closedAt = shifts.first['closed_at']?.toString();
-        closedBy = shifts.first['closed_by_username']?.toString() ?? 'Staff';
-      }
-    }
-
-    double? actualCash;
-    double? discrepancy;
-    if (!anyOpen && shifts.isNotEmpty && terminal.isPrimary) {
-      var actSum = 0.0;
-      var discSum = 0.0;
-      var allHaveActual = true;
-      for (final s in shifts) {
-        if (s['actual_cash'] == null) {
-          allHaveActual = false;
-          break;
-        }
-        actSum += AppConstants.parseDouble(s['actual_cash']);
-        discSum += AppConstants.parseDouble(s['discrepancy']);
-      }
-      if (allHaveActual) {
-        actualCash = double.parse(actSum.toStringAsFixed(2));
-        discrepancy = double.parse(discSum.toStringAsFixed(2));
-      }
-    }
-
-    return {
-      ...sum,
-      'shift_number': shiftNumber,
-      'terminal_id': terminal.id,
-      'terminal_name':
-          selectedTerminal['terminal_name']?.toString() ?? terminal.terminalName,
-      'terminal_type':
-          selectedTerminal['terminal_type']?.toString() ?? terminal.terminalType,
-      'is_terminal_report': true,
-      'status': shifts.isEmpty ? 'Closed' : (anyOpen ? 'Open' : 'Closed'),
-      'opened_at': openedAt ?? '$_dateRangeQueryStart 00:00:00',
-      'closed_at': closedAt,
-      'opened_by': openedBy,
-      'closed_by': closedBy,
-      'actual_cash': actualCash,
-      'discrepancy': discrepancy,
-    };
   }
 
   // ══════════════════════════════════════════════════════
-  //  OPTION SELECTION & TERMINAL DIALOG
+  //  OPTION SELECTION
   // ══════════════════════════════════════════════════════
 
   Future<void> _onSelectOption(_ReportOption option) async {
-    if (option == _ReportOption.terminalShiftReport) {
-      setState(() {
-        _selectedOption = option;
-        _errorMessage = null;
-      });
-      await _openTerminalSelectionDialog();
-      return;
-    }
-
     setState(() {
       _selectedOption = option;
       _errorMessage = null;
@@ -487,27 +362,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
         await _loadTodaysReport();
       case _ReportOption.productReport:
         await _loadProductReport();
+      case _ReportOption.categoryReport:
+        await _loadCategoryReport();
       case _ReportOption.hourlyReport:
         await _loadHourlyReport();
-      case _ReportOption.terminalShiftReport:
-        break;
-    }
-  }
-
-  Future<void> _openTerminalSelectionDialog() async {
-    final chosen = await showDialog<TerminalModel>(
-      context: context,
-      barrierDismissible: true,
-      builder: (ctx) => _SelectTerminalDialog(
-        initiallySelectedId: _selectedTerminal?.id,
-      ),
-    );
-
-    if (chosen != null && mounted) {
-      if (_receiptScrollController.hasClients) {
-        _receiptScrollController.jumpTo(0);
-      }
-      await _loadTerminalShiftReport(chosen);
     }
   }
 
@@ -519,12 +377,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
         await _loadTodaysReport();
       case _ReportOption.productReport:
         await _loadProductReport();
-      case _ReportOption.terminalShiftReport:
-        if (_selectedTerminal != null) {
-          await _loadTerminalShiftReport(_selectedTerminal!);
-        } else {
-          await _openTerminalSelectionDialog();
-        }
+      case _ReportOption.categoryReport:
+        await _loadCategoryReport();
       case _ReportOption.hourlyReport:
         await _loadHourlyReport();
     }
@@ -540,8 +394,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
         return _todaysSummary != null;
       case _ReportOption.productReport:
         return _productDate.isNotEmpty;
-      case _ReportOption.terminalShiftReport:
-        return _terminalSummary != null;
+      case _ReportOption.categoryReport:
+        return _categoryDate.isNotEmpty;
       case _ReportOption.hourlyReport:
         return _hourlyDate.isNotEmpty;
     }
@@ -571,15 +425,17 @@ class _ReportsScreenState extends State<ReportsScreen> {
           paperSize: _headerInfo.paperSize,
           printedAt: _printedAtStamp,
         );
-      case _ReportOption.terminalShiftReport:
-        if (_terminalSummary == null) return const [];
-        return buildShiftZReportLines(
+      case _ReportOption.categoryReport:
+        if (_categoryDate.isEmpty) return const [];
+        return buildCategoryReportLines(
           businessName: _headerInfo.businessName,
           addrLine1: _headerInfo.addrLine1,
           phoneNumber: _headerInfo.phoneNumber,
-          summary: _terminalSummary!,
+          targetDate: _categoryDate,
+          categories: _categoryCategories,
+          summary: _categorySummary,
           paperSize: _headerInfo.paperSize,
-          includeDetailedRevenue: true,
+          printedAt: _printedAtStamp,
         );
       case _ReportOption.hourlyReport:
         if (_hourlyDate.isEmpty) return const [];
@@ -617,10 +473,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
           summary: _productSummary,
           printedAt: _printedAtStamp,
         ),
-      _ReportOption.terminalShiftReport =>
-        await ReceiptService.printShiftZReportResult(
-          summary: _terminalSummary!,
-          includeDetailedRevenue: true,
+      _ReportOption.categoryReport =>
+        await ReceiptService.printCategoryReportResult(
+          targetDate: _categoryDate,
+          categories: _categoryCategories,
+          summary: _categorySummary,
+          printedAt: _printedAtStamp,
         ),
       _ReportOption.hourlyReport =>
         await ReceiptService.printHourlyReportResult(
@@ -887,8 +745,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   Widget _buildOptionTile(_ReportNavMeta meta) {
     final isSelected = _selectedOption == meta.option;
-    final showTerminalTag = meta.option == _ReportOption.terminalShiftReport &&
-        _selectedTerminal != null;
 
     return Material(
       color: Colors.transparent,
@@ -948,28 +804,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
                         color: AppConstants.posTextLight,
                       ),
                     ),
-                    if (showTerminalTag) ...[
-                      const SizedBox(height: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: AppConstants.posGreenBorder),
-                        ),
-                        child: Text(
-                          '${_selectedTerminal!.terminalName} (${_selectedTerminal!.terminalType})',
-                          style: GoogleFonts.inter(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: AppConstants.posGreenDark,
-                          ),
-                        ),
-                      ),
-                    ],
                   ],
                 ),
               ),
@@ -987,17 +821,19 @@ class _ReportsScreenState extends State<ReportsScreen> {
     return MouseRegion(
       cursor: _isLoading ? SystemMouseCursors.basic : SystemMouseCursors.click,
       child: GestureDetector(
+        key: const ValueKey('reports_date_range_selector'),
         onTap: _isLoading ? null : _pickDateRange,
         child: Container(
           height: 40,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 13),
           decoration: BoxDecoration(
             color: hasRange ? AppConstants.posGreenLight : AppConstants.posSurface,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
               color: hasRange
-                  ? AppConstants.posGreenBorder
-                  : AppConstants.posBorderMedium,
+                  ? AppConstants.posGreen
+                  : AppConstants.posGreenBorder,
+              width: hasRange ? 1.5 : 1,
             ),
           ),
           child: Row(
@@ -1005,22 +841,23 @@ class _ReportsScreenState extends State<ReportsScreen> {
             children: [
               const Icon(
                 Icons.date_range_rounded,
-                size: 15,
+                size: 17,
                 color: AppConstants.posGreenDark,
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 9),
               Text(
                 label,
                 style: GoogleFonts.inter(
-                  fontSize: 12,
-                  fontWeight: hasRange ? FontWeight.w600 : FontWeight.w500,
-                  color: hasRange ? AppConstants.posTextDark : AppConstants.posTextMedium,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: AppConstants.posTextDark,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
-              const SizedBox(width: 4),
+              const SizedBox(width: 9),
               const Icon(
                 Icons.keyboard_arrow_down_rounded,
-                size: 18,
+                size: 21,
                 color: AppConstants.posGreenDark,
               ),
             ],
@@ -1091,10 +928,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  _selectedOption == _ReportOption.terminalShiftReport &&
-                          _selectedTerminal != null
-                      ? 'Terminal: ${_selectedTerminal!.terminalName} (${_selectedTerminal!.terminalType})  •  Date: $_dateDisplayLabel'
-                      : 'Date: $_dateDisplayLabel  •  Receipt Preview',
+                  'Date: $_dateDisplayLabel  •  Receipt Preview',
                   style: GoogleFonts.inter(
                     fontSize: 12,
                     color: AppConstants.posTextLight,
@@ -1107,32 +941,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
               runSpacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                if (_selectedOption == _ReportOption.terminalShiftReport)
-                  SizedBox(
-                    height: 40,
-                    child: OutlinedButton.icon(
-                      onPressed:
-                          _isLoading ? null : _openTerminalSelectionDialog,
-                      icon: const Icon(Icons.devices_rounded, size: 17),
-                      label: Text(
-                        _selectedTerminal == null
-                            ? 'Select Terminal'
-                            : 'Change Terminal',
-                        style: GoogleFonts.inter(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: AppConstants.posTextDark,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        side: const BorderSide(
-                            color: AppConstants.posBorderMedium),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10)),
-                      ),
-                    ),
-                  ),
                 _buildDateRangeSelector(),
                 SizedBox(
                   height: 40,
@@ -1248,74 +1056,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
       );
     }
 
-    if (_selectedOption == _ReportOption.terminalShiftReport &&
-        (_selectedTerminal == null || _terminalSummary == null)) {
-      return Center(
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 420),
-          padding: const EdgeInsets.all(28),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: AppConstants.posBorder),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 56,
-                height: 56,
-                decoration: BoxDecoration(
-                  color: AppConstants.posGreenLight,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: const Icon(
-                  Icons.point_of_sale_rounded,
-                  color: AppConstants.posGreenDark,
-                  size: 28,
-                ),
-              ),
-              const SizedBox(height: 14),
-              Text(
-                'Select a Terminal',
-                style: GoogleFonts.inter(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                  color: AppConstants.posTextDark,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Choose a Primary or Sub terminal to load its Terminal Shift Z-Report for $_dateDisplayLabel.',
-                textAlign: TextAlign.center,
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  color: AppConstants.posTextLight,
-                ),
-              ),
-              const SizedBox(height: 18),
-              ElevatedButton.icon(
-                onPressed: _openTerminalSelectionDialog,
-                icon: const Icon(Icons.devices_rounded, size: 18),
-                label: Text(
-                  'Choose Terminal',
-                  style: GoogleFonts.inter(fontWeight: FontWeight.w700),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppConstants.posGreen,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 20, vertical: 12),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10)),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
     final lines = _buildPreviewLines();
     if (lines.isEmpty) {
       return Center(
@@ -1333,309 +1073,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
       lines: lines,
       paperSize: _headerInfo.paperSize,
       scrollController: _receiptScrollController,
-    );
-  }
-}
-
-/// Dialog shown when the user selects **Terminal Shift Report** to choose
-/// which terminal's Z-Report to display.
-class _SelectTerminalDialog extends StatefulWidget {
-  final int? initiallySelectedId;
-
-  const _SelectTerminalDialog({this.initiallySelectedId});
-
-  @override
-  State<_SelectTerminalDialog> createState() => _SelectTerminalDialogState();
-}
-
-class _SelectTerminalDialogState extends State<_SelectTerminalDialog> {
-  bool _loading = true;
-  String? _error;
-  List<TerminalModel> _terminals = const [];
-
-  @override
-  void initState() {
-    super.initState();
-    _fetch();
-  }
-
-  Future<void> _fetch() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-
-    final res =
-        await TerminalService.instance.fetchTerminals(includeInactive: true);
-    if (!mounted) return;
-
-    if (res['success'] == true) {
-      final list = (res['terminals'] as List?)
-              ?.whereType<TerminalModel>()
-              .toList() ??
-          <TerminalModel>[];
-      setState(() {
-        _loading = false;
-        _terminals = list;
-      });
-    } else {
-      final fallback =
-          (res['terminals'] as List?)?.whereType<TerminalModel>().toList() ??
-              <TerminalModel>[];
-      setState(() {
-        _loading = false;
-        _terminals = fallback;
-        _error = fallback.isEmpty
-            ? (res['message']?.toString() ?? 'Could not load terminals.')
-            : null;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Dialog(
-      backgroundColor: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 460, maxHeight: 540),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(
-              padding: const EdgeInsets.fromLTRB(20, 18, 16, 14),
-              decoration: const BoxDecoration(
-                border: Border(
-                  bottom: BorderSide(color: AppConstants.posBorder),
-                ),
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: AppConstants.posGreenLight,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(
-                      Icons.devices_rounded,
-                      color: AppConstants.posGreenDark,
-                      size: 20,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Select Terminal',
-                          style: GoogleFonts.inter(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w800,
-                            color: AppConstants.posTextDark,
-                          ),
-                        ),
-                        Text(
-                          'Choose a terminal to view its Terminal Shift Report',
-                          style: GoogleFonts.inter(
-                            fontSize: 12,
-                            color: AppConstants.posTextLight,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close_rounded),
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                ],
-              ),
-            ),
-            Flexible(
-              child: _loading
-                  ? const Padding(
-                      padding: EdgeInsets.all(40),
-                      child: Center(
-                        child: CircularProgressIndicator(
-                          color: AppConstants.posGreen,
-                        ),
-                      ),
-                    )
-                  : _error != null
-                      ? Padding(
-                          padding: const EdgeInsets.all(24),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                _error!,
-                                textAlign: TextAlign.center,
-                                style: GoogleFonts.inter(
-                                  fontSize: 13,
-                                  color: AppConstants.posRed,
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              OutlinedButton.icon(
-                                onPressed: _fetch,
-                                icon: const Icon(Icons.refresh_rounded, size: 16),
-                                label: const Text('Retry'),
-                              ),
-                            ],
-                          ),
-                        )
-                      : _terminals.isEmpty
-                          ? Padding(
-                              padding: const EdgeInsets.all(28),
-                              child: Text(
-                                'No terminals configured.',
-                                textAlign: TextAlign.center,
-                                style: GoogleFonts.inter(
-                                  fontSize: 13,
-                                  color: AppConstants.posTextLight,
-                                ),
-                              ),
-                            )
-                          : ListView.separated(
-                              shrinkWrap: true,
-                              padding: const EdgeInsets.all(16),
-                              itemCount: _terminals.length,
-                              separatorBuilder: (_, _) =>
-                                  const SizedBox(height: 10),
-                              itemBuilder: (context, index) {
-                                final term = _terminals[index];
-                                final isCurrent =
-                                    widget.initiallySelectedId == term.id;
-                                return Material(
-                                  color: Colors.transparent,
-                                  child: InkWell(
-                                    onTap: () =>
-                                        Navigator.of(context).pop(term),
-                                    borderRadius: BorderRadius.circular(12),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 14,
-                                        vertical: 12,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: isCurrent
-                                            ? AppConstants.posGreenLight
-                                            : const Color(0xFFF9FAFB),
-                                        borderRadius: BorderRadius.circular(12),
-                                        border: Border.all(
-                                          color: isCurrent
-                                              ? AppConstants.posGreen
-                                              : AppConstants.posBorder,
-                                          width: isCurrent ? 1.5 : 1,
-                                        ),
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          Icon(
-                                            term.isPrimary
-                                                ? Icons.point_of_sale_rounded
-                                                : Icons.tablet_mac_rounded,
-                                            size: 20,
-                                            color: term.isPrimary
-                                                ? AppConstants.posGreenDark
-                                                : const Color(0xFF1D4ED8),
-                                          ),
-                                          const SizedBox(width: 12),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  term.terminalName,
-                                                  style: GoogleFonts.inter(
-                                                    fontSize: 14,
-                                                    fontWeight: FontWeight.w700,
-                                                    color: AppConstants
-                                                        .posTextDark,
-                                                  ),
-                                                ),
-                                                Text(
-                                                  'Code: ${term.terminalCode}',
-                                                  style: GoogleFonts.inter(
-                                                    fontSize: 11.5,
-                                                    color: AppConstants
-                                                        .posTextLight,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 8,
-                                              vertical: 3,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: term.isPrimary
-                                                  ? AppConstants.posGreenLight
-                                                  : const Color(0xFFEFF6FF),
-                                              borderRadius:
-                                                  BorderRadius.circular(6),
-                                              border: Border.all(
-                                                color: term.isPrimary
-                                                    ? AppConstants
-                                                        .posGreenBorder
-                                                    : const Color(0xFFBFDBFE),
-                                              ),
-                                            ),
-                                            child: Text(
-                                              term.terminalType,
-                                              style: GoogleFonts.inter(
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.w700,
-                                                color: term.isPrimary
-                                                    ? AppConstants.posGreenDark
-                                                    : const Color(0xFF1D4ED8),
-                                              ),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 6),
-                                          const Icon(
-                                            Icons.chevron_right_rounded,
-                                            color: AppConstants.posTextMedium,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-            ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-              decoration: const BoxDecoration(
-                border: Border(
-                  top: BorderSide(color: AppConstants.posBorder),
-                ),
-              ),
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: Text(
-                    'Cancel',
-                    style: GoogleFonts.inter(
-                      fontWeight: FontWeight.w600,
-                      color: AppConstants.posTextMedium,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

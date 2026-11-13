@@ -11,6 +11,8 @@ router.use(attachUser);
 
 router.get('/today', getTodaysReport);
 router.get('/products', getProductReport);
+router.get('/category', getProductReport);
+router.get('/categories', getProductReport);
 router.get('/hourly', getHourlyReport);
 
 module.exports = router;
