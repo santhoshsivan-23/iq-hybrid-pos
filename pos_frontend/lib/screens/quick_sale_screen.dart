@@ -112,10 +112,16 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   // Tax from settings
   double _taxPercentage = 5.0;
 
+  // Round-Off from settings
+  bool _roundOffEnabled = true;
+  String _roundOffType = 'Round Up';
+  double _roundOffValue = 0.05;
+
   @override
   void initState() {
     super.initState();
     _catalog.addListener(_onCatalogChanged);
+    SettingsService.instance.syncRevision.addListener(_onSettingsSynced);
     // Cache-first, and a no-op once the catalogue is loaded. Navigating here
     // from Dine-In issues no request at all.
     _catalog.ensureLoaded();
@@ -123,9 +129,14 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     startBarcodeScanning();
   }
 
+  void _onSettingsSynced() {
+    _loadScreenSettings();
+  }
+
   @override
   void dispose() {
     _catalog.removeListener(_onCatalogChanged);
+    SettingsService.instance.syncRevision.removeListener(_onSettingsSynced);
     stopBarcodeScanning();
     _searchCtrl.dispose();
     super.dispose();
@@ -171,6 +182,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
   Future<void> _loadScreenSettings() async {
     final tax = await SettingsService.instance.getTaxPercentage();
+    final roundOff = await SettingsService.instance.getRoundOffSettings();
     final cols = await SettingsService.instance.getProductGridColumns();
     final showImages = await SettingsService.instance.getShowProductImages();
 
@@ -178,6 +190,9 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
     setState(() {
       _taxPercentage = tax;
+      _roundOffEnabled = roundOff.enabled;
+      _roundOffType = roundOff.type;
+      _roundOffValue = roundOff.value;
       _gridColumns = cols;
       _showProductImages = showImages;
       _settingsLoaded = true;
@@ -204,6 +219,9 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     normalDiscountValue: _discountValue,
     taxPercentage: _taxPercentage,
     coupon: _appliedCoupon,
+    roundOffEnabled: _roundOffEnabled,
+    roundOffType: _roundOffType,
+    roundOffValue: _roundOffValue,
   );
 
   double get _discountAmount => _pricing.normalDiscountAmount;
@@ -1623,15 +1641,42 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                       textColor: AppConstants.posRed,
                     ),
                   ],
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 8),
-                    child: _DashedDivider(),
-                  ),
-                  _totalRow(
-                    'Grand Total',
-                    formatCurrency(_grandTotal),
-                    isTotal: true,
-                  ),
+                  if (_pricing.hasRoundOff) ...[
+                    const SizedBox(height: 5),
+                    _totalRow(
+                      'Total',
+                      formatCurrency(_pricing.originalAmount),
+                    ),
+                    const SizedBox(height: 5),
+                    _totalRow(
+                      'Round-Off ($_roundOffType)',
+                      _pricing.roundOffAmount > 0
+                          ? '+${formatCurrency(_pricing.roundOffAmount)}'
+                          : '-${formatCurrency(_pricing.roundOffAmount.abs())}',
+                      textColor: _pricing.roundOffAmount > 0
+                          ? AppConstants.posGreenDark
+                          : AppConstants.posRed,
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: _DashedDivider(),
+                    ),
+                    _totalRow(
+                      'Payable Amount',
+                      formatCurrency(_pricing.payableAmount),
+                      isTotal: true,
+                    ),
+                  ] else ...[
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: _DashedDivider(),
+                    ),
+                    _totalRow(
+                      'Grand Total',
+                      formatCurrency(_grandTotal),
+                      isTotal: true,
+                    ),
+                  ],
                   if (_appliedCoupon != null) ...[
                     const SizedBox(height: 10),
                     _buildAppliedCouponBanner(
@@ -2442,6 +2487,29 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
               : null);
       final couponAppliedAt = couponDetails?['applied_at']?.toString();
 
+      final pricingRo = _pricing.roundOffAmount;
+      final serverRo = res['round_off_amount'] != null
+          ? AppConstants.parseDouble(res['round_off_amount'])
+          : null;
+      final finalRo = serverRo ?? (_pricing.hasRoundOff ? pricingRo : 0.0);
+
+      final serverOrigAmt = res['original_amount'] != null
+          ? AppConstants.parseDouble(res['original_amount'])
+          : null;
+      final finalOrigAmt = (serverOrigAmt != null && serverOrigAmt > 0)
+          ? serverOrigAmt
+          : (_pricing.hasRoundOff ? _pricing.originalAmount : null);
+
+      final serverPayableAmt = res['payable_amount'] != null
+          ? AppConstants.parseDouble(res['payable_amount'])
+          : null;
+      final finalPayableAmt = (serverPayableAmt != null && serverPayableAmt > 0)
+          ? serverPayableAmt
+          : (_pricing.hasRoundOff ? _pricing.payableAmount : paidTotal);
+
+      final serverRoType = res['round_off_type']?.toString();
+      final finalRoType = serverRoType ?? (_pricing.hasRoundOff ? _roundOffType : null);
+
       // Snapshot the receipt before the cart is cleared.
       final receiptOrder = ReceiptOrder(
         orderNumber: orderNum,
@@ -2453,6 +2521,10 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         taxAmount: serverTaxAmt,
         taxPercentage: _taxPercentage,
         total: paidTotal,
+        originalAmount: finalOrigAmt,
+        roundOffAmount: finalRo,
+        payableAmount: finalPayableAmt,
+        roundOffType: finalRoType,
         createdAt: DateTime.now(),
         orderType: OrderService.typeQuickSale,
         paymentMethod: isComplete ? selectedPaymentMethod : null,

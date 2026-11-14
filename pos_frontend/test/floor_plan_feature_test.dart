@@ -310,5 +310,44 @@ void main() {
       expect(await SettingsService.instance.getFloorPlanMode(), SettingsService.kFloorPlanModeFixed);
     });
   });
+
+  group('Dine-In Table View Preference (Grid vs Floor Plan)', () {
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      SettingsService.setMockSqliteDb(null);
+    });
+
+    test('getDineInTableView defaults to grid view', () async {
+      final view = await SettingsService.instance.getDineInTableView();
+      expect(view, SettingsService.kDineInViewGrid);
+    });
+
+    test('setDineInTableView updates view to floor_plan and persists in SharedPreferences', () async {
+      final ok = await SettingsService.instance.setDineInTableView(SettingsService.kDineInViewFloorPlan);
+      expect(ok, isTrue);
+
+      final view = await SettingsService.instance.getDineInTableView();
+      expect(view, SettingsService.kDineInViewFloorPlan);
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(SettingsService.prefDineInTableViewKey), SettingsService.kDineInViewFloorPlan);
+    });
+
+    test('setDineInTableView rejects invalid view values', () async {
+      final ok = await SettingsService.instance.setDineInTableView('invalid_view');
+      expect(ok, isFalse);
+    });
+
+    test('setDineInTableView switches back to grid view and updates SharedPreferences', () async {
+      await SettingsService.instance.setDineInTableView(SettingsService.kDineInViewFloorPlan);
+      expect(await SettingsService.instance.getDineInTableView(), SettingsService.kDineInViewFloorPlan);
+
+      await SettingsService.instance.setDineInTableView(SettingsService.kDineInViewGrid);
+      expect(await SettingsService.instance.getDineInTableView(), SettingsService.kDineInViewGrid);
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(SettingsService.prefDineInTableViewKey), SettingsService.kDineInViewGrid);
+    });
+  });
 }
 

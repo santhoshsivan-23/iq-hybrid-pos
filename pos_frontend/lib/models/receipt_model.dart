@@ -142,6 +142,10 @@ class ReceiptOrder {
   final double? taxAmount;
   final double? taxPercentage;
   final double? total;
+  final double? originalAmount;
+  final double? roundOffAmount;
+  final double? payableAmount;
+  final String? roundOffType;
   final double totalRefundedAmount;
   final double refundedSubtotal;
   final double refundedDiscountAmount;
@@ -176,6 +180,10 @@ class ReceiptOrder {
     this.taxAmount,
     this.taxPercentage,
     this.total,
+    this.originalAmount,
+    this.roundOffAmount,
+    this.payableAmount,
+    this.roundOffType,
     this.totalRefundedAmount = 0.0,
     this.refundedSubtotal = 0.0,
     this.refundedDiscountAmount = 0.0,
@@ -255,6 +263,29 @@ class ReceiptOrder {
   double get netAmount =>
       ((total ?? 0.0) - totalRefundedAmount).clamp(0.0, double.infinity);
 
+  bool get hasRoundOff =>
+      roundOffAmount != null && roundOffAmount!.abs() > 0.0001;
+
+  double get effectiveOriginalAmount {
+    if (originalAmount != null && originalAmount! > 0) {
+      return originalAmount!;
+    }
+    if (hasRoundOff) {
+      return RefundCalculator.round2((total ?? 0.0) - (roundOffAmount ?? 0.0));
+    }
+    return total ?? 0.0;
+  }
+
+  double get effectivePayableAmount =>
+      payableAmount ?? (total ?? 0.0);
+
+  String get effectiveRoundOffType {
+    if (roundOffType != null && roundOffType!.trim().isNotEmpty) {
+      return roundOffType!.trim();
+    }
+    return (roundOffAmount ?? 0.0) > 0 ? 'Round Up' : 'Round Down';
+  }
+
   static String? _nonEmptyString(dynamic v) {
     if (v == null) return null;
     final s = v.toString().trim();
@@ -300,6 +331,27 @@ class ReceiptOrder {
     final cAppliedAt = _nonEmptyString(details?['applied_at']) ??
         _nonEmptyString(raw['applied_at']);
 
+    final parsedRoAmt = raw['round_off_amount'] != null
+        ? AppConstants.parseDouble(raw['round_off_amount'])
+        : 0.0;
+    final hasRo = parsedRoAmt.abs() > 0.0001;
+
+    double? origAmt;
+    if (raw['original_amount'] != null) {
+      final v = AppConstants.parseDouble(raw['original_amount']);
+      if (v > 0) origAmt = v;
+    }
+
+    double? payAmt;
+    if (raw['payable_amount'] != null) {
+      final v = AppConstants.parseDouble(raw['payable_amount']);
+      if (v > 0) payAmt = v;
+    }
+
+    final roType = _nonEmptyString(raw['round_off_type']) ??
+        _nonEmptyString(raw['round_off_direction']) ??
+        (hasRo ? (parsedRoAmt > 0 ? 'Round Up' : 'Round Down') : null);
+
     return ReceiptOrder(
       orderNumber: raw['order_number'] as String?,
       status: raw['order_status'] as String?,
@@ -310,6 +362,10 @@ class ReceiptOrder {
       taxAmount: AppConstants.parseDouble(raw['tax_amount']),
       taxPercentage: AppConstants.parseDouble(raw['tax_percentage']),
       total: AppConstants.parseDouble(raw['grand_total']),
+      originalAmount: origAmt,
+      roundOffAmount: hasRo ? parsedRoAmt : 0.0,
+      payableAmount: payAmt,
+      roundOffType: roType,
       totalRefundedAmount:
           AppConstants.parseDouble(raw['total_refunded_amount']),
       refundedSubtotal:

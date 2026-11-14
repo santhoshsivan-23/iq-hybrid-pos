@@ -391,12 +391,32 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
     }
   }
 
-  // ── Total ──
-  parts.addAll([
-    _boldOn,
-    _bytes('${padLine('Total', formatMoney(order.total), width)}\n'),
-    _boldOff,
-  ]);
+  // ── Total & Round-Off ──
+  if (order.hasRoundOff) {
+    final origTotal = order.effectiveOriginalAmount;
+    final roAmt = order.roundOffAmount ?? 0.0;
+    final payableTotal = order.effectivePayableAmount;
+    final roType = order.effectiveRoundOffType;
+    final roLabel = (width >= 40)
+        ? 'Round-Off ($roType)'
+        : 'Round-Off';
+    final roSign = roAmt > 0 ? '+ ' : '- ';
+    final roFormatted = '$roSign${formatMoney(roAmt.abs())}';
+
+    parts.add(_bytes('${padLine('Total', formatMoney(origTotal), width)}\n'));
+    parts.add(_bytes('${padLine(roLabel, roFormatted, width)}\n'));
+    parts.addAll([
+      _boldOn,
+      _bytes('${padLine('Payable Amount', formatMoney(payableTotal), width)}\n'),
+      _boldOff,
+    ]);
+  } else {
+    parts.addAll([
+      _boldOn,
+      _bytes('${padLine('Total', formatMoney(order.total), width)}\n'),
+      _boldOff,
+    ]);
+  }
   if (order.totalRefundedAmount > 0) {
     parts.add(_bytes(
         '${padLine('Refunded Amount', '- ${formatMoney(order.totalRefundedAmount)}', width)}\n'));
@@ -1026,9 +1046,27 @@ List<ThermalReceiptLine> buildShiftZReportLines({
     final revNetSales = hasRev && rev.containsKey('net_sales')
         ? parseNum(rev['net_sales'])
         : (revGrossSales - revDiscount - revCoupons - revGst);
+    final roundUp = hasRev && rev.containsKey('round_up')
+        ? parseNum(rev['round_up'])
+        : parseNum(summary['round_up']);
+    final roundDown = hasRev && rev.containsKey('round_down')
+        ? parseNum(rev['round_down'])
+        : parseNum(summary['round_down']);
+    final roundOff = hasRev && rev.containsKey('round_off')
+        ? parseNum(rev['round_off'])
+        : (summary.containsKey('round_off')
+            ? parseNum(summary['round_off'])
+            : (roundUp + roundDown));
+    final totalShiftRevenue = hasRev && rev.containsKey('total_shift_revenue')
+        ? parseNum(rev['total_shift_revenue'])
+        : (summary.containsKey('total_shift_revenue')
+            ? parseNum(summary['total_shift_revenue'])
+            : revNetSales);
     final revTotalCollection = hasRev && rev.containsKey('total_collection')
         ? parseNum(rev['total_collection'])
-        : revNetSales;
+        : (summary.containsKey('total_collection')
+            ? parseNum(summary['total_collection'])
+            : (totalShiftRevenue + roundOff));
 
     void addLabelAmountRow(
       String label,
@@ -1115,7 +1153,18 @@ List<ThermalReceiptLine> buildShiftZReportLines({
         padLine('TOTAL COUPONS:', formatRs(totalCoupons), width),
         bold: true));
 
-    // 3. TOTAL SHIFT REVENUE
+    // ROUND OFF SECTION
+    lines.addAll([
+      ThermalReceiptLine(sep, isSeparator: true),
+      const ThermalReceiptLine('--- ROUND OFF ---', bold: true),
+      ThermalReceiptLine(
+          padLine('ROUND OFF:', roundOff == 0 ? formatRs(0) : (roundOff > 0 ? '+${formatRs(roundOff)}' : '-${formatRs(roundOff.abs())}'), width),
+          bold: true),
+      ThermalReceiptLine(padLine('ROUND UP:', formatRs(roundUp), width)),
+      ThermalReceiptLine(padLine('ROUND DOWN:', roundDown == 0 ? formatRs(0) : '-${formatRs(roundDown.abs())}', width)),
+    ]);
+
+    // TOTAL SHIFT REVENUE
     lines.addAll([
       ThermalReceiptLine(sep, isSeparator: true),
       const ThermalReceiptLine('--- TOTAL SHIFT REVENUE ---', bold: true),
@@ -1126,7 +1175,7 @@ List<ThermalReceiptLine> buildShiftZReportLines({
       ThermalReceiptLine(padLine('COUPONS:', formatRs(revCoupons), width)),
       ThermalReceiptLine(padLine('GST:', formatRs(revGst), width)),
       ThermalReceiptLine(sep, isSeparator: true),
-      ThermalReceiptLine(padLine('NET SALES:', formatRs(revNetSales), width),
+      ThermalReceiptLine(padLine('TOTAL SHIFT REVENUE:', formatRs(totalShiftRevenue), width),
           bold: true),
       ThermalReceiptLine(
           padLine('TOTAL COLLECTION:', formatRs(revTotalCollection), width),
@@ -1797,6 +1846,17 @@ Uint8List buildDailyConsolidatedReport({
           totalCashRefunds);
   final totalActualCash = parseNum(summary['total_actual_cash']);
   final totalDiscrepancy = parseNum(summary['total_discrepancy']);
+  final dailyRoundUp = parseNum(summary['round_up']);
+  final dailyRoundDown = parseNum(summary['round_down']);
+  final dailyRoundOff = summary.containsKey('round_off')
+      ? parseNum(summary['round_off'])
+      : (dailyRoundUp + dailyRoundDown);
+  final dailyTotalShiftRev = summary.containsKey('total_shift_revenue')
+      ? parseNum(summary['total_shift_revenue'])
+      : totalNetSales;
+  final dailyTotalCollection = summary.containsKey('total_collection')
+      ? parseNum(summary['total_collection'])
+      : (dailyTotalShiftRev + dailyRoundOff);
 
   String discrepancyLabel = '[BALANCED]';
   if (totalDiscrepancy > 0.005) {
@@ -1853,10 +1913,22 @@ Uint8List buildDailyConsolidatedReport({
       _bytes('${padLine('Total UPI / QR Sales:', formatRs(totalUpiSales), width)}\n'),
     if (totalOtherSales > 0)
       _bytes('${padLine('Total Other Non-Cash:', formatRs(totalOtherSales), width)}\n'),
+    sep,
     _boldOn,
+    _bytes('--- ROUND OFF ---\n'),
+    _boldOff,
+    _bytes('${padLine('Round Off:', dailyRoundOff == 0 ? formatRs(0) : (dailyRoundOff > 0 ? '+${formatRs(dailyRoundOff)}' : '-${formatRs(dailyRoundOff.abs())}'), width)}\n'),
+    _bytes('${padLine('Round Up:', formatRs(dailyRoundUp), width)}\n'),
+    _bytes('${padLine('Round Down:', dailyRoundDown == 0 ? formatRs(0) : '-${formatRs(dailyRoundDown.abs())}', width)}\n'),
+    sep,
+    _boldOn,
+    _bytes('--- TOTAL SHIFT REVENUE ---\n'),
+    _boldOff,
     _bytes('${padLine('Total Gross Sales:', formatRs(totalGrossSales), width)}\n'),
     _bytes('${padLine('Total Refunds:', formatRs(totalAllRefunds), width)}\n'),
-    _bytes('${padLine('Total Net Sales:', formatRs(totalNetSales), width)}\n'),
+    _bytes('${padLine('Total Shift Revenue:', formatRs(dailyTotalShiftRev), width)}\n'),
+    _boldOn,
+    _bytes('${padLine('Total Collection:', formatRs(dailyTotalCollection), width)}\n'),
     _boldOff,
   ];
 

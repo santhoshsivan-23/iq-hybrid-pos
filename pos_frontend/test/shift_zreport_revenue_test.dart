@@ -163,7 +163,7 @@ void main() {
       expect(revBlock, contains('Rs 78.33'));
       expect(revBlock, contains('GST:'));
       expect(revBlock, contains('Rs 37.33'));
-      expect(revBlock, contains('NET SALES:'));
+      expect(revBlock, contains('TOTAL SHIFT REVENUE:'));
       expect(revBlock, contains('Rs 644.34'));
       expect(revBlock, contains('TOTAL COLLECTION:'));
 
@@ -436,7 +436,7 @@ void main() {
       );
       expect(
         find.descendant(of: dialog, matching: find.text('TOTAL SHIFT REVENUE')),
-        findsOneWidget,
+        findsNWidgets(2),
       );
       expect(
         find.descendant(of: dialog, matching: find.text('GROSS SALES')),
@@ -455,7 +455,7 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.descendant(of: dialog, matching: find.text('NET SALES')),
+        find.descendant(of: dialog, matching: find.text('Round Off')),
         findsOneWidget,
       );
       expect(

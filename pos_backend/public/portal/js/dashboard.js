@@ -32,10 +32,10 @@
       action: 'Open customers',
     },
     {
-      title: 'Payment Methods',
-      body: 'Configure and enable/disable payment methods for Smart Ordering and POS checkout.',
-      href: 'payments.html',
-      action: 'Open payment methods',
+      title: 'Business Settings',
+      body: 'Configure Tax, Payment Methods, and Round-Off settings for POS and Smart Ordering.',
+      href: 'business-settings.html',
+      action: 'Open business settings',
     },
     {
       title: 'Coupon Management',

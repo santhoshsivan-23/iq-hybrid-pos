@@ -78,7 +78,7 @@ class _CategoryDonutChartState extends State<CategoryDonutChart>
     return '₹${value.toStringAsFixed(0)}';
   }
 
-  int? _getSliceIndexAtOffset(Offset localPos, Size size, List<CategorySalesShare> categories) {
+  int? _getSliceIndexAtOffset(Offset localPos, Size size, List<CategorySalesShare> categories, double totalSales) {
     final center = Offset(size.width / 2, size.height / 2);
     final dx = localPos.dx - center.dx;
     final dy = localPos.dy - center.dy;
@@ -99,7 +99,6 @@ class _CategoryDonutChartState extends State<CategoryDonutChart>
       angle += 2 * math.pi;
     }
 
-    final totalSales = widget.data.totalSales;
     if (totalSales <= 0) return null;
 
     double cumulative = 0;
@@ -116,8 +115,9 @@ class _CategoryDonutChartState extends State<CategoryDonutChart>
 
   @override
   Widget build(BuildContext context) {
-    final categories = widget.data.categories;
-    final totalSales = widget.data.totalSales;
+    final topData = widget.data.toTopCategories(5);
+    final categories = topData.categories;
+    final totalSales = topData.totalSales;
     final hasData = categories.isNotEmpty && totalSales > 0;
 
     if (!hasData) {
@@ -169,7 +169,7 @@ class _CategoryDonutChartState extends State<CategoryDonutChart>
       onHover: (event) {
         final box = context.findRenderObject() as RenderBox?;
         if (box == null) return;
-        final idx = _getSliceIndexAtOffset(event.localPosition, Size(dimension, dimension), categories);
+        final idx = _getSliceIndexAtOffset(event.localPosition, Size(dimension, dimension), categories, totalSales);
         if (idx != _hoveredIndex) {
           setState(() => _hoveredIndex = idx);
         }
@@ -177,7 +177,7 @@ class _CategoryDonutChartState extends State<CategoryDonutChart>
       onExit: (_) => setState(() => _hoveredIndex = null),
       child: GestureDetector(
         onTapDown: (details) {
-          final idx = _getSliceIndexAtOffset(details.localPosition, Size(dimension, dimension), categories);
+          final idx = _getSliceIndexAtOffset(details.localPosition, Size(dimension, dimension), categories, totalSales);
           setState(() => _hoveredIndex = idx);
         },
         child: SizedBox(
@@ -290,8 +290,8 @@ class _CategoryDonutChartState extends State<CategoryDonutChart>
   }
 
   Widget _buildLegendList(List<CategorySalesShare> categories) {
-    // Scrollable or compact column of categories
-    final displayList = categories.take(6).toList();
+    // Scrollable or compact column of top 5 categories
+    final displayList = categories.take(5).toList();
 
     return Column(
       mainAxisSize: MainAxisSize.min,

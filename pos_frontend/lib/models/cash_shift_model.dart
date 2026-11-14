@@ -67,6 +67,14 @@ class CashShiftModel {
   final int liveCashRefundCount;
   final List<ShiftPaymentMethodTotal> paymentBreakdown;
 
+  // Round-Off and Revenue Metrics
+  final double roundOff;
+  final double roundUp;
+  final double roundDown;
+  final double totalShiftRevenue;
+  final double totalCollection;
+  final Map<String, dynamic>? zReportRevenue;
+
   const CashShiftModel({
     required this.id,
     required this.shiftNumber,
@@ -98,6 +106,12 @@ class CashShiftModel {
     this.liveCashOrderCount = 0,
     this.liveCashRefundCount = 0,
     this.paymentBreakdown = const [],
+    this.roundOff = 0.0,
+    this.roundUp = 0.0,
+    this.roundDown = 0.0,
+    this.totalShiftRevenue = 0.0,
+    this.totalCollection = 0.0,
+    this.zReportRevenue,
   });
 
   bool get isOpen => status == 'Open';
@@ -156,6 +170,25 @@ class CashShiftModel {
         ? parseDouble(json['live_cash_out'])
         : parseDouble(json['total_cash_out']);
 
+    final rawZRev = json['z_report_revenue'] is Map
+        ? Map<String, dynamic>.from(json['z_report_revenue'] as Map)
+        : null;
+    final rOff = json.containsKey('round_off')
+        ? parseDouble(json['round_off'])
+        : (rawZRev != null ? parseDouble(rawZRev['round_off']) : 0.0);
+    final rUp = json.containsKey('round_up')
+        ? parseDouble(json['round_up'])
+        : (rawZRev != null ? parseDouble(rawZRev['round_up']) : 0.0);
+    final rDown = json.containsKey('round_down')
+        ? parseDouble(json['round_down'])
+        : (rawZRev != null ? parseDouble(rawZRev['round_down']) : 0.0);
+    final tRev = json.containsKey('total_shift_revenue')
+        ? parseDouble(json['total_shift_revenue'])
+        : (rawZRev != null ? parseDouble(rawZRev['total_shift_revenue']) : 0.0);
+    final tColl = json.containsKey('total_collection')
+        ? parseDouble(json['total_collection'])
+        : (rawZRev != null ? parseDouble(rawZRev['total_collection']) : (tRev + rOff));
+
     return CashShiftModel(
       id: parseInt(json['id']),
       shiftNumber: json['shift_number']?.toString() ?? '',
@@ -194,6 +227,12 @@ class CashShiftModel {
               .map((e) => ShiftPaymentMethodTotal.fromJson(Map<String, dynamic>.from(e)))
               .toList()
           : const [],
+      roundOff: rOff,
+      roundUp: rUp,
+      roundDown: rDown,
+      totalShiftRevenue: tRev,
+      totalCollection: tColl,
+      zReportRevenue: rawZRev,
     );
   }
 
@@ -222,6 +261,12 @@ class CashShiftModel {
     'expected_cash': expectedCash,
     'actual_cash': actualCash,
     'discrepancy': discrepancy,
+    'round_off': roundOff,
+    'round_up': roundUp,
+    'round_down': roundDown,
+    'total_shift_revenue': totalShiftRevenue,
+    'total_collection': totalCollection,
+    'z_report_revenue': zReportRevenue,
     'denominations': denominations,
     'opening_notes': openingNotes,
     'closing_notes': closingNotes,

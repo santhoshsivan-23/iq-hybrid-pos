@@ -95,13 +95,22 @@ Map<String, dynamic> _sampleTodaysPayload() {
       ],
       'gross_sales': 5500.0,
       'net_sales': 5300.0,
+      'round_off': 0.05,
+      'round_up': 0.10,
+      'round_down': -0.05,
+      'total_shift_revenue': 4845.0,
+      'total_collection': 4845.05,
       'z_report_revenue': {
         'gross_sales': 5500.0,
         'discount': 150.0,
         'coupons': 250.0,
         'gst': 255.0,
         'net_sales': 4845.0,
-        'total_collection': 4845.0,
+        'round_off': 0.05,
+        'round_up': 0.10,
+        'round_down': -0.05,
+        'total_shift_revenue': 4845.0,
+        'total_collection': 4845.05,
         'coupon_breakdown': {
           'discount_items': [
             {'title': 'Lunch Deal', 'amount': 100.0},
@@ -643,13 +652,17 @@ void main() {
       expect(find.textContaining('3. COUPON VOUCHER'), findsOneWidget);
       expect(find.textContaining('VIP Voucher'), findsOneWidget);
       expect(find.textContaining('TOTAL COUPONS:'), findsOneWidget);
+      expect(find.textContaining('--- ROUND OFF ---'), findsOneWidget);
+      expect(find.textContaining('ROUND OFF:'), findsOneWidget);
+      expect(find.textContaining('ROUND UP:'), findsOneWidget);
+      expect(find.textContaining('ROUND DOWN:'), findsOneWidget);
       expect(find.textContaining('--- TOTAL SHIFT REVENUE ---'), findsOneWidget);
       expect(find.textContaining('GROSS SALES:'), findsOneWidget);
       expect(find.textContaining('Rs 5500.00'), findsWidgets);
       expect(find.textContaining('GST:'), findsOneWidget);
-      expect(find.textContaining('NET SALES:'), findsOneWidget);
+      expect(find.textContaining('TOTAL SHIFT REVENUE:'), findsOneWidget);
       expect(find.textContaining('TOTAL COLLECTION:'), findsOneWidget);
-      expect(find.textContaining('Rs 4845.00'), findsWidgets);
+      expect(find.textContaining('Rs 4845.05'), findsWidgets);
       expect(requests, contains('GET /api/reports/today'));
 
       // Switch to Product Report

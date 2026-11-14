@@ -372,8 +372,29 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                           _totalRow('Discount', '− ${formatCurrency(discVal)}'),
                       ] else ..._buildCouponTotalsRows(order, taxVal, discVal),
 
-                      _totalRow('Total', formatCurrency(order.total),
-                          bold: true),
+                      if (order.hasRoundOff) ...[
+                        _totalRow(
+                          'Total',
+                          formatCurrency(order.effectiveOriginalAmount),
+                        ),
+                        _totalRow(
+                          'Round-Off (${order.effectiveRoundOffType})',
+                          (order.roundOffAmount ?? 0) > 0
+                              ? '+ ${formatCurrency(order.roundOffAmount)}'
+                              : '− ${formatCurrency((order.roundOffAmount ?? 0).abs())}',
+                          color: (order.roundOffAmount ?? 0) > 0
+                              ? AppConstants.posGreenDark
+                              : AppConstants.posRed,
+                        ),
+                        _totalRow(
+                          'Payable Amount',
+                          formatCurrency(order.effectivePayableAmount),
+                          bold: true,
+                        ),
+                      ] else ...[
+                        _totalRow('Total', formatCurrency(order.total),
+                            bold: true),
+                      ],
 
                       if (order.totalRefundedAmount > 0) ...[
                         _totalRow(
@@ -583,11 +604,14 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
   Widget _totalRow(String label, String value, {bool bold = false, Color? color}) => Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label,
-              style: GoogleFonts.robotoMono(
-                  fontSize: 11.5,
-                  fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
-                  color: color ?? (bold ? Colors.black : Colors.black87))),
+          Expanded(
+            child: Text(label,
+                style: GoogleFonts.robotoMono(
+                    fontSize: 11.5,
+                    fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
+                    color: color ?? (bold ? Colors.black : Colors.black87))),
+          ),
+          const SizedBox(width: 8),
           Text(value,
               style: GoogleFonts.robotoMono(
                   fontSize: 11.5,

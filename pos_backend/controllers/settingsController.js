@@ -26,7 +26,33 @@ async function getSettings(req, res) {
 // POST /api/settings
 async function updateSetting(req, res) {
   try {
-    const { setting_key, setting_value } = req.body;
+    const { setting_key, setting_value, settings } = req.body;
+
+    if (settings && typeof settings === 'object' && !Array.isArray(settings)) {
+      const keys = Object.keys(settings);
+      if (keys.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Settings object cannot be empty.',
+        });
+      }
+
+      for (const k of keys) {
+        const valStr = String(settings[k] !== undefined && settings[k] !== null ? settings[k] : '').trim();
+        await db.execute(
+          `INSERT INTO settings (setting_key, setting_value) 
+           VALUES (?, ?) 
+           ON DUPLICATE KEY UPDATE setting_value = ?`,
+          [String(k).trim(), valStr, valStr]
+        );
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: 'Settings saved successfully.',
+        settings,
+      });
+    }
 
     if (!setting_key || setting_value === undefined) {
       return res.status(400).json({
@@ -99,6 +125,10 @@ async function syncSettings(req, res) {
     const parsedTax = parseFloat(settingsObj.tax_percentage);
     const taxPercentage = Number.isFinite(parsedTax) ? parsedTax : 5.0;
 
+    const roundOffEnabled = settingsObj.round_off_enabled === 'true' || settingsObj.round_off_enabled === '1';
+    const roundOffType = settingsObj.round_off_type || 'Round Up';
+    const roundOffValue = settingsObj.round_off_value || '0.05';
+
     const rawBaseUrl = settingsObj.smart_ordering_base_url;
     const baseUrl = rawBaseUrl && String(rawBaseUrl).trim()
       ? String(rawBaseUrl).trim().replace(/\/+$/, '')
@@ -115,6 +145,9 @@ async function syncSettings(req, res) {
       synced_at: new Date().toISOString(),
       settings: settingsObj,
       tax_percentage: taxPercentage,
+      round_off_enabled: roundOffEnabled,
+      round_off_type: roundOffType,
+      round_off_value: roundOffValue,
       floors,
       tables: formattedTables,
       payment_methods: paymentMethods,

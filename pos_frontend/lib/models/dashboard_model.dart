@@ -314,5 +314,18 @@ class CategorySalesData {
   }
 
   bool get isEmpty => categories.isEmpty || totalSales == 0;
+
+  /// Returns a new [CategorySalesData] containing only the top [limit]
+  /// best-selling categories sorted in descending order based on sales amount.
+  CategorySalesData toTopCategories([int limit = 5]) {
+    if (categories.isEmpty) return this;
+    final sorted = List<CategorySalesShare>.from(categories)
+      ..sort((a, b) => b.salesAmount.compareTo(a.salesAmount));
+    return CategorySalesData(
+      date: date,
+      totalSales: totalSales,
+      categories: sorted.take(limit).toList(),
+    );
+  }
 }
 

@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sales Management · Admin Panel</title>
+  <link rel="stylesheet" href="css/portal.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside id="sidebar-root"></aside>
+
+    <main class="main">
+      <div class="page-head">
+        <div>
+          <h2>Sales Management</h2>
+          <p>Review real-time sales transactions, filter orders by date or status, view detailed receipts, and manage records.</p>
+        </div>
+      </div>
+
+      <!-- 1. Four Summary Cards (matches POS Sales History) -->
+      <div class="stat-row" id="stats-container">
+        <div class="stat stat-card-clickable active" id="card-all" data-status="All">
+          <div class="stat-inner">
+            <div class="stat-icon-wrap" style="background:#eef2ff; color:#4f46e5;">📋</div>
+            <div>
+              <div class="stat-lbl">All Orders</div>
+              <div class="stat-val" id="stat-count-all">—</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="stat stat-card-clickable" id="card-completed" data-status="Completed">
+          <div class="stat-inner">
+            <div class="stat-icon-wrap" style="background:#ecfdf5; color:#10b981;">✓</div>
+            <div>
+              <div class="stat-lbl">Completed</div>
+              <div class="stat-val" id="stat-count-completed" style="color:#10b981;">—</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="stat stat-card-clickable" id="card-pending" data-status="Pending">
+          <div class="stat-inner">
+            <div class="stat-icon-wrap" style="background:#eff6ff; color:#3b82f6;">⏳</div>
+            <div>
+              <div class="stat-lbl">Pending</div>
+              <div class="stat-val" id="stat-count-pending" style="color:#3b82f6;">—</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="stat stat-card-clickable" id="card-canceled" data-status="Canceled">
+          <div class="stat-inner">
+            <div class="stat-icon-wrap" style="background:#fef2f2; color:#ef4444;">✕</div>
+            <div>
+              <div class="stat-lbl">Canceled</div>
+              <div class="stat-val" id="stat-count-canceled" style="color:#ef4444;">—</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. Filter Box -->
+      <div class="sales-filter-card">
+        <div class="sales-filter-title">
+          <span>🔍</span>
+          <span>Filter by Date &amp; Status</span>
+        </div>
+        <div class="sales-filter-row">
+          <div class="sales-filter-group">
+            <label for="filter-status">Status</label>
+            <select id="filter-status">
+              <option value="All">All Statuses</option>
+              <option value="Completed">Completed</option>
+              <option value="Pending">Pending</option>
+              <option value="Canceled">Canceled</option>
+            </select>
+          </div>
+
+          <div class="sales-filter-group">
+            <label for="filter-start-date">Start Date</label>
+            <input type="date" id="filter-start-date" />
+          </div>
+
+          <div class="sales-filter-group">
+            <label for="filter-end-date">End Date</label>
+            <input type="date" id="filter-end-date" />
+          </div>
+
+          <div class="sales-filter-actions">
+            <button type="button" class="btn btn-primary" id="btn-apply-filter">Apply Filter</button>
+            <button type="button" class="btn btn-secondary" id="btn-clear-filter">Clear Filter</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. Sales Data Table -->
+      <div class="card">
+        <div class="card-head">
+          <h3 id="table-title">Sales History</h3>
+          <span id="table-summary-tag" class="hint">Loading sales…</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width: 140px;">Order ID</th>
+                <th style="width: 160px;">Date &amp; Time</th>
+                <th>Table / Customer</th>
+                <th style="width: 110px;">Type</th>
+                <th>Coupon / Discount</th>
+                <th style="width: 170px;">Status</th>
+                <th style="width: 130px; text-align: right;">Total Amount</th>
+                <th style="width: 140px; text-align: center;">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="sales-table-body">
+              <tr>
+                <td colspan="8" class="state">
+                  <span class="emoji">⏳</span>
+                  <p>Loading sales records…</p>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div id="pagination-host" style="padding: 12px 16px; border-top: 1px solid var(--border);"></div>
+      </div>
+    </main>
+  </div>
+
+  <!-- 4. Right-Side Slide-Over Drawer for View Action -->
+  <div class="drawer-backdrop" id="sale-drawer-backdrop">
+    <div class="drawer-panel" id="sale-drawer-panel">
+      <div class="drawer-head">
+        <div class="drawer-title-wrap">
+          <div class="drawer-icon">🧾</div>
+          <div>
+            <div class="drawer-title" id="drawer-order-num">Order Details</div>
+            <div class="drawer-subtitle" id="drawer-created-at">—</div>
+          </div>
+        </div>
+        <button type="button" class="drawer-close" id="btn-close-drawer" title="Close Panel">&times;</button>
+      </div>
+
+      <div class="drawer-body" id="drawer-body">
+        <!-- Rendered dynamically by sales.js -->
+        <div class="state">
+          <span class="emoji">⏳</span>
+          <p>Loading sale details…</p>
+        </div>
+      </div>
+
+      <div class="drawer-foot" id="drawer-foot">
+        <button type="button" class="btn btn-secondary" id="btn-drawer-close">Close</button>
+        <button type="button" class="btn btn-danger" id="btn-drawer-delete">Delete Sale</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/api.js"></script>
+  <script src="js/layout.js"></script>
+  <script src="js/sales.js"></script>
+</body>
+</html>
+

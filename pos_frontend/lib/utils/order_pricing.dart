@@ -19,6 +19,9 @@ class OrderPricingBreakdown {
   final double taxAmount;
   final double totalIncludingGst;
   final double grandTotal;
+  final double originalAmount;
+  final double roundOffAmount;
+  final double payableAmount;
 
   const OrderPricingBreakdown({
     required this.subtotal,
@@ -31,13 +34,57 @@ class OrderPricingBreakdown {
     required this.taxAmount,
     required this.totalIncludingGst,
     required this.grandTotal,
-  });
+    double? originalAmount,
+    double? roundOffAmount,
+    double? payableAmount,
+  })  : originalAmount = originalAmount ?? grandTotal,
+        roundOffAmount = roundOffAmount ?? 0.0,
+        payableAmount = payableAmount ?? grandTotal;
 
   bool get isBeforeGst => deductionMode == 'before_gst';
   bool get isAfterGst => deductionMode == 'after_gst';
   bool get hasCoupon => deductionMode != null && couponDiscountAmount > 0;
+  bool get hasRoundOff => roundOffAmount.abs() > 0.0001;
+
+  OrderPricingBreakdown withRoundOff({
+    required bool enabled,
+    required String type,
+    required double value,
+  }) {
+    final ro = OrderPricing.computeRoundOff(
+      amount: originalAmount,
+      enabled: enabled,
+      type: type,
+      value: value,
+    );
+    return OrderPricingBreakdown(
+      subtotal: subtotal,
+      normalDiscountAmount: normalDiscountAmount,
+      remainingEligibleAmount: remainingEligibleAmount,
+      couponDiscountAmount: couponDiscountAmount,
+      deductionMode: deductionMode,
+      taxableSubtotal: taxableSubtotal,
+      taxPercentage: taxPercentage,
+      taxAmount: taxAmount,
+      totalIncludingGst: totalIncludingGst,
+      grandTotal: ro.payableAmount,
+      originalAmount: ro.originalAmount,
+      roundOffAmount: ro.roundOffAmount,
+      payableAmount: ro.payableAmount,
+    );
+  }
 
   factory OrderPricingBreakdown.fromJson(Map<String, dynamic> json) {
+    final gt = AppConstants.parseDouble(json['grand_total']);
+    final orig = json['original_amount'] != null
+        ? AppConstants.parseDouble(json['original_amount'])
+        : gt;
+    final ro = json['round_off_amount'] != null
+        ? AppConstants.parseDouble(json['round_off_amount'])
+        : 0.0;
+    final payable = json['payable_amount'] != null
+        ? AppConstants.parseDouble(json['payable_amount'])
+        : gt;
     return OrderPricingBreakdown(
       subtotal: AppConstants.parseDouble(json['subtotal']),
       normalDiscountAmount:
@@ -51,7 +98,10 @@ class OrderPricingBreakdown {
       taxPercentage: AppConstants.parseDouble(json['tax_percentage']),
       taxAmount: AppConstants.parseDouble(json['tax_amount']),
       totalIncludingGst: AppConstants.parseDouble(json['total_including_gst']),
-      grandTotal: AppConstants.parseDouble(json['grand_total']),
+      grandTotal: gt,
+      originalAmount: orig,
+      roundOffAmount: ro,
+      payableAmount: payable,
     );
   }
 }
@@ -135,6 +185,40 @@ class OrderPricing {
     return 0.0;
   }
 
+  /// Compute integer-cents exact round-off matching backend rule.
+  static ({double originalAmount, double roundOffAmount, double payableAmount}) computeRoundOff({
+    required double amount,
+    required bool enabled,
+    required String type,
+    required double value,
+  }) {
+    if (!amount.isFinite || amount <= 0) {
+      return (originalAmount: 0.0, roundOffAmount: 0.0, payableAmount: 0.0);
+    }
+    final orig = round2(amount);
+    if (!enabled) {
+      return (originalAmount: orig, roundOffAmount: 0.0, payableAmount: orig);
+    }
+
+    final step = value > 0 ? value : 0.05;
+    final amountCents = (orig * 100).round();
+    final stepCents = (step * 100).round();
+
+    int roundedCents;
+    if (type.toLowerCase().contains('down')) {
+      roundedCents = (amountCents / stepCents).floor() * stepCents;
+    } else {
+      roundedCents = (amountCents / stepCents).ceil() * stepCents;
+    }
+
+    final diffCents = roundedCents - amountCents;
+    return (
+      originalAmount: amountCents / 100.0,
+      roundOffAmount: diffCents / 100.0,
+      payableAmount: roundedCents / 100.0,
+    );
+  }
+
   static OrderPricingBreakdown computeTotals({
     required double subtotal,
     String normalDiscountType = 'none',
@@ -142,6 +226,9 @@ class OrderPricing {
     double? normalDiscountAmountOverride,
     double taxPercentage = 5.0,
     CouponModel? coupon,
+    bool roundOffEnabled = false,
+    String roundOffType = 'Round Up',
+    double roundOffValue = 0.05,
   }) {
     final s = round2(math.max(0.0, subtotal));
     final dNorm = normalDiscountAmountOverride != null
@@ -158,6 +245,12 @@ class OrderPricing {
       final taxableSubtotal = remainingEligible;
       final taxAmount = round2(taxableSubtotal * (tPct / 100.0));
       final totalIncludingGst = round2(taxableSubtotal + taxAmount);
+      final ro = computeRoundOff(
+        amount: totalIncludingGst,
+        enabled: roundOffEnabled,
+        type: roundOffType,
+        value: roundOffValue,
+      );
       return OrderPricingBreakdown(
         subtotal: s,
         normalDiscountAmount: dNorm,
@@ -168,7 +261,10 @@ class OrderPricing {
         taxPercentage: tPct,
         taxAmount: taxAmount,
         totalIncludingGst: totalIncludingGst,
-        grandTotal: totalIncludingGst,
+        grandTotal: ro.payableAmount,
+        originalAmount: ro.originalAmount,
+        roundOffAmount: ro.roundOffAmount,
+        payableAmount: ro.payableAmount,
       );
     }
 
@@ -179,6 +275,12 @@ class OrderPricing {
       final taxableSubtotal = round2(math.max(0.0, s - dNorm - dCoupon));
       final taxAmount = round2(taxableSubtotal * (tPct / 100.0));
       final totalIncludingGst = round2(taxableSubtotal + taxAmount);
+      final ro = computeRoundOff(
+        amount: totalIncludingGst,
+        enabled: roundOffEnabled,
+        type: roundOffType,
+        value: roundOffValue,
+      );
       return OrderPricingBreakdown(
         subtotal: s,
         normalDiscountAmount: dNorm,
@@ -189,7 +291,10 @@ class OrderPricing {
         taxPercentage: tPct,
         taxAmount: taxAmount,
         totalIncludingGst: totalIncludingGst,
-        grandTotal: totalIncludingGst,
+        grandTotal: ro.payableAmount,
+        originalAmount: ro.originalAmount,
+        roundOffAmount: ro.roundOffAmount,
+        payableAmount: ro.payableAmount,
       );
     }
 
@@ -198,7 +303,13 @@ class OrderPricing {
     final taxableSubtotal = remainingEligible;
     final taxAmount = round2(taxableSubtotal * (tPct / 100.0));
     final totalIncludingGst = round2(taxableSubtotal + taxAmount);
-    final grandTotal = round2(math.max(0.0, totalIncludingGst - dCoupon));
+    final rawGrandTotal = round2(math.max(0.0, totalIncludingGst - dCoupon));
+    final ro = computeRoundOff(
+      amount: rawGrandTotal,
+      enabled: roundOffEnabled,
+      type: roundOffType,
+      value: roundOffValue,
+    );
     return OrderPricingBreakdown(
       subtotal: s,
       normalDiscountAmount: dNorm,
@@ -209,7 +320,10 @@ class OrderPricing {
       taxPercentage: tPct,
       taxAmount: taxAmount,
       totalIncludingGst: totalIncludingGst,
-      grandTotal: grandTotal,
+      grandTotal: ro.payableAmount,
+      originalAmount: ro.originalAmount,
+      roundOffAmount: ro.roundOffAmount,
+      payableAmount: ro.payableAmount,
     );
   }
 

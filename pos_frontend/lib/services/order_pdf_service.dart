@@ -520,6 +520,23 @@ class OrderPdfService {
       }
     }
 
+    final hasRo = receiptOrder != null && receiptOrder.hasRoundOff;
+    final origTotal = receiptOrder?.effectiveOriginalAmount ?? grandTotal;
+    final roAmt = receiptOrder?.roundOffAmount ?? 0.0;
+    final roType = receiptOrder?.effectiveRoundOffType ?? (roAmt > 0 ? 'Round Up' : 'Round Down');
+    final payableTotal = receiptOrder?.effectivePayableAmount ?? grandTotal;
+
+    if (hasRo) {
+      lines.add(pw.SizedBox(height: 4));
+      lines.add(_buildSummaryLine('Total', 'Rs. ${origTotal.toStringAsFixed(2)}'));
+      lines.add(pw.SizedBox(height: 4));
+      lines.add(_buildSummaryLine(
+        'Round-Off ($roType)',
+        '${roAmt > 0 ? '+ ' : '- '}Rs. ${roAmt.abs().toStringAsFixed(2)}',
+        valueColor: roAmt > 0 ? darkGreen : const PdfColor.fromInt(0xFFDC2626),
+      ));
+    }
+
     return pw.Align(
       alignment: pw.Alignment.centerRight,
       child: pw.Container(
@@ -541,7 +558,7 @@ class OrderPdfService {
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
               children: [
                 pw.Text(
-                  'Grand Total:',
+                  hasRo ? 'Payable Amount:' : 'Grand Total:',
                   style: pw.TextStyle(
                     fontSize: 12,
                     fontWeight: pw.FontWeight.bold,
@@ -549,7 +566,7 @@ class OrderPdfService {
                   ),
                 ),
                 pw.Text(
-                  'Rs. ${grandTotal.toStringAsFixed(2)}',
+                  'Rs. ${(hasRo ? payableTotal : grandTotal).toStringAsFixed(2)}',
                   style: pw.TextStyle(
                     fontSize: 14,
                     fontWeight: pw.FontWeight.bold,

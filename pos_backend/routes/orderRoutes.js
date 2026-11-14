@@ -6,6 +6,7 @@ const {
   getOrders,
   getOrderStats,
   deleteCancelledOrders,
+  deleteOrderById,
   getOrderById,
   getActiveOrderByTable,
   appendItemsToTableOrder,
@@ -34,6 +35,7 @@ router.get('/active-table/:tableId',  getActiveOrderByTable);
 router.post('/append-table/:tableId', appendItemsToTableOrder);
 
 router.get('/:id',                    getOrderById);
+router.delete('/:id',                 deleteOrderById);
 router.put('/:id/status',             updateOrderStatus);
 router.post('/:id/kitchen-print',     claimKitchenPrint);
 

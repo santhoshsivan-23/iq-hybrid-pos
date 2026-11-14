@@ -226,6 +226,9 @@ async function getTodaysReport(req, res) {
               ord.applied_coupon_id,
               ord.applied_coupon_code,
               ord.coupon_deduction_mode,
+              ord.original_amount,
+              COALESCE(ord.round_off_amount, 0) AS round_off_amount,
+              ord.payable_amount,
               scd.coupon_name AS scd_coupon_name,
               scd.coupon_code AS scd_coupon_code,
               scd.coupon_type AS scd_coupon_type,
@@ -247,7 +250,10 @@ async function getTodaysReport(req, res) {
                   refunded_tax_amount,
                   applied_coupon_id,
                   applied_coupon_code,
-                  coupon_deduction_mode
+                  coupon_deduction_mode,
+                  original_amount,
+                  COALESCE(round_off_amount, 0) AS round_off_amount,
+                  payable_amount
              FROM orders
             WHERE business_id = ?
               AND order_status = 'Completed'
@@ -297,6 +303,11 @@ async function getTodaysReport(req, res) {
           payment_breakdown: paymentBreakdown,
           gross_sales: grossSales,
           net_sales: netSales,
+          round_off: zReportRevenue.round_off,
+          round_up: zReportRevenue.round_up,
+          round_down: zReportRevenue.round_down,
+          total_shift_revenue: zReportRevenue.total_shift_revenue,
+          total_collection: zReportRevenue.total_collection,
           z_report_revenue: zReportRevenue,
           expected_cash: expectedCash,
           actual_cash: actualCash,

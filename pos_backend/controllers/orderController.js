@@ -11,6 +11,7 @@ const {
   getDeductionMode,
 } = require('../utils/couponValidator');
 const { computeOrderRefundSnapshot } = require('../utils/refundCalculator');
+const { computeRoundOff, getBusinessRoundOffSettings } = require('../utils/roundOffCalculator');
 
 function attachRefundSummaries(orders) {
   if (!Array.isArray(orders)) return;
@@ -550,6 +551,23 @@ async function createOrder(req, res) {
     const appliedCouponId = appliedCoupon ? appliedCoupon.id : null;
     const appliedCouponCode = appliedCoupon ? appliedCoupon.coupon_code : null;
 
+    // Apply Round-Off if order is completed
+    const roundOffSettings = await getBusinessRoundOffSettings(conn);
+    let originalAmountVal = totalVal;
+    let roundOffAmountVal = 0.0;
+    let payableAmountVal = totalVal;
+    let finalGrandTotalVal = totalVal;
+
+    if (statusVal === 'Completed') {
+      const ro = computeRoundOff(totalVal, roundOffSettings);
+      originalAmountVal = ro.original_amount;
+      roundOffAmountVal = ro.round_off_amount;
+      payableAmountVal = ro.payable_amount;
+      if (roundOffSettings.enabled) {
+        finalGrandTotalVal = payableAmountVal;
+      }
+    }
+
     // Check if an active KitchenIn order already exists for this DineIn table
     let orderId = null;
     let finalOrderNum = '';
@@ -576,6 +594,7 @@ async function createOrder(req, res) {
           `UPDATE orders SET
             subtotal = ?, discount_type = ?, discount_value = ?, discount_amount = ?,
             tax_percentage = ?, tax_amount = ?, grand_total = ?,
+            original_amount = ?, round_off_amount = ?, payable_amount = ?,
             applied_coupon_id = ?, applied_coupon_code = ?,
             coupon_discount_amount = ?, coupon_deduction_mode = ?,
             customer_name = COALESCE(?, customer_name), payment_method = ?,
@@ -586,7 +605,8 @@ async function createOrder(req, res) {
            WHERE id = ?`,
           [
             subtotalVal, discountTypeVal, discountVal, discountAmt,
-            taxPct, taxAmt, totalVal,
+            taxPct, taxAmt, finalGrandTotalVal,
+            originalAmountVal, roundOffAmountVal, payableAmountVal,
             appliedCouponId, appliedCouponCode, couponDiscountAmt, couponDeductionMode,
             customerVal, paymentVal,
             termId, termName, termType, userId, userName,
@@ -614,13 +634,13 @@ async function createOrder(req, res) {
       const [result] = await conn.execute(
         `INSERT INTO orders
           (order_number, business_id, subtotal, discount_type, discount_value, discount_amount,
-           tax_percentage, tax_amount, grand_total,
+           tax_percentage, tax_amount, grand_total, original_amount, round_off_amount, payable_amount,
            applied_coupon_id, applied_coupon_code, coupon_discount_amount, coupon_deduction_mode,
            payment_status, order_status,
            floor_id, floor_name, table_id, table_name, order_type,
            customer_name, payment_method,
            terminal_id, terminal_name, terminal_type, user_id, username, cash_shift_id)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           finalOrderNum,
           businessId,
@@ -630,7 +650,10 @@ async function createOrder(req, res) {
           discountAmt,
           taxPct,
           taxAmt,
-          totalVal,
+          finalGrandTotalVal,
+          originalAmountVal,
+          roundOffAmountVal,
+          payableAmountVal,
           appliedCouponId,
           appliedCouponCode,
           couponDiscountAmt,
@@ -869,7 +892,10 @@ async function createOrder(req, res) {
       coupon_details: couponDetails,
       tax_percentage: taxPct,
       tax_amount: taxAmt,
-      grand_total: totalVal,
+      grand_total: finalGrandTotalVal,
+      original_amount: originalAmountVal,
+      round_off_amount: roundOffAmountVal,
+      payable_amount: payableAmountVal,
       order_status: statusVal,
       order_type: typeVal,
       table_name: tName,
@@ -890,7 +916,10 @@ async function createOrder(req, res) {
         coupon_details: couponDetails,
         tax_percentage: taxPct,
         tax_amount: taxAmt,
-        grand_total: totalVal,
+        grand_total: finalGrandTotalVal,
+        original_amount: originalAmountVal,
+        round_off_amount: roundOffAmountVal,
+        payable_amount: payableAmountVal,
         order_status: statusVal,
         order_type: typeVal,
         table_id: tId,
@@ -1075,6 +1104,82 @@ async function deleteCancelledOrders(req, res) {
       success: false,
       message: 'Internal server error.',
     });
+  }
+}
+
+// DELETE /api/orders/:id - Permanently delete an individual sale record (normal or refunded)
+async function deleteOrderById(req, res) {
+  let conn;
+  try {
+    const { id } = req.params;
+    const orderId = parseInt(id, 10);
+    if (isNaN(orderId) || orderId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid order ID.',
+      });
+    }
+
+    const [rows] = await db.execute('SELECT * FROM orders WHERE id = ?', [orderId]);
+    if (rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Order not found.',
+      });
+    }
+
+    const order = rows[0];
+    const businessId = req.user?.business_id || order.business_id || '100';
+
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+
+    // 1. Delete associated refund records (child table fk without cascade)
+    await conn.execute('DELETE FROM order_refunds WHERE order_id = ?', [orderId]);
+
+    // 2. Delete stock movement logs linked to this order
+    await conn.execute('DELETE FROM stock_movements WHERE order_id = ?', [orderId]);
+
+    // 3. Delete coupon details linked to this sale
+    await conn.execute('DELETE FROM sales_coupon_details WHERE sale_id = ?', [orderId]);
+
+    // 4. Delete kitchen items and batches
+    await conn.execute('DELETE FROM order_kitchen_items WHERE order_id = ?', [orderId]);
+    await conn.execute('DELETE FROM kitchen_print_batches WHERE order_id = ?', [orderId]);
+    await conn.execute('DELETE FROM kitchen_tickets WHERE order_id = ?', [orderId]);
+
+    // 5. Delete order line items
+    await conn.execute('DELETE FROM order_items WHERE order_id = ?', [orderId]);
+
+    // 6. Delete the order itself
+    await conn.execute('DELETE FROM orders WHERE id = ?', [orderId]);
+
+    await conn.commit();
+
+    // Broadcast delete event via sockets if available
+    try {
+      emitToBusiness(businessId, 'order:deleted', { orderId, orderNumber: order.order_number });
+      emitToBusiness(businessId, 'order:changed', { action: 'delete', orderId });
+    } catch (_) {}
+
+    return res.status(200).json({
+      success: true,
+      message: `Sale #${order.order_number || orderId} has been permanently deleted.`,
+    });
+  } catch (error) {
+    if (conn) {
+      try {
+        await conn.rollback();
+      } catch (_) {}
+    }
+    console.error('deleteOrderById error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to delete sale record.',
+      error: error.message,
+    });
+  } finally {
+    if (conn) conn.release();
   }
 }
 
@@ -1322,6 +1427,21 @@ async function updateOrderStatus(req, res) {
       }
     }
 
+    let origAmount = nextGrandTotal;
+    let roundOffAmount = 0.0;
+    let payableAmount = nextGrandTotal;
+
+    if (order_status === 'Completed') {
+      const roundOffSettings = await getBusinessRoundOffSettings(conn);
+      const ro = computeRoundOff(origAmount, roundOffSettings);
+      origAmount = ro.original_amount;
+      roundOffAmount = ro.round_off_amount;
+      payableAmount = ro.payable_amount;
+      if (roundOffSettings.enabled) {
+        nextGrandTotal = payableAmount;
+      }
+    }
+
     await conn.execute(
       `UPDATE orders
           SET order_status = ?,
@@ -1333,6 +1453,9 @@ async function updateOrderStatus(req, res) {
               discount_amount = ?,
               tax_amount = ?,
               grand_total = ?,
+              original_amount = ?,
+              round_off_amount = ?,
+              payable_amount = ?,
               applied_coupon_id = ?,
               applied_coupon_code = ?,
               coupon_discount_amount = ?,
@@ -1351,6 +1474,9 @@ async function updateOrderStatus(req, res) {
         nextDiscountAmount,
         nextTaxAmount,
         nextGrandTotal,
+        origAmount,
+        roundOffAmount,
+        payableAmount,
         nextAppliedCouponId,
         nextAppliedCouponCode,
         nextCouponDiscountAmount,
@@ -1563,6 +1689,9 @@ async function updateOrderStatus(req, res) {
       tax_percentage: nextTaxPct,
       tax_amount: nextTaxAmount,
       grand_total: nextGrandTotal,
+      original_amount: origAmount,
+      round_off_amount: roundOffAmount,
+      payable_amount: payableAmount,
     });
   } catch (error) {
     if (conn) {
@@ -1985,6 +2114,21 @@ async function getOrderById(req, res) {
     await attachCouponDetails([order]);
     attachRefundSummaries([order]);
 
+    // Attach refund records if any
+    const [refundRows] = await db.execute(
+      'SELECT * FROM order_refunds WHERE order_id = ? ORDER BY created_at DESC',
+      [id]
+    );
+    order.refunds = refundRows.map((r) => {
+      let rItems = [];
+      try {
+        rItems = typeof r.items === 'string' ? JSON.parse(r.items) : (r.items || []);
+      } catch (_) {
+        rItems = [];
+      }
+      return { ...r, items: rItems };
+    });
+
     return res.status(200).json({ success: true, order });
   } catch (error) {
     console.error('getOrderById error:', error);
@@ -2220,6 +2364,9 @@ async function appendItemsToTableOrder(req, res) {
         discount_amount = ?,
         tax_amount = ?,
         grand_total = ?,
+        original_amount = ?,
+        round_off_amount = 0.00,
+        payable_amount = ?,
         applied_coupon_id = ?,
         applied_coupon_code = ?,
         coupon_discount_amount = ?,
@@ -2232,6 +2379,8 @@ async function appendItemsToTableOrder(req, res) {
         newSubtotal,
         totals.normal_discount_amount,
         taxAmt,
+        grandTotal,
+        grandTotal,
         grandTotal,
         appliedCoupon ? appliedCoupon.id : null,
         appliedCoupon ? appliedCoupon.coupon_code : null,
@@ -2937,6 +3086,7 @@ module.exports = {
   getOrders,
   getOrderStats,
   deleteCancelledOrders,
+  deleteOrderById,
   getOrderById,
   getActiveOrderByTable,
   appendItemsToTableOrder,

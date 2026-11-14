@@ -103,7 +103,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     try {
       final result = await DashboardService.instance.getCategorySales();
       if (!mounted) return;
-      setState(() => _categorySales = _categorySales.toData(result));
+      setState(() => _categorySales = _categorySales.toData(result.toTopCategories(5)));
     } on DashboardException catch (e) {
       if (!mounted) return;
       setState(() => _categorySales = _categorySales.toError(e.message));
@@ -554,7 +554,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   ],
                 ),
               ),
-              builder: (data) => CategoryDonutChart(data: data),
+              builder: (data) => CategoryDonutChart(data: data.toTopCategories(5)),
             ),
           ],
         ),

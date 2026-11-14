@@ -231,6 +231,9 @@ async function computeShiftMetrics(runner, shift, options = {}) {
             ord.applied_coupon_id,
             ord.applied_coupon_code,
             ord.coupon_deduction_mode,
+            ord.original_amount,
+            ord.round_off_amount,
+            ord.payable_amount,
             scd.coupon_name AS scd_coupon_name,
             scd.coupon_code AS scd_coupon_code,
             scd.coupon_type AS scd_coupon_type,
@@ -252,7 +255,10 @@ async function computeShiftMetrics(runner, shift, options = {}) {
                 refunded_tax_amount,
                 applied_coupon_id,
                 applied_coupon_code,
-                coupon_deduction_mode
+                coupon_deduction_mode,
+                COALESCE(original_amount, 0) AS original_amount,
+                COALESCE(round_off_amount, 0) AS round_off_amount,
+                COALESCE(payable_amount, grand_total) AS payable_amount
            FROM orders
           WHERE ${scope.clause}
             AND order_status = 'Completed'
@@ -290,20 +296,27 @@ async function computeShiftMetrics(runner, shift, options = {}) {
     payment_breakdown: paymentBreakdown,
     gross_sales: grossSales,
     net_sales: netSales,
+    round_off: zReportRevenue.round_off,
+    round_up: zReportRevenue.round_up,
+    round_down: zReportRevenue.round_down,
+    total_shift_revenue: zReportRevenue.total_shift_revenue,
+    total_collection: zReportRevenue.total_collection,
     z_report_revenue: zReportRevenue,
   };
 }
 
 /**
  * Computes refund-adjusted Discount, Categorized Coupon Breakdown (without double counting),
- * GST, Gross Sales, Net Sales (= Gross Sales - Discount - Coupons - GST),
- * and Total Collection (= Net Sales) from completed order rows.
+ * GST, Gross Sales, Round Off, Round Up, Round Down, Total Shift Revenue,
+ * and Total Collection (= Net Sales + Round Off) from completed order rows.
  */
 function computeZReportRevenueFromOrders(orderRows = []) {
   const seenOrderIds = new Set();
   let revGrossSales = 0;
   let revDiscount = 0;
   let revGst = 0;
+  let revRoundUp = 0;
+  let revRoundDown = 0;
 
   const discountBucket = new Map();
   const promoBucket = new Map();
@@ -346,18 +359,26 @@ function computeZReportRevenueFromOrders(orderRows = []) {
     const hasCoupon = ord.applied_coupon_id != null || origCoupon > 0;
     const baseAfterDiscount = Math.max(0, origSub - origDiscount);
 
-    if (rawTax != null && rawTax > 0) {
-      origTax = rawTax;
+    if (rawTax != null && !isNaN(rawTax)) {
+      origTax = Math.max(0, rawTax);
     } else if (hasCoupon) {
-      origTax = rawTax != null ? Math.max(0, rawTax) : 0;
+      origTax = 0;
     } else if (taxPct != null && taxPct > 0) {
       origTax = round2(baseAfterDiscount * (taxPct / 100.0));
     } else if (grandTotal > baseAfterDiscount) {
-      origTax = round2(grandTotal - baseAfterDiscount);
+      const excess = round2(grandTotal - baseAfterDiscount - Number(ord.round_off_amount || 0));
+      origTax = Math.max(0, excess);
     }
 
     const refTax = Math.max(0, Number(ord.refunded_tax_amount || 0));
     const remTax = isFullyRefunded ? 0 : round2(Math.max(0, origTax - refTax));
+
+    const ro = isFullyRefunded ? 0 : round2(Number(ord.round_off_amount || 0));
+    if (ro > 0) {
+      revRoundUp = round2(revRoundUp + ro);
+    } else if (ro < 0) {
+      revRoundDown = round2(revRoundDown + ro);
+    }
 
     revGrossSales = round2(revGrossSales + remGross);
     revDiscount = round2(revDiscount + remDiscount);
@@ -422,7 +443,9 @@ function computeZReportRevenueFromOrders(orderRows = []) {
   const totalCoupons = round2(totalCouponDiscount + totalCouponPromoCode + totalCouponVoucher);
 
   const revNetSales = round2(revGrossSales - revDiscount - totalCoupons - revGst);
-  const totalCollection = revNetSales;
+  const revRoundOff = round2(revRoundUp + revRoundDown);
+  const totalShiftRevenue = revNetSales;
+  const totalCollection = round2(revNetSales + revRoundOff);
 
   return {
     gross_sales: revGrossSales,
@@ -430,6 +453,10 @@ function computeZReportRevenueFromOrders(orderRows = []) {
     coupons: totalCoupons,
     gst: revGst,
     net_sales: revNetSales,
+    total_shift_revenue: totalShiftRevenue,
+    round_off: revRoundOff,
+    round_up: revRoundUp,
+    round_down: revRoundDown,
     total_collection: totalCollection,
     coupon_breakdown: {
       discount_items: discountItems,
@@ -447,6 +474,8 @@ function mergeZReportRevenues(revenues = []) {
   let grossSales = 0;
   let discount = 0;
   let gst = 0;
+  let roundUp = 0;
+  let roundDown = 0;
   const discountBucket = new Map();
   const promoBucket = new Map();
   const voucherBucket = new Map();
@@ -468,6 +497,8 @@ function mergeZReportRevenues(revenues = []) {
     grossSales = round2(grossSales + round2(rev.gross_sales));
     discount = round2(discount + round2(rev.discount));
     gst = round2(gst + round2(rev.gst));
+    roundUp = round2(roundUp + round2(rev.round_up));
+    roundDown = round2(roundDown + round2(rev.round_down));
     const cb = rev.coupon_breakdown || {};
     mergeItems(discountBucket, cb.discount_items);
     mergeItems(promoBucket, cb.promo_code_items);
@@ -482,8 +513,14 @@ function mergeZReportRevenues(revenues = []) {
   const totalCouponDiscount = round2(discountItems.reduce((s, i) => s + i.amount, 0));
   const totalCouponPromoCode = round2(promoItems.reduce((s, i) => s + i.amount, 0));
   const totalCouponVoucher = round2(voucherItems.reduce((s, i) => s + i.amount, 0));
-  const totalCoupons = round2(totalCouponDiscount + totalCouponPromoCode + totalCouponVoucher);
+  let totalCoupons = round2(totalCouponDiscount + totalCouponPromoCode + totalCouponVoucher);
+  if (totalCoupons === 0 && revenues.some((r) => Number(r?.coupons || 0) > 0)) {
+    totalCoupons = round2(revenues.reduce((s, r) => s + round2(r?.coupons || 0), 0));
+  }
   const netSales = round2(grossSales - discount - totalCoupons - gst);
+  const roundOff = round2(roundUp + roundDown);
+  const totalShiftRevenue = netSales;
+  const totalCollection = round2(netSales + roundOff);
 
   return {
     gross_sales: grossSales,
@@ -491,7 +528,11 @@ function mergeZReportRevenues(revenues = []) {
     coupons: totalCoupons,
     gst,
     net_sales: netSales,
-    total_collection: netSales,
+    total_shift_revenue: totalShiftRevenue,
+    round_off: roundOff,
+    round_up: roundUp,
+    round_down: roundDown,
+    total_collection: totalCollection,
     coupon_breakdown: {
       discount_items: discountItems,
       total_coupon_discount: totalCouponDiscount,
@@ -528,6 +569,11 @@ function formatEnrichedShiftRow(shift, m, selectedTerminal = null) {
     discrepancy: m.discrepancy,
     gross_sales: m.gross_sales,
     net_sales: m.net_sales,
+    round_off: m.round_off,
+    round_up: m.round_up,
+    round_down: m.round_down,
+    total_shift_revenue: m.total_shift_revenue,
+    total_collection: m.total_collection,
     cash_order_count: m.cash_order_count,
     card_order_count: m.card_order_count,
     upi_order_count: m.upi_order_count,
@@ -1529,6 +1575,7 @@ async function getShiftDetails(req, res) {
     // Orders linked or within unlinked shift window
     const [orders] = await db.execute(
       `SELECT id, order_number, order_type, payment_method, grand_total, order_status,
+              original_amount, round_off_amount, payable_amount,
               terminal_id, terminal_name, terminal_type, created_at, username
          FROM orders
         WHERE ${scope.clause}
@@ -1583,6 +1630,11 @@ async function getShiftDetails(req, res) {
         payment_breakdown: m.payment_breakdown,
         gross_sales: m.gross_sales,
         net_sales: m.net_sales,
+        round_off: m.round_off,
+        round_up: m.round_up,
+        round_down: m.round_down,
+        total_shift_revenue: m.total_shift_revenue,
+        total_collection: m.total_collection,
         z_report_revenue: m.z_report_revenue,
         expected_cash: m.expected_cash,
         actual_cash: m.actual_cash,
@@ -1679,6 +1731,11 @@ async function getShiftSummary(req, res) {
         payment_breakdown: m.payment_breakdown,
         gross_sales: m.gross_sales,
         net_sales: m.net_sales,
+        round_off: m.round_off,
+        round_up: m.round_up,
+        round_down: m.round_down,
+        total_shift_revenue: m.total_shift_revenue,
+        total_collection: m.total_collection,
         z_report_revenue: m.z_report_revenue,
         expected_cash: m.expected_cash,
         actual_cash: m.actual_cash,
@@ -1767,6 +1824,9 @@ async function getDailyConsolidated(req, res) {
       }
     }
 
+    const shiftZRevenues = shifts.map((s) => s.z_report_revenue).filter(Boolean);
+    const dailyZRevenue = mergeZReportRevenues(shiftZRevenues);
+
     return res.status(200).json({
       success: true,
       date: targetStart,
@@ -1789,6 +1849,12 @@ async function getDailyConsolidated(req, res) {
         total_expected_cash: totalExpectedCash,
         total_actual_cash: totalActualCash,
         total_discrepancy: totalDiscrepancy,
+        round_off: dailyZRevenue.round_off,
+        round_up: dailyZRevenue.round_up,
+        round_down: dailyZRevenue.round_down,
+        total_shift_revenue: dailyZRevenue.total_shift_revenue,
+        total_collection: dailyZRevenue.total_collection,
+        z_report_revenue: dailyZRevenue,
       },
       shifts,
     });
@@ -1963,6 +2029,11 @@ async function getTerminalShiftReport(req, res) {
           total_refunds: totalRefunds,
           gross_sales: grossSales,
           net_sales: netSales,
+          round_off: mergedZRevenue.round_off,
+          round_up: mergedZRevenue.round_up,
+          round_down: mergedZRevenue.round_down,
+          total_shift_revenue: mergedZRevenue.total_shift_revenue,
+          total_collection: mergedZRevenue.total_collection,
           z_report_revenue: mergedZRevenue,
           expected_cash: expectedCash,
           payment_breakdown: mergedBreakdown,
@@ -2004,6 +2075,7 @@ async function getTerminalShiftReport(req, res) {
         const scope = buildShiftScope(rawShift, { terminalId: selectedTerminal.id });
         const [ordRows] = await db.execute(
           `SELECT id, order_number, order_type, payment_method, grand_total, order_status,
+                  original_amount, round_off_amount, payable_amount,
                   terminal_id, terminal_name, terminal_type, created_at, username
              FROM orders
             WHERE ${scope.clause}

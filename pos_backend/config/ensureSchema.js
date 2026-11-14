@@ -1056,6 +1056,41 @@ async function ensureStockManagementSchema() {
   }
 }
 
+/**
+ * Ensures Round-Off columns on orders table and default settings in settings table.
+ */
+async function ensureRoundOffSchema() {
+  try {
+    if (await tableExists('orders')) {
+      await ensureColumn('orders', 'original_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('orders', 'round_off_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('orders', 'payable_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+
+      try {
+        await db.execute(
+          'UPDATE orders SET original_amount = grand_total, payable_amount = grand_total WHERE payable_amount = 0.00 AND grand_total > 0'
+        );
+      } catch (_) {}
+    }
+
+    if (await tableExists('settings')) {
+      const defaultSettings = [
+        { key: 'round_off_enabled', value: 'false' },
+        { key: 'round_off_type', value: 'Round Up' },
+        { key: 'round_off_value', value: '0.05' },
+      ];
+      for (const s of defaultSettings) {
+        await db.execute(
+          'INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = setting_value',
+          [s.key, s.value]
+        );
+      }
+    }
+  } catch (error) {
+    console.error('⚠️  ensureRoundOffSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -1075,6 +1110,7 @@ module.exports = {
   ensureCashFloatSchema,
   ensureCouponSchema,
   ensureStockManagementSchema,
+  ensureRoundOffSchema,
 };
 
 

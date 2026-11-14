@@ -23,9 +23,13 @@
    */
   var NAV = [
     { key: 'dashboard', label: 'Dashboard', href: 'dashboard.html' },
+    { key: 'sales', label: 'Sales', href: 'sales.html' },
+    { key: 'analytics', label: 'Analytics Dashboard', href: 'analytics.html' },
+    { key: 'sales', label: 'Sales', href: 'sales.html' },
+    { key: 'analytics', label: 'Analytics Dashboard', href: 'analytics.html' },
+    { key: 'business-settings', label: 'Business Settings', href: 'business-settings.html' },
     { key: 'tables', label: 'Tables & QR Codes', href: 'tables.html' },
     { key: 'customers', label: 'Customers', href: 'customers.html' },
-    { key: 'payments', label: 'Payment Methods', href: 'payments.html' },
     { key: 'coupons', label: 'Coupon Management', href: 'coupons.html' },
     { key: 'categories', label: 'Category Management', href: 'categories.html' },
     { key: 'products', label: 'Product Inventory', href: 'products.html' },

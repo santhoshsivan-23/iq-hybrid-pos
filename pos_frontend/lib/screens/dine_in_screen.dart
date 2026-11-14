@@ -224,6 +224,11 @@ class _DineInScreenState extends State<DineInScreen>
   // Global tax (same  // Tax from settings
   double _taxPercentage = 5.0;
 
+  // Round-Off from settings
+  bool _roundOffEnabled = true;
+  String _roundOffType = 'Round Up';
+  double _roundOffValue = 0.05;
+
   // Configurable Grid Columns (3, 4, 5, 6, 7 per row)
   int _gridColumns = 4;
   bool _showProductImages = true;
@@ -235,6 +240,7 @@ class _DineInScreenState extends State<DineInScreen>
   void initState() {
     super.initState();
     _catalog.addListener(_onCatalogChanged);
+    SettingsService.instance.syncRevision.addListener(_onSettingsSynced);
     // Cache-first, and a no-op once the catalogue is loaded. Arriving here from
     // Quick Sale issues no product request.
     _catalog.ensureLoaded();
@@ -244,6 +250,16 @@ class _DineInScreenState extends State<DineInScreen>
     final floorState = FloorPlanState.instance;
     floorState.addListener(_onFloorPlanChanged);
     floorState.ensureLoaded();
+
+    // Restore saved Dine-In table view preference (Grid vs Floor Plan)
+    SettingsService.instance.getDineInTableView().then((view) {
+      if (mounted) {
+        final isFp = view == SettingsService.kDineInViewFloorPlan;
+        if (_isFloorPlanView != isFp) {
+          setState(() => _isFloorPlanView = isFp);
+        }
+      }
+    });
 
     _fetchDineInData();
 
@@ -260,11 +276,16 @@ class _DineInScreenState extends State<DineInScreen>
   void dispose() {
     _catalog.removeListener(_onCatalogChanged);
     FloorPlanState.instance.removeListener(_onFloorPlanChanged);
+    SettingsService.instance.syncRevision.removeListener(_onSettingsSynced);
     stopBarcodeScanning();
     _orderSub?.cancel();
     _tableSub?.cancel();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _onSettingsSynced() {
+    _fetchDineInData();
   }
 
   void _onCatalogChanged() {
@@ -422,6 +443,9 @@ class _DineInScreenState extends State<DineInScreen>
     normalDiscountValue: _currentDiscountValue,
     taxPercentage: _taxPercentage,
     coupon: _currentAppliedCoupon,
+    roundOffEnabled: _roundOffEnabled,
+    roundOffType: _roundOffType,
+    roundOffValue: _roundOffValue,
   );
 
   double get _discountAmount => _pricing.normalDiscountAmount;
@@ -557,9 +581,11 @@ class _DineInScreenState extends State<DineInScreen>
     setState(() => _isLoading = true);
 
     final tax = await SettingsService.instance.getTaxPercentage();
+    final roundOff = await SettingsService.instance.getRoundOffSettings();
     final cols = await SettingsService.instance.getProductGridColumns();
     final showImages = await SettingsService.instance.getShowProductImages();
     final fpMode = await SettingsService.instance.getFloorPlanMode();
+    final viewPref = await SettingsService.instance.getDineInTableView();
 
     await FloorPlanState.instance.ensureLoaded();
 
@@ -570,9 +596,13 @@ class _DineInScreenState extends State<DineInScreen>
 
     setState(() {
       _taxPercentage = tax;
+      _roundOffEnabled = roundOff.enabled;
+      _roundOffType = roundOff.type;
+      _roundOffValue = roundOff.value;
       _gridColumns = cols;
       _showProductImages = showImages;
       _floorPlanMode = fpMode;
+      _isFloorPlanView = (viewPref == SettingsService.kDineInViewFloorPlan);
       _floors = floors;
       if (_floors.isNotEmpty && _selectedFloor == null) {
         _selectedFloor = _floors.first;
@@ -2055,6 +2085,29 @@ class _DineInScreenState extends State<DineInScreen>
               : null);
       final couponAppliedAt = couponDetails?['applied_at']?.toString();
 
+      final pricingRo = _pricing.roundOffAmount;
+      final serverRo = res['round_off_amount'] != null
+          ? AppConstants.parseDouble(res['round_off_amount'])
+          : null;
+      final finalRo = serverRo ?? (_pricing.hasRoundOff ? pricingRo : 0.0);
+
+      final serverOrigAmt = res['original_amount'] != null
+          ? AppConstants.parseDouble(res['original_amount'])
+          : null;
+      final finalOrigAmt = (serverOrigAmt != null && serverOrigAmt > 0)
+          ? serverOrigAmt
+          : (_pricing.hasRoundOff ? _pricing.originalAmount : null);
+
+      final serverPayableAmt = res['payable_amount'] != null
+          ? AppConstants.parseDouble(res['payable_amount'])
+          : null;
+      final finalPayableAmt = (serverPayableAmt != null && serverPayableAmt > 0)
+          ? serverPayableAmt
+          : (_pricing.hasRoundOff ? _pricing.payableAmount : paidTotal);
+
+      final serverRoType = res['round_off_type']?.toString();
+      final finalRoType = serverRoType ?? (_pricing.hasRoundOff ? _roundOffType : null);
+
       // Snapshot the receipt before the per-table cart is discarded.
       final receiptOrder = ReceiptOrder(
         orderNumber: orderNum,
@@ -2064,6 +2117,10 @@ class _DineInScreenState extends State<DineInScreen>
         taxAmount: serverTaxAmt,
         taxPercentage: _taxPercentage,
         total: paidTotal,
+        originalAmount: finalOrigAmt,
+        roundOffAmount: finalRo,
+        payableAmount: finalPayableAmt,
+        roundOffType: finalRoType,
         createdAt: DateTime.now(),
         orderType: OrderService.typeDineIn,
         tableName: table.tableName,
@@ -2501,10 +2558,14 @@ class _DineInScreenState extends State<DineInScreen>
                     onTap: () async {
                       final fpMode = await SettingsService.instance.getFloorPlanMode();
                       if (!mounted) return;
+                      final next = !_isFloorPlanView;
                       setState(() {
                         _floorPlanMode = fpMode;
-                        _isFloorPlanView = !_isFloorPlanView;
+                        _isFloorPlanView = next;
                       });
+                      await SettingsService.instance.setDineInTableView(
+                        next ? SettingsService.kDineInViewFloorPlan : SettingsService.kDineInViewGrid,
+                      );
                     },
                     borderRadius: BorderRadius.circular(20),
                     child: Container(
@@ -2800,7 +2861,10 @@ class _DineInScreenState extends State<DineInScreen>
                 _legendDot(const Color(0xFFF97316), 'Occupied ($occupiedCount)'),
                 const SizedBox(width: 16),
                 InkWell(
-                  onTap: () => setState(() => _isFloorPlanView = false),
+                  onTap: () async {
+                    setState(() => _isFloorPlanView = false);
+                    await SettingsService.instance.setDineInTableView(SettingsService.kDineInViewGrid);
+                  },
                   borderRadius: BorderRadius.circular(8),
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -2900,17 +2964,6 @@ class _DineInScreenState extends State<DineInScreen>
         ? const Color(0xFFFFF7ED)
         : (isReserved ? const Color(0xFFF8FAFC) : Colors.white);
 
-    final String statusLabel = isInKitchen
-        ? 'Occupied'
-        : (isReserved ? 'Reserved' : 'Available');
-
-    final hasCart =
-        _tableCartMap.containsKey(table.id) &&
-        _tableCartMap[table.id]!.items.isNotEmpty;
-    final cartCount = hasCart
-        ? _tableCartMap[table.id]!.items.fold<int>(0, (s, i) => s + i.quantity)
-        : 0;
-
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -2937,79 +2990,21 @@ class _DineInScreenState extends State<DineInScreen>
               ),
             ],
           ),
-          child: Stack(
-            children: [
-              Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(6),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        table.tableName,
-                        textAlign: TextAlign.center,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.inter(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w800,
-                          color: AppConstants.posTextDark,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: statusColor.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(
-                          statusLabel,
-                          style: GoogleFonts.inter(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                            color: statusColor,
-                          ),
-                        ),
-                      ),
-                      if (table.activeOrderNumber != null && table.activeOrderNumber!.isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          '#${table.activeOrderNumber}',
-                          style: GoogleFonts.inter(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w700,
-                            color: const Color(0xFFEA580C),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              child: Text(
+                table.tableName,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.inter(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: AppConstants.posTextDark,
                 ),
               ),
-              // Cart item count badge if table has open cart items
-              if (cartCount > 0)
-                Positioned(
-                  top: 4,
-                  right: 4,
-                  child: Container(
-                    padding: const EdgeInsets.all(5),
-                    decoration: const BoxDecoration(
-                      color: AppConstants.posGreen,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Text(
-                      '$cartCount',
-                      style: GoogleFonts.inter(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                ),
-            ],
+            ),
           ),
         ),
       ),
@@ -4047,15 +4042,42 @@ class _DineInScreenState extends State<DineInScreen>
                       textColor: AppConstants.posRed,
                     ),
                   ],
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 8),
-                    child: _DashedDivider(),
-                  ),
-                  _totalRow(
-                    'Grand Total',
-                    formatCurrency(_grandTotal),
-                    isTotal: true,
-                  ),
+                  if (_pricing.hasRoundOff) ...[
+                    const SizedBox(height: 5),
+                    _totalRow(
+                      'Total',
+                      formatCurrency(_pricing.originalAmount),
+                    ),
+                    const SizedBox(height: 5),
+                    _totalRow(
+                      'Round-Off ($_roundOffType)',
+                      _pricing.roundOffAmount > 0
+                          ? '+${formatCurrency(_pricing.roundOffAmount)}'
+                          : '-${formatCurrency(_pricing.roundOffAmount.abs())}',
+                      textColor: _pricing.roundOffAmount > 0
+                          ? AppConstants.posGreenDark
+                          : AppConstants.posRed,
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: _DashedDivider(),
+                    ),
+                    _totalRow(
+                      'Payable Amount',
+                      formatCurrency(_pricing.payableAmount),
+                      isTotal: true,
+                    ),
+                  ] else ...[
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: _DashedDivider(),
+                    ),
+                    _totalRow(
+                      'Grand Total',
+                      formatCurrency(_grandTotal),
+                      isTotal: true,
+                    ),
+                  ],
                   if (cartState.appliedCoupon != null) ...[
                     const SizedBox(height: 10),
                     _buildAppliedCouponBanner(

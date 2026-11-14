@@ -12,6 +12,7 @@ import '../services/settings_service.dart';
 import '../services/table_qr_pdf_service.dart';
 import '../services/report_email_service.dart';
 import '../state/floor_plan_state.dart';
+import '../utils/order_pricing.dart';
 
 // ══════════════════════════════════════════════════════
 //  SETTINGS & POS CONFIGURATION
@@ -96,6 +97,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _reportEmailCtrl = TextEditingController();
   _CardFeedback? _emailFeedback;
 
+  // ── Card 6: Round-Off Configuration ──────────────────────
+  bool _isLoadingRoundOff = true;
+  bool _isSavingRoundOff = false;
+  bool _savedRoundOffEnabled = true;
+  bool _draftRoundOffEnabled = true;
+  String _savedRoundOffType = SettingsService.kRoundOffTypeUp;
+  String _draftRoundOffType = SettingsService.kRoundOffTypeUp;
+  double _savedRoundOffValue = 0.05;
+  double _draftRoundOffValue = 0.05;
+  _CardFeedback? _roundOffFeedback;
+  final TextEditingController _testCalcAmountCtrl =
+      TextEditingController(text: '10.23');
+  double _testCalcAmount = 10.23;
+  String? _syncedRoundOffLabel;
+
+  bool get _isRoundOffDirty =>
+      _draftRoundOffEnabled != _savedRoundOffEnabled ||
+      _draftRoundOffType != _savedRoundOffType ||
+      (_draftRoundOffValue - _savedRoundOffValue).abs() > 0.0001;
+
   @override
   void initState() {
     super.initState();
@@ -107,10 +128,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadTaxSettings();
     _loadSmartOrderingSettings();
     _loadEmailSettings();
+    _loadRoundOffSettings();
   }
 
   void _onExternalSettingsSync() {
     _loadSyncSettingsStatus();
+    _loadRoundOffSettings();
   }
 
   @override
@@ -119,6 +142,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _taxCtrl.dispose();
     _smartOrderingUrlCtrl.dispose();
     _reportEmailCtrl.dispose();
+    _testCalcAmountCtrl.dispose();
     super.dispose();
   }
 
@@ -140,6 +164,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final paymentMethods = hasPayments
         ? await svc.getLocalPaymentMethods()
         : const <Map<String, dynamic>>[];
+    final roundOff = await svc.getRoundOffSettings();
     if (!mounted) return;
     setState(() {
       _lastSyncedSettingsAt = lastAt;
@@ -150,6 +175,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _syncedTableCount = (lastAt != null && hasTables) ? tables.length : null;
       _syncedPaymentMethodCount =
           (lastAt != null && hasPayments) ? paymentMethods.length : null;
+      _syncedRoundOffLabel = lastAt != null
+          ? (roundOff.enabled
+              ? '${roundOff.type} ${roundOff.value.toStringAsFixed(2)}'
+              : 'Disabled')
+          : null;
     });
   }
 
@@ -173,9 +203,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _syncSettingsFeedback = const _CardFeedback(
           'Settings synced and saved to local storage.',
         );
-        // Refresh the Tax card and Floors card displayed values to match synced data.
+        // Refresh the Tax, Floors, and Round-Off displayed values to match synced data.
         _loadTaxSettings();
         _loadFloors();
+        _loadRoundOffSettings();
       } else {
         _syncSettingsFeedback = _CardFeedback(
           res['message']?.toString() ?? 'Sync failed. Please try again.',
@@ -982,6 +1013,55 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   // ══════════════════════════════════════════════════
+  //  CARD 6 — ROUND-OFF CONFIGURATION
+  // ══════════════════════════════════════════════════
+
+  Future<void> _loadRoundOffSettings() async {
+    setState(() => _isLoadingRoundOff = true);
+    final settings = await SettingsService.instance.getRoundOffSettings();
+    if (!mounted) return;
+    setState(() {
+      _isLoadingRoundOff = false;
+      _savedRoundOffEnabled = settings.enabled;
+      _draftRoundOffEnabled = settings.enabled;
+      _savedRoundOffType = settings.type;
+      _draftRoundOffType = settings.type;
+      _savedRoundOffValue = settings.value;
+      _draftRoundOffValue = settings.value;
+    });
+  }
+
+  Future<void> _saveRoundOffSettings() async {
+    setState(() {
+      _isSavingRoundOff = true;
+      _roundOffFeedback = null;
+    });
+
+    final res = await SettingsService.instance.setRoundOffSettings(
+      enabled: _draftRoundOffEnabled,
+      type: _draftRoundOffType,
+      value: _draftRoundOffValue,
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _isSavingRoundOff = false;
+      if (res['success'] == true) {
+        _savedRoundOffEnabled = _draftRoundOffEnabled;
+        _savedRoundOffType = _draftRoundOffType;
+        _savedRoundOffValue = _draftRoundOffValue;
+        _roundOffFeedback =
+            const _CardFeedback('Round-Off configuration saved and synchronized.');
+      } else {
+        _roundOffFeedback = _CardFeedback(
+          res['message']?.toString() ?? 'Failed to save Round-Off configuration.',
+          isError: true,
+        );
+      }
+    });
+  }
+
+  // ══════════════════════════════════════════════════
   //  BUILD
   // ══════════════════════════════════════════════════
 
@@ -1009,6 +1089,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _buildSmartOrderingCard(),
                   const SizedBox(height: 24),
                   _buildTaxSettingsCard(),
+                  const SizedBox(height: 24),
+                  _buildRoundOffSettingsCard(),
                   const SizedBox(height: 24),
                   _buildEmailSettingsCard(),
                 ],
@@ -1060,6 +1142,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _loadTaxSettings();
               _loadSmartOrderingSettings();
               _loadEmailSettings();
+              _loadRoundOffSettings();
             },
             icon: const Icon(Icons.refresh_rounded, color: Color(0xFF6B7280)),
             tooltip: 'Reload all sections',
@@ -1235,7 +1318,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       icon: Icons.sync_rounded,
       title: 'Sync Settings',
       subtitle:
-          'Download Tables, Taxes, Floors, and Payment Types and store them locally in SharedPreferences.',
+          'Download Tables, Taxes, Floors, Payment Types, and Round-Off settings and store them locally in SharedPreferences.',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1275,6 +1358,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ? '$_syncedPaymentMethodCount type${_syncedPaymentMethodCount == 1 ? '' : 's'}'
                     : '\u2014',
                 synced: _syncedPaymentMethodCount != null,
+              ),
+              _syncChip(
+                icon: Icons.price_change_outlined,
+                label: 'Round-Off',
+                value: _syncedRoundOffLabel ?? '\u2014',
+                synced: _syncedRoundOffLabel != null,
               ),
             ],
           ),
@@ -2772,10 +2861,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ? const Color(0xFFF8FAFC)
             : const Color(0xFFF0FDF4));
 
-    final String statusLabel = table.hasActiveOrder
-        ? 'Occupied'
-        : table.status;
-
     return Container(
       decoration: BoxDecoration(
         color: statusBg,
@@ -2792,50 +2877,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
       child: Center(
         child: Padding(
-          padding: const EdgeInsets.all(4),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text(
-                table.tableName,
-                textAlign: TextAlign.center,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
-                  color: AppConstants.posTextDark,
-                ),
-              ),
-              const SizedBox(height: 3),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: statusColor.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  statusLabel,
-                  style: GoogleFonts.inter(
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w700,
-                    color: statusColor,
-                  ),
-                ),
-              ),
-              if (table.activeOrderNumber != null && table.activeOrderNumber!.isNotEmpty) ...[
-                const SizedBox(height: 2),
-                Text(
-                  '#${table.activeOrderNumber}',
-                  style: GoogleFonts.inter(
-                    fontSize: 9,
-                    fontWeight: FontWeight.w600,
-                    color: const Color(0xFFEA580C),
-                  ),
-                ),
-              ],
-            ],
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Text(
+            table.tableName,
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.inter(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: AppConstants.posTextDark,
+            ),
           ),
         ),
       ),
@@ -3157,6 +3209,404 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  CARD 6 WIDGETS — ROUND-OFF CONFIGURATION
+  // ══════════════════════════════════════════════════
+
+  Widget _buildRoundOffSettingsCard() {
+    return _configCard(
+      icon: Icons.price_change_rounded,
+      title: 'Round-Off Configuration',
+      subtitle:
+          'Automatically round payable order amounts to standard cash increments at checkout.',
+      child: _isLoadingRoundOff
+          ? _cardLoader()
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // ── Enable/Disable Switch Row ──
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: _draftRoundOffEnabled
+                        ? AppConstants.posGreen.withValues(alpha: 0.06)
+                        : const Color(0xFFF9FAFB),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: _draftRoundOffEnabled
+                          ? AppConstants.posGreen.withValues(alpha: 0.3)
+                          : AppConstants.posBorderMedium,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Row(
+                          children: [
+                            Icon(
+                              _draftRoundOffEnabled
+                                  ? Icons.check_circle_rounded
+                                  : Icons.remove_circle_outline_rounded,
+                              size: 20,
+                              color: _draftRoundOffEnabled
+                                  ? AppConstants.posGreenDark
+                                  : AppConstants.posTextLight,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Enable Round-Off',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppConstants.posTextDark,
+                                    ),
+                                  ),
+                                  Text(
+                                    _draftRoundOffEnabled
+                                        ? 'Active · Final amounts are rounded at checkout'
+                                        : 'Disabled · Exact amounts are charged without rounding',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 12,
+                                      color: AppConstants.posTextMedium,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Switch.adaptive(
+                        value: _draftRoundOffEnabled,
+                        activeTrackColor: AppConstants.posGreen,
+                        activeThumbColor: Colors.white,
+                        onChanged: (val) {
+                          setState(() {
+                            _draftRoundOffEnabled = val;
+                            _roundOffFeedback = null;
+                          });
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 20),
+
+                // ── 6 Round-Off Options Grid ──
+                Text(
+                  'Select Round-Off Rule',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    _roundOffOptionCard(
+                      type: 'Round Up',
+                      value: 0.05,
+                      label: 'Nearest +0.05 nickel',
+                    ),
+                    _roundOffOptionCard(
+                      type: 'Round Up',
+                      value: 0.10,
+                      label: 'Nearest +0.10 dime',
+                    ),
+                    _roundOffOptionCard(
+                      type: 'Round Up',
+                      value: 1.00,
+                      label: 'Nearest whole +1.00',
+                    ),
+                    _roundOffOptionCard(
+                      type: 'Round Down',
+                      value: 0.05,
+                      label: 'Nearest -0.05 nickel',
+                    ),
+                    _roundOffOptionCard(
+                      type: 'Round Down',
+                      value: 0.10,
+                      label: 'Nearest -0.10 dime',
+                    ),
+                    _roundOffOptionCard(
+                      type: 'Round Down',
+                      value: 1.00,
+                      label: 'Nearest whole -1.00',
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 22),
+
+                // ── Live Calculation Preview Box ──
+                _buildLiveCalcPreviewBox(),
+              ],
+            ),
+      footer: _isLoadingRoundOff
+          ? null
+          : _cardFooter(
+              isDirty: _isRoundOffDirty,
+              isSaving: _isSavingRoundOff,
+              onSave: _saveRoundOffSettings,
+              feedback: _roundOffFeedback,
+              label: 'Save Round-Off Configuration',
+            ),
+    );
+  }
+
+  Widget _roundOffOptionCard({
+    required String type,
+    required double value,
+    required String label,
+  }) {
+    final isSelected = _draftRoundOffType == type &&
+        (_draftRoundOffValue - value).abs() < 0.0001;
+    final isUp = type == 'Round Up';
+
+    return InkWell(
+      onTap: () {
+        setState(() {
+          _draftRoundOffType = type;
+          _draftRoundOffValue = value;
+          _roundOffFeedback = null;
+        });
+      },
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        width: 175,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: isSelected
+              ? AppConstants.posGreen.withValues(alpha: 0.07)
+              : Colors.white,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: isSelected
+                ? AppConstants.posGreen
+                : AppConstants.posBorderMedium,
+            width: isSelected ? 2.0 : 1.0,
+          ),
+          boxShadow: isSelected
+              ? [
+                  BoxShadow(
+                    color: AppConstants.posGreen.withValues(alpha: 0.12),
+                    blurRadius: 6,
+                    offset: const Offset(0, 2),
+                  )
+                ]
+              : null,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: isUp
+                        ? const Color(0xFFEFF6FF)
+                        : const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(
+                      color: isUp
+                          ? const Color(0xFFBFDBFE)
+                          : const Color(0xFFFDE68A),
+                    ),
+                  ),
+                  child: Text(
+                    type.toUpperCase(),
+                    style: GoogleFonts.inter(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      color: isUp
+                          ? const Color(0xFF1D4ED8)
+                          : const Color(0xFF92400E),
+                    ),
+                  ),
+                ),
+                if (isSelected)
+                  const Icon(
+                    Icons.check_circle_rounded,
+                    size: 16,
+                    color: AppConstants.posGreen,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              value.toStringAsFixed(2),
+              style: GoogleFonts.inter(
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                color: AppConstants.posTextDark,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              style: GoogleFonts.inter(
+                fontSize: 11,
+                color: AppConstants.posTextMedium,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLiveCalcPreviewBox() {
+    final preview = OrderPricing.computeRoundOff(
+      amount: _testCalcAmount,
+      enabled: _draftRoundOffEnabled,
+      type: _draftRoundOffType,
+      value: _draftRoundOffValue,
+    );
+
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 480),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF9FAFB),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppConstants.posBorderMedium),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              Text(
+                'Live Calculation Preview',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: AppConstants.posTextDark,
+                ),
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Test amount: \$',
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      color: AppConstants.posTextMedium,
+                    ),
+                  ),
+                  SizedBox(
+                    width: 75,
+                    height: 28,
+                    child: TextFormField(
+                      controller: _testCalcAmountCtrl,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppConstants.posTextDark,
+                      ),
+                      onChanged: (val) {
+                        setState(() {
+                          _testCalcAmount = double.tryParse(val) ?? 0.0;
+                        });
+                      },
+                      decoration: InputDecoration(
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 4),
+                        filled: true,
+                        fillColor: Colors.white,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(6),
+                          borderSide: const BorderSide(
+                              color: AppConstants.posBorderMedium),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(6),
+                          borderSide: const BorderSide(
+                              color: AppConstants.posBorderMedium),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          _previewCalcRow(
+            'Original Amount',
+            '\$${preview.originalAmount.toStringAsFixed(2)}',
+          ),
+          const SizedBox(height: 6),
+          _previewCalcRow(
+            'Round-Off Adjustment',
+            preview.roundOffAmount > 0
+                ? '+\$${preview.roundOffAmount.toStringAsFixed(2)}'
+                : preview.roundOffAmount < 0
+                    ? '-\$${preview.roundOffAmount.abs().toStringAsFixed(2)}'
+                    : '\$0.00',
+            textColor: preview.roundOffAmount > 0
+                ? AppConstants.posGreenDark
+                : preview.roundOffAmount < 0
+                    ? AppConstants.posRed
+                    : AppConstants.posTextMedium,
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Divider(height: 1, thickness: 1, color: Color(0xFFE5E7EB)),
+          ),
+          _previewCalcRow(
+            'Final Payable Amount',
+            '\$${preview.payableAmount.toStringAsFixed(2)}',
+            isBold: true,
+            textColor: AppConstants.posGreenDark,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _previewCalcRow(String label, String value,
+      {bool isBold = false, Color? textColor}) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(
+          label,
+          style: GoogleFonts.inter(
+            fontSize: isBold ? 14 : 12.5,
+            fontWeight: isBold ? FontWeight.w700 : FontWeight.w500,
+            color:
+                isBold ? AppConstants.posTextDark : AppConstants.posTextMedium,
+          ),
+        ),
+        Text(
+          value,
+          style: GoogleFonts.inter(
+            fontSize: isBold ? 15 : 13,
+            fontWeight: isBold ? FontWeight.w800 : FontWeight.w700,
+            color: textColor ?? AppConstants.posTextDark,
+          ),
+        ),
+      ],
     );
   }
 }

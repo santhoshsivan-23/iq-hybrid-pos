@@ -893,6 +893,8 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
     double totalExpected = 0;
     double totalActual = 0;
     double totalDiscrepancy = 0;
+    double totalRoundOff = 0;
+    double totalCollection = 0;
 
     for (final s in _shifts) {
       totalFloat += s.openingFloat;
@@ -905,6 +907,8 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
         totalActual += s.actualCash!;
         totalDiscrepancy += (s.discrepancy ?? 0.0);
       }
+      totalRoundOff += s.roundOff;
+      totalCollection += s.totalCollection;
     }
 
     return Container(
@@ -980,6 +984,27 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
                               : (totalDiscrepancy > 0 ? const Color(0xFF2563EB) : const Color(0xFFDC2626)),
                           bold: true,
                         ),
+                        _vDivider(),
+                        _stripStat(
+                          'Round Off',
+                          totalRoundOff == 0
+                              ? formatCurrency(0)
+                              : (totalRoundOff > 0
+                                  ? '+${formatCurrency(totalRoundOff)}'
+                                  : '-${formatCurrency(totalRoundOff.abs())}'),
+                          color: totalRoundOff > 0
+                              ? AppConstants.posGreenDark
+                              : (totalRoundOff < 0 ? const Color(0xFFDC2626) : null),
+                          bold: true,
+                        ),
+                        if (totalCollection > 0) ...[
+                          _vDivider(),
+                          _stripStat(
+                            'Total Collection',
+                            formatCurrency(totalCollection),
+                            bold: true,
+                          ),
+                        ],
                       ],
                     ),
                   ],
@@ -1073,6 +1098,17 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
         bold: true,
       ),
     ];
+
+    if (shift.roundOff != 0 || shift.totalCollection > 0) {
+      final ro = shift.roundOff;
+      final roStr = ro == 0
+          ? formatCurrency(0)
+          : (ro > 0 ? '+${formatCurrency(ro)}' : '-${formatCurrency(ro.abs())}');
+      statItems.add(_StatEntry('Round Off', roStr));
+      if (shift.totalCollection > 0) {
+        statItems.add(_StatEntry('Total Collection', formatCurrency(shift.totalCollection), bold: true));
+      }
+    }
 
     return Container(
       decoration: BoxDecoration(
@@ -1351,9 +1387,40 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
           else ...[
             _buildDailyKpiGrid(),
             const SizedBox(height: 24),
+            _buildDailyRevenueAndRoundOffSection(),
+            const SizedBox(height: 24),
             _buildDailyShiftsTable(),
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _buildDailyRevenueAndRoundOffSection() {
+    if (_dailySummary == null) return const SizedBox.shrink();
+    final rawZRev = _dailySummary!['z_report_revenue'];
+    final Map<String, dynamic> zRev = rawZRev is Map
+        ? Map<String, dynamic>.from(rawZRev)
+        : <String, dynamic>{
+            'gross_sales': _dailySummary!['total_gross_sales'] ?? _dailySummary!['gross_sales'],
+            'round_off': _dailySummary!['round_off'],
+            'round_up': _dailySummary!['round_up'],
+            'round_down': _dailySummary!['round_down'],
+            'total_shift_revenue': _dailySummary!['total_shift_revenue'] ?? _dailySummary!['total_net_sales'],
+            'total_collection': _dailySummary!['total_collection'],
+          };
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+      ),
+      padding: const EdgeInsets.all(20),
+      child: _RevenueAndRoundOffBreakdownSection(
+        rev: zRev,
+        title: 'Consolidated Revenue & Round-Off for $_dailyDateRangeLabel',
       ),
     );
   }
@@ -1632,14 +1699,14 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
                     child: Table(
                       defaultVerticalAlignment: TableCellVerticalAlignment.middle,
                       columnWidths: const {
-                        0: FlexColumnWidth(1.3),
-                        1: FlexColumnWidth(1.3),
+                        0: FlexColumnWidth(1.2),
+                        1: FlexColumnWidth(1.2),
                         2: FlexColumnWidth(1.4),
                         3: FlexColumnWidth(1.0),
                         4: FlexColumnWidth(1.1),
                         5: FlexColumnWidth(1.1),
                         6: FlexColumnWidth(1.1),
-                        7: FlexColumnWidth(0.9),
+                        7: FlexColumnWidth(1.2),
                       },
                       children: [
                         TableRow(
@@ -1682,12 +1749,26 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                                 child: Align(
                                   alignment: Alignment.centerRight,
-                                  child: IconButton(
-                                    icon: const Icon(Icons.print_rounded, size: 18, color: AppConstants.posGreen),
-                                    tooltip: 'Reprint Z-Report',
-                                    constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                                    padding: EdgeInsets.zero,
-                                    onPressed: () async {
+                                  child: Wrap(
+                                    spacing: 4,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      IconButton(
+                                        icon: const Icon(Icons.visibility_outlined, size: 18, color: AppConstants.posTextDark),
+                                        tooltip: 'View Shift Breakdown & Transactions',
+                                        constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                                        padding: EdgeInsets.zero,
+                                        onPressed: () {
+                                          final shiftModel = CashShiftModel.fromJson(Map<String, dynamic>.from(s));
+                                          _showShiftBreakdownModal(shiftModel);
+                                        },
+                                      ),
+                                      IconButton(
+                                        icon: const Icon(Icons.print_rounded, size: 18, color: AppConstants.posGreen),
+                                        tooltip: 'Reprint Z-Report',
+                                        constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                                        padding: EdgeInsets.zero,
+                                        onPressed: () async {
                                       final shiftId = AppConstants.parseInt(s['id']);
                                       if (shiftId <= 0) return;
                                       final summary = await CashFloatService.instance.fetchShiftSummary(shiftId);
@@ -1718,10 +1799,12 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
                                       }
                                     },
                                   ),
-                                ),
+                                ],
                               ),
-                            ],
-                          );
+                            ),
+                          ),
+                        ],
+                      );
                         }),
                       ],
                     ),
@@ -2228,6 +2311,8 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
     final refunds = AppConstants.parseDouble(sum['total_refunds']);
     final expectedCash = AppConstants.parseDouble(sum['expected_cash']);
     final grossSales = AppConstants.parseDouble(sum['gross_sales']);
+    final roundOff = AppConstants.parseDouble(sum['round_off']);
+    final totalCollection = AppConstants.parseDouble(sum['total_collection']);
 
     return Container(
       width: double.infinity,
@@ -2389,6 +2474,23 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
                           _terminalMetricCell('Expected Cash', formatCurrency(expectedCash), bold: true),
                           _vDivider(),
                           _terminalMetricCell('Gross Sales', formatCurrency(grossSales), bold: true),
+                          _vDivider(),
+                          _terminalMetricCell(
+                            'Round Off',
+                            roundOff == 0
+                                ? formatCurrency(0)
+                                : (roundOff > 0 ? '+${formatCurrency(roundOff)}' : '-${formatCurrency(roundOff.abs())}'),
+                            color: roundOff > 0
+                                ? AppConstants.posGreenDark
+                                : (roundOff < 0 ? const Color(0xFFDC2626) : null),
+                            bold: true,
+                          ),
+                          _vDivider(),
+                          _terminalMetricCell(
+                            'Total Collection',
+                            formatCurrency(totalCollection > 0 ? totalCollection : grossSales),
+                            bold: true,
+                          ),
                         ],
                       ),
                     ),
@@ -2456,7 +2558,7 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
     );
   }
 
-  Widget _terminalMetricCell(String label, String value, {bool bold = false}) {
+  Widget _terminalMetricCell(String label, String value, {bool bold = false, Color? color}) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10),
       child: Column(
@@ -2473,7 +2575,7 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
             style: GoogleFonts.inter(
               fontSize: 13,
               fontWeight: bold ? FontWeight.w800 : FontWeight.w600,
-              color: AppConstants.posTextDark,
+              color: color ?? AppConstants.posTextDark,
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
@@ -2701,6 +2803,10 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
         _buildSelectedTerminalPaymentBreakdownCard(tName, breakdown),
         const SizedBox(height: 20),
 
+        // Terminal Revenue & Round-Off Breakdown
+        _buildSelectedTerminalRevenueSection(tName, sum),
+        const SizedBox(height: 20),
+
         // Terminal Shift Details Table (with View Details -> Terminal Z-Report)
         Container(
           width: double.infinity,
@@ -2752,6 +2858,34 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
           _buildSelectedTerminalRefundsSection(tName),
         ],
       ],
+    );
+  }
+
+  Widget _buildSelectedTerminalRevenueSection(String terminalName, Map<String, dynamic> sum) {
+    final rawZRev = sum['z_report_revenue'];
+    final Map<String, dynamic> zRev = rawZRev is Map
+        ? Map<String, dynamic>.from(rawZRev)
+        : <String, dynamic>{
+            'gross_sales': sum['gross_sales'],
+            'round_off': sum['round_off'],
+            'round_up': sum['round_up'],
+            'round_down': sum['round_down'],
+            'total_shift_revenue': sum['total_shift_revenue'] ?? sum['net_sales'],
+            'total_collection': sum['total_collection'],
+          };
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+      ),
+      padding: const EdgeInsets.all(20),
+      child: _RevenueAndRoundOffBreakdownSection(
+        rev: zRev,
+        title: 'Terminal Revenue & Round-Off — $terminalName ($_terminalDateRangeLabel)',
+      ),
     );
   }
 
@@ -3292,6 +3426,360 @@ class _StatEntry {
 }
 
 // ══════════════════════════════════════════════════════
+//  REUSABLE REVENUE & ROUND-OFF BREAKDOWN SECTION
+// ══════════════════════════════════════════════════════
+
+class _RevenueAndRoundOffBreakdownSection extends StatelessWidget {
+  final Map<String, dynamic> rev;
+  final String? title;
+
+  const _RevenueAndRoundOffBreakdownSection({
+    required this.rev,
+    this.title,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final revGrossSales = AppConstants.parseDouble(rev['gross_sales']);
+    final revDiscount = AppConstants.parseDouble(rev['discount']);
+    final revGst = AppConstants.parseDouble(rev['gst']);
+
+    final rawCb = rev['coupon_breakdown'];
+    final cb = rawCb is Map
+        ? Map<String, dynamic>.from(rawCb)
+        : <String, dynamic>{};
+
+    List<Map<String, dynamic>> parseItems(dynamic raw) {
+      if (raw is! List) return const [];
+      return raw
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    }
+
+    final discountItems = parseItems(cb['discount_items']);
+    final promoItems = parseItems(cb['promo_code_items']);
+    final voucherItems = parseItems(cb['voucher_items']);
+
+    final totalCouponDiscount = cb.containsKey('total_coupon_discount')
+        ? AppConstants.parseDouble(cb['total_coupon_discount'])
+        : discountItems.fold<double>(
+            0.0, (sum, e) => sum + AppConstants.parseDouble(e['amount']));
+    final totalCouponPromoCode = cb.containsKey('total_coupon_promo_code')
+        ? AppConstants.parseDouble(cb['total_coupon_promo_code'])
+        : promoItems.fold<double>(
+            0.0, (sum, e) => sum + AppConstants.parseDouble(e['amount']));
+    final totalCouponVoucher = cb.containsKey('total_coupon_voucher')
+        ? AppConstants.parseDouble(cb['total_coupon_voucher'])
+        : voucherItems.fold<double>(
+            0.0, (sum, e) => sum + AppConstants.parseDouble(e['amount']));
+
+    final totalCoupons = rev.containsKey('coupons')
+        ? AppConstants.parseDouble(rev['coupons'])
+        : (cb.containsKey('total_coupons')
+            ? AppConstants.parseDouble(cb['total_coupons'])
+            : (totalCouponDiscount + totalCouponPromoCode + totalCouponVoucher));
+
+    final revNetSales = rev.containsKey('net_sales')
+        ? AppConstants.parseDouble(rev['net_sales'])
+        : (revGrossSales - revDiscount - totalCoupons - revGst);
+
+    final roundUp = rev.containsKey('round_up')
+        ? AppConstants.parseDouble(rev['round_up'])
+        : 0.0;
+    final roundDown = rev.containsKey('round_down')
+        ? AppConstants.parseDouble(rev['round_down'])
+        : 0.0;
+    final roundOff = rev.containsKey('round_off')
+        ? AppConstants.parseDouble(rev['round_off'])
+        : (roundUp + roundDown);
+    final totalShiftRevenue = rev.containsKey('total_shift_revenue')
+        ? AppConstants.parseDouble(rev['total_shift_revenue'])
+        : revNetSales;
+    final revTotalCollection = rev.containsKey('total_collection')
+        ? AppConstants.parseDouble(rev['total_collection'])
+        : (totalShiftRevenue + roundOff);
+
+    Widget buildKeyValueRow(
+      String label,
+      double amount, {
+      bool bold = false,
+      bool highlight = false,
+      double leftIndent = 0,
+      String? customValueText,
+      Color? customColor,
+    }) {
+      return Container(
+        padding: EdgeInsets.fromLTRB(12 + leftIndent, 8, 12, 8),
+        decoration: BoxDecoration(
+          color: highlight ? AppConstants.posGreenLight : null,
+          border: const Border(top: BorderSide(color: Color(0xFFF3F4F6))),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                style: GoogleFonts.inter(
+                  fontSize: 12,
+                  fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
+                  color: highlight
+                      ? AppConstants.posGreenDark
+                      : AppConstants.posTextDark,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Text(
+              customValueText ?? formatCurrency(amount),
+              style: GoogleFonts.inter(
+                fontSize: 12.5,
+                fontWeight: bold ? FontWeight.w800 : FontWeight.w600,
+                color: customColor ??
+                    (highlight
+                        ? AppConstants.posGreenDark
+                        : AppConstants.posTextDark),
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    Widget buildCouponCategoryBlock({
+      required String heading,
+      required String emptyLabel,
+      required String totalLabel,
+      required List<Map<String, dynamic>> items,
+      required double subtotal,
+    }) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            decoration: const BoxDecoration(
+              color: Color(0xFFF9FAFB),
+              border: Border(top: BorderSide(color: Color(0xFFE5E7EB))),
+            ),
+            child: Text(
+              heading,
+              style: GoogleFonts.inter(
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                color: AppConstants.posTextMedium,
+                letterSpacing: 0.3,
+              ),
+            ),
+          ),
+          if (items.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(24, 7, 12, 7),
+              decoration: const BoxDecoration(
+                border: Border(top: BorderSide(color: Color(0xFFF3F4F6))),
+              ),
+              child: Text(
+                emptyLabel,
+                style: GoogleFonts.inter(
+                  fontSize: 11.5,
+                  color: AppConstants.posTextLight,
+                ),
+              ),
+            )
+          else
+            for (final item in items)
+              buildKeyValueRow(
+                item['title']?.toString() ?? 'Coupon',
+                AppConstants.parseDouble(item['amount']),
+                leftIndent: 12,
+              ),
+          buildKeyValueRow(totalLabel, subtotal, bold: true, leftIndent: 12),
+        ],
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (title != null) ...[
+          Text(
+            title!,
+            style: GoogleFonts.inter(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w800,
+              color: AppConstants.posTextDark,
+            ),
+          ),
+          const SizedBox(height: 14),
+        ],
+        Text(
+          'Discount & Coupons Breakdown',
+          style: GoogleFonts.inter(
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+            color: AppConstants.posTextDark,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Container(
+          width: double.infinity,
+          decoration: BoxDecoration(
+            border: Border.all(color: const Color(0xFFE5E7EB)),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(9),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  color: const Color(0xFFF9FAFB),
+                  child: Text(
+                    'A. DISCOUNT',
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: AppConstants.posTextMedium,
+                    ),
+                  ),
+                ),
+                buildKeyValueRow('DISCOUNT', revDiscount, bold: true),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: const BoxDecoration(
+                    color: Color(0xFFF9FAFB),
+                    border: Border(top: BorderSide(color: Color(0xFFE5E7EB))),
+                  ),
+                  child: Text(
+                    'B. COUPONS',
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: AppConstants.posTextMedium,
+                    ),
+                  ),
+                ),
+                buildCouponCategoryBlock(
+                  heading: '1. COUPON DISCOUNT',
+                  emptyLabel: 'No Coupon Discounts applied',
+                  totalLabel: 'Total Coupon Discount',
+                  items: discountItems,
+                  subtotal: totalCouponDiscount,
+                ),
+                buildCouponCategoryBlock(
+                  heading: '2. COUPON PROMO CODE',
+                  emptyLabel: 'No Promo Codes applied',
+                  totalLabel: 'Total Coupon Promo Code',
+                  items: promoItems,
+                  subtotal: totalCouponPromoCode,
+                ),
+                buildCouponCategoryBlock(
+                  heading: '3. COUPON VOUCHER',
+                  emptyLabel: 'No Vouchers applied',
+                  totalLabel: 'Total Coupon Voucher',
+                  items: voucherItems,
+                  subtotal: totalCouponVoucher,
+                ),
+                buildKeyValueRow('TOTAL COUPONS', totalCoupons, bold: true, highlight: true),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        // ── ROUND OFF SECTION (Directly above Total Shift Revenue) ──
+        Text(
+          'ROUND OFF',
+          style: GoogleFonts.inter(
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+            color: AppConstants.posTextDark,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Container(
+          width: double.infinity,
+          decoration: BoxDecoration(
+            border: Border.all(color: const Color(0xFFE5E7EB)),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(9),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                buildKeyValueRow(
+                  'Round Off',
+                  roundOff,
+                  bold: true,
+                  customValueText: roundOff == 0
+                      ? formatCurrency(0)
+                      : (roundOff > 0
+                          ? '+${formatCurrency(roundOff)}'
+                          : '-${formatCurrency(roundOff.abs())}'),
+                  customColor: roundOff > 0
+                      ? AppConstants.posGreenDark
+                      : (roundOff < 0 ? const Color(0xFFDC2626) : null),
+                ),
+                buildKeyValueRow(
+                  'Round Up',
+                  roundUp,
+                  customValueText: roundUp == 0 ? formatCurrency(0) : '+${formatCurrency(roundUp)}',
+                  customColor: roundUp > 0 ? AppConstants.posGreenDark : null,
+                ),
+                buildKeyValueRow(
+                  'Round Down',
+                  roundDown,
+                  customValueText: roundDown == 0 ? formatCurrency(0) : '-${formatCurrency(roundDown.abs())}',
+                  customColor: roundDown != 0 ? const Color(0xFFDC2626) : null,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        // ── TOTAL SHIFT REVENUE SECTION ──
+        Text(
+          'TOTAL SHIFT REVENUE',
+          style: GoogleFonts.inter(
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+            color: AppConstants.posTextDark,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Container(
+          width: double.infinity,
+          decoration: BoxDecoration(
+            border: Border.all(color: const Color(0xFFE5E7EB)),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(9),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                buildKeyValueRow('GROSS SALES', revGrossSales, bold: true),
+                buildKeyValueRow('DISCOUNT', revDiscount),
+                buildKeyValueRow('COUPONS', totalCoupons),
+                buildKeyValueRow('GST', revGst),
+                buildKeyValueRow('TOTAL SHIFT REVENUE', totalShiftRevenue, bold: true, highlight: true),
+                buildKeyValueRow('TOTAL COLLECTION', revTotalCollection, bold: true, highlight: true),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// ══════════════════════════════════════════════════════
 //  SHIFT BREAKDOWN & TRANSACTIONS MODAL
 // ══════════════════════════════════════════════════════
 
@@ -3673,9 +4161,9 @@ class _ShiftBreakdownDialogState extends State<_ShiftBreakdownDialog> {
                             ),
                             const SizedBox(height: 10),
                             _buildPaymentBreakdownSection(paymentBreakdown, s),
-                            if (rawZRev != null) ...[
+                            if (rawZRev != null || sum.isNotEmpty) ...[
                               const SizedBox(height: 20),
-                              _buildDiscountCouponRevenueSection(rawZRev),
+                              _buildDiscountCouponRevenueSection(rawZRev ?? sum),
                             ],
                             const SizedBox(height: 20),
 
@@ -3767,263 +4255,7 @@ class _ShiftBreakdownDialogState extends State<_ShiftBreakdownDialog> {
   }
 
   Widget _buildDiscountCouponRevenueSection(Map<String, dynamic> rev) {
-    final revGrossSales = AppConstants.parseDouble(rev['gross_sales']);
-    final revDiscount = AppConstants.parseDouble(rev['discount']);
-    final revGst = AppConstants.parseDouble(rev['gst']);
-
-    final rawCb = rev['coupon_breakdown'];
-    final cb = rawCb is Map
-        ? Map<String, dynamic>.from(rawCb)
-        : <String, dynamic>{};
-
-    List<Map<String, dynamic>> parseItems(dynamic raw) {
-      if (raw is! List) return const [];
-      return raw
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
-    }
-
-    final discountItems = parseItems(cb['discount_items']);
-    final promoItems = parseItems(cb['promo_code_items']);
-    final voucherItems = parseItems(cb['voucher_items']);
-
-    final totalCouponDiscount = cb.containsKey('total_coupon_discount')
-        ? AppConstants.parseDouble(cb['total_coupon_discount'])
-        : discountItems.fold<double>(
-            0.0, (sum, e) => sum + AppConstants.parseDouble(e['amount']));
-    final totalCouponPromoCode = cb.containsKey('total_coupon_promo_code')
-        ? AppConstants.parseDouble(cb['total_coupon_promo_code'])
-        : promoItems.fold<double>(
-            0.0, (sum, e) => sum + AppConstants.parseDouble(e['amount']));
-    final totalCouponVoucher = cb.containsKey('total_coupon_voucher')
-        ? AppConstants.parseDouble(cb['total_coupon_voucher'])
-        : voucherItems.fold<double>(
-            0.0, (sum, e) => sum + AppConstants.parseDouble(e['amount']));
-
-    final totalCoupons = rev.containsKey('coupons')
-        ? AppConstants.parseDouble(rev['coupons'])
-        : (cb.containsKey('total_coupons')
-            ? AppConstants.parseDouble(cb['total_coupons'])
-            : (totalCouponDiscount + totalCouponPromoCode + totalCouponVoucher));
-
-    final revNetSales = rev.containsKey('net_sales')
-        ? AppConstants.parseDouble(rev['net_sales'])
-        : (revGrossSales - revDiscount - totalCoupons - revGst);
-    final revTotalCollection = rev.containsKey('total_collection')
-        ? AppConstants.parseDouble(rev['total_collection'])
-        : revNetSales;
-
-    Widget buildKeyValueRow(
-      String label,
-      double amount, {
-      bool bold = false,
-      bool highlight = false,
-      double leftIndent = 0,
-    }) {
-      return Container(
-        padding: EdgeInsets.fromLTRB(12 + leftIndent, 8, 12, 8),
-        decoration: BoxDecoration(
-          color: highlight ? AppConstants.posGreenLight : null,
-          border: const Border(top: BorderSide(color: Color(0xFFF3F4F6))),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                label,
-                style: GoogleFonts.inter(
-                  fontSize: 12,
-                  fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
-                  color: highlight
-                      ? AppConstants.posGreenDark
-                      : AppConstants.posTextDark,
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Text(
-              formatCurrency(amount),
-              style: GoogleFonts.inter(
-                fontSize: 12.5,
-                fontWeight: bold ? FontWeight.w800 : FontWeight.w600,
-                color: highlight
-                    ? AppConstants.posGreenDark
-                    : AppConstants.posTextDark,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    Widget buildCouponCategoryBlock({
-      required String heading,
-      required String emptyLabel,
-      required String totalLabel,
-      required List<Map<String, dynamic>> items,
-      required double subtotal,
-    }) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-            decoration: const BoxDecoration(
-              color: Color(0xFFF9FAFB),
-              border: Border(top: BorderSide(color: Color(0xFFE5E7EB))),
-            ),
-            child: Text(
-              heading,
-              style: GoogleFonts.inter(
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
-                color: AppConstants.posTextMedium,
-                letterSpacing: 0.3,
-              ),
-            ),
-          ),
-          if (items.isEmpty)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(24, 7, 12, 7),
-              decoration: const BoxDecoration(
-                border: Border(top: BorderSide(color: Color(0xFFF3F4F6))),
-              ),
-              child: Text(
-                emptyLabel,
-                style: GoogleFonts.inter(
-                  fontSize: 11.5,
-                  color: AppConstants.posTextLight,
-                ),
-              ),
-            )
-          else
-            for (final item in items)
-              buildKeyValueRow(
-                item['title']?.toString() ?? 'Coupon',
-                AppConstants.parseDouble(item['amount']),
-                leftIndent: 12,
-              ),
-          buildKeyValueRow(totalLabel, subtotal, bold: true, leftIndent: 12),
-        ],
-      );
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Discount & Coupons Breakdown',
-          style: GoogleFonts.inter(
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
-            color: AppConstants.posTextDark,
-          ),
-        ),
-        const SizedBox(height: 10),
-        Container(
-          width: double.infinity,
-          decoration: BoxDecoration(
-            border: Border.all(color: const Color(0xFFE5E7EB)),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(9),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  color: const Color(0xFFF9FAFB),
-                  child: Text(
-                    'A. DISCOUNT',
-                    style: GoogleFonts.inter(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      color: AppConstants.posTextMedium,
-                    ),
-                  ),
-                ),
-                buildKeyValueRow('DISCOUNT', revDiscount, bold: true),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: const BoxDecoration(
-                    color: Color(0xFFF9FAFB),
-                    border: Border(top: BorderSide(color: Color(0xFFE5E7EB))),
-                  ),
-                  child: Text(
-                    'B. COUPONS',
-                    style: GoogleFonts.inter(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      color: AppConstants.posTextMedium,
-                    ),
-                  ),
-                ),
-                buildCouponCategoryBlock(
-                  heading: '1. COUPON DISCOUNT',
-                  emptyLabel: 'No Coupon Discounts applied',
-                  totalLabel: 'Total Coupon Discount',
-                  items: discountItems,
-                  subtotal: totalCouponDiscount,
-                ),
-                buildCouponCategoryBlock(
-                  heading: '2. COUPON PROMO CODE',
-                  emptyLabel: 'No Promo Codes applied',
-                  totalLabel: 'Total Coupon Promo Code',
-                  items: promoItems,
-                  subtotal: totalCouponPromoCode,
-                ),
-                buildCouponCategoryBlock(
-                  heading: '3. COUPON VOUCHER',
-                  emptyLabel: 'No Vouchers applied',
-                  totalLabel: 'Total Coupon Voucher',
-                  items: voucherItems,
-                  subtotal: totalCouponVoucher,
-                ),
-                buildKeyValueRow('TOTAL COUPONS', totalCoupons, bold: true, highlight: true),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
-        Text(
-          'TOTAL SHIFT REVENUE',
-          style: GoogleFonts.inter(
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
-            color: AppConstants.posTextDark,
-          ),
-        ),
-        const SizedBox(height: 10),
-        Container(
-          width: double.infinity,
-          decoration: BoxDecoration(
-            border: Border.all(color: const Color(0xFFE5E7EB)),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(9),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                buildKeyValueRow('GROSS SALES', revGrossSales, bold: true),
-                buildKeyValueRow('DISCOUNT', revDiscount),
-                buildKeyValueRow('COUPONS', totalCoupons),
-                buildKeyValueRow('GST', revGst),
-                buildKeyValueRow('NET SALES', revNetSales, bold: true, highlight: true),
-                buildKeyValueRow('TOTAL COLLECTION', revTotalCollection, bold: true, highlight: true),
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
+    return _RevenueAndRoundOffBreakdownSection(rev: rev);
   }
 
   Widget _buildPaymentBreakdownSection(

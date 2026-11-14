@@ -28,6 +28,20 @@ class SettingsService {
   static const String prefFloorPlanModeKey = 'configured_floor_plan_mode';
   static const String kFloorPlanModeFixed = 'fixed';
   static const String kFloorPlanModeMovable = 'movable';
+  static const String prefDineInTableViewKey = 'configured_dine_in_table_view';
+  static const String kDineInViewGrid = 'grid';
+  static const String kDineInViewFloorPlan = 'floor_plan';
+
+  // ── Round-Off Configuration Keys ─────────────────────────────────
+  static const String prefRoundOffEnabledKey = 'configured_round_off_enabled';
+  static const String prefRoundOffTypeKey = 'configured_round_off_type';
+  static const String prefRoundOffValueKey = 'configured_round_off_value';
+  static const String prefSyncedRoundOffEnabledKey = 'synced_round_off_enabled';
+  static const String prefSyncedRoundOffTypeKey = 'synced_round_off_type';
+  static const String prefSyncedRoundOffValueKey = 'synced_round_off_value';
+
+  static const String kRoundOffTypeUp = 'Round Up';
+  static const String kRoundOffTypeDown = 'Round Down';
 
   // ── SQLite DB for local persistent settings ───────────────────────
   static Database? _sqliteDb;
@@ -274,6 +288,104 @@ class SettingsService {
   /// Alias for setTaxPercentage
   Future<Map<String, dynamic>> saveTaxPercentage(double taxPct) => setTaxPercentage(taxPct);
 
+  // ── Round-Off Configuration ──────────────────────────────────────
+
+  /// Get round-off settings from local cache (SQLite / SharedPreferences)
+  Future<({bool enabled, String type, double value})> getRoundOffSettings() async {
+    // 1. Try SQLite first
+    final sqliteEnabled = await _getSqliteValue('round_off_enabled') ??
+        await _getSqliteValue('synced_round_off_enabled');
+    final sqliteType = await _getSqliteValue('round_off_type') ??
+        await _getSqliteValue('synced_round_off_type');
+    final sqliteValue = await _getSqliteValue('round_off_value') ??
+        await _getSqliteValue('synced_round_off_value');
+
+    bool? enabled;
+    if (sqliteEnabled != null) {
+      enabled = sqliteEnabled == 'true' || sqliteEnabled == '1';
+    }
+
+    String? type = sqliteType;
+    double? val = sqliteValue != null ? double.tryParse(sqliteValue) : null;
+
+    // 2. Try SharedPreferences
+    if (enabled == null || type == null || val == null) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        enabled ??= prefs.getBool(prefRoundOffEnabledKey) ??
+            prefs.getBool(prefSyncedRoundOffEnabledKey);
+        type ??= prefs.getString(prefRoundOffTypeKey) ??
+            prefs.getString(prefSyncedRoundOffTypeKey);
+        val ??= prefs.getDouble(prefRoundOffValueKey) ??
+            prefs.getDouble(prefSyncedRoundOffValueKey);
+      } catch (_) {}
+    }
+
+    return (
+      enabled: enabled ?? true,
+      type: (type != null && type.isNotEmpty) ? type : kRoundOffTypeUp,
+      value: (val != null && val > 0) ? val : 0.05,
+    );
+  }
+
+  /// Save configured round-off settings to SQLite, local cache, and backend MySQL
+  Future<Map<String, dynamic>> setRoundOffSettings({
+    required bool enabled,
+    required String type,
+    required double value,
+  }) async {
+    final valStr = value.toStringAsFixed(2);
+    final enabledStr = enabled ? 'true' : 'false';
+
+    // 1. Write to SQLite
+    await _setSqliteValue('round_off_enabled', enabledStr);
+    await _setSqliteValue('synced_round_off_enabled', enabledStr);
+    await _setSqliteValue('round_off_type', type);
+    await _setSqliteValue('synced_round_off_type', type);
+    await _setSqliteValue('round_off_value', valStr);
+    await _setSqliteValue('synced_round_off_value', valStr);
+
+    // 2. Write to SharedPreferences
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(prefRoundOffEnabledKey, enabled);
+      await prefs.setBool(prefSyncedRoundOffEnabledKey, enabled);
+      await prefs.setString(prefRoundOffTypeKey, type);
+      await prefs.setString(prefSyncedRoundOffTypeKey, type);
+      await prefs.setDouble(prefRoundOffValueKey, value);
+      await prefs.setDouble(prefSyncedRoundOffValueKey, value);
+    } catch (_) {}
+
+    // 3. Sync to backend API (/api/settings)
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+      final response = await client
+          .post(
+            uri,
+            headers: AppConstants.jsonHeaders,
+            body: jsonEncode({
+              'settings': {
+                'round_off_enabled': enabledStr,
+                'round_off_type': type,
+                'round_off_value': valStr,
+              }
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        final body = jsonDecode(response.body) as Map<String, dynamic>;
+        syncRevision.value++;
+        return {'success': true, 'message': body['message'] ?? 'Settings saved'};
+      }
+      return {'success': false, 'message': 'HTTP ${response.statusCode}'};
+    } catch (e) {
+      debugPrint('SettingsService.setRoundOffSettings backend sync warning: $e');
+      syncRevision.value++;
+      return {'success': false, 'message': '$e'};
+    }
+  }
+
   /// Get product grid column count (3, 4, 5, 6, 7; default 4)
   Future<int> getProductGridColumns() async {
     try {
@@ -494,6 +606,43 @@ class SettingsService {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(prefFloorPlanModeKey, mode);
+    } catch (_) {}
+
+    return true;
+  }
+
+  // ── Dine-In Table View Preference (Grid vs Floor Plan) ───────────
+  /// Get Dine-In table view preference ('grid' or 'floor_plan'; default 'grid')
+  Future<String> getDineInTableView() async {
+    // 1. Try SQLite first
+    final sqliteVal = await _getSqliteValue('dine_in_table_view');
+    if (sqliteVal != null && (sqliteVal == kDineInViewGrid || sqliteVal == kDineInViewFloorPlan)) {
+      return sqliteVal;
+    }
+
+    // 2. Fallback to SharedPreferences
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final view = prefs.getString(prefDineInTableViewKey);
+      if (view != null && (view == kDineInViewGrid || view == kDineInViewFloorPlan)) {
+        return view;
+      }
+    } catch (_) {}
+
+    return kDineInViewGrid; // Default Table Grid
+  }
+
+  /// Save Dine-In table view preference ('grid' or 'floor_plan') to SQLite and SharedPreferences
+  Future<bool> setDineInTableView(String view) async {
+    if (view != kDineInViewGrid && view != kDineInViewFloorPlan) return false;
+
+    // 1. Save to SQLite
+    await _setSqliteValue('dine_in_table_view', view);
+
+    // 2. Save to SharedPreferences
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(prefDineInTableViewKey, view);
     } catch (_) {}
 
     return true;
@@ -937,6 +1086,9 @@ class SettingsService {
 
   Future<Map<String, dynamic>> _performSyncSettings({int? shiftId}) async {
     double? tax;
+    bool? roundOffEnabled;
+    String? roundOffType;
+    double? roundOffValue;
     Map<String, dynamic>? settingsObj;
     List<FloorModel>? floors;
     List<TableModel>? tables;
@@ -966,6 +1118,29 @@ class SettingsService {
           } else if (settingsObj != null) {
             final taxStr = settingsObj['tax_percentage']?.toString() ?? '5.0';
             tax = double.tryParse(taxStr) ?? 5.0;
+          }
+
+          // Round-Off Configuration from sync endpoint
+          if (body['round_off_enabled'] != null) {
+            roundOffEnabled = body['round_off_enabled'] == true ||
+                body['round_off_enabled'] == 'true' ||
+                body['round_off_enabled'] == '1';
+          } else if (settingsObj != null && settingsObj['round_off_enabled'] != null) {
+            roundOffEnabled = settingsObj['round_off_enabled'] == true ||
+                settingsObj['round_off_enabled'] == 'true' ||
+                settingsObj['round_off_enabled'] == '1';
+          }
+
+          if (body['round_off_type'] != null) {
+            roundOffType = body['round_off_type'].toString();
+          } else if (settingsObj != null && settingsObj['round_off_type'] != null) {
+            roundOffType = settingsObj['round_off_type'].toString();
+          }
+
+          if (body['round_off_value'] != null) {
+            roundOffValue = double.tryParse(body['round_off_value'].toString());
+          } else if (settingsObj != null && settingsObj['round_off_value'] != null) {
+            roundOffValue = double.tryParse(settingsObj['round_off_value'].toString());
           }
 
           if (body['floors'] is List) {
@@ -1144,10 +1319,42 @@ class SettingsService {
       await saveSyncedPaymentMethods(paymentMethods);
     }
 
+    if (roundOffEnabled != null) {
+      final valStr = roundOffEnabled ? 'true' : 'false';
+      await _setSqliteValue('round_off_enabled', valStr);
+      await _setSqliteValue('synced_round_off_enabled', valStr);
+      try {
+        await prefs?.setBool(prefRoundOffEnabledKey, roundOffEnabled);
+        await prefs?.setBool(prefSyncedRoundOffEnabledKey, roundOffEnabled);
+      } catch (_) {}
+    }
+
+    if (roundOffType != null && roundOffType.isNotEmpty) {
+      await _setSqliteValue('round_off_type', roundOffType);
+      await _setSqliteValue('synced_round_off_type', roundOffType);
+      try {
+        await prefs?.setString(prefRoundOffTypeKey, roundOffType);
+        await prefs?.setString(prefSyncedRoundOffTypeKey, roundOffType);
+      } catch (_) {}
+    }
+
+    if (roundOffValue != null && roundOffValue > 0) {
+      final valStr = roundOffValue.toStringAsFixed(2);
+      await _setSqliteValue('round_off_value', valStr);
+      await _setSqliteValue('synced_round_off_value', valStr);
+      try {
+        await prefs?.setDouble(prefRoundOffValueKey, roundOffValue);
+        await prefs?.setDouble(prefSyncedRoundOffValueKey, roundOffValue);
+      } catch (_) {}
+    }
+
     final persistedAny = tax != null ||
         floors != null ||
         tables != null ||
-        paymentMethods != null;
+        paymentMethods != null ||
+        roundOffEnabled != null ||
+        roundOffType != null ||
+        roundOffValue != null;
     if (persistedAny) {
       await _setSqliteValue('synced_settings_at', nowIso);
       try {
