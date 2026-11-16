@@ -490,10 +490,11 @@ class SqliteProductCache implements ProductCache {
   Future<void> updateStockDirect(
     String businessId,
     int productId,
-    int stock,
-    String stockStatus,
-  ) async {
-    await _fallback.updateStockDirect(businessId, productId, stock, stockStatus);
+    int? stock,
+    String stockStatus, {
+    bool? trackStock,
+  }) async {
+    await _fallback.updateStockDirect(businessId, productId, stock, stockStatus, trackStock: trackStock);
 
     await open();
     final db = _db;
@@ -514,13 +515,17 @@ class SqliteProductCache implements ProductCache {
           final map = jsonDecode(rows.first['payload'] as String) as Map<String, dynamic>;
           map['stock'] = stock;
           map['stock_status'] = stockStatus;
+          if (trackStock != null) {
+            map['track_stock'] = trackStock;
+          }
           updatedPayload = jsonEncode(map);
         } catch (_) {}
       }
 
       final values = <String, Object?>{
-        'stock': stock,
+        'stock': stock ?? 0,
         'stock_status': stockStatus,
+        if (trackStock != null) 'track_stock': trackStock ? 1 : 0,
         'updated_at': DateTime.now().toUtc().toIso8601String(),
       };
       if (updatedPayload != null) {

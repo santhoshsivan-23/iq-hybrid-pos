@@ -1646,14 +1646,36 @@ class SettingsService {
     }
   }
 
-  /// Returns the cash register shift ID that last triggered [syncSettings].
+  /// Persists or clears the active Cash Register shift ID in SharedPreferences & SQLite.
+  Future<void> setLocalShiftId(int? shiftId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (shiftId != null && shiftId > 0) {
+        await prefs.setInt(prefSyncedShiftIdKey, shiftId);
+        await _setSqliteValue('synced_cash_shift_id', shiftId.toString());
+      } else {
+        await prefs.remove(prefSyncedShiftIdKey);
+        await _setSqliteValue('synced_cash_shift_id', '');
+      }
+    } catch (e) {
+      debugPrint('SettingsService setLocalShiftId error: $e');
+    }
+  }
+
+  /// Returns the cash register shift ID that last triggered [syncSettings] or [setLocalShiftId].
   Future<int?> getLastSyncedShiftId() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      return prefs.getInt(prefSyncedShiftIdKey);
-    } catch (_) {
-      return null;
+      final id = prefs.getInt(prefSyncedShiftIdKey);
+      if (id != null && id > 0) return id;
+    } catch (_) {}
+
+    final sqliteVal = await _getSqliteValue('synced_cash_shift_id');
+    if (sqliteVal != null && sqliteVal.isNotEmpty) {
+      final parsed = int.tryParse(sqliteVal);
+      if (parsed != null && parsed > 0) return parsed;
     }
+    return null;
   }
 
   /// When the settings were last successfully synced, or null if never.

@@ -138,9 +138,10 @@ abstract class ProductCache {
   Future<void> updateStockDirect(
     String businessId,
     int productId,
-    int stock,
-    String stockStatus,
-  );
+    int? stock,
+    String stockStatus, {
+    bool? trackStock,
+  });
 
   /// Writes only the categories given, leaving products and other categories
   /// alone. Appended in the order supplied if they are new.
@@ -263,9 +264,10 @@ class InMemoryProductCache implements ProductCache {
   Future<void> updateStockDirect(
     String businessId,
     int productId,
-    int stock,
-    String stockStatus,
-  ) async {
+    int? stock,
+    String stockStatus, {
+    bool? trackStock,
+  }) async {
     final current = await read(businessId);
     final list = List<ProductModel>.from(current.products);
     final idx = list.indexWhere((p) => p.id == productId);
@@ -273,6 +275,7 @@ class InMemoryProductCache implements ProductCache {
       list[idx] = list[idx].copyWith(
         stock: stock,
         stockStatus: stockStatus,
+        trackStock: trackStock ?? list[idx].trackStock,
       );
       _byBusiness[businessId] = CachedCatalog(
         products: List.unmodifiable(list),

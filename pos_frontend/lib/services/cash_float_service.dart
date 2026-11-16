@@ -38,10 +38,15 @@ class CashFloatService {
     _socketSub = SocketService.instance.onCashFloatEvent.listen((event) {
       final evType = event['event']?.toString();
       if (evType == 'opened' || evType == 'transaction') {
-        fetchCurrentShift();
+        fetchCurrentShift().then((shift) {
+          if (shift != null && shift.id > 0) {
+            SettingsService.instance.setLocalShiftId(shift.id);
+          }
+        });
       } else if (evType == 'closed') {
         currentShift.value = null;
         isOpen.value = false;
+        SettingsService.instance.setLocalShiftId(null);
       }
     });
 
@@ -91,11 +96,17 @@ class CashFloatService {
         final status = CashRegisterStatusModel.fromJson(data);
         isOpen.value = status.isOpen;
         currentShift.value = status.activeShift;
+        if (status.isOpen && status.activeShift?.id != null && status.activeShift!.id > 0) {
+          unawaited(SettingsService.instance.setLocalShiftId(status.activeShift!.id));
+        } else if (!status.isOpen) {
+          unawaited(SettingsService.instance.setLocalShiftId(null));
+        }
         return status;
       }
 
       isOpen.value = false;
       currentShift.value = null;
+      unawaited(SettingsService.instance.setLocalShiftId(null));
       return CashRegisterStatusModel(
         isOpen: false,
         requestSucceeded: false,
@@ -191,6 +202,9 @@ class CashFloatService {
           final openedShiftId = AppConstants.parseInt(
             data['shift_id'] ?? currentShift.value?.id,
           );
+          if (openedShiftId > 0) {
+            await SettingsService.instance.setLocalShiftId(openedShiftId);
+          }
           await SettingsService.instance.syncSettings(
             shiftId: openedShiftId > 0 ? openedShiftId : null,
           );
@@ -364,6 +378,9 @@ class CashFloatService {
 
         currentShift.value = null;
         isOpen.value = false;
+        try {
+          await SettingsService.instance.setLocalShiftId(null);
+        } catch (_) {}
         return {
           'success': true,
           'message': data['message'],

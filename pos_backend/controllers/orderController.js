@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const db = require('../config/db');
 const { emitToBusiness, emitToTable } = require('../socket');
 const { createTicketForOrder } = require('./kitchenTicketController');
+const { getActiveShiftFromCache, setActiveShiftInCache } = require('./cashFloatController');
 const {
   round2,
   computeNormalDiscount,
@@ -133,13 +134,27 @@ async function resolveTerminal(terminalId, businessId, runner = db) {
 /**
  * Check whether an active ('Open') Cash Register shift exists in `cash_shifts`
  * for the given business. Returns its shift id or null when closed.
+ * Fast-path checks in-memory cache first (0ms) and warms cache from DB on cold-start.
  */
 async function findOpenCashShiftId(businessId, runner = db) {
+  const bizId = String(businessId || '100').trim();
+
+  // 1. Fast-path: Check in-memory cache first (0ms, 0 SQL queries)
+  const cachedShiftId = getActiveShiftFromCache(bizId);
+  if (cachedShiftId && cachedShiftId > 0) {
+    return cachedShiftId;
+  }
+
+  // 2. Cold-start fallback: query DB and warm in-memory cache
   const [openShifts] = await runner.execute(
     `SELECT id FROM cash_shifts WHERE business_id = ? AND status = 'Open' LIMIT 1`,
-    [String(businessId || '100').trim()]
+    [bizId]
   );
-  return openShifts.length > 0 ? openShifts[0].id : null;
+  const shiftId = openShifts.length > 0 ? openShifts[0].id : null;
+  if (shiftId) {
+    setActiveShiftInCache(bizId, shiftId);
+  }
+  return shiftId;
 }
 
 /**
@@ -488,8 +503,18 @@ async function createOrder(req, res) {
     const userId = req.user?.id ?? null;
     const userName = req.user?.username ?? null;
 
-    // Cash Shift linkage & validation: check active Open shift in DB first
-    const cashShiftId = await findOpenCashShiftId(businessId);
+    // Cash Shift linkage & validation: check active Open shift in cache/DB first
+    const clientShiftId = req.body?.shift_id ? parseInt(req.body.shift_id, 10) : null;
+    let cashShiftId = null;
+    if (clientShiftId && clientShiftId > 0) {
+      const cached = getActiveShiftFromCache(businessId);
+      if (cached && cached === clientShiftId) {
+        cashShiftId = clientShiftId;
+      }
+    }
+    if (!cashShiftId) {
+      cashShiftId = await findOpenCashShiftId(businessId);
+    }
     const isPosTerminal = termType === 'Primary' || termType === 'Sub';
 
     // Block POS terminals (Primary or Sub) from creating Pending / KitchenIn /
@@ -1254,7 +1279,17 @@ async function updateOrderStatus(req, res) {
 
     let attachShiftId = orderRow.cash_shift_id;
     if (order_status !== 'Cancelled') {
-      const openShiftId = await findOpenCashShiftId(orderBusinessId, conn);
+      const clientShiftId = req.body?.shift_id ? parseInt(req.body.shift_id, 10) : null;
+      let openShiftId = null;
+      if (clientShiftId && clientShiftId > 0) {
+        const cached = getActiveShiftFromCache(orderBusinessId);
+        if (cached && cached === clientShiftId) {
+          openShiftId = clientShiftId;
+        }
+      }
+      if (!openShiftId) {
+        openShiftId = await findOpenCashShiftId(orderBusinessId, conn);
+      }
 
       // Block POS terminals from moving orders into Pending / KitchenIn / Completed
       // while the Cash Register shift is Closed.
@@ -1266,12 +1301,17 @@ async function updateOrderStatus(req, res) {
       if (order_status === 'Completed' && orderRow.order_status !== 'Completed') {
         let needsActiveShift = !attachShiftId;
         if (attachShiftId) {
-          const [linkedShifts] = await conn.execute(
-            'SELECT status FROM cash_shifts WHERE id = ? LIMIT 1',
-            [attachShiftId]
-          );
-          if (linkedShifts.length === 0 || linkedShifts[0].status !== 'Open') {
-            needsActiveShift = true;
+          const activeShift = getActiveShiftFromCache(orderBusinessId);
+          if (activeShift && activeShift === attachShiftId) {
+            needsActiveShift = false;
+          } else {
+            const [linkedShifts] = await conn.execute(
+              'SELECT status FROM cash_shifts WHERE id = ? LIMIT 1',
+              [attachShiftId]
+            );
+            if (linkedShifts.length === 0 || linkedShifts[0].status !== 'Open') {
+              needsActiveShift = true;
+            }
           }
         }
         if (needsActiveShift && openShiftId) {

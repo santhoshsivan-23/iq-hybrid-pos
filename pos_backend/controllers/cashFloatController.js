@@ -3,6 +3,27 @@ const { emitToBusiness } = require('../socket');
 
 const round2 = (num) => Math.round((Number(num || 0) + Number.EPSILON) * 100) / 100;
 
+// In-memory cache for fast, zero-query shift checks: Map<businessId, { shiftId: number, status: 'Open', updatedAt: number }>
+const activeShiftCache = new Map();
+
+function getActiveShiftFromCache(businessId) {
+  const key = String(businessId || '100').trim();
+  const entry = activeShiftCache.get(key);
+  if (entry && entry.status === 'Open' && entry.shiftId > 0) {
+    return entry.shiftId;
+  }
+  return null;
+}
+
+function setActiveShiftInCache(businessId, shiftId) {
+  const key = String(businessId || '100').trim();
+  if (shiftId && Number(shiftId) > 0) {
+    activeShiftCache.set(key, { shiftId: Number(shiftId), status: 'Open', updatedAt: Date.now() });
+  } else {
+    activeShiftCache.delete(key);
+  }
+}
+
 /**
  * Build SQL predicate scoping orders/order_refunds to a single shift without
  * leaking unlinked orders across shift boundaries.
@@ -911,6 +932,8 @@ async function openShift(req, res) {
     await connection.commit();
     connection.release();
 
+    setActiveShiftInCache(businessId, shiftId);
+
     // 6. Socket broadcast
     try {
       emitToBusiness(businessId, 'cash_float:opened', {
@@ -1421,6 +1444,8 @@ async function closeShift(req, res) {
 
     await connection.commit();
     connection.release();
+
+    setActiveShiftInCache(businessId, null);
 
     // 6. Broadcast shift closed via socket
     try {
@@ -2162,5 +2187,7 @@ module.exports = {
   computeZReportRevenueFromOrders,
   mergeZReportRevenues,
   buildShiftScope,
+  getActiveShiftFromCache,
+  setActiveShiftInCache,
 };
 

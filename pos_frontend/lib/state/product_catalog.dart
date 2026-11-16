@@ -359,8 +359,9 @@ class ProductCatalog extends ChangeNotifier {
         repository.updateStockDirect(
           _businessId,
           prodId,
-          newStock ?? 0,
+          newStock,
           newStockStatus,
+          trackStock: newTrackStock,
         ),
       );
     }

@@ -264,11 +264,12 @@ class ProductService {
     }
   }
 
-  /// Adjust stock count directly (Restock, manual count change, adjustment).
+  /// Adjust stock count directly (Restock, manual count change, adjustment, or toggle tracking).
   Future<Map<String, dynamic>> adjustStock({
     required int id,
     int? adjustment,
     int? newStock,
+    bool? trackStock,
     String? notes,
   }) async {
     try {
@@ -281,6 +282,7 @@ class ProductService {
             body: jsonEncode({
               if (adjustment != null) 'adjustment': adjustment,
               if (newStock != null) 'new_stock': newStock,
+              if (trackStock != null) 'track_stock': trackStock,
               if (notes != null) 'notes': notes,
             }),
           )

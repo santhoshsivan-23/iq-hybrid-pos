@@ -24,6 +24,7 @@ enum PosSection {
   account,
   settings,
   terminals,
+  stockManagement,
 }
 
 extension PosSectionInfo on PosSection {
@@ -66,6 +67,8 @@ extension PosSectionInfo on PosSection {
         return 'Settings and POS Configuration';
       case PosSection.terminals:
         return 'Terminals';
+      case PosSection.stockManagement:
+        return 'Stock Management';
     }
   }
 
@@ -107,6 +110,8 @@ extension PosSectionInfo on PosSection {
         return Icons.settings_rounded;
       case PosSection.terminals:
         return Icons.devices_rounded;
+      case PosSection.stockManagement:
+        return Icons.inventory_2_outlined;
     }
   }
 }
@@ -146,4 +151,5 @@ const List<PosSection> kHeaderSettingsSections = [
   PosSection.reports,
   PosSection.analysis,
   PosSection.settings,
+  PosSection.stockManagement,
 ];

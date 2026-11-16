@@ -281,11 +281,18 @@ class ProductRepository {
   Future<void> updateStockDirect(
     String businessId,
     int productId,
-    int stock,
-    String stockStatus,
-  ) async {
+    int? stock,
+    String stockStatus, {
+    bool? trackStock,
+  }) async {
     await _guard(
-      () => cache.updateStockDirect(businessId, productId, stock, stockStatus),
+      () => cache.updateStockDirect(
+        businessId,
+        productId,
+        stock,
+        stockStatus,
+        trackStock: trackStock,
+      ),
       'updateStockDirect',
     );
   }

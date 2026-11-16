@@ -3,7 +3,9 @@ import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../utils/kitchen_delta.dart';
 import 'auth_service.dart';
+import 'cash_float_service.dart';
 import 'receipt_auto_print.dart';
+import 'settings_service.dart';
 import 'terminal_service.dart';
 
 /// A kitchen print this terminal has claimed and now owes an answer for.
@@ -105,6 +107,7 @@ class OrderService {
     String paymentMethod = 'Cash',
     int? couponId,
     String? couponCode,
+    int? shiftId,
   }) async {
     try {
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders');
@@ -112,6 +115,9 @@ class OrderService {
       // terminals table so an order cannot mislabel which station rang it.
       final terminalId = TerminalService.instance.current?.id;
       final resolvedBusinessId = businessId ?? await _resolveBusinessId();
+      final activeShiftId = shiftId ??
+          CashFloatService.instance.currentShift.value?.id ??
+          await SettingsService.instance.getLastSyncedShiftId();
       final response = await client
           .post(
             uri,
@@ -119,6 +125,8 @@ class OrderService {
             body: jsonEncode({
               'business_id':    resolvedBusinessId,
               'terminal_id':    terminalId,
+              if (activeShiftId != null && activeShiftId > 0)
+                'shift_id':     activeShiftId,
               'items':          items,
               'subtotal':       subtotal,
               'discount_type':  discountType,
@@ -533,6 +541,7 @@ class OrderService {
     int? couponId,
     String? couponCode,
     bool removeCoupon = false,
+    int? shiftId,
   }) async {
     // If Primary POS is completing this order, pre-mark as printed to prevent socket race duplicates
     if (newStatus == statusCompleted &&
@@ -544,12 +553,17 @@ class OrderService {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/status');
       final currentTerminal = TerminalService.instance.current;
+      final activeShiftId = shiftId ??
+          CashFloatService.instance.currentShift.value?.id ??
+          await SettingsService.instance.getLastSyncedShiftId();
       final response = await client
           .put(
             uri,
             headers: await _authedJsonHeaders(),
             body: jsonEncode({
               'order_status': newStatus,
+              if (activeShiftId != null && activeShiftId > 0)
+                'shift_id': activeShiftId,
               if (paymentMethod != null && paymentMethod.trim().isNotEmpty)
                 'payment_method': paymentMethod.trim(),
               if (currentTerminal != null) 'terminal_id': currentTerminal.id,

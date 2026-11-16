@@ -836,15 +836,20 @@ class _InventoryScreenState extends State<InventoryScreen>
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) {
           return AlertDialog(
+            backgroundColor: Colors.white,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             title: Row(
               children: [
-                const Icon(Icons.inventory_2_outlined, color: Color(0xFF2563EB)),
+                const Icon(Icons.inventory_2_outlined, color: AppConstants.posGreen),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     'Adjust Stock — ${product.name}',
-                    style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w700),
+                    style: GoogleFonts.inter(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posTextDark,
+                    ),
                   ),
                 ),
               ],
@@ -855,7 +860,11 @@ class _InventoryScreenState extends State<InventoryScreen>
               children: [
                 Text(
                   'Current Stock: ${product.stock ?? 0} units',
-                  style: GoogleFonts.inter(fontSize: 13, color: const Color(0xFF4B5563), fontWeight: FontWeight.w600),
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    color: AppConstants.posTextMedium,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
                 const SizedBox(height: 16),
                 Row(
@@ -863,12 +872,30 @@ class _InventoryScreenState extends State<InventoryScreen>
                     ChoiceChip(
                       label: const Text('Add Stock (+)'),
                       selected: mode == 'add',
+                      selectedColor: AppConstants.posGreenLight,
+                      backgroundColor: AppConstants.posBackground,
+                      side: BorderSide(
+                        color: mode == 'add' ? AppConstants.posGreen : AppConstants.posBorderMedium,
+                      ),
+                      labelStyle: TextStyle(
+                        color: mode == 'add' ? AppConstants.posGreenDark : AppConstants.posTextDark,
+                        fontWeight: FontWeight.w600,
+                      ),
                       onSelected: (sel) => setDlgState(() => mode = 'add'),
                     ),
                     const SizedBox(width: 8),
                     ChoiceChip(
                       label: const Text('Set New Total (=)'),
                       selected: mode == 'set',
+                      selectedColor: AppConstants.posGreenLight,
+                      backgroundColor: AppConstants.posBackground,
+                      side: BorderSide(
+                        color: mode == 'set' ? AppConstants.posGreen : AppConstants.posBorderMedium,
+                      ),
+                      labelStyle: TextStyle(
+                        color: mode == 'set' ? AppConstants.posGreenDark : AppConstants.posTextDark,
+                        fontWeight: FontWeight.w600,
+                      ),
                       onSelected: (sel) => setDlgState(() => mode = 'set'),
                     ),
                   ],
@@ -878,10 +905,27 @@ class _InventoryScreenState extends State<InventoryScreen>
                   controller: ctrl,
                   keyboardType: TextInputType.number,
                   autofocus: true,
+                  cursorColor: AppConstants.posGreen,
+                  style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
                   decoration: InputDecoration(
+                    filled: true,
+                    fillColor: Colors.white,
                     labelText: mode == 'add' ? 'Quantity to Add' : 'New Total Stock Count',
+                    labelStyle: GoogleFonts.inter(color: AppConstants.posTextMedium),
                     hintText: mode == 'add' ? 'e.g. 20' : 'e.g. 100',
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    hintStyle: GoogleFonts.inter(color: AppConstants.posTextLight),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(color: AppConstants.posBorderMedium),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(color: AppConstants.posBorderMedium),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(color: AppConstants.posGreen, width: 2),
+                    ),
                   ),
                 ),
               ],
@@ -889,6 +933,9 @@ class _InventoryScreenState extends State<InventoryScreen>
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
+                style: TextButton.styleFrom(
+                  foregroundColor: AppConstants.posTextMedium,
+                ),
                 child: const Text('Cancel'),
               ),
               ElevatedButton(
@@ -916,8 +963,13 @@ class _InventoryScreenState extends State<InventoryScreen>
                     _showSnackBar(res['message']?.toString() ?? 'Failed to update stock');
                   }
                 },
-                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF2563EB)),
-                child: const Text('Save', style: TextStyle(color: Colors.white)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.posGreen,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+                child: const Text('Save', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
               ),
             ],
           );
@@ -2351,7 +2403,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                             vertical: 8,
                           ),
                           itemCount: product.modifiers.length,
-                          separatorBuilder: (_, __) => const Divider(
+                          separatorBuilder: (_, index) => const Divider(
                             height: 1,
                             color: Color(0xFFF0F0F0),
                           ),
@@ -2643,7 +2695,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                             vertical: 8,
                           ),
                           itemCount: product.comboItems.length,
-                          separatorBuilder: (_, __) => const Divider(
+                          separatorBuilder: (_, index) => const Divider(
                             height: 1,
                             color: Color(0xFFF0F0F0),
                           ),
@@ -3083,7 +3135,8 @@ class _InventoryScreenState extends State<InventoryScreen>
                               ),
                               Switch.adaptive(
                                 value: _trackStock,
-                                activeColor: const Color(0xFF2563EB),
+                                activeThumbColor: AppConstants.posGreen,
+                                activeTrackColor: AppConstants.posGreenLight,
                                 onChanged: (val) {
                                   setState(() {
                                     _trackStock = val;
@@ -3623,7 +3676,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                 shrinkWrap: true,
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 itemCount: matchingProds.length,
-                separatorBuilder: (_, __) =>
+                separatorBuilder: (_, index) =>
                     const Divider(height: 1, color: Color(0xFFF0F0F0)),
                 itemBuilder: (context, idx) {
                   final prod = matchingProds[idx];

@@ -1009,7 +1009,7 @@ async function updateStockStatus(req, res) {
 async function adjustStock(req, res) {
   try {
     const { id } = req.params;
-    const { adjustment, new_stock, notes } = req.body;
+    const { adjustment, new_stock, notes, track_stock } = req.body;
 
     const [rows] = await db.execute(
       'SELECT id, name, track_stock, stock, stock_status FROM products WHERE id = ?',
@@ -1019,32 +1019,79 @@ async function adjustStock(req, res) {
       return res.status(404).json({ success: false, message: 'Product not found.' });
     }
     const product = rows[0];
-    if (!product.track_stock) {
-      return res.status(400).json({ success: false, message: 'Stock tracking is not enabled for this product.' });
+
+    // Determine whether stock tracking is enabled or explicitly toggled
+    let isTracking = product.track_stock === 1 || product.track_stock === true;
+    if (track_stock !== undefined && track_stock !== null) {
+      isTracking = Boolean(track_stock);
+    } else if (new_stock !== undefined && new_stock !== null && !isTracking) {
+      isTracking = true;
     }
 
-    let finalStock = product.stock;
+    if (!isTracking) {
+      // Stock tracking disabled (unlimited stock)
+      await db.execute(
+        'UPDATE products SET track_stock = 0, stock = NULL, stock_status = "InStock", updated_at = NOW() WHERE id = ?',
+        [id]
+      );
+
+      const bId = (req.user && req.user.business_id) ? String(req.user.business_id).trim() : '100';
+      try {
+        await db.execute(
+          `INSERT INTO stock_movements (business_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [bId, id, req.user?.id || null, 'Adjustment', -(product.stock || 0), product.stock || 0, 0, notes || 'Disabled stock tracking']
+        );
+      } catch (smErr) {
+        console.error('Failed to log stock movement on adjustStock:', smErr.message);
+      }
+
+      try {
+        emitToBusiness(bId, 'stock.updated', {
+          business_id: bId,
+          updates: [{
+            product_id: parseInt(id, 10),
+            stock: null,
+            track_stock: false,
+            stock_status: 'InStock',
+          }],
+        });
+      } catch (_) {}
+
+      return res.status(200).json({
+        success: true,
+        message: 'Stock tracking disabled successfully.',
+        product: {
+          id: parseInt(id, 10),
+          stock: null,
+          track_stock: false,
+          stock_status: 'InStock',
+        },
+      });
+    }
+
+    let finalStock = product.stock != null ? product.stock : 0;
     let qtyChanged = 0;
     let changeType = 'Adjustment';
 
     if (new_stock !== undefined && new_stock !== null) {
       const parsedNew = Math.max(0, parseInt(new_stock, 10) || 0);
-      qtyChanged = parsedNew - product.stock;
+      qtyChanged = parsedNew - (product.stock || 0);
       finalStock = parsedNew;
       changeType = qtyChanged >= 0 ? 'Restock' : 'Adjustment';
     } else if (adjustment !== undefined && adjustment !== null) {
       const parsedAdj = parseInt(adjustment, 10) || 0;
       qtyChanged = parsedAdj;
-      finalStock = Math.max(0, product.stock + parsedAdj);
+      finalStock = Math.max(0, (product.stock || 0) + parsedAdj);
       changeType = parsedAdj >= 0 ? 'Restock' : 'Adjustment';
     } else {
-      return res.status(400).json({ success: false, message: 'adjustment or new_stock is required.' });
+      finalStock = product.stock != null ? product.stock : 0;
     }
 
     const newStockStatus = finalStock > 0 ? 'InStock' : 'OutOfStock';
 
     await db.execute(
-      'UPDATE products SET stock = ?, stock_status = ?, updated_at = NOW() WHERE id = ?',
+      'UPDATE products SET track_stock = 1, stock = ?, stock_status = ?, updated_at = NOW() WHERE id = ?',
       [finalStock, newStockStatus, id]
     );
 
@@ -1053,7 +1100,7 @@ async function adjustStock(req, res) {
       await db.execute(
         `INSERT INTO stock_movements (business_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [bId, id, req.user?.id || null, changeType, qtyChanged, product.stock, finalStock, notes || 'Manual adjustment']
+        [bId, id, req.user?.id || null, changeType, qtyChanged, product.stock || 0, finalStock, notes || 'Manual adjustment']
       );
     } catch (smErr) {
       console.error('Failed to log stock movement on adjustStock:', smErr.message);
