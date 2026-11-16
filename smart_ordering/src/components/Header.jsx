@@ -1,4 +1,5 @@
 import React from 'react';
+import { HiOutlineUser, HiUser } from 'react-icons/hi2';
 
 export default function Header({
   tableId,
@@ -44,7 +45,7 @@ export default function Header({
           >
             <span className="header-user-name">{userName}</span>
             <div className="header-avatar-badge">
-              <span>👤</span>
+              <HiUser size={15} />
             </div>
           </button>
         ) : (
@@ -55,7 +56,7 @@ export default function Header({
           >
             <span className="header-user-name">Sign In</span>
             <div className="header-avatar-badge guest">
-              <span>👤</span>
+              <HiOutlineUser size={15} />
             </div>
           </button>
         )}

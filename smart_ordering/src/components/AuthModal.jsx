@@ -1,4 +1,17 @@
 import React, { useState } from 'react';
+import {
+  HiXMark,
+  HiOutlineLockClosed,
+  HiOutlineShieldCheck,
+  HiExclamationTriangle,
+  HiCheckCircle,
+  HiOutlineUser,
+  HiOutlinePhone,
+  HiOutlineEye,
+  HiOutlineEyeSlash,
+  HiOutlineArrowRightOnRectangle,
+  HiOutlineUserPlus,
+} from 'react-icons/hi2';
 
 export default function AuthModal({
   tableNameDisplay,
@@ -27,29 +40,78 @@ export default function AuthModal({
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-sheet animate-fade-in" onClick={(e) => e.stopPropagation()}>
-        <div className="auth-header">
+        <div className="auth-header" style={{ position: 'relative' }}>
+          <button
+            type="button"
+            className="auth-close-btn"
+            onClick={onClose}
+            aria-label="Close"
+            style={{
+              position: 'absolute',
+              right: '16px',
+              top: '16px',
+              background: '#f1f5f9',
+              border: 'none',
+              borderRadius: '50%',
+              width: '32px',
+              height: '32px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              color: '#64748b',
+              transition: 'all 0.2s',
+            }}
+          >
+            <HiXMark size={20} />
+          </button>
+
+          <div
+            style={{
+              width: '46px',
+              height: '46px',
+              borderRadius: '50%',
+              background: 'linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%)',
+              color: '#059669',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              margin: '0 auto 10px',
+              border: '1.5px solid #a7f3d0',
+              boxShadow: '0 2px 8px rgba(16, 185, 129, 0.15)',
+            }}
+          >
+            <HiOutlineLockClosed size={22} />
+          </div>
+
           <h2>Smart Ordering Sign In</h2>
           <p>{tableNameDisplay} · Identify customer to continue</p>
         </div>
 
         <div className="auth-tabs">
           <button
+            type="button"
             className={`auth-tab ${authTab === 'login' ? 'active' : ''}`}
             onClick={() => setAuthTab('login')}
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
           >
-            Existing Customer (Login)
+            <HiOutlineArrowRightOnRectangle size={16} />
+            <span>Existing Customer (Login)</span>
           </button>
           <button
+            type="button"
             className={`auth-tab ${authTab === 'register' ? 'active' : ''}`}
             onClick={() => setAuthTab('register')}
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
           >
-            New Customer (Register)
+            <HiOutlineUserPlus size={16} />
+            <span>New Customer (Register)</span>
           </button>
         </div>
 
         <div className="auth-body">
-          <div className="security-mode-badge">
-            <span>🛡️</span>
+          <div className="security-mode-badge" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <HiOutlineShieldCheck size={18} style={{ color: '#059669', flexShrink: 0 }} />
             <span>
               {registerWithPassword ? (
                 <><strong>Password Required:</strong> Name, Phone & Password required.</>
@@ -59,13 +121,27 @@ export default function AuthModal({
             </span>
           </div>
 
-          {authError && <div className="auth-alert error">⚠️ {authError}</div>}
-          {authSuccess && <div className="auth-alert success">✅ {authSuccess}</div>}
+          {authError && (
+            <div className="auth-alert error" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <HiExclamationTriangle size={18} style={{ color: '#dc2626', flexShrink: 0 }} />
+              <span>{authError}</span>
+            </div>
+          )}
+
+          {authSuccess && (
+            <div className="auth-alert success" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <HiCheckCircle size={18} style={{ color: '#059669', flexShrink: 0 }} />
+              <span>{authSuccess}</span>
+            </div>
+          )}
 
           <form onSubmit={handleSubmit}>
             {authTab === 'register' && (
               <div className="form-group animate-fade-in">
-                <label htmlFor="modal-auth-name">Full Name</label>
+                <label htmlFor="modal-auth-name" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <HiOutlineUser size={15} style={{ color: 'var(--text-muted)' }} />
+                  <span>Full Name</span>
+                </label>
                 <input
                   id="modal-auth-name"
                   name="name"
@@ -80,7 +156,10 @@ export default function AuthModal({
             )}
 
             <div className="form-group">
-              <label htmlFor="modal-auth-phone">Phone Number</label>
+              <label htmlFor="modal-auth-phone" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <HiOutlinePhone size={15} style={{ color: 'var(--text-muted)' }} />
+                <span>Phone Number</span>
+              </label>
               <input
                 id="modal-auth-phone"
                 name="phone"
@@ -95,7 +174,10 @@ export default function AuthModal({
 
             {registerWithPassword && (
               <div className="form-group animate-fade-in">
-                <label htmlFor="modal-auth-password">Password</label>
+                <label htmlFor="modal-auth-password" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <HiOutlineLockClosed size={15} style={{ color: 'var(--text-muted)' }} />
+                  <span>Password</span>
+                </label>
                 <div className="password-input-wrapper">
                   <input
                     id="modal-auth-password"
@@ -111,23 +193,37 @@ export default function AuthModal({
                     type="button"
                     className="password-toggle-btn"
                     onClick={() => setShowPassword(!showPassword)}
+                    title={showPassword ? 'Hide password' : 'Show password'}
+                    style={{ display: 'flex', alignItems: 'center', gap: '4px' }}
                   >
-                    {showPassword ? 'Hide' : 'Show'}
+                    {showPassword ? <HiOutlineEyeSlash size={16} /> : <HiOutlineEye size={16} />}
+                    <span>{showPassword ? 'Hide' : 'Show'}</span>
                   </button>
                 </div>
               </div>
             )}
 
-            <button type="submit" className="submit-btn" disabled={authLoading}>
+            <button
+              type="submit"
+              className="submit-btn"
+              disabled={authLoading}
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
+            >
               {authLoading ? (
                 <>
                   <span className="spinner"></span>
                   <span>Processing…</span>
                 </>
               ) : authTab === 'register' ? (
-                'Complete Registration'
+                <>
+                  <HiOutlineUserPlus size={18} />
+                  <span>Complete Registration</span>
+                </>
               ) : (
-                'Log In'
+                <>
+                  <HiOutlineArrowRightOnRectangle size={18} />
+                  <span>Log In</span>
+                </>
               )}
             </button>
           </form>

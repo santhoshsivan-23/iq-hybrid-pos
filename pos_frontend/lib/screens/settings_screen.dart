@@ -28,14 +28,84 @@ class _CardFeedback {
   const _CardFeedback(this.message, {this.isError = false});
 }
 
+/// The 5 settings categories selectable from the right-side navigation section.
+enum SettingsCategory {
+  syncSettings,
+  gridLayout,
+  floorTableManagement,
+  smartOrdering,
+  emailSettings,
+}
+
+class _SettingsNavOption {
+  final SettingsCategory category;
+  final int index;
+  final String title;
+  final String subtitle;
+  final IconData icon;
+
+  const _SettingsNavOption({
+    required this.category,
+    required this.index,
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+  });
+}
+
+const List<_SettingsNavOption> _kSettingsCategories = [
+  _SettingsNavOption(
+    category: SettingsCategory.syncSettings,
+    index: 1,
+    title: 'Sync Settings',
+    subtitle: 'Cloud sync, tax rate & round-off calculation',
+    icon: Icons.sync_rounded,
+  ),
+  _SettingsNavOption(
+    category: SettingsCategory.gridLayout,
+    index: 2,
+    title: 'Product, ODS & KDS Grid Layout Settings',
+    subtitle: 'Grid columns, product images & KDS orientation',
+    icon: Icons.grid_view_rounded,
+  ),
+  _SettingsNavOption(
+    category: SettingsCategory.floorTableManagement,
+    index: 3,
+    title: 'Floor & Table Management',
+    subtitle: 'Dining floors, table layout & floor plan mode',
+    icon: Icons.table_restaurant_rounded,
+  ),
+  _SettingsNavOption(
+    category: SettingsCategory.smartOrdering,
+    index: 4,
+    title: 'Smart Ordering & Customer Settings',
+    subtitle: 'Table QR ordering, URL & customer auth',
+    icon: Icons.phone_android_rounded,
+  ),
+  _SettingsNavOption(
+    category: SettingsCategory.emailSettings,
+    index: 5,
+    title: 'Email Settings',
+    subtitle: 'Report recipient email & automated notifications',
+    icon: Icons.mark_email_read_outlined,
+  ),
+];
+
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
+  final SettingsCategory initialCategory;
+
+  const SettingsScreen({
+    super.key,
+    this.initialCategory = SettingsCategory.syncSettings,
+  });
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
+  late SettingsCategory _activeCategory;
+
   // ── Card 0: Sync Settings ────────────────────────────────
   bool _isSyncingSettings = false;
   DateTime? _lastSyncedSettingsAt;
@@ -120,6 +190,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
+    _activeCategory = widget.initialCategory;
     SettingsService.instance.syncRevision.addListener(_onExternalSettingsSync);
     // Independent section loads — changing one card never refetches the others.
     _loadSyncSettingsStatus();
@@ -1073,27 +1144,167 @@ class _SettingsScreenState extends State<SettingsScreen> {
         children: [
           _buildHeader(),
           Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(28),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _buildSyncSettingsCard(),
-                  const SizedBox(height: 24),
-                  _buildProductGridSettingsCard(),
-                  const SizedBox(height: 24),
-                  _buildFloorAndTableManagementCard(),
-                  const SizedBox(height: 24),
-                  _buildFloorPlanSettingsCard(),
-                  const SizedBox(height: 24),
-                  _buildSmartOrderingCard(),
-                  const SizedBox(height: 24),
-                  _buildTaxSettingsCard(),
-                  const SizedBox(height: 24),
-                  _buildRoundOffSettingsCard(),
-                  const SizedBox(height: 24),
-                  _buildEmailSettingsCard(),
-                ],
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final isWide = constraints.maxWidth >= 960;
+                if (!isWide) {
+                  return Column(
+                    children: [
+                      _buildTopNavStrip(),
+                      Expanded(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(20),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _buildActiveCategoryHeaderBanner(),
+                              const SizedBox(height: 18),
+                              _buildActiveCategoryContent(),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                }
+
+                // Wide / POS Tablet Landscape / Desktop Layout:
+                // Left: Selected Settings section (Expanded)
+                // Right: Neat, card-based navigation section (width 330px)
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // Main Settings Content Area (Left)
+                    Expanded(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.all(28),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _buildActiveCategoryHeaderBanner(),
+                            const SizedBox(height: 20),
+                            _buildActiveCategoryContent(),
+                          ],
+                        ),
+                      ),
+                    ),
+
+                    // Card-Based Navigation Section (Right Side)
+                    Container(
+                      width: 330,
+                      decoration: const BoxDecoration(
+                        color: Colors.white,
+                        border: Border(
+                          left: BorderSide(color: AppConstants.posBorder),
+                        ),
+                      ),
+                      child: _buildRightNavPanel(),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── ACTIVE CATEGORY CONTENT ──
+  Widget _buildActiveCategoryContent() {
+    switch (_activeCategory) {
+      case SettingsCategory.syncSettings:
+        // Move Tax Percentage and Round-Off Settings into the Sync Settings section
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildSyncSettingsCard(),
+            const SizedBox(height: 24),
+            _buildTaxSettingsCard(),
+            const SizedBox(height: 24),
+            _buildRoundOffSettingsCard(),
+          ],
+        );
+      case SettingsCategory.gridLayout:
+        return _buildProductGridSettingsCard();
+      case SettingsCategory.floorTableManagement:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildFloorAndTableManagementCard(),
+            const SizedBox(height: 24),
+            _buildFloorPlanSettingsCard(),
+          ],
+        );
+      case SettingsCategory.smartOrdering:
+        return _buildSmartOrderingCard();
+      case SettingsCategory.emailSettings:
+        return _buildEmailSettingsCard();
+    }
+  }
+
+  // ── ACTIVE CATEGORY HEADER BANNER ──
+  Widget _buildActiveCategoryHeaderBanner() {
+    final activeMeta = _kSettingsCategories.firstWhere(
+      (opt) => opt.category == _activeCategory,
+      orElse: () => _kSettingsCategories.first,
+    );
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: AppConstants.posGreenLight,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(activeMeta.icon, color: AppConstants.posGreenDark, size: 18),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  activeMeta.title,
+                  style: const TextStyle(
+                    fontFamily: 'Inter',
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                Text(
+                  activeMeta.subtitle,
+                  style: const TextStyle(
+                    fontFamily: 'Inter',
+                    fontSize: 11.5,
+                    color: AppConstants.posTextMedium,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF3F4F6),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              'Section ${activeMeta.index} of 5',
+              style: const TextStyle(
+                fontFamily: 'Inter',
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: AppConstants.posTextMedium,
               ),
             ),
           ),
@@ -1102,10 +1313,296 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  // ── RIGHT-SIDE CARD-BASED NAVIGATION PANEL ──
+  Widget _buildRightNavPanel() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Navigation Section Header
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            border: Border(
+              bottom: BorderSide(color: Color(0xFFF0F0F0)),
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: AppConstants.posGreenLight,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppConstants.posGreenBorder),
+                ),
+                child: const Icon(
+                  Icons.tune_rounded,
+                  color: AppConstants.posGreenDark,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Settings Categories',
+                      style: const TextStyle(
+                        fontFamily: 'Inter',
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: AppConstants.posTextDark,
+                      ),
+                    ),
+                    Text(
+                      'Select a section to configure',
+                      style: const TextStyle(
+                        fontFamily: 'Inter',
+                        fontSize: 11.5,
+                        color: AppConstants.posTextMedium,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        // Scrollable list of category cards
+        Expanded(
+          child: ListView.separated(
+            padding: const EdgeInsets.all(14),
+            itemCount: _kSettingsCategories.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 10),
+            itemBuilder: (context, index) {
+              final option = _kSettingsCategories[index];
+              return _buildNavCard(option);
+            },
+          ),
+        ),
+
+        // Footer Note
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: const BoxDecoration(
+            color: Color(0xFFF9FAFB),
+            border: Border(top: BorderSide(color: AppConstants.posBorder)),
+          ),
+          child: Row(
+            children: [
+              const Icon(Icons.info_outline_rounded, size: 16, color: AppConstants.posTextMedium),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Changes in each category save independently.',
+                  style: const TextStyle(
+                    fontFamily: 'Inter',
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                    color: AppConstants.posTextMedium,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ── NAVIGATION CARD WIDGET ──
+  Widget _buildNavCard(_SettingsNavOption option) {
+    final isSelected = _activeCategory == option.category;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: ValueKey('nav_card_${option.category.name}'),
+        onTap: () {
+          setState(() {
+            _activeCategory = option.category;
+          });
+        },
+        borderRadius: BorderRadius.circular(14),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: isSelected ? const Color(0xFFF0FDF4) : Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: isSelected ? AppConstants.posGreen : const Color(0xFFE5E7EB),
+              width: isSelected ? 1.8 : 1.0,
+            ),
+            boxShadow: isSelected
+                ? [
+                    BoxShadow(
+                      color: AppConstants.posGreen.withValues(alpha: 0.12),
+                      blurRadius: 8,
+                      offset: const Offset(0, 2),
+                    ),
+                  ]
+                : [
+                    const BoxShadow(
+                      color: Color(0x05000000),
+                      blurRadius: 4,
+                      offset: Offset(0, 1),
+                    ),
+                  ],
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Category Icon
+              Container(
+                width: 36,
+                height: 36,
+                margin: const EdgeInsets.only(top: 2),
+                decoration: BoxDecoration(
+                  color: isSelected ? AppConstants.posGreen : const Color(0xFFF3F4F6),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  option.icon,
+                  size: 18,
+                  color: isSelected ? Colors.white : const Color(0xFF4B5563),
+                ),
+              ),
+              const SizedBox(width: 12),
+
+              // Title and Subtitle
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      option.title,
+                      style: TextStyle(
+                        fontFamily: 'Inter',
+                        fontSize: 13,
+                        fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                        color: isSelected ? AppConstants.posGreenDark : AppConstants.posTextDark,
+                        height: 1.25,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      option.subtitle,
+                      style: TextStyle(
+                        fontFamily: 'Inter',
+                        fontSize: 11,
+                        fontWeight: FontWeight.w500,
+                        color: isSelected ? const Color(0xFF166534) : AppConstants.posTextLight,
+                        height: 1.2,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              // Trailing chevron
+              Padding(
+                padding: const EdgeInsets.only(top: 8, left: 4),
+                child: Icon(
+                  Icons.arrow_forward_ios_rounded,
+                  size: 13,
+                  color: isSelected ? AppConstants.posGreen : const Color(0xFFD1D5DB),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ── TOP NAVIGATION STRIP (for narrower screens) ──
+  Widget _buildTopNavStrip() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(
+          bottom: BorderSide(color: Color(0xFFE5E7EB)),
+        ),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        child: Row(
+          children: [
+            for (final option in _kSettingsCategories) ...[
+              _buildTopNavChip(option),
+              const SizedBox(width: 8),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopNavChip(_SettingsNavOption option) {
+    final isSelected = _activeCategory == option.category;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: ValueKey('nav_card_${option.category.name}'),
+        onTap: () {
+          setState(() {
+            _activeCategory = option.category;
+          });
+        },
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          decoration: BoxDecoration(
+            color: isSelected ? const Color(0xFFF0FDF4) : const Color(0xFFF9FAFB),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: isSelected ? AppConstants.posGreen : const Color(0xFFE5E7EB),
+              width: isSelected ? 1.6 : 1.0,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                option.icon,
+                size: 16,
+                color: isSelected ? AppConstants.posGreenDark : const Color(0xFF6B7280),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                option.title,
+                style: TextStyle(
+                  fontFamily: 'Inter',
+                  fontSize: 12.5,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                  color: isSelected ? AppConstants.posGreenDark : AppConstants.posTextDark,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   // ── HEADER ──
   Widget _buildHeader() {
+    final activeMeta = _kSettingsCategories.firstWhere(
+      (opt) => opt.category == _activeCategory,
+      orElse: () => _kSettingsCategories.first,
+    );
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
+      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 18),
       decoration: const BoxDecoration(
         color: Colors.white,
         border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
@@ -1116,19 +1613,52 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Settings & POS Configuration',
-                  style: GoogleFonts.inter(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w800,
-                    color: AppConstants.posTextDark,
-                  ),
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 6,
+                  children: [
+                    Text(
+                      'Settings & POS Configuration',
+                      style: const TextStyle(
+                        fontFamily: 'Inter',
+                        fontSize: 22,
+                        fontWeight: FontWeight.w700,
+                        color: AppConstants.posTextDark,
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: AppConstants.posGreenLight,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: AppConstants.posGreenBorder),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(activeMeta.icon, size: 14, color: AppConstants.posGreenDark),
+                          const SizedBox(width: 6),
+                          Text(
+                            activeMeta.title,
+                            style: const TextStyle(
+                              fontFamily: 'Inter',
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.posGreenDark,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Each section below saves on its own — changing one never touches the others.',
-                  style: GoogleFonts.inter(
-                    fontSize: 14,
+                  'Select a category from the navigation list on the right to configure.',
+                  style: const TextStyle(
+                    fontFamily: 'Inter',
+                    fontSize: 13.5,
                     color: AppConstants.posTextMedium,
                   ),
                 ),
@@ -3219,7 +3749,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _buildRoundOffSettingsCard() {
     return _configCard(
       icon: Icons.price_change_rounded,
-      title: 'Round-Off Configuration',
+      title: 'Round-Off Settings',
       subtitle:
           'Automatically round payable order amounts to standard cash increments at checkout.',
       child: _isLoadingRoundOff
