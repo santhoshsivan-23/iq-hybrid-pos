@@ -44,6 +44,7 @@ class OrderEvent {
 
   final String? tableName;
   final String? customerName;
+  final String? customerPhone;
   final String? username;
   final int itemCount;
   final double grandTotal;
@@ -61,6 +62,7 @@ class OrderEvent {
     required this.tableId,
     required this.tableName,
     required this.customerName,
+    this.customerPhone,
     required this.username,
     required this.itemCount,
     required this.grandTotal,
@@ -107,6 +109,7 @@ class OrderEvent {
           : AppConstants.parseInt(json['table_id']),
       tableName: json['table_name']?.toString(),
       customerName: json['customer_name']?.toString(),
+      customerPhone: json['customer_phone']?.toString(),
       username: json['username']?.toString(),
       itemCount: AppConstants.parseInt(json['item_count']),
       grandTotal: AppConstants.parseDouble(json['grand_total']),
@@ -129,6 +132,7 @@ class KitchenTicketEvent {
   final int? tableId;
   final String? tableName;
   final String? customerName;
+  final String? customerPhone;
 
   /// 'KitchenIn' | 'Ready' | 'Closed'
   final String kitchenTicketStatus;
@@ -142,6 +146,7 @@ class KitchenTicketEvent {
     required this.tableId,
     required this.tableName,
     required this.customerName,
+    this.customerPhone,
     required this.kitchenTicketStatus,
     required this.receivedAt,
   });
@@ -159,6 +164,7 @@ class KitchenTicketEvent {
                               : AppConstants.parseInt(json['table_id']),
       tableName:            json['table_name']?.toString(),
       customerName:         json['customer_name']?.toString(),
+      customerPhone:        json['customer_phone']?.toString(),
       kitchenTicketStatus:  json['kitchen_ticket_status']?.toString() ?? 'KitchenIn',
       receivedAt:           DateTime.now(),
     );

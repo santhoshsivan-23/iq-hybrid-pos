@@ -253,13 +253,15 @@ class OrderPdfService {
                     pw.Text(typeLabel, style: const pw.TextStyle(fontSize: 10, color: textBlack)),
                   ],
                 ),
-                if (customerName != null && customerName.isNotEmpty) ...[
+                if ((customerName != null && customerName.isNotEmpty) || (customerPhone != null && customerPhone.isNotEmpty)) ...[
                   pw.SizedBox(height: 4),
                   pw.Row(
                     children: [
                       pw.Text('Customer: ', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10, color: textDark)),
                       pw.Text(
-                        '$customerName${customerPhone != null && customerPhone.isNotEmpty ? ' ($customerPhone)' : ''}',
+                        customerName != null && customerName.isNotEmpty
+                            ? '$customerName${customerPhone != null && customerPhone.isNotEmpty ? ' ($customerPhone)' : ''}'
+                            : (customerPhone ?? ''),
                         style: const pw.TextStyle(fontSize: 10, color: textBlack),
                       ),
                     ],

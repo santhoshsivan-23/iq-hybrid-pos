@@ -542,6 +542,8 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     final orderType     = order['order_type'] as String? ?? 'QuickSale';
     final floorName     = order['floor_name'] as String?;
     final tableName     = order['table_name'] as String?;
+    final customerName  = order['customer_name'] as String?;
+    final customerPhone = order['customer_phone'] as String?;
     final paymentMethod = order['payment_method'] as String?;
 
     final bool canRefund = (status == OrderService.statusCompleted) && (refundStatus != 'Fully Refunded');
@@ -615,6 +617,32 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                       ),
                   ],
                 ),
+                if ((customerName != null && customerName.isNotEmpty) || (customerPhone != null && customerPhone.isNotEmpty)) ...[
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF9FAFB),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFFE5E7EB)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.person_outline_rounded, size: 16, color: AppConstants.posGreen),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            [
+                              if (customerName != null && customerName.isNotEmpty) customerName,
+                              if (customerPhone != null && customerPhone.isNotEmpty) customerPhone,
+                            ].join(' • '),
+                            style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 14),
                 Text('Items (${items.length}):', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 13, color: Colors.black)),
                 const SizedBox(height: 8),
@@ -1850,6 +1878,8 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     final createdAt    = ord['created_at']   as String?;
     final orderType    = ord['order_type']   as String? ?? 'QuickSale';
     final tableName    = ord['table_name']   as String?;
+    final customerName = ord['customer_name'] as String?;
+    final customerPhone = ord['customer_phone'] as String?;
     final status       = ord['order_status'] as String? ?? 'Pending';
     final refundStatus = ord['refund_status'] as String? ?? 'No Refund';
     final refundedAmt  = AppConstants.parseDouble(ord['total_refunded_amount']);
@@ -1900,11 +1930,29 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
             // Table / Customer
             Expanded(
               flex: 2,
-              child: Text(
-                tableCustomerText,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    tableCustomerText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                  ),
+                  if ((customerName != null && customerName.isNotEmpty) || (customerPhone != null && customerPhone.isNotEmpty)) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      [
+                        if (customerName != null && customerName.isNotEmpty) customerName,
+                        if (customerPhone != null && customerPhone.isNotEmpty) customerPhone,
+                      ].join(' • '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w500, color: AppConstants.posTextMedium),
+                    ),
+                  ],
+                ],
               ),
             ),
 

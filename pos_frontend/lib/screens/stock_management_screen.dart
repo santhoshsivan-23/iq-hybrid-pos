@@ -22,6 +22,11 @@ enum ProductDisplayMode {
   list, // List / table view of products
 }
 
+enum StockSortOption {
+  highToLow, // Highest stock quantity first
+  lowToHigh, // Lowest stock quantity first
+}
+
 /// Stock Management screen displaying product inventory in a grid,
 /// summary statistics, status/category popup filters, and stock update popups.
 /// Features a 2-button toggle between Analytics/Summary view (Left)
@@ -42,7 +47,9 @@ class StockManagementScreen extends StatefulWidget {
 class _StockManagementScreenState extends State<StockManagementScreen> {
   late StockViewMode _viewMode;
   ProductDisplayMode _displayMode = ProductDisplayMode.grid;
+  StockSortOption _sortOption = StockSortOption.highToLow;
   static const String _prefProductDisplayMode = 'stock_product_display_mode';
+  static const String _prefStockSortOption = 'stock_product_sort_option';
 
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode();
@@ -69,15 +76,23 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final savedMode = prefs.getString(_prefProductDisplayMode);
-      if (savedMode != null && mounted) {
+      final savedSort = prefs.getString(_prefStockSortOption);
+      if (mounted) {
         setState(() {
-          _displayMode = savedMode == 'list'
-              ? ProductDisplayMode.list
-              : ProductDisplayMode.grid;
+          if (savedMode != null) {
+            _displayMode = savedMode == 'list'
+                ? ProductDisplayMode.list
+                : ProductDisplayMode.grid;
+          }
+          if (savedSort != null) {
+            _sortOption = savedSort == 'lowToHigh'
+                ? StockSortOption.lowToHigh
+                : StockSortOption.highToLow;
+          }
         });
       }
     } catch (e) {
-      debugPrint('Failed to load stock display mode pref: $e');
+      debugPrint('Failed to load stock display/sort pref: $e');
     }
   }
 
@@ -94,6 +109,23 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
       );
     } catch (e) {
       debugPrint('Failed to save stock display mode pref: $e');
+    }
+  }
+
+  Future<void> _setSortOption(StockSortOption option) async {
+    if (_sortOption == option) return;
+    setState(() {
+      _sortOption = option;
+      _currentPage = 1;
+    });
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _prefStockSortOption,
+        option == StockSortOption.lowToHigh ? 'lowToHigh' : 'highToLow',
+      );
+    } catch (e) {
+      debugPrint('Failed to save stock sort option pref: $e');
     }
   }
 
@@ -183,15 +215,19 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
       return true;
     }).toList();
 
-    // Sort products dynamically: Tracked products ordered descending by stock quantity (highest stock first),
+    // Sort products dynamically: Tracked products ordered by stock quantity (High to Low or Low to High),
     // followed by unlimited stock (untracked) products
     filtered.sort((a, b) {
       if (a.trackStock && b.trackStock) {
-        final cmp = (b.stock ?? 0).compareTo(a.stock ?? 0);
+        final stockA = a.stock ?? 0;
+        final stockB = b.stock ?? 0;
+        final cmp = _sortOption == StockSortOption.highToLow
+            ? stockB.compareTo(stockA)
+            : stockA.compareTo(stockB);
         if (cmp != 0) return cmp;
         return a.name.toLowerCase().compareTo(b.name.toLowerCase());
       } else if (a.trackStock && !b.trackStock) {
-        return -1; // Finite stock first (descending)
+        return -1; // Finite stock first
       } else if (!a.trackStock && b.trackStock) {
         return 1; // Unlimited stock separated at the end
       } else {
@@ -626,7 +662,7 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
 
         final categoryNames = categories.map((c) => c.name).toSet().toList();
 
-        // 4. Product Search Input - Clean POS Styling without dark fill
+        // 4. Product Search Input - Clean POS Styling with green search icon and neatly aligned placeholder
         final searchBox = Container(
           height: 40,
           decoration: BoxDecoration(
@@ -646,11 +682,12 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
           ),
           padding: const EdgeInsets.symmetric(horizontal: 12),
           child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Icon(
+              const Icon(
                 Icons.search_rounded,
                 size: 20,
-                color: _showKeyboard ? AppConstants.posGreen : AppConstants.posTextMedium,
+                color: AppConstants.posGreen,
               ),
               const SizedBox(width: 8),
               Expanded(
@@ -660,6 +697,7 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
                   keyboardType: TextInputType.none,
                   showCursor: true,
                   cursorColor: AppConstants.posGreen,
+                  textAlignVertical: TextAlignVertical.center,
                   onTap: () {
                     setState(() => _showKeyboard = true);
                   },
@@ -667,6 +705,7 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
                     fontSize: 13,
                     color: AppConstants.posTextDark,
                     fontWeight: FontWeight.w500,
+                    height: 1.25,
                   ),
                   decoration: const InputDecoration(
                     hintText: 'Search product name...',
@@ -674,6 +713,7 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
                       color: AppConstants.posTextLight,
                       fontSize: 13,
                       fontWeight: FontWeight.normal,
+                      height: 1.25,
                     ),
                     border: InputBorder.none,
                     enabledBorder: InputBorder.none,
@@ -682,7 +722,7 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
                     fillColor: Colors.transparent,
                     isDense: true,
                     isCollapsed: true,
-                    contentPadding: EdgeInsets.symmetric(vertical: 10),
+                    contentPadding: EdgeInsets.zero,
                   ),
                 ),
               ),
@@ -941,21 +981,103 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
 
         final viewToggle = _buildDisplayModeToggle();
 
+        // 7. Stock Sorting Dropdown Popup (High to Low / Low to High)
+        final sortPopup = PopupMenuButton<StockSortOption>(
+          tooltip: 'Sort by stock quantity',
+          offset: const Offset(0, 46),
+          color: Colors.white,
+          elevation: 8,
+          shadowColor: Colors.black.withValues(alpha: 0.16),
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 160, maxWidth: 220),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: const BorderSide(color: AppConstants.posBorderMedium),
+          ),
+          onSelected: (val) {
+            _setSortOption(val);
+          },
+          itemBuilder: (context) => [
+            _buildSortPopupItem(
+              value: StockSortOption.highToLow,
+              label: 'High to Low',
+              icon: Icons.trending_down_rounded,
+              isActive: _sortOption == StockSortOption.highToLow,
+            ),
+            _buildSortPopupItem(
+              value: StockSortOption.lowToHigh,
+              label: 'Low to High',
+              icon: Icons.trending_up_rounded,
+              isActive: _sortOption == StockSortOption.lowToHigh,
+            ),
+          ],
+          child: Container(
+            height: 40,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: AppConstants.posBorderMedium,
+              ),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color.fromRGBO(0, 0, 0, 0.03),
+                  blurRadius: 4,
+                  offset: Offset(0, 1),
+                ),
+              ],
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  _sortOption == StockSortOption.highToLow
+                      ? Icons.arrow_downward_rounded
+                      : Icons.arrow_upward_rounded,
+                  size: 16,
+                  color: AppConstants.posGreen,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  _sortOption == StockSortOption.highToLow ? 'High to Low' : 'Low to High',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                const Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 18,
+                  color: AppConstants.posTextMedium,
+                ),
+              ],
+            ),
+          ),
+        );
+
         if (isNarrow) {
           return Column(
             children: [
               searchBox,
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(child: categoryPopup),
-                  const SizedBox(width: 8),
-                  Expanded(child: statusPopup),
-                  const SizedBox(width: 8),
-                  viewToggle,
-                  const SizedBox(width: 8),
-                  refreshBtn,
-                ],
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    categoryPopup,
+                    const SizedBox(width: 8),
+                    statusPopup,
+                    const SizedBox(width: 8),
+                    viewToggle,
+                    const SizedBox(width: 8),
+                    sortPopup,
+                    const SizedBox(width: 8),
+                    refreshBtn,
+                  ],
+                ),
               ),
             ],
           );
@@ -970,6 +1092,8 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
             statusPopup,
             const SizedBox(width: 10),
             viewToggle,
+            const SizedBox(width: 10),
+            sortPopup,
             const SizedBox(width: 10),
             refreshBtn,
           ],
@@ -1072,6 +1196,56 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
               color: isActive
                   ? AppConstants.posGreenDark
                   : (iconColor ?? AppConstants.posTextMedium),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
+                  color: isActive ? AppConstants.posGreenDark : AppConstants.posTextDark,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            if (isActive) ...[
+              const SizedBox(width: 6),
+              const Icon(Icons.check_rounded, size: 16, color: AppConstants.posGreen),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  PopupMenuItem<StockSortOption> _buildSortPopupItem({
+    required StockSortOption value,
+    required String label,
+    required IconData icon,
+    required bool isActive,
+  }) {
+    return PopupMenuItem<StockSortOption>(
+      value: value,
+      padding: EdgeInsets.zero,
+      height: 42,
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: isActive ? AppConstants.posGreenLight : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: isActive ? AppConstants.posGreenBorder : Colors.transparent,
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              icon,
+              size: 17,
+              color: isActive ? AppConstants.posGreenDark : AppConstants.posTextMedium,
             ),
             const SizedBox(width: 10),
             Expanded(

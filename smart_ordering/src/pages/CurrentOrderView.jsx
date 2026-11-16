@@ -77,9 +77,23 @@ export default function CurrentOrderView({
             <span>Tax ({activeOrder.tax_percentage || 5}%)</span>
             <span>₹{parseFloat(activeOrder.tax_amount || 0).toFixed(2)}</span>
           </div>
+          {activeOrder.round_off_amount && Math.abs(parseFloat(activeOrder.round_off_amount)) > 0.0001 && (
+            <div
+              className="order-total-row"
+              style={{
+                color: parseFloat(activeOrder.round_off_amount) > 0 ? '#10b981' : '#ef4444',
+                fontWeight: 600,
+              }}
+            >
+              <span>Round-Off {activeOrder.round_off_type ? `(${activeOrder.round_off_type})` : ''}</span>
+              <span>
+                {parseFloat(activeOrder.round_off_amount) > 0 ? '+' : ''}₹{parseFloat(activeOrder.round_off_amount).toFixed(2)}
+              </span>
+            </div>
+          )}
           <div className="order-total-row grand">
             <span>Total:</span>
-            <span>₹{parseFloat(activeOrder.grand_total || 0).toFixed(2)}</span>
+            <span>₹{parseFloat(activeOrder.payable_amount || activeOrder.grand_total || 0).toFixed(2)}</span>
           </div>
         </div>
 

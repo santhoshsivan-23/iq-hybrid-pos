@@ -379,6 +379,112 @@ async function deleteCustomer(req, res) {
   }
 }
 
+/**
+ * GET /api/customer/lookup?phone=... or /api/customer/by-phone/:phone
+ * Fast lookup of customer by phone number using index.
+ */
+async function lookupCustomerByPhone(req, res) {
+  try {
+    const rawPhone = req.query.phone || req.params.phone || '';
+    const phone = String(rawPhone).trim();
+    if (!phone) {
+      return res.status(400).json({ success: false, message: 'Phone number is required.' });
+    }
+
+    // 1. Search customers table using index idx_customers_phone
+    const [rows] = await db.execute(
+      'SELECT id, name, phone, status FROM customers WHERE phone = ? LIMIT 1',
+      [phone]
+    );
+
+    if (rows.length > 0) {
+      return res.status(200).json({
+        success: true,
+        found: true,
+        customer: rows[0],
+      });
+    }
+
+    // 2. Fallback: Search recent orders if not yet in customers table
+    const [orderRows] = await db.execute(
+      'SELECT customer_name, customer_phone FROM orders WHERE customer_phone = ? AND customer_name IS NOT NULL AND customer_name != "" ORDER BY id DESC LIMIT 1',
+      [phone]
+    );
+
+    if (orderRows.length > 0) {
+      return res.status(200).json({
+        success: true,
+        found: true,
+        customer: {
+          id: null,
+          name: orderRows[0].customer_name,
+          phone: orderRows[0].customer_phone,
+          status: 'Active',
+        },
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      found: false,
+      message: 'No matching customer found.',
+    });
+  } catch (error) {
+    console.error('lookupCustomerByPhone error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to lookup customer.' });
+  }
+}
+
+/**
+ * POST /api/customer/add
+ * Quick add customer from POS
+ */
+async function addCustomer(req, res) {
+  try {
+    const { name, phone } = req.body;
+    if (!phone || String(phone).trim() === '') {
+      return res.status(400).json({ success: false, message: 'Phone number is required.' });
+    }
+    const cleanPhone = String(phone).trim();
+    const cleanName = (name && String(name).trim()) ? String(name).trim() : 'Customer';
+
+    const [existing] = await db.execute(
+      'SELECT id, name, phone, status FROM customers WHERE phone = ? LIMIT 1',
+      [cleanPhone]
+    );
+    if (existing.length > 0) {
+      if (cleanName && cleanName !== 'Customer' && existing[0].name !== cleanName) {
+        await db.execute('UPDATE customers SET name = ? WHERE id = ?', [cleanName, existing[0].id]);
+        existing[0].name = cleanName;
+      }
+      return res.status(200).json({
+        success: true,
+        message: 'Customer found.',
+        customer: existing[0],
+      });
+    }
+
+    const [result] = await db.execute(
+      'INSERT INTO customers (name, phone, status) VALUES (?, ?, ?)',
+      [cleanName, cleanPhone, 'Active']
+    );
+
+    return res.status(201).json({
+      success: true,
+      message: 'Customer added successfully.',
+      customer: {
+        id: result.insertId,
+        name: cleanName,
+        phone: cleanPhone,
+        status: 'Active',
+      },
+    });
+  } catch (error) {
+    console.error('addCustomer error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to add customer.' });
+  }
+}
+
 module.exports = {
   getCustomerSettings,
   registerCustomer,
@@ -386,4 +492,6 @@ module.exports = {
   getCustomerMe,
   getAllCustomers,
   deleteCustomer,
+  lookupCustomerByPhone,
+  addCustomer,
 };

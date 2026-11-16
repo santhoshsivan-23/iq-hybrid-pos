@@ -4,6 +4,7 @@ import './App.css';
 // API Services
 import {
   fetchCustomerSettings,
+  fetchSyncSettings,
   fetchTaxSettings,
   fetchTableDetails,
   fetchActiveTableOrder,
@@ -15,6 +16,9 @@ import {
   customerRegister,
   customerLogin,
 } from './api/api';
+
+// Calculation Utilities (exact parity with POS OrderPricing)
+import { calculateCartTotals } from './utils/pricing';
 
 // Socket (Smart Ordering real-time — only active when Delivery module is enabled)
 import {
@@ -29,7 +33,6 @@ import {
 import Header from './components/Header';
 import ModifierModal from './components/ModifierModal';
 import ComboModal from './components/ComboModal';
-import FloatingCartBar from './components/FloatingCartBar';
 import CartDrawer from './components/CartDrawer';
 import AuthModal from './components/AuthModal';
 import BottomNav from './components/BottomNav';
@@ -59,11 +62,44 @@ export default function App() {
   const [tableInfo, setTableInfo] = useState(null);
 
   // ── 2. Settings & Customer Auth ────────────────────────
-  const [settings, setSettings] = useState({
-    register_with_password: false,
-    tax_percentage: 5.0,
-    enable_delivery_module: false,   // OFF by default until confirmed from server
+  const [settings, setSettings] = useState(() => {
+    let initialTax = 5.0;
+    try {
+      const saved = localStorage.getItem('smart_ordering_sync_settings');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed.tax_percentage != null && Number.isFinite(parseFloat(parsed.tax_percentage))) {
+          initialTax = parseFloat(parsed.tax_percentage);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return {
+      register_with_password: false,
+      tax_percentage: initialTax,
+      enable_delivery_module: false, // OFF by default until confirmed from server
+    };
   });
+
+  // Round-Off configuration (stored from Sync Settings API)
+  const [roundOff, setRoundOff] = useState(() => {
+    try {
+      const saved = localStorage.getItem('smart_ordering_sync_settings');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          enabled: parsed.round_off_enabled === true || parsed.round_off_enabled === 'true' || parsed.round_off_enabled === 1,
+          type: parsed.round_off_type || 'Round Up',
+          value: parseFloat(parsed.round_off_value) || 0.05,
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { enabled: false, type: 'Round Up', value: 0.05 };
+  });
+
   const [customer, setCustomer] = useState(() => {
     try {
       const stored = localStorage.getItem('smart_ordering_customer');
@@ -117,8 +153,37 @@ export default function App() {
     }
   });
   const [showCartDrawer, setShowCartDrawer] = useState(false);
-  const [paymentMethods, setPaymentMethods] = useState([]);
-  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState('');
+
+  // Payment Methods (loaded & stored from Sync Settings)
+  const [paymentMethods, setPaymentMethods] = useState(() => {
+    try {
+      const saved = localStorage.getItem('smart_ordering_sync_settings');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed.payment_methods) && parsed.payment_methods.length > 0) {
+          return parsed.payment_methods;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+
+  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState(() => {
+    try {
+      const saved = localStorage.getItem('smart_ordering_sync_settings');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed.payment_methods) && parsed.payment_methods.length > 0) {
+          return parsed.payment_methods[0].name;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return '';
+  });
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
   const [orderError, setOrderError] = useState('');
 
@@ -129,24 +194,100 @@ export default function App() {
     localStorage.setItem('smart_ordering_cart', JSON.stringify(cart));
   }, [cart]);
 
+  // ── Sync Settings API (Tax, Round Off, Payment Mode) ──
+  const syncAppSettings = useCallback(async () => {
+    try {
+      const syncData = await fetchSyncSettings();
+      if (syncData && syncData.success) {
+        const taxPct = Number.isFinite(parseFloat(syncData.tax_percentage))
+          ? parseFloat(syncData.tax_percentage)
+          : (parseFloat(syncData.settings?.tax_percentage) || 5.0);
+
+        const roEnabled = syncData.round_off_enabled !== undefined
+          ? (syncData.round_off_enabled === true || syncData.round_off_enabled === 'true' || syncData.round_off_enabled === 1)
+          : (syncData.settings?.round_off_enabled === 'true' || syncData.settings?.round_off_enabled === '1');
+
+        const roType = syncData.round_off_type || syncData.settings?.round_off_type || 'Round Up';
+        const roVal = parseFloat(syncData.round_off_value || syncData.settings?.round_off_value) || 0.05;
+
+        // Extract and filter payment methods for Smart Ordering
+        const rawMethods = Array.isArray(syncData.payment_methods) ? syncData.payment_methods : [];
+        const smartOrderingMethods = rawMethods
+          .filter((m) => {
+            const isEnabled = m.is_enabled === 1 || m.is_enabled === true || m.is_enabled === '1' || m.is_enabled === 'true';
+            if (!isEnabled) return false;
+            const avail = String(m.available_in || 'both').trim().toLowerCase();
+            return avail === 'smart ordering' || avail === 'smart_ordering' || avail === 'both';
+          })
+          .sort((a, b) => {
+            const orderA = parseInt(a.display_order, 10) || 0;
+            const orderB = parseInt(b.display_order, 10) || 0;
+            if (orderA !== orderB) return orderA - orderB;
+            return (parseInt(a.id, 10) || 0) - (parseInt(b.id, 10) || 0);
+          });
+
+        const syncBundle = {
+          tax_percentage: taxPct,
+          round_off_enabled: roEnabled,
+          round_off_type: roType,
+          round_off_value: roVal,
+          payment_methods: smartOrderingMethods,
+          synced_at: syncData.synced_at || new Date().toISOString(),
+        };
+
+        // Store Tax, Round Off, and Payment Mode in localStorage
+        localStorage.setItem('smart_ordering_sync_settings', JSON.stringify(syncBundle));
+
+        // Update React state
+        setSettings((prev) => ({
+          ...prev,
+          tax_percentage: taxPct,
+          register_with_password: syncData.settings?.register_with_password === 'true' || syncData.settings?.register_with_password === '1',
+          smart_ordering_base_url: syncData.settings?.smart_ordering_base_url || prev.smart_ordering_base_url || '',
+        }));
+
+        setRoundOff({
+          enabled: roEnabled,
+          type: roType,
+          value: roVal,
+        });
+
+        if (smartOrderingMethods.length > 0) {
+          setPaymentMethods(smartOrderingMethods);
+          setSelectedPaymentMethod((prev) => {
+            const stillValid = smartOrderingMethods.some((m) => m.name === prev);
+            return stillValid ? prev : smartOrderingMethods[0].name;
+          });
+        }
+
+        return syncBundle;
+      }
+    } catch (err) {
+      console.warn('Sync settings load error:', err);
+    }
+    return null;
+  }, []);
+
   // ── 6. Initial Data Loaders ────────────────────────────
 
   // Settings & Tax
   useEffect(() => {
     async function loadSettings() {
       try {
+        await syncAppSettings();
+
         const data = await fetchCustomerSettings();
-        if (data.success) {
+        if (data && data.success) {
           setSettings((prev) => ({
             ...prev,
             register_with_password: !!data.register_with_password,
-            smart_ordering_base_url: data.smart_ordering_base_url || '',
+            smart_ordering_base_url: data.smart_ordering_base_url || prev.smart_ordering_base_url || '',
             enable_delivery_module: !!data.enable_delivery_module,
           }));
         }
 
         const taxData = await fetchTaxSettings();
-        if (taxData.success && taxData.tax_percentage !== undefined) {
+        if (taxData && taxData.success && taxData.tax_percentage !== undefined) {
           setSettings((prev) => ({ ...prev, tax_percentage: parseFloat(taxData.tax_percentage) || 5.0 }));
         }
       } catch (err) {
@@ -154,7 +295,7 @@ export default function App() {
       }
     }
     loadSettings();
-  }, []);
+  }, [syncAppSettings]);
 
   // Table Information
   useEffect(() => {
@@ -472,9 +613,18 @@ export default function App() {
       .reduce((sum, item) => sum + item.quantity, 0);
   };
 
-  const cartSubtotal = parseFloat(cart.reduce((sum, item) => sum + item.total, 0).toFixed(2));
-  const cartTaxAmt = parseFloat(((cartSubtotal * settings.tax_percentage) / 100).toFixed(2));
-  const cartGrandTotal = parseFloat((cartSubtotal + cartTaxAmt).toFixed(2));
+  const cartTotals = calculateCartTotals(cart, {
+    taxPercentage: settings.tax_percentage,
+    roundOff,
+  });
+  const cartSubtotal = cartTotals.subtotal;
+  const cartTaxAmt = cartTotals.taxAmount;
+  const cartOriginalAmt = cartTotals.originalAmount;
+  const cartRoundOffAmt = cartTotals.roundOffAmount;
+  const cartRoundOffType = cartTotals.roundOffType;
+  const hasRoundOff = cartTotals.hasRoundOff;
+  const cartPayableAmt = cartTotals.payableAmount;
+  const cartGrandTotal = cartTotals.payableAmount;
   const cartItemCount = cart.reduce((sum, item) => sum + item.quantity, 0);
 
   const handlePlaceOrder = async () => {
@@ -529,6 +679,10 @@ export default function App() {
         subtotal: cartSubtotal,
         tax_percentage: settings.tax_percentage,
         tax_amount: cartTaxAmt,
+        original_amount: cartOriginalAmt,
+        round_off_amount: cartRoundOffAmt,
+        round_off_type: cartRoundOffType,
+        payable_amount: cartPayableAmt,
         grand_total: cartGrandTotal,
         order_type: 'DineIn',
         order_status: 'KitchenIn',
@@ -593,6 +747,9 @@ export default function App() {
       localStorage.setItem('smart_ordering_customer', JSON.stringify(data.customer));
       localStorage.setItem('smart_ordering_token', data.token);
       setShowAuthModal(false);
+
+      // Call sync settings API after login/register to store latest Tax, Round Off and Payment Mode
+      await syncAppSettings();
 
       checkActiveOrder();
     } catch (err) {
@@ -789,6 +946,11 @@ export default function App() {
           cart={cart}
           cartSubtotal={cartSubtotal}
           cartTaxAmt={cartTaxAmt}
+          cartOriginalAmt={cartOriginalAmt}
+          cartRoundOffAmt={cartRoundOffAmt}
+          cartRoundOffType={cartRoundOffType}
+          hasRoundOff={hasRoundOff}
+          cartPayableAmt={cartPayableAmt}
           cartGrandTotal={cartGrandTotal}
           taxPercentage={settings.tax_percentage}
           paymentMethods={paymentMethods}

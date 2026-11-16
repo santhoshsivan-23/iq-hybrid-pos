@@ -229,6 +229,8 @@ async function ensureTerminalPortalSchema() {
 async function ensureDashboardSchema() {
   try {
     await ensureColumn('orders', 'customer_name', 'VARCHAR(150) NULL');
+    await ensureColumn('orders', 'customer_phone', 'VARCHAR(30) NULL');
+    await ensureIndex('orders', 'idx_orders_customer_phone', 'customer_phone');
     await ensureColumn('orders', 'payment_method', "VARCHAR(100) NOT NULL DEFAULT 'Cash'");
     await ensureColumnLength('orders', 'payment_method', "VARCHAR(100) NOT NULL DEFAULT 'Cash'", 100);
     await ensureIndex('orders', 'idx_orders_created_at', 'created_at');

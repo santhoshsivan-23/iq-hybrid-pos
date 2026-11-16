@@ -6,6 +6,11 @@ export default function CartDrawer({
   cart = [],
   cartSubtotal = 0,
   cartTaxAmt = 0,
+  cartOriginalAmt = 0,
+  cartRoundOffAmt = 0,
+  cartRoundOffType = 'Round Up',
+  hasRoundOff = false,
+  cartPayableAmt = 0,
   cartGrandTotal = 0,
   taxPercentage = 5,
   paymentMethods = [],
@@ -17,6 +22,7 @@ export default function CartDrawer({
   orderError = '',
   onClose,
 }) {
+  const displayTotal = cartPayableAmt || cartGrandTotal;
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-sheet animate-fade-in" onClick={(e) => e.stopPropagation()}>
@@ -81,7 +87,7 @@ export default function CartDrawer({
                 ))}
               </div>
 
-              {/* Summary Totals */}
+              {/* Summary Totals — Exact POS Calculations */}
               <div className="current-order-totals" style={{ marginTop: '16px' }}>
                 <div className="order-total-row">
                   <span>Items Subtotal</span>
@@ -91,9 +97,23 @@ export default function CartDrawer({
                   <span>Tax ({taxPercentage}%)</span>
                   <span>₹{cartTaxAmt.toFixed(2)}</span>
                 </div>
+                {hasRoundOff && (
+                  <div
+                    className="order-total-row"
+                    style={{
+                      color: cartRoundOffAmt > 0 ? '#10b981' : '#ef4444',
+                      fontWeight: 600,
+                    }}
+                  >
+                    <span>Round-Off ({cartRoundOffType || 'Round Up'})</span>
+                    <span>
+                      {cartRoundOffAmt > 0 ? '+' : ''}₹{cartRoundOffAmt.toFixed(2)}
+                    </span>
+                  </div>
+                )}
                 <div className="order-total-row grand">
                   <span>Total to Pay</span>
-                  <span>₹{cartGrandTotal.toFixed(2)}</span>
+                  <span>₹{displayTotal.toFixed(2)}</span>
                 </div>
               </div>
 
@@ -147,9 +167,9 @@ export default function CartDrawer({
                 <span>Sending Order to Kitchen…</span>
               </>
             ) : activeOrder ? (
-              `Add to Table Order · ₹${cartGrandTotal.toFixed(2)}`
+              `Add to Table Order · ₹${displayTotal.toFixed(2)}`
             ) : (
-              `Place Table Order · ₹${cartGrandTotal.toFixed(2)}`
+              `Place Table Order · ₹${displayTotal.toFixed(2)}`
             )}
           </button>
         </div>

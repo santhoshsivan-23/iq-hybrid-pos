@@ -103,6 +103,10 @@ export async function fetchCustomerSettings() {
   return apiRequest('/api/customer/settings');
 }
 
+export async function fetchSyncSettings() {
+  return apiRequest('/api/settings/sync');
+}
+
 export async function fetchTaxSettings() {
   return apiRequest('/api/settings/tax');
 }

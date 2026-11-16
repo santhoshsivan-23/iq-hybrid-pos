@@ -104,6 +104,7 @@ class OrderService {
     String? tableName,
     String orderType = typeQuickSale,
     String? customerName,
+    String? customerPhone,
     String paymentMethod = 'Cash',
     int? couponId,
     String? couponCode,
@@ -142,6 +143,8 @@ class OrderService {
               'table_name':     tableName,
               'order_type':     orderType,
               'customer_name':  customerName,
+              if (customerPhone != null && customerPhone.trim().isNotEmpty)
+                'customer_phone': customerPhone.trim(),
               'payment_method': paymentMethod,
               if (couponId != null && couponId > 0) 'coupon_id': couponId,
               if (couponCode != null && couponCode.trim().isNotEmpty)
@@ -542,6 +545,8 @@ class OrderService {
     String? couponCode,
     bool removeCoupon = false,
     int? shiftId,
+    String? customerName,
+    String? customerPhone,
   }) async {
     // If Primary POS is completing this order, pre-mark as printed to prevent socket race duplicates
     if (newStatus == statusCompleted &&
@@ -573,6 +578,10 @@ class OrderService {
               if (couponCode != null && couponCode.trim().isNotEmpty)
                 'coupon_code': couponCode.trim().toUpperCase(),
               if (removeCoupon) 'remove_coupon': true,
+              if (customerName != null && customerName.trim().isNotEmpty)
+                'customer_name': customerName.trim(),
+              if (customerPhone != null && customerPhone.trim().isNotEmpty)
+                'customer_phone': customerPhone.trim(),
             }),
           )
           .timeout(const Duration(seconds: 15));

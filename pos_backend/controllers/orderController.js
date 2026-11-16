@@ -380,6 +380,7 @@ async function createOrder(req, res) {
       table_name = null,
       order_type = 'QuickSale',
       customer_name = null,
+      customer_phone = null,
       payment_method = 'Cash',
       terminal_id = null,
       coupon_id = null,
@@ -474,6 +475,9 @@ async function createOrder(req, res) {
 
     // Customer + payment method resolution
     const customerVal = customer_name ? String(customer_name).trim().substring(0, 150) : (req.customer?.name ?? null);
+    const customerPhoneVal = customer_phone
+      ? String(customer_phone).trim().substring(0, 30)
+      : (req.customer?.phone ? String(req.customer.phone).trim().substring(0, 30) : null);
     const paymentChannel = req._paymentChannel || 'POS';
     const strictPayment = statusVal === 'Completed' || paymentChannel === 'Smart Ordering';
     const rawPaymentInput = req.body.payment_method !== undefined ? req.body.payment_method : (strictPayment ? null : payment_method);
@@ -576,14 +580,14 @@ async function createOrder(req, res) {
     const appliedCouponId = appliedCoupon ? appliedCoupon.id : null;
     const appliedCouponCode = appliedCoupon ? appliedCoupon.coupon_code : null;
 
-    // Apply Round-Off if order is completed
+    // Apply Round-Off matching POS calculation
     const roundOffSettings = await getBusinessRoundOffSettings(conn);
     let originalAmountVal = totalVal;
     let roundOffAmountVal = 0.0;
     let payableAmountVal = totalVal;
     let finalGrandTotalVal = totalVal;
 
-    if (statusVal === 'Completed') {
+    if (statusVal === 'Completed' || roundOffSettings.enabled || (req.body.round_off_amount !== undefined && Math.abs(parseFloat(req.body.round_off_amount)) > 0)) {
       const ro = computeRoundOff(totalVal, roundOffSettings);
       originalAmountVal = ro.original_amount;
       roundOffAmountVal = ro.round_off_amount;
@@ -622,7 +626,9 @@ async function createOrder(req, res) {
             original_amount = ?, round_off_amount = ?, payable_amount = ?,
             applied_coupon_id = ?, applied_coupon_code = ?,
             coupon_discount_amount = ?, coupon_deduction_mode = ?,
-            customer_name = COALESCE(?, customer_name), payment_method = ?,
+            customer_name = COALESCE(?, customer_name),
+            customer_phone = COALESCE(?, customer_phone),
+            payment_method = ?,
             terminal_id = COALESCE(terminal_id, ?), terminal_name = COALESCE(terminal_name, ?),
             terminal_type = COALESCE(terminal_type, ?),
             user_id = COALESCE(user_id, ?), username = COALESCE(username, ?),
@@ -633,7 +639,7 @@ async function createOrder(req, res) {
             taxPct, taxAmt, finalGrandTotalVal,
             originalAmountVal, roundOffAmountVal, payableAmountVal,
             appliedCouponId, appliedCouponCode, couponDiscountAmt, couponDeductionMode,
-            customerVal, paymentVal,
+            customerVal, customerPhoneVal, paymentVal,
             termId, termName, termType, userId, userName,
             cashShiftId,
             orderId,
@@ -663,9 +669,9 @@ async function createOrder(req, res) {
            applied_coupon_id, applied_coupon_code, coupon_discount_amount, coupon_deduction_mode,
            payment_status, order_status,
            floor_id, floor_name, table_id, table_name, order_type,
-           customer_name, payment_method,
+           customer_name, customer_phone, payment_method,
            terminal_id, terminal_name, terminal_type, user_id, username, cash_shift_id)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           finalOrderNum,
           businessId,
@@ -690,6 +696,7 @@ async function createOrder(req, res) {
           tName,
           typeVal,
           customerVal,
+          customerPhoneVal,
           paymentVal,
           termId,
           termName,
@@ -886,6 +893,7 @@ async function createOrder(req, res) {
         table_id: tId,
         table_name: tName,
         customer_name: customerVal,
+        customer_phone: customerPhoneVal,
         item_count: normalizedItems.length,
         subtotal: subtotalVal,
         discount_amount: discountAmt,
@@ -950,6 +958,7 @@ async function createOrder(req, res) {
         table_id: tId,
         table_name: tName,
         customer_name: customerVal,
+        customer_phone: customerPhoneVal,
         payment_method: paymentVal,
         items: normalizedItems,
       },
@@ -1482,10 +1491,19 @@ async function updateOrderStatus(req, res) {
       }
     }
 
+    const reqCustomerName = req.body?.customer_name !== undefined && req.body?.customer_name !== null
+      ? (String(req.body.customer_name).trim().substring(0, 150) || null)
+      : null;
+    const reqCustomerPhone = req.body?.customer_phone !== undefined && req.body?.customer_phone !== null
+      ? (String(req.body.customer_phone).trim().substring(0, 30) || null)
+      : null;
+
     await conn.execute(
       `UPDATE orders
           SET order_status = ?,
               payment_method = COALESCE(?, payment_method),
+              customer_name = COALESCE(?, customer_name),
+              customer_phone = COALESCE(?, customer_phone),
               cash_shift_id = COALESCE(?, cash_shift_id),
               subtotal = ?,
               discount_type = ?,
@@ -1507,6 +1525,8 @@ async function updateOrderStatus(req, res) {
       [
         order_status,
         nextPaymentMethod,
+        reqCustomerName,
+        reqCustomerPhone,
         attachShiftId,
         nextSubtotal,
         nextDiscountType,
@@ -1675,6 +1695,7 @@ async function updateOrderStatus(req, res) {
           table_id: ord.table_id,
           table_name: ord.table_name,
           customer_name: ord.customer_name,
+          customer_phone: ord.customer_phone,
           payment_method: ord.payment_method,
           order_type: ord.order_type,
           order_status: order_status,
@@ -1879,7 +1900,7 @@ async function claimKitchenBatch(req, res) {
     await conn.beginTransaction();
 
     const [orderRows] = await conn.execute(
-      'SELECT id, order_number, order_type, order_status, table_name, customer_name, terminal_name, created_at FROM orders WHERE id = ? FOR UPDATE',
+      'SELECT id, order_number, order_type, order_status, table_name, customer_name, customer_phone, terminal_name, created_at FROM orders WHERE id = ? FOR UPDATE',
       [orderId]
     );
     if (orderRows.length === 0) {
@@ -2235,6 +2256,7 @@ async function appendItemsToTableOrder(req, res) {
     const {
       items = [],
       customer_name = null,
+      customer_phone = null,
       payment_method = 'Cash',
       business_id: bodyBusinessId = null,
     } = req.body;
@@ -2395,7 +2417,28 @@ async function appendItemsToTableOrder(req, res) {
 
     const taxAmt = totals.tax_amount;
     const grandTotal = totals.grand_total;
+
+    // Apply Round-Off matching POS calculation
+    const roundOffSettings = await getBusinessRoundOffSettings(db);
+    let originalAmt = grandTotal;
+    let roundOffAmt = 0.00;
+    let payableAmt = grandTotal;
+    let finalGt = grandTotal;
+
+    if (roundOffSettings.enabled || (req.body.round_off_amount !== undefined && Math.abs(parseFloat(req.body.round_off_amount)) > 0)) {
+      const ro = computeRoundOff(grandTotal, roundOffSettings);
+      originalAmt = ro.original_amount;
+      roundOffAmt = ro.round_off_amount;
+      payableAmt = ro.payable_amount;
+      if (roundOffSettings.enabled) {
+        finalGt = payableAmt;
+      }
+    }
+
     const customerVal = customer_name ? String(customer_name).trim().substring(0, 150) : order.customer_name;
+    const customerPhoneVal = customer_phone
+      ? String(customer_phone).trim().substring(0, 30)
+      : (order.customer_phone || (req.customer?.phone ? String(req.customer.phone).trim().substring(0, 30) : null));
     const paymentVal = resolvedAppendPayment.name;
 
     await db.execute(
@@ -2405,13 +2448,14 @@ async function appendItemsToTableOrder(req, res) {
         tax_amount = ?,
         grand_total = ?,
         original_amount = ?,
-        round_off_amount = 0.00,
+        round_off_amount = ?,
         payable_amount = ?,
         applied_coupon_id = ?,
         applied_coupon_code = ?,
         coupon_discount_amount = ?,
         coupon_deduction_mode = ?,
         customer_name = COALESCE(?, customer_name),
+        customer_phone = COALESCE(?, customer_phone),
         payment_method = ?,
         order_status = 'KitchenIn'
        WHERE id = ?`,
@@ -2419,14 +2463,16 @@ async function appendItemsToTableOrder(req, res) {
         newSubtotal,
         totals.normal_discount_amount,
         taxAmt,
-        grandTotal,
-        grandTotal,
-        grandTotal,
+        finalGt,
+        originalAmt,
+        roundOffAmt,
+        payableAmt,
         appliedCoupon ? appliedCoupon.id : null,
         appliedCoupon ? appliedCoupon.coupon_code : null,
         totals.coupon_discount_amount,
         totals.deduction_mode,
         customerVal,
+        customerPhoneVal,
         paymentVal,
         orderId,
       ]
@@ -2449,6 +2495,7 @@ async function appendItemsToTableOrder(req, res) {
         tableId: tId,
         tableName: order.table_name,
         customerName: customerVal,
+        customerPhone: customerPhoneVal,
         items: existingItems,
       });
     } catch (kErr) {
@@ -2468,6 +2515,7 @@ async function appendItemsToTableOrder(req, res) {
       table_id: tId,
       table_name: order.table_name,
       customer_name: customerVal,
+      customer_phone: customerPhoneVal,
       payment_method: paymentVal,
       item_count: existingItems.length,
       items_added: items.length,

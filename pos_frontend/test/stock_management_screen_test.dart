@@ -749,4 +749,106 @@ void main() {
       expect(buttonSize.width, greaterThanOrEqualTo(38));
     });
   });
+
+  group('Stock Management Product Screen Sorting & Search Bar Enhancements', () {
+    testWidgets('Search icon is Green and TextField has centered placeholder alignment', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: StockManagementScreen(initialViewMode: StockViewMode.grid),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Verify search icon is Green (AppConstants.posGreen)
+      final searchIconFinder = find.byIcon(Icons.search_rounded);
+      expect(searchIconFinder, findsOneWidget);
+      final Icon searchIcon = tester.widget<Icon>(searchIconFinder);
+      expect(searchIcon.color, equals(AppConstants.posGreen));
+
+      // Verify TextField has textAlignVertical center
+      final textFieldFinder = find.byType(TextField);
+      expect(textFieldFinder, findsOneWidget);
+      final TextField textField = tester.widget<TextField>(textFieldFinder);
+      expect(textField.textAlignVertical, equals(TextAlignVertical.center));
+      expect(textField.decoration?.hintText, equals('Search product name...'));
+    });
+
+    testWidgets('Sorting dropdown is to the right of Grid/List toggle and switches between High to Low and Low to High', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: StockManagementScreen(initialViewMode: StockViewMode.grid),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Find Grid/List toggle and Sort dropdown
+      final viewToggleFinder = find.byTooltip('Grid view');
+      expect(viewToggleFinder, findsOneWidget);
+      final sortDropdownFinder = find.byTooltip('Sort by stock quantity');
+      expect(sortDropdownFinder, findsOneWidget);
+
+      // Verify Sort dropdown is to the right of Grid/List toggle
+      final toggleDx = tester.getTopLeft(viewToggleFinder).dx;
+      final sortDx = tester.getTopLeft(sortDropdownFinder).dx;
+      expect(sortDx, greaterThan(toggleDx));
+
+      // Default sort is High to Low
+      expect(find.text('High to Low'), findsOneWidget);
+
+      // Open sorting dropdown
+      await tester.tap(sortDropdownFinder);
+      await tester.pumpAndSettle();
+
+      // Verify options
+      expect(find.text('Low to High'), findsOneWidget);
+
+      // Select "Low to High"
+      await tester.tap(find.text('Low to High'));
+      await tester.pumpAndSettle();
+
+      // Dropdown now displays "Low to High"
+      expect(find.text('Low to High'), findsOneWidget);
+
+      // Preference saved
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('stock_product_sort_option'), equals('lowToHigh'));
+    });
+
+    testWidgets('Low to High sorts products with lowest stock first', (tester) async {
+      SharedPreferences.setMockInitialValues({'stock_product_sort_option': 'lowToHigh'});
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: StockManagementScreen(
+            initialViewMode: StockViewMode.grid,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // In Low to High, Chocolate Cake (stock 0) appears before Margherita Pizza (stock 25)
+      final cakeFinder = find.text('Chocolate Cake');
+      final pizzaFinder = find.text('Margherita Pizza');
+      expect(cakeFinder, findsOneWidget);
+      expect(pizzaFinder, findsOneWidget);
+
+      final cakeDx = tester.getTopLeft(cakeFinder).dx;
+      final pizzaDx = tester.getTopLeft(pizzaFinder).dx;
+      // In a 7-column grid on row 1, earlier item has smaller dx
+      expect(cakeDx, lessThan(pizzaDx));
+    });
+  });
 }

@@ -160,6 +160,7 @@ class ReceiptOrder {
   final String? orderType;
   final String? tableName;
   final String? customerName;
+  final String? customerPhone;
   final String? terminalName;
   final String? paymentMethod;
 
@@ -194,6 +195,7 @@ class ReceiptOrder {
     this.orderType,
     this.tableName,
     this.customerName,
+    this.customerPhone,
     this.terminalName,
     this.paymentMethod,
     this.couponName,
@@ -381,6 +383,7 @@ class ReceiptOrder {
       orderType: raw['order_type'] as String?,
       tableName: raw['table_name'] as String?,
       customerName: raw['customer_name'] as String?,
+      customerPhone: raw['customer_phone'] as String?,
       terminalName: raw['terminal_name'] as String?,
       paymentMethod: raw['payment_method'] as String?,
       couponName: cName,

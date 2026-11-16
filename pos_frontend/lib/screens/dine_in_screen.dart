@@ -31,6 +31,7 @@ import '../widgets/discount_dialog.dart';
 import '../widgets/payment_method_dialog.dart';
 import '../widgets/receipt_preview_dialog.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
+import '../widgets/customer_order_section.dart';
 
 import '../models/product_modifier_model.dart';
 import '../models/receipt_model.dart';
@@ -134,6 +135,8 @@ class _TableCartState {
   activeOrderId; // Existing KitchenIn order id for this table (null if new)
   String?
   activeOrderNumber; // Order number of that order — printed on the receipt
+  String? customerName;
+  String? customerPhone;
 
   bool get isMovedToKitchenIn => activeOrderId != null && activeOrderId! > 0;
 
@@ -646,6 +649,8 @@ class _DineInScreenState extends State<DineInScreen>
           ? AppConstants.parseInt(existing['id'])
           : null;
       state.activeOrderNumber = existing['order_number'] as String?;
+      state.customerName = existing['customer_name'] as String?;
+      state.customerPhone = existing['customer_phone'] as String?;
 
       // Clear in-memory cart to reload fresh items from active order
       state.items.clear();
@@ -721,6 +726,8 @@ class _DineInScreenState extends State<DineInScreen>
       state.kitchenSent = {};
       state.activeOrderId = null;
       state.activeOrderNumber = null;
+      state.customerName = null;
+      state.customerPhone = null;
       state.serverHadCoupon = false;
     }
 
@@ -1625,6 +1632,8 @@ class _DineInScreenState extends State<DineInScreen>
       floorName: table.floorName,
       tableId: table.id,
       tableName: table.tableName,
+      customerName: cartState.customerName,
+      customerPhone: cartState.customerPhone,
       couponId: cartState.appliedCoupon?.id,
       couponCode: cartState.appliedCoupon?.couponCode,
     );
@@ -1947,6 +1956,8 @@ class _DineInScreenState extends State<DineInScreen>
         couponId: cartState.appliedCoupon?.id,
         couponCode: cartState.appliedCoupon?.couponCode,
         removeCoupon: cartState.appliedCoupon == null && cartState.serverHadCoupon,
+        customerName: cartState.customerName,
+        customerPhone: cartState.customerPhone,
       );
     } else {
       // Direct checkout or table with newly added items: save changes.
@@ -1965,6 +1976,8 @@ class _DineInScreenState extends State<DineInScreen>
         floorName: table.floorName,
         tableId: table.id,
         tableName: table.tableName,
+        customerName: cartState.customerName,
+        customerPhone: cartState.customerPhone,
         paymentMethod: selectedPaymentMethod,
         couponId: cartState.appliedCoupon?.id,
         couponCode: cartState.appliedCoupon?.couponCode,
@@ -2032,6 +2045,8 @@ class _DineInScreenState extends State<DineInScreen>
         couponId: cartState.appliedCoupon?.id,
         couponCode: cartState.appliedCoupon?.couponCode,
         removeCoupon: cartState.appliedCoupon == null && cartState.serverHadCoupon,
+        customerName: cartState.customerName,
+        customerPhone: cartState.customerPhone,
       );
     }
 
@@ -4180,6 +4195,25 @@ class _DineInScreenState extends State<DineInScreen>
                         ),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 10),
+
+                  // Customer details section (Dotted Divider, Add Customer / Customer Details button, Customer Info / Walk-in)
+                  CustomerOrderSection(
+                    customerName: cartState.customerName,
+                    customerPhone: cartState.customerPhone,
+                    onCustomerChanged: (result) {
+                      setState(() {
+                        if (result.isRemoved) {
+                          cartState.customerName = null;
+                          cartState.customerPhone = null;
+                        } else {
+                          cartState.customerName = result.name;
+                          cartState.customerPhone = result.phone;
+                        }
+                        cartState.hasLocalEdits = true;
+                      });
+                    },
                   ),
                   const SizedBox(height: 10),
 

@@ -24,6 +24,7 @@ import '../widgets/receipt_preview_dialog.dart';
 import '../widgets/discount_dialog.dart';
 import '../widgets/payment_method_dialog.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
+import '../widgets/customer_order_section.dart';
 
 // ══════════════════════════════════════════════════════
 //  CART ITEM MODEL
@@ -108,6 +109,10 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
   // Coupon (only one coupon applied per order initially)
   CouponModel? _appliedCoupon;
+
+  // Customer Details (Walk-in by default)
+  String? _customerName;
+  String? _customerPhone;
 
   // Tax from settings
   double _taxPercentage = 5.0;
@@ -1561,6 +1566,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                       _discountType = 'none';
                       _discountValue = 0.0;
                       _appliedCoupon = null;
+                      _customerName = null;
+                      _customerPhone = null;
                     }),
                     child: Text(
                       'Clear All',
@@ -1779,6 +1786,24 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                         ),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 10),
+
+                  // Customer details section (Dotted Divider, Add Customer / Customer Details button, Customer Info / Walk-in)
+                  CustomerOrderSection(
+                    customerName: _customerName,
+                    customerPhone: _customerPhone,
+                    onCustomerChanged: (result) {
+                      setState(() {
+                        if (result.isRemoved) {
+                          _customerName = null;
+                          _customerPhone = null;
+                        } else {
+                          _customerName = result.name;
+                          _customerPhone = result.phone;
+                        }
+                      });
+                    },
                   ),
                   const SizedBox(height: 10),
 
@@ -2446,6 +2471,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
           ? OrderService.statusCompleted
           : OrderService.statusPending,
       orderType: OrderService.typeQuickSale,
+      customerName: _customerName,
+      customerPhone: _customerPhone,
       paymentMethod: selectedPaymentMethod,
       couponId: _appliedCoupon?.id,
       couponCode: _appliedCoupon?.couponCode,
@@ -2527,6 +2554,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         roundOffType: finalRoType,
         createdAt: DateTime.now(),
         orderType: OrderService.typeQuickSale,
+        customerName: _customerName,
+        customerPhone: _customerPhone,
         paymentMethod: isComplete ? selectedPaymentMethod : null,
         couponName: couponName,
         couponCode: couponCode,
@@ -2542,6 +2571,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         _discountType = 'none';
         _discountValue = 0.0;
         _appliedCoupon = null;
+        _customerName = null;
+        _customerPhone = null;
       });
 
       // Only a completed order prints. Pending orders are printed later,

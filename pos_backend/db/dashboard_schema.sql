@@ -16,9 +16,11 @@ USE pos_db;
 
 ALTER TABLE orders
   ADD COLUMN IF NOT EXISTS customer_name  VARCHAR(150) NULL,
+  ADD COLUMN IF NOT EXISTS customer_phone VARCHAR(30)  NULL,
   ADD COLUMN IF NOT EXISTS payment_method VARCHAR(50)  NOT NULL DEFAULT 'Cash';
 
 -- Index the timestamp: every dashboard query filters/sorts on it.
 CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders (created_at);
+CREATE INDEX IF NOT EXISTS idx_orders_customer_phone ON orders (customer_phone);
 
 SELECT 'Dashboard migration complete.' AS status;
