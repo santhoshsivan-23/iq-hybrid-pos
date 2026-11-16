@@ -1,3 +1,4 @@
+const QRCode = require('qrcode');
 const db = require('../config/db');
 
 /**
@@ -174,7 +175,63 @@ async function searchSmartOrderProducts(req, res) {
   }
 }
 
+// GET /api/smart-order/qr?mode=signup|takeaway
+async function getSmartOrderQR(req, res) {
+  try {
+    const { mode = 'signup' } = req.query;
+    const isTakeaway = String(mode).toLowerCase() === 'takeaway';
+
+    // Retrieve configured base URL
+    const [settingRows] = await db.execute(
+      "SELECT setting_value FROM settings WHERE setting_key = 'smart_ordering_base_url' LIMIT 1"
+    );
+    let baseUrl = 'http://localhost:5173';
+    if (settingRows.length > 0 && settingRows[0].setting_value) {
+      baseUrl = settingRows[0].setting_value.replace(/\/+$/, '');
+    }
+
+    const targetUrl = isTakeaway ? `${baseUrl}/?takeaway` : `${baseUrl}/?signup`;
+
+    // Fetch business / company name
+    const [userRows] = await db.execute(
+      "SELECT company_name FROM users WHERE role = 'Admin' AND company_name IS NOT NULL AND company_name != '' LIMIT 1"
+    );
+    const businessName = (userRows.length > 0 && userRows[0].company_name)
+      ? userRows[0].company_name
+      : 'Smart Ordering';
+
+    const qrDataUrl = await QRCode.toDataURL(targetUrl, {
+      width: 450,
+      margin: 2,
+      color: { dark: '#111827', light: '#FFFFFF' },
+    });
+
+    const qrSvg = await QRCode.toString(targetUrl, {
+      type: 'svg',
+      margin: 2,
+      color: { dark: '#111827', light: '#FFFFFF' },
+    });
+
+    return res.status(200).json({
+      success: true,
+      mode: isTakeaway ? 'Takeaway' : 'Sign Up',
+      business_name: businessName,
+      target_url: targetUrl,
+      qr_url: targetUrl,
+      qr_data_url: qrDataUrl,
+      qr_svg: qrSvg,
+    });
+  } catch (error) {
+    console.error('getSmartOrderQR error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to generate Smart Ordering QR code.',
+    });
+  }
+}
+
 module.exports = {
   getSmartOrderProducts,
   searchSmartOrderProducts,
+  getSmartOrderQR,
 };

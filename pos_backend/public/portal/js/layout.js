@@ -27,6 +27,7 @@
     { key: 'analytics', label: 'Analytics Dashboard', href: 'analytics.html' },
     { key: 'business-settings', label: 'Business Settings', href: 'business-settings.html' },
     { key: 'tables', label: 'Tables & QR Codes', href: 'tables.html' },
+    { key: 'smart-ordering', label: 'Smart Ordering', href: 'smart-ordering.html' },
     { key: 'customers', label: 'Customers', href: 'customers.html' },
     { key: 'coupons', label: 'Coupon Management', href: 'coupons.html' },
     { key: 'categories', label: 'Category Management', href: 'categories.html' },

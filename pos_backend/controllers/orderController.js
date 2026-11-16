@@ -88,7 +88,8 @@ async function resolvePaymentMethod(rawMethod, { channel = 'POS', strict = true,
   const match = rows.find(
     (r) =>
       String(r.name || '').trim().toLowerCase() === target ||
-      String(r.code || '').trim().toLowerCase() === target
+      String(r.code || '').trim().toLowerCase() === target ||
+      (target === 'card' && (String(r.code || '').toLowerCase() === 'card' || String(r.name || '').toLowerCase().includes('card')))
   );
 
   if (match) {
@@ -478,7 +479,7 @@ async function createOrder(req, res) {
     const customerPhoneVal = customer_phone
       ? String(customer_phone).trim().substring(0, 30)
       : (req.customer?.phone ? String(req.customer.phone).trim().substring(0, 30) : null);
-    const paymentChannel = req._paymentChannel || 'POS';
+    const paymentChannel = req._paymentChannel || (req.body && req.body.channel === 'Smart Ordering' ? 'Smart Ordering' : 'POS');
     const strictPayment = statusVal === 'Completed' || paymentChannel === 'Smart Ordering';
     const rawPaymentInput = req.body.payment_method !== undefined ? req.body.payment_method : (strictPayment ? null : payment_method);
     const resolvedPayment = await resolvePaymentMethod(rawPaymentInput, {
@@ -2549,6 +2550,26 @@ async function appendItemsToTableOrder(req, res) {
   }
 }
 
+// POST /api/orders/takeaway - Smart Ordering Takeaway (QuickSale Completed)
+async function createTakeawayOrder(req, res) {
+  req._paymentChannel = 'Smart Ordering';
+  if (!req.body) req.body = {};
+  req.body.channel = 'Smart Ordering';
+  req.body.order_type = 'QuickSale';
+  req.body.order_status = 'Completed';
+  req.body.payment_status = 'Paid';
+  req.body.table_id = null;
+  req.body.table_name = null;
+  req.body.floor_id = null;
+  req.body.floor_name = null;
+
+  if (!req.body.payment_method) {
+    req.body.payment_method = 'Card';
+  }
+
+  return createOrder(req, res);
+}
+
 // GET /api/orders/:id/refundable - Get order details with refundable items and balances
 async function getRefundableOrder(req, res) {
   try {
@@ -3171,6 +3192,7 @@ async function getOrderRefunds(req, res) {
 
 module.exports = {
   createOrder,
+  createTakeawayOrder,
   getOrders,
   getOrderStats,
   deleteCancelledOrders,

@@ -1,6 +1,14 @@
 import React from 'react';
+import {
+  HiXMark,
+  HiOutlineCreditCard,
+  HiOutlineBanknotes,
+  HiOutlineDevicePhoneMobile,
+  HiOutlineShoppingBag,
+} from 'react-icons/hi2';
 
 export default function CartDrawer({
+  isTakeaway = false,
   tableNameDisplay,
   activeOrder,
   cart = [],
@@ -23,6 +31,17 @@ export default function CartDrawer({
   onClose,
 }) {
   const displayTotal = cartPayableAmt || cartGrandTotal;
+
+  const renderPaymentIcon = (code = '') => {
+    const c = code.toLowerCase();
+    if (c.includes('cash')) return <HiOutlineBanknotes size={18} />;
+    if (c.includes('card')) return <HiOutlineCreditCard size={18} />;
+    if (c.includes('upi') || c.includes('qr') || c.includes('phone') || c.includes('pay')) {
+      return <HiOutlineDevicePhoneMobile size={18} />;
+    }
+    return <HiOutlineCreditCard size={18} />;
+  };
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-sheet animate-fade-in" onClick={(e) => e.stopPropagation()}>
@@ -30,18 +49,53 @@ export default function CartDrawer({
           <div>
             <h3 className="modal-sheet-title">Your Order Cart</h3>
             <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-              {tableNameDisplay} · {activeOrder ? 'Adding to Table Order' : 'New Table Session'}
+              {isTakeaway
+                ? 'Takeaway Order · Self Pickup'
+                : `${tableNameDisplay} · ${activeOrder ? 'Adding to Table Order' : 'New Table Session'}`}
             </span>
           </div>
           <button
-            style={{ background: 'none', border: 'none', fontSize: '20px', cursor: 'pointer' }}
+            style={{
+              background: '#f1f5f9',
+              border: 'none',
+              borderRadius: '50%',
+              width: '32px',
+              height: '32px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              color: '#64748b',
+            }}
             onClick={onClose}
+            aria-label="Close Cart"
           >
-            &times;
+            <HiXMark size={20} />
           </button>
         </div>
 
         <div className="modal-sheet-body">
+          {isTakeaway && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '8px 12px',
+                background: '#ecfdf5',
+                border: '1px solid #a7f3d0',
+                borderRadius: '10px',
+                color: '#065f46',
+                fontSize: '12.5px',
+                fontWeight: 700,
+                marginBottom: '14px',
+              }}
+            >
+              <HiOutlineShoppingBag size={18} color="#059669" />
+              <span>Takeaway Order · Will be marked Completed on Card Payment</span>
+            </div>
+          )}
+
           {orderError && <div className="auth-alert error">⚠️ {orderError}</div>}
 
           {cart.length === 0 ? (
@@ -119,7 +173,7 @@ export default function CartDrawer({
 
               {/* PAYMENT METHOD SELECTION */}
               <div style={{ marginTop: '20px' }}>
-                <div style={{ fontWeight: 700, fontSize: '14px', color: 'var(--text-main)' }}>
+                <div style={{ fontWeight: 700, fontSize: '14px', color: 'var(--text-main)', marginBottom: '8px' }}>
                   Select Payment Method:
                 </div>
                 {paymentMethods.length === 0 ? (
@@ -129,21 +183,17 @@ export default function CartDrawer({
                 ) : (
                   <div className="payment-methods-grid">
                     {paymentMethods.map((pm) => {
-                      const code = String(pm.code || '').toLowerCase();
-                      const icon = code.includes('cash')
-                        ? '💵'
-                        : code.includes('upi') || code.includes('qr')
-                          ? '📱'
-                          : code.includes('card')
-                            ? '💳'
-                            : '🏦';
+                      const isSelected = selectedPaymentMethod === pm.name;
                       return (
                         <div
                           key={pm.id}
-                          className={`payment-method-chip ${selectedPaymentMethod === pm.name ? 'selected' : ''}`}
+                          className={`payment-method-chip ${isSelected ? 'selected' : ''}`}
                           onClick={() => onSelectPaymentMethod(pm.name)}
+                          style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}
                         >
-                          <span style={{ fontSize: '16px' }}>{icon}</span>
+                          <span style={{ display: 'flex', alignItems: 'center', color: isSelected ? 'var(--primary)' : 'var(--text-muted)' }}>
+                            {renderPaymentIcon(pm.code || pm.name)}
+                          </span>
                           <span>{pm.name}</span>
                         </div>
                       );
@@ -160,11 +210,17 @@ export default function CartDrawer({
             className="submit-btn"
             disabled={cart.length === 0 || isPlacingOrder || paymentMethods.length === 0 || !selectedPaymentMethod}
             onClick={onPlaceOrder}
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
           >
             {isPlacingOrder ? (
               <>
                 <span className="spinner"></span>
-                <span>Sending Order to Kitchen…</span>
+                <span>{isTakeaway ? 'Completing Card Payment…' : 'Sending Order to Kitchen…'}</span>
+              </>
+            ) : isTakeaway ? (
+              <>
+                <HiOutlineCreditCard size={18} />
+                <span>Pay & Complete Order · ₹{displayTotal.toFixed(2)}</span>
               </>
             ) : activeOrder ? (
               `Add to Table Order · ₹${displayTotal.toFixed(2)}`

@@ -2,6 +2,7 @@ import React from 'react';
 import { HiOutlineUser, HiUser } from 'react-icons/hi2';
 
 export default function Header({
+  isTakeaway = false,
   tableId,
   tableNameDisplay,
   customer,
@@ -21,9 +22,23 @@ export default function Header({
         </div>
       </div>
 
-      {/* ── CENTER: Prominent Current Table Name ── */}
+      {/* ── CENTER: Prominent Current Table Name or Takeaway Pill ── */}
       <div className="header-center">
-        {tableId ? (
+        {isTakeaway ? (
+          <div
+            className="header-table-pill"
+            title="Takeaway Mode · Self Pickup"
+            style={{
+              borderColor: '#a7f3d0',
+              background: '#ecfdf5',
+              color: '#065f46',
+              boxShadow: '0 2px 6px rgba(16, 185, 129, 0.15)',
+            }}
+          >
+            <span className="table-pulse-dot" style={{ background: '#10b981' }} />
+            <span className="header-table-title" style={{ fontWeight: 800 }}>Takeaway</span>
+          </div>
+        ) : tableId ? (
           <div className="header-table-pill" title={`Ordering for ${tableNameDisplay}`}>
             <span className="table-pulse-dot" />
             <span className="header-table-title">{tableNameDisplay}</span>

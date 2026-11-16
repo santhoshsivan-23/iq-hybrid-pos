@@ -13,6 +13,7 @@ import {
   fetchProducts,
   searchProducts,
   submitTableOrder,
+  submitTakeawayOrder,
   customerRegister,
   customerLogin,
 } from './api/api';
@@ -45,11 +46,24 @@ import CurrentOrderView from './pages/CurrentOrderView';
 import TableAvailableView from './pages/TableAvailableView';
 import MenuOrderingView from './pages/MenuOrderingView';
 import AccountView from './pages/AccountView';
+import TakeawayOrderSuccessView from './pages/TakeawayOrderSuccessView';
+import SignUpView from './pages/SignUpView';
+import LoginView from './pages/LoginView';
 
 export default function App() {
+  // ── Takeaway Mode Detection (/?takeaway) ───────────────
+  const [isTakeaway, setIsTakeaway] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return params.has('takeaway') || params.get('mode') === 'takeaway';
+  });
+
   // ── 1. Table Detection ─────────────────────────────────
   const [tableId, setTableId] = useState(() => {
     const params = new URLSearchParams(window.location.search);
+    if (params.has('takeaway') || params.get('mode') === 'takeaway' || params.has('signup') || params.has('login')) {
+      return null;
+    }
     const paramId = params.get('tableId') || params.get('table') || params.get('tid');
     if (paramId && paramId.trim()) return paramId.trim();
 
@@ -59,7 +73,23 @@ export default function App() {
     return null;
   });
 
-  const [tableInfo, setTableInfo] = useState(null);
+  const [tableInfo, setTableInfo] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('takeaway') || params.get('mode') === 'takeaway' || params.has('signup') || params.has('login')) {
+      return { id: null, table_name: 'Takeaway', floor_name: 'Takeaway / Pickup' };
+    }
+    return null;
+  });
+
+  // Takeaway Completed Order State
+  const [completedTakeawayOrder, setCompletedTakeawayOrder] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem('smart_ordering_takeaway_order');
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
 
   // ── 2. Settings & Customer Auth ────────────────────────
   const [settings, setSettings] = useState(() => {
@@ -114,11 +144,28 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [authSuccess, setAuthSuccess] = useState('');
 
+  // Sign-Up / Login Transition State
+  const [authPrefill, setAuthPrefill] = useState({ phone: '', password: '' });
+  const [authNotice, setAuthNotice] = useState('');
+
   // ── 3. Active Order & View State ───────────────────────
   const [activeOrder, setActiveOrder] = useState(null);
-  // viewMode: 'no_table' | 'table_reserved' | 'table_available' | 'table_occupied' | 'current_order' | 'menu' | 'menu_continue' | 'account'
+  // viewMode: 'signup' | 'login' | 'no_table' | 'table_reserved' | 'table_available' | 'table_occupied' | 'current_order' | 'menu' | 'menu_continue' | 'account' | 'takeaway_success'
   const [viewMode, setViewMode] = useState(() => {
     const params = new URLSearchParams(window.location.search);
+    if (params.has('signup')) {
+      return 'signup';
+    }
+    if (params.has('login')) {
+      return 'login';
+    }
+    if (params.has('takeaway') || params.get('mode') === 'takeaway') {
+      try {
+        const savedOrder = sessionStorage.getItem('smart_ordering_takeaway_order');
+        if (savedOrder) return 'takeaway_success';
+      } catch {}
+      return 'menu';
+    }
     const paramId = params.get('tableId') || params.get('table') || params.get('tid');
     const match = window.location.pathname.match(/\/table\/(\d+)/);
     if (paramId || (match && match[1])) {
@@ -126,6 +173,31 @@ export default function App() {
     }
     return 'no_table';
   });
+
+  // Browser navigation sync (URL back/forward buttons)
+  useEffect(() => {
+    const handlePopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has('signup')) {
+        setViewMode('signup');
+      } else if (params.has('login')) {
+        setViewMode('login');
+      } else if (params.has('takeaway') || params.get('mode') === 'takeaway') {
+        setIsTakeaway(true);
+        setTableInfo({ id: null, table_name: 'Takeaway', floor_name: 'Takeaway / Pickup' });
+        setViewMode('menu');
+      } else {
+        const paramId = params.get('tableId') || params.get('table') || params.get('tid');
+        if (paramId) {
+          setIsTakeaway(false);
+          setTableId(paramId.trim());
+          setViewMode('table_available');
+        }
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   // ── 4. Categories & Products (20 per request) ──────────
   const [categories, setCategories] = useState([]);
@@ -176,13 +248,17 @@ export default function App() {
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed.payment_methods) && parsed.payment_methods.length > 0) {
+          const cardMethod = parsed.payment_methods.find(
+            (m) => (m.code && m.code.toLowerCase() === 'card') || m.name.toLowerCase().includes('card')
+          );
+          if (isTakeaway && cardMethod) return cardMethod.name;
           return parsed.payment_methods[0].name;
         }
       }
     } catch {
       // ignore
     }
-    return '';
+    return isTakeaway ? 'Card' : '';
   });
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
   const [orderError, setOrderError] = useState('');
@@ -255,8 +331,12 @@ export default function App() {
         if (smartOrderingMethods.length > 0) {
           setPaymentMethods(smartOrderingMethods);
           setSelectedPaymentMethod((prev) => {
+            const cardMethod = smartOrderingMethods.find(
+              (m) => (m.code && m.code.toLowerCase() === 'card') || m.name.toLowerCase().includes('card')
+            );
+            if (isTakeaway && cardMethod) return cardMethod.name;
             const stillValid = smartOrderingMethods.some((m) => m.name === prev);
-            return stillValid ? prev : smartOrderingMethods[0].name;
+            return stillValid ? prev : (cardMethod ? cardMethod.name : smartOrderingMethods[0].name);
           });
         }
 
@@ -266,7 +346,7 @@ export default function App() {
       console.warn('Sync settings load error:', err);
     }
     return null;
-  }, []);
+  }, [isTakeaway]);
 
   // ── 6. Initial Data Loaders ────────────────────────────
 
@@ -299,6 +379,15 @@ export default function App() {
 
   // Table Information
   useEffect(() => {
+    if (viewMode === 'signup' || viewMode === 'login') {
+      return;
+    }
+
+    if (isTakeaway) {
+      setTableInfo({ id: null, table_name: 'Takeaway', floor_name: 'Takeaway / Pickup' });
+      return;
+    }
+
     if (!tableId) {
       setTableInfo(null);
       setViewMode('no_table');
@@ -321,11 +410,11 @@ export default function App() {
       }
     }
     loadTable();
-  }, [tableId]);
+  }, [tableId, isTakeaway, viewMode]);
 
   // Active Table Order Check
   const checkActiveOrder = useCallback(async () => {
-    if (!tableId) return;
+    if (isTakeaway || !tableId || viewMode === 'signup' || viewMode === 'login') return;
     try {
       const data = await fetchActiveTableOrder(tableId);
       if (data.success && data.has_active_order && data.order) {
@@ -350,7 +439,7 @@ export default function App() {
     } catch (err) {
       console.warn('Active table order check error:', err);
     }
-  }, [tableId, tableInfo]);
+  }, [tableId, tableInfo, isTakeaway, viewMode]);
 
   useEffect(() => {
     checkActiveOrder();
@@ -359,16 +448,16 @@ export default function App() {
   // Passive 30 s fallback poll — primary updates arrive via Socket.IO;
   // this catches any edge cases where a push was missed (e.g. mid-reconnect).
   useEffect(() => {
-    if (!tableId) return;
+    if (isTakeaway || !tableId) return;
     const interval = setInterval(() => {
       checkActiveOrder();
     }, 30000);
     return () => clearInterval(interval);
-  }, [tableId, checkActiveOrder]);
+  }, [tableId, isTakeaway, checkActiveOrder]);
 
   // Real-time Socket.IO — only active when Delivery module is enabled
   useEffect(() => {
-    if (!tableId || !settings.enable_delivery_module) {
+    if (isTakeaway || !tableId || !settings.enable_delivery_module) {
       // Module is OFF: disconnect any leftover socket and skip.
       disconnectTableSocket();
       return;
@@ -418,7 +507,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       disconnectTableSocket();
     };
-  }, [tableId, settings.enable_delivery_module, checkActiveOrder]);
+  }, [tableId, isTakeaway, settings.enable_delivery_module, checkActiveOrder]);
 
   // Payment Methods (always synced exclusively from Admin Panel Smart Ordering config)
   const loadPaymentMethods = useCallback(async () => {
@@ -428,18 +517,22 @@ export default function App() {
         const methods = pmData.payment_methods;
         setPaymentMethods(methods);
         setSelectedPaymentMethod((prev) => {
-          if (methods.length === 0) return '';
+          if (methods.length === 0) return isTakeaway ? 'Card' : '';
+          const cardMethod = methods.find(
+            (m) => (m.code && m.code.toLowerCase() === 'card') || m.name.toLowerCase().includes('card')
+          );
+          if (isTakeaway && cardMethod) return cardMethod.name;
           const stillValid = methods.some((m) => m.name === prev);
-          return stillValid ? prev : methods[0].name;
+          return stillValid ? prev : (cardMethod ? cardMethod.name : methods[0].name);
         });
       } else {
         setPaymentMethods([]);
-        setSelectedPaymentMethod('');
+        setSelectedPaymentMethod(isTakeaway ? 'Card' : '');
       }
     } catch (err) {
       console.warn('Payment methods load error:', err);
     }
-  }, []);
+  }, [isTakeaway]);
 
   // Categories & Payment Methods
   useEffect(() => {
@@ -637,7 +730,7 @@ export default function App() {
     }
 
     const validPayment = paymentMethods.find((m) => m.name === selectedPaymentMethod);
-    if (!validPayment) {
+    if (!validPayment && !isTakeaway) {
       setOrderError(
         paymentMethods.length === 0
           ? 'No payment methods are currently available for Smart Ordering. Please contact restaurant staff.'
@@ -667,6 +760,45 @@ export default function App() {
         };
       });
 
+      // ── Takeaway Flow: POS Quick Sale Completion ──
+      if (isTakeaway) {
+        const chosenPayment = validPayment ? validPayment.name : (selectedPaymentMethod || 'Card');
+        const takeawayPayload = {
+          channel: 'Smart Ordering',
+          customer_name: customer.name,
+          customer_phone: customer.phone,
+          payment_method: chosenPayment,
+          items: orderItemsPayload,
+          subtotal: cartSubtotal,
+          tax_percentage: settings.tax_percentage,
+          tax_amount: cartTaxAmt,
+          original_amount: cartOriginalAmt,
+          round_off_amount: cartRoundOffAmt,
+          round_off_type: cartRoundOffType,
+          payable_amount: cartPayableAmt,
+          grand_total: cartGrandTotal,
+          order_type: 'QuickSale',
+          order_status: 'Completed',
+          payment_status: 'Paid',
+        };
+
+        const data = await submitTakeawayOrder(takeawayPayload, token);
+
+        if (data.success && data.order) {
+          setCart([]);
+          setShowCartDrawer(false);
+          setCompletedTakeawayOrder(data.order);
+          try {
+            sessionStorage.setItem('smart_ordering_takeaway_order', JSON.stringify(data.order));
+          } catch {}
+          setViewMode('takeaway_success');
+        } else {
+          setOrderError(data.message || 'Failed to place takeaway order.');
+        }
+        return;
+      }
+
+      // ── Dine-In Table Flow: Kitchen In ──
       const payload = {
         table_id: tableId,
         table_name: tableInfo?.table_name || `Table ${tableId}`,
@@ -751,7 +883,9 @@ export default function App() {
       // Call sync settings API after login/register to store latest Tax, Round Off and Payment Mode
       await syncAppSettings();
 
-      checkActiveOrder();
+      if (!isTakeaway) {
+        checkActiveOrder();
+      }
     } catch (err) {
       console.error('Auth error:', err);
       setAuthError('Network error. Please try again.');
@@ -765,11 +899,64 @@ export default function App() {
     setToken('');
     localStorage.removeItem('smart_ordering_customer');
     localStorage.removeItem('smart_ordering_token');
-    setViewMode(tableId ? 'table_available' : 'no_table');
-    checkActiveOrder();
+    if (isTakeaway) {
+      setViewMode('menu');
+    } else {
+      setViewMode(tableId ? 'table_available' : 'no_table');
+      checkActiveOrder();
+    }
   };
 
-  const tableNameDisplay = tableInfo?.table_name || (tableId ? `Table ${tableId}` : 'Table —');
+  // ── 8b. Sign-Up & Login Page Handlers (/?signup & /?login) ──
+  const handleRegisterSuccess = ({ phone, password }) => {
+    setAuthPrefill({ phone, password });
+    setAuthNotice('Registration successful! Please log in with your newly created credentials.');
+    setViewMode('login');
+    try {
+      window.history.pushState(null, '', '/?login');
+    } catch {}
+  };
+
+  const handleGoToLogin = () => {
+    setViewMode('login');
+    setAuthNotice('');
+    try {
+      window.history.pushState(null, '', '/?login');
+    } catch {}
+  };
+
+  const handleGoToSignUp = () => {
+    setViewMode('signup');
+    setAuthNotice('');
+    try {
+      window.history.pushState(null, '', '/?signup');
+    } catch {}
+  };
+
+  const handleLoginSuccess = async (loggedInCustomer, authToken) => {
+    setCustomer(loggedInCustomer);
+    setToken(authToken);
+    try {
+      localStorage.setItem('smart_ordering_customer', JSON.stringify(loggedInCustomer));
+      localStorage.setItem('smart_ordering_token', authToken);
+    } catch {}
+
+    // Fetch and store latest Tax, Round Off and Payment Mode
+    await syncAppSettings();
+
+    // Automatically redirect the user to the Takeaway screen
+    setIsTakeaway(true);
+    setTableInfo({ id: null, table_name: 'Takeaway', floor_name: 'Takeaway / Pickup' });
+    setViewMode('menu');
+    setAuthNotice('');
+    try {
+      window.history.pushState(null, '', '/?takeaway');
+    } catch {}
+  };
+
+  const tableNameDisplay = (viewMode === 'signup' || viewMode === 'login' || isTakeaway)
+    ? 'Takeaway'
+    : (tableInfo?.table_name || (tableId ? `Table ${tableId}` : 'Table —'));
 
   // Group products by category when "All" is selected
   const groupedProducts = (() => {
@@ -803,6 +990,7 @@ export default function App() {
         tableId={tableId}
         tableNameDisplay={tableNameDisplay}
         customer={customer}
+        isTakeaway={isTakeaway || viewMode === 'signup' || viewMode === 'login'}
         onOpenAccount={() => {
           if (customer) {
             setViewMode('account');
@@ -812,22 +1000,49 @@ export default function App() {
         }}
         onOpenAuth={() => setShowAuthModal(true)}
         onOpenMenu={() => {
-          if (tableId) setViewMode(activeOrder ? 'menu_continue' : 'menu');
+          if (tableId || isTakeaway) {
+            setViewMode(isTakeaway ? 'menu' : (activeOrder ? 'menu_continue' : 'menu'));
+          } else if (viewMode === 'signup' || viewMode === 'login') {
+            setIsTakeaway(true);
+            setViewMode('menu');
+            try {
+              window.history.pushState(null, '', '/?takeaway');
+            } catch {}
+          }
         }}
       />
 
       {/* ── MAIN CONTENT ── */}
       <main className="main-content">
+        {/* State: Sign-Up Page (/?signup) */}
+        {viewMode === 'signup' && (
+          <SignUpView
+            onRegisterSuccess={handleRegisterSuccess}
+            onGoToLogin={handleGoToLogin}
+          />
+        )}
+
+        {/* State: Login Page (/?login) */}
+        {viewMode === 'login' && (
+          <LoginView
+            initialPhone={authPrefill.phone}
+            initialPassword={authPrefill.password}
+            registrationNotice={authNotice}
+            onLoginSuccess={handleLoginSuccess}
+            onGoToSignUp={handleGoToSignUp}
+          />
+        )}
+
         {/* State 0: No Table Specified / Base QR Scan Only Screen */}
-        {viewMode === 'no_table' && <NoTableScanView />}
+        {viewMode === 'no_table' && !isTakeaway && <NoTableScanView />}
 
         {/* State 0b: Table is Reserved */}
-        {viewMode === 'table_reserved' && !activeOrder && (
+        {viewMode === 'table_reserved' && !isTakeaway && !activeOrder && (
           <TableReservedView tableNameDisplay={tableNameDisplay} />
         )}
 
         {/* State 1: Table Occupied */}
-        {viewMode === 'table_occupied' && !customer && (
+        {viewMode === 'table_occupied' && !isTakeaway && !customer && (
           <TableOccupiedView
             tableNameDisplay={tableNameDisplay}
             onOpenLogin={() => setShowAuthModal(true)}
@@ -835,7 +1050,7 @@ export default function App() {
         )}
 
         {/* State 2: Current Order */}
-        {viewMode === 'current_order' && activeOrder && (
+        {viewMode === 'current_order' && !isTakeaway && activeOrder && (
           <CurrentOrderView
             tableNameDisplay={tableNameDisplay}
             activeOrder={activeOrder}
@@ -844,7 +1059,7 @@ export default function App() {
         )}
 
         {/* State 3: Table Available */}
-        {viewMode === 'table_available' && !activeOrder && (
+        {viewMode === 'table_available' && !isTakeaway && !activeOrder && (
           <TableAvailableView
             tableNameDisplay={tableNameDisplay}
             onStartNewOrder={() => {
@@ -886,25 +1101,44 @@ export default function App() {
             tableNameDisplay={tableNameDisplay}
             tableId={tableId}
             onLogout={handleLogout}
-            onBackToMenu={() => setViewMode(activeOrder ? 'menu_continue' : 'menu')}
+            onBackToMenu={() => setViewMode(isTakeaway ? 'menu' : (activeOrder ? 'menu_continue' : 'menu'))}
+          />
+        )}
+
+        {/* State 6: Takeaway Order Completed Success View */}
+        {viewMode === 'takeaway_success' && completedTakeawayOrder && (
+          <TakeawayOrderSuccessView
+            order={completedTakeawayOrder}
+            onStartNewOrder={() => {
+              setCompletedTakeawayOrder(null);
+              try {
+                sessionStorage.removeItem('smart_ordering_takeaway_order');
+              } catch {}
+              setCart([]);
+              setViewMode('menu');
+            }}
           />
         )}
       </main>
 
       {/* ── FIXED BOTTOM NAVIGATION (Menu | Cart | Account) ── */}
-      {tableId && viewMode !== 'no_table' && viewMode !== 'table_reserved' && (
+      {(tableId || isTakeaway) &&
+        viewMode !== 'no_table' &&
+        viewMode !== 'table_reserved' &&
+        viewMode !== 'signup' &&
+        viewMode !== 'login' && (
         <BottomNav
           currentView={viewMode}
           cartItemCount={cartItemCount}
-          hasActiveOrder={!!activeOrder}
+          hasActiveOrder={!isTakeaway && !!activeOrder}
           onNavigateMenu={() => {
             setShowCartDrawer(false);
-            setViewMode(activeOrder ? 'menu_continue' : 'menu');
+            setViewMode(isTakeaway ? 'menu' : (activeOrder ? 'menu_continue' : 'menu'));
           }}
           onNavigateCart={() => {
             if (cart.length > 0) {
               setShowCartDrawer(true);
-            } else if (activeOrder) {
+            } else if (!isTakeaway && activeOrder) {
               setShowCartDrawer(false);
               setViewMode('current_order');
             } else {
@@ -941,6 +1175,7 @@ export default function App() {
 
       {showCartDrawer && (
         <CartDrawer
+          isTakeaway={isTakeaway}
           tableNameDisplay={tableNameDisplay}
           activeOrder={activeOrder}
           cart={cart}

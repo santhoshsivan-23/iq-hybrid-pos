@@ -150,6 +150,17 @@ export async function submitTableOrder(tableId, payload, token = '') {
   });
 }
 
+export async function submitTakeawayOrder(payload, token = '') {
+  return apiRequest('/api/orders/takeaway', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function customerRegister(payload) {
   return apiRequest('/api/customer/register', {
     method: 'POST',

@@ -3,6 +3,7 @@ const router  = express.Router();
 const { attachUser } = require('../middleware/attachUser');
 const {
   createOrder,
+  createTakeawayOrder,
   getOrders,
   getOrderStats,
   deleteCancelledOrders,
@@ -33,6 +34,7 @@ router.delete('/cancelled',           deleteCancelledOrders);
 // Active Table Order routes for Smart Ordering
 router.get('/active-table/:tableId',  getActiveOrderByTable);
 router.post('/append-table/:tableId', appendItemsToTableOrder);
+router.post('/takeaway',              createTakeawayOrder);
 
 router.get('/:id',                    getOrderById);
 router.delete('/:id',                 deleteOrderById);

@@ -546,6 +546,18 @@ async function ensurePaymentMethodsSchema() {
         "UPDATE payment_methods SET is_permanent = 1 WHERE LOWER(code) = 'cash' OR LOWER(TRIM(name)) = 'cash'"
       );
     }
+
+    // Ensure Card method exists and is enabled for Both (POS & Smart Ordering)
+    const [cardRows] = await db.execute(
+      "SELECT id FROM payment_methods WHERE LOWER(code) = 'card' OR LOWER(TRIM(name)) = 'card' OR LOWER(TRIM(name)) LIKE '%card%' LIMIT 1"
+    );
+    if (cardRows.length === 0) {
+      await db.execute(
+        `INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent)
+         VALUES ('Card', 'card', 1, 2, 'Both', 0)`
+      );
+      console.log('🛠️  Inserted default Card payment method');
+    }
   } catch (error) {
     console.error('⚠️  ensurePaymentMethodsSchema failed:', error.message);
   }
