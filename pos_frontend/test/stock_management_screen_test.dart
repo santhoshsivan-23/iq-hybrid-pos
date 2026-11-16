@@ -631,4 +631,122 @@ void main() {
       expect(lsaDy, equals(ssDy));
     });
   });
+
+  group('Stock Management Products Screen Enhancements (Grid/List Toggle, 7-Column Grid, 40-Page Pagination)', () {
+    testWidgets('Grid / List view toggle switches between Grid layout and List layout', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: StockManagementScreen(initialViewMode: StockViewMode.grid),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Initially in Grid View
+      expect(find.byType(GridView), findsOneWidget);
+      expect(find.text('PRODUCT'), findsNothing);
+
+      // Verify toggle button exists between status filter and refresh button
+      final listViewBtn = find.byTooltip('List view');
+      expect(listViewBtn, findsOneWidget);
+
+      // Tap List View toggle
+      await tester.tap(listViewBtn);
+      await tester.pumpAndSettle();
+
+      // Now in List View
+      expect(find.byType(GridView), findsNothing);
+      expect(find.text('PRODUCT'), findsOneWidget);
+      expect(find.text('CATEGORY'), findsOneWidget);
+      expect(find.text('PRICE'), findsOneWidget);
+      expect(find.text('CURRENT STOCK'), findsOneWidget);
+      expect(find.text('STATUS'), findsOneWidget);
+      expect(find.text('ACTION'), findsOneWidget);
+
+      // Verify list rows with Update buttons
+      expect(find.text('Update'), findsNWidgets(4));
+
+      // Verify preference saved in SharedPreferences
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('stock_product_display_mode'), equals('list'));
+
+      // Tap Grid View toggle
+      final gridViewBtn = find.byTooltip('Grid view');
+      expect(gridViewBtn, findsOneWidget);
+      await tester.tap(gridViewBtn);
+      await tester.pumpAndSettle();
+
+      // Back in Grid View
+      expect(find.byType(GridView), findsOneWidget);
+      expect(find.text('PRODUCT'), findsNothing);
+      expect(prefs.getString('stock_product_display_mode'), equals('grid'));
+    });
+
+    testWidgets('Retains view preference from SharedPreferences on opening', (tester) async {
+      SharedPreferences.setMockInitialValues({'stock_product_display_mode': 'list'});
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: StockManagementScreen(initialViewMode: StockViewMode.grid),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Automatically loaded List view because of saved preference
+      expect(find.text('PRODUCT'), findsOneWidget);
+      expect(find.text('CURRENT STOCK'), findsOneWidget);
+      expect(find.byType(GridView), findsNothing);
+    });
+
+    testWidgets('Grid View displays 7 products per row on large displays', (tester) async {
+      SharedPreferences.setMockInitialValues({'stock_product_display_mode': 'grid'});
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: StockManagementScreen(initialViewMode: StockViewMode.grid),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final gridFinder = find.byType(GridView);
+      expect(gridFinder, findsOneWidget);
+      final GridView gridView = tester.widget<GridView>(gridFinder);
+      final delegate = gridView.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
+      expect(delegate.crossAxisCount, equals(7));
+    });
+
+    testWidgets('Pagination limit is 40 and pagination button height is at least 38px', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: StockManagementScreen(initialViewMode: StockViewMode.grid),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Info text shows "Showing 1 – 4 of 4 products"
+      expect(find.text('Showing 1 – 4 of 4 products'), findsOneWidget);
+
+      // Numbered button "1" is present with height >= 38
+      final page1Finder = find.widgetWithText(TextButton, '1');
+      expect(page1Finder, findsOneWidget);
+      final buttonSize = tester.getSize(page1Finder);
+      expect(buttonSize.height, greaterThanOrEqualTo(38));
+      expect(buttonSize.width, greaterThanOrEqualTo(38));
+    });
+  });
 }

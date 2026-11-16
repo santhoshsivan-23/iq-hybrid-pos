@@ -1,5 +1,6 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../constants/app_constants.dart';
 import '../models/category_model.dart';
@@ -14,6 +15,11 @@ import '../widgets/stock_update_dialog.dart';
 enum StockViewMode {
   analytics, // Left: Summary / Analytics view
   grid,      // Right: Stock Items / Products grid view
+}
+
+enum ProductDisplayMode {
+  grid, // Grid view of products
+  list, // List / table view of products
 }
 
 /// Stock Management screen displaying product inventory in a grid,
@@ -35,6 +41,8 @@ class StockManagementScreen extends StatefulWidget {
 
 class _StockManagementScreenState extends State<StockManagementScreen> {
   late StockViewMode _viewMode;
+  ProductDisplayMode _displayMode = ProductDisplayMode.grid;
+  static const String _prefProductDisplayMode = 'stock_product_display_mode';
 
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode();
@@ -43,17 +51,50 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
   String _selectedCategory = 'All';
   String _selectedStatus = 'All';
   int _currentPage = 1;
-  static const int _pageSize = 15;
+  static const int _pageSize = 40;
   static const int _lowStockLimit = 10;
 
   @override
   void initState() {
     super.initState();
     _viewMode = widget.initialViewMode;
+    _loadDisplayModePreference();
     _searchController.addListener(_onSearchQueryChanged);
     ProductCatalog.instance.addListener(_onCatalogChanged);
     // Ensure SQLite cache is loaded without issuing network product requests
     ProductCatalog.instance.ensureLoaded();
+  }
+
+  Future<void> _loadDisplayModePreference() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedMode = prefs.getString(_prefProductDisplayMode);
+      if (savedMode != null && mounted) {
+        setState(() {
+          _displayMode = savedMode == 'list'
+              ? ProductDisplayMode.list
+              : ProductDisplayMode.grid;
+        });
+      }
+    } catch (e) {
+      debugPrint('Failed to load stock display mode pref: $e');
+    }
+  }
+
+  Future<void> _setDisplayMode(ProductDisplayMode mode) async {
+    if (_displayMode == mode) return;
+    setState(() {
+      _displayMode = mode;
+    });
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _prefProductDisplayMode,
+        mode == ProductDisplayMode.list ? 'list' : 'grid',
+      );
+    } catch (e) {
+      debugPrint('Failed to save stock display mode pref: $e');
+    }
   }
 
   @override
@@ -225,9 +266,11 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
                             _buildFiltersBar(categories: categories),
                             const SizedBox(height: 14),
 
-                            // Product Grid
+                            // Product Grid or List View
                             if (filtered.isEmpty)
                               _buildEmptyState()
+                            else if (_displayMode == ProductDisplayMode.list)
+                              _buildProductList(pagedProducts)
                             else
                               _buildProductGrid(pagedProducts),
 
@@ -896,6 +939,8 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
           ),
         );
 
+        final viewToggle = _buildDisplayModeToggle();
+
         if (isNarrow) {
           return Column(
             children: [
@@ -906,6 +951,8 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
                   Expanded(child: categoryPopup),
                   const SizedBox(width: 8),
                   Expanded(child: statusPopup),
+                  const SizedBox(width: 8),
+                  viewToggle,
                   const SizedBox(width: 8),
                   refreshBtn,
                 ],
@@ -922,10 +969,77 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
             const SizedBox(width: 10),
             statusPopup,
             const SizedBox(width: 10),
+            viewToggle,
+            const SizedBox(width: 10),
             refreshBtn,
           ],
         );
       },
+    );
+  }
+
+  Widget _buildDisplayModeToggle() {
+    return Container(
+      height: 40,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppConstants.posBorderMedium),
+        boxShadow: const [
+          BoxShadow(
+            color: Color.fromRGBO(0, 0, 0, 0.03),
+            blurRadius: 4,
+            offset: Offset(0, 1),
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.all(3),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildDisplayModeBtn(
+            mode: ProductDisplayMode.grid,
+            icon: Icons.grid_view_rounded,
+            tooltip: 'Grid view',
+          ),
+          const SizedBox(width: 2),
+          _buildDisplayModeBtn(
+            mode: ProductDisplayMode.list,
+            icon: Icons.view_list_rounded,
+            tooltip: 'List view',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDisplayModeBtn({
+    required ProductDisplayMode mode,
+    required IconData icon,
+    required String tooltip,
+  }) {
+    final isActive = _displayMode == mode;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: () => _setDisplayMode(mode),
+        borderRadius: BorderRadius.circular(7),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          width: 34,
+          height: 34,
+          decoration: BoxDecoration(
+            color: isActive ? AppConstants.posGreen : Colors.transparent,
+            borderRadius: BorderRadius.circular(7),
+          ),
+          alignment: Alignment.center,
+          child: Icon(
+            icon,
+            size: 18,
+            color: isActive ? Colors.white : AppConstants.posTextMedium,
+          ),
+        ),
+      ),
     );
   }
 
@@ -985,10 +1099,10 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
   Widget _buildProductGrid(List<ProductModel> products) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        int crossAxisCount = 5;
-        if (constraints.maxWidth < 700) {
+        int crossAxisCount = 7;
+        if (constraints.maxWidth < 650) {
           crossAxisCount = 2;
-        } else if (constraints.maxWidth < 1050) {
+        } else if (constraints.maxWidth < 950) {
           crossAxisCount = 4;
         }
 
@@ -1000,7 +1114,7 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
             crossAxisCount: crossAxisCount,
             crossAxisSpacing: 8,
             mainAxisSpacing: 8,
-            childAspectRatio: 0.88,
+            childAspectRatio: 0.82,
           ),
           itemBuilder: (context, index) {
             return _buildProductCard(products[index]);
@@ -1010,35 +1124,350 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
     );
   }
 
+  Widget _buildProductList(List<ProductModel> products) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final content = Container(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppConstants.posBorderMedium),
+            boxShadow: const [
+              BoxShadow(
+                color: Color.fromRGBO(0, 0, 0, 0.03),
+                blurRadius: 4,
+                offset: Offset(0, 1),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              _buildProductListHeader(),
+              ListView.separated(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: products.length,
+                separatorBuilder: (context, index) => const Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: AppConstants.posBorderMedium,
+                ),
+                itemBuilder: (context, index) {
+                  return _buildProductListRow(products[index]);
+                },
+              ),
+            ],
+          ),
+        );
+
+        if (constraints.maxWidth < 700) {
+          return SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 700),
+              child: content,
+            ),
+          );
+        }
+        return content;
+      },
+    );
+  }
+
+  Widget _buildProductListHeader() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: const BoxDecoration(
+        color: Color(0xFFF9FAFB),
+        border: Border(
+          bottom: BorderSide(color: AppConstants.posBorderMedium),
+        ),
+      ),
+      child: const Row(
+        children: [
+          Expanded(
+            flex: 4,
+            child: Text(
+              'PRODUCT',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: AppConstants.posTextMedium,
+                letterSpacing: 0.5,
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(
+              'CATEGORY',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: AppConstants.posTextMedium,
+                letterSpacing: 0.5,
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(
+              'PRICE',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: AppConstants.posTextMedium,
+                letterSpacing: 0.5,
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(
+              'CURRENT STOCK',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: AppConstants.posTextMedium,
+                letterSpacing: 0.5,
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(
+              'STATUS',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: AppConstants.posTextMedium,
+                letterSpacing: 0.5,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 110,
+            child: Text(
+              'ACTION',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: AppConstants.posTextMedium,
+                letterSpacing: 0.5,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildProductListRow(ProductModel product) {
+    final status = getStatus(product);
+    final badge = _getStockBadgeStyle(status);
+
+    final Color stockColor;
+    final String stockText;
+    if (!product.trackStock) {
+      stockColor = AppConstants.posTextMedium;
+      stockText = 'Unlimited (∞)';
+    } else {
+      final s = product.stock ?? 0;
+      stockColor = (s == 0)
+          ? const Color(0xFFDC3545)
+          : (s <= _lowStockLimit)
+              ? const Color(0xFFE65C16)
+              : const Color(0xFF08734E);
+      stockText = '$s units';
+    }
+
+    return Material(
+      color: Colors.white,
+      child: InkWell(
+        onTap: () => _openStockModal(product),
+        hoverColor: const Color(0xFFF9FAFB),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: Row(
+            children: [
+              // Product Name & Image
+              Expanded(
+                flex: 4,
+                child: Row(
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: AppConstants.posBackground,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: AppConstants.posBorderMedium),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: ProductImage(
+                        product: product,
+                        fit: BoxFit.contain,
+                        fallback: const Center(
+                          child: Icon(
+                            Icons.inventory_2_outlined,
+                            size: 20,
+                            color: AppConstants.posTextLight,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            product.name,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: AppConstants.posTextDark,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            (product.sku != null && product.sku!.trim().isNotEmpty)
+                                ? 'SKU: ${product.sku}'
+                                : '#${product.id}',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: AppConstants.posTextLight,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              // Category
+              Expanded(
+                flex: 2,
+                child: Text(
+                  product.categoryName ?? '—',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: AppConstants.posTextDark,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+
+              // Price
+              Expanded(
+                flex: 2,
+                child: Text(
+                  formatCurrency(product.price),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+              ),
+
+              // Current Stock
+              Expanded(
+                flex: 2,
+                child: Row(
+                  children: [
+                    Icon(
+                      product.trackStock
+                          ? Icons.inventory_2_outlined
+                          : Icons.all_inclusive_rounded,
+                      size: 14,
+                      color: stockColor,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      stockText,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: stockColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              // Status Badge
+              Expanded(
+                flex: 2,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: badge.bg,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: badge.border),
+                    ),
+                    child: Text(
+                      '${badge.prefix}$status',
+                      style: TextStyle(
+                        color: badge.text,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
+              // Action Button
+              SizedBox(
+                width: 110,
+                height: 32,
+                child: OutlinedButton(
+                  onPressed: () => _openStockModal(product),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    side: const BorderSide(color: AppConstants.posGreen, width: 1.2),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7)),
+                    backgroundColor: Colors.white,
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.edit_note_rounded, size: 15, color: AppConstants.posGreen),
+                      SizedBox(width: 4),
+                      Text(
+                        'Update',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: AppConstants.posGreen,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildProductCard(ProductModel product) {
     final status = getStatus(product);
-
-    final Color badgeBg;
-    final Color badgeText;
-    final Color badgeBorder;
-    final String badgePrefix;
-
-    if (status == 'Untrackable') {
-      badgeBg = const Color(0xFFF3F4F6);
-      badgeText = const Color(0xFF4B5563);
-      badgeBorder = const Color(0xFFE5E7EB);
-      badgePrefix = '∞ ';
-    } else if (status == 'Out of Stock') {
-      badgeBg = const Color(0xFFFFE0E4);
-      badgeText = const Color(0xFFD60018);
-      badgeBorder = const Color(0xFFFF9CA7);
-      badgePrefix = '! ';
-    } else if (status == 'Low Stock') {
-      badgeBg = const Color(0xFFFFEDC9);
-      badgeText = const Color(0xFFB53B00);
-      badgeBorder = const Color(0xFFFFD16B);
-      badgePrefix = '⚠ ';
-    } else {
-      badgeBg = const Color(0xFFD9FBE8);
-      badgeText = const Color(0xFF006A37);
-      badgeBorder = const Color(0xFF55DFA0);
-      badgePrefix = '';
-    }
+    final badge = _getStockBadgeStyle(status);
 
     final Color stockColor;
     final String stockText;
@@ -1100,14 +1529,14 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                         decoration: BoxDecoration(
-                          color: badgeBg,
+                          color: badge.bg,
                           borderRadius: BorderRadius.circular(20),
-                          border: Border.all(color: badgeBorder),
+                          border: Border.all(color: badge.border),
                         ),
                         child: Text(
-                          '$badgePrefix$status',
+                          '${badge.prefix}$status',
                           style: TextStyle(
-                            color: badgeText,
+                            color: badge.text,
                             fontSize: 10,
                             fontWeight: FontWeight.w700,
                           ),
@@ -1240,7 +1669,7 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
         Text(
           infoText,
           style: const TextStyle(
-            fontSize: 11,
+            fontSize: 12,
             color: AppConstants.posTextMedium,
             fontWeight: FontWeight.w500,
           ),
@@ -1250,7 +1679,9 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
             // Previous Button
             if (totalPages > 1)
               _buildPageBtn(
+                icon: Icons.chevron_left_rounded,
                 label: '‹',
+                tooltip: 'Previous page',
                 isActive: false,
                 onTap: _currentPage > 1
                     ? () => setState(() => _currentPage--)
@@ -1271,7 +1702,9 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
             // Next Button
             if (totalPages > 1)
               _buildPageBtn(
+                icon: Icons.chevron_right_rounded,
                 label: '›',
+                tooltip: 'Next page',
                 isActive: false,
                 onTap: _currentPage < totalPages
                     ? () => setState(() => _currentPage++)
@@ -1284,35 +1717,113 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
   }
 
   Widget _buildPageBtn({
-    required String label,
+    String? label,
+    IconData? icon,
+    String? tooltip,
     required bool isActive,
     required VoidCallback? onTap,
   }) {
-    return Container(
-      margin: const EdgeInsets.only(left: 4),
-      width: 28,
-      height: 28,
+    final isDisabled = onTap == null;
+    final btn = Container(
+      margin: const EdgeInsets.only(left: 6),
+      constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
+      height: 38,
       child: TextButton(
         onPressed: onTap,
         style: TextButton.styleFrom(
-          padding: EdgeInsets.zero,
-          backgroundColor: isActive ? AppConstants.posGreen : Colors.white,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          backgroundColor: isActive
+              ? AppConstants.posGreen
+              : isDisabled
+                  ? const Color(0xFFF3F4F6)
+                  : Colors.white,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(7),
+            borderRadius: BorderRadius.circular(8),
             side: BorderSide(
-              color: isActive ? AppConstants.posGreen : AppConstants.posBorderMedium,
+              color: isActive
+                  ? AppConstants.posGreen
+                  : isDisabled
+                      ? AppConstants.posBorderMedium.withValues(alpha: 0.5)
+                      : AppConstants.posBorderMedium,
+              width: 1.0,
             ),
           ),
+          elevation: isActive ? 1 : 0,
         ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
-            color: isActive ? Colors.white : AppConstants.posTextDark,
-          ),
-        ),
+        child: icon != null
+            ? Icon(
+                icon,
+                size: 20,
+                color: isDisabled
+                    ? AppConstants.posTextLight
+                    : isActive
+                        ? Colors.white
+                        : AppConstants.posTextDark,
+              )
+            : Text(
+                label ?? '',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: isDisabled
+                      ? AppConstants.posTextLight
+                      : isActive
+                          ? Colors.white
+                          : AppConstants.posTextDark,
+                ),
+              ),
       ),
+    );
+
+    if (tooltip != null) {
+      return Tooltip(message: tooltip, child: btn);
+    }
+    return btn;
+  }
+}
+
+class _StockBadgeStyle {
+  final Color bg;
+  final Color text;
+  final Color border;
+  final String prefix;
+
+  const _StockBadgeStyle({
+    required this.bg,
+    required this.text,
+    required this.border,
+    required this.prefix,
+  });
+}
+
+_StockBadgeStyle _getStockBadgeStyle(String status) {
+  if (status == 'Untrackable') {
+    return const _StockBadgeStyle(
+      bg: Color(0xFFF3F4F6),
+      text: Color(0xFF4B5563),
+      border: Color(0xFFE5E7EB),
+      prefix: '∞ ',
+    );
+  } else if (status == 'Out of Stock') {
+    return const _StockBadgeStyle(
+      bg: Color(0xFFFFE0E4),
+      text: Color(0xFFD60018),
+      border: Color(0xFFFF9CA7),
+      prefix: '! ',
+    );
+  } else if (status == 'Low Stock') {
+    return const _StockBadgeStyle(
+      bg: Color(0xFFFFEDC9),
+      text: Color(0xFFB53B00),
+      border: Color(0xFFFFD16B),
+      prefix: '⚠ ',
+    );
+  } else {
+    return const _StockBadgeStyle(
+      bg: Color(0xFFD9FBE8),
+      text: Color(0xFF006A37),
+      border: Color(0xFF55DFA0),
+      prefix: '',
     );
   }
 }
