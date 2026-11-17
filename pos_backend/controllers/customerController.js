@@ -441,57 +441,60 @@ async function lookupCustomerByPhone(req, res) {
  */
 async function addCustomer(req, res) {
   try {
-    const { name, phone } = req.body;
-    if (!phone || String(phone).trim() === '') {
-      return res.status(400).json({ success: false, message: 'Phone number is required.' });
-    }
-    const cleanPhone = String(phone).trim();
-    const cleanName = (name && String(name).trim()) ? String(name).trim() : 'Customer';
+      const body = req.body || {};
+      const rawPhone = body.phone || req.query?.phone;
+      const rawName = body.name || req.query?.name;
 
-    const [existing] = await db.execute(
-      'SELECT id, name, phone, status FROM customers WHERE phone = ? LIMIT 1',
-      [cleanPhone]
-    );
-    if (existing.length > 0) {
-      if (cleanName && cleanName !== 'Customer' && existing[0].name !== cleanName) {
-        await db.execute('UPDATE customers SET name = ? WHERE id = ?', [cleanName, existing[0].id]);
-        existing[0].name = cleanName;
+      if (!rawPhone || String(rawPhone).trim() === '') {
+        return res.status(400).json({ success: false, message: 'Phone number is required.' });
       }
-      return res.status(200).json({
+      const cleanPhone = String(rawPhone).trim();
+      const cleanName = (rawName && String(rawName).trim()) ? String(rawName).trim() : 'Customer';
+
+      const [existing] = await db.execute(
+        'SELECT id, name, phone, status FROM customers WHERE phone = ? LIMIT 1',
+        [cleanPhone]
+      );
+      if (existing.length > 0) {
+        if (cleanName && cleanName !== 'Customer' && existing[0].name !== cleanName) {
+          await db.execute('UPDATE customers SET name = ? WHERE id = ?', [cleanName, existing[0].id]);
+          existing[0].name = cleanName;
+        }
+        return res.status(200).json({
+          success: true,
+          message: 'Customer found.',
+          customer: existing[0],
+        });
+      }
+
+      const [result] = await db.execute(
+        'INSERT INTO customers (name, phone, status) VALUES (?, ?, ?)',
+        [cleanName, cleanPhone, 'Active']
+      );
+
+      return res.status(201).json({
         success: true,
-        message: 'Customer found.',
-        customer: existing[0],
+        message: 'Customer added successfully.',
+        customer: {
+          id: result.insertId,
+          name: cleanName,
+          phone: cleanPhone,
+          status: 'Active',
+        },
       });
+    } catch (error) {
+      console.error('addCustomer error:', error);
+      return res.status(500).json({ success: false, message: 'Failed to add customer.' });
     }
-
-    const [result] = await db.execute(
-      'INSERT INTO customers (name, phone, status) VALUES (?, ?, ?)',
-      [cleanName, cleanPhone, 'Active']
-    );
-
-    return res.status(201).json({
-      success: true,
-      message: 'Customer added successfully.',
-      customer: {
-        id: result.insertId,
-        name: cleanName,
-        phone: cleanPhone,
-        status: 'Active',
-      },
-    });
-  } catch (error) {
-    console.error('addCustomer error:', error);
-    return res.status(500).json({ success: false, message: 'Failed to add customer.' });
   }
-}
 
 module.exports = {
-  getCustomerSettings,
-  registerCustomer,
-  loginCustomer,
-  getCustomerMe,
-  getAllCustomers,
-  deleteCustomer,
-  lookupCustomerByPhone,
-  addCustomer,
-};
+    getCustomerSettings,
+    registerCustomer,
+    loginCustomer,
+    getCustomerMe,
+    getAllCustomers,
+    deleteCustomer,
+    lookupCustomerByPhone,
+    addCustomer,
+  };

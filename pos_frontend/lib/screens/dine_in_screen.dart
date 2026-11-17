@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/category_model.dart';
@@ -32,6 +31,7 @@ import '../widgets/payment_method_dialog.dart';
 import '../widgets/receipt_preview_dialog.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
 import '../widgets/customer_order_section.dart';
+import '../widgets/smart_order_qr_dialog.dart';
 
 import '../models/product_modifier_model.dart';
 import '../models/receipt_model.dart';
@@ -235,6 +235,7 @@ class _DineInScreenState extends State<DineInScreen>
   // Configurable Grid Columns (3, 4, 5, 6, 7 per row)
   int _gridColumns = 4;
   bool _showProductImages = true;
+  bool _showPrintQrInCart = true;
 
   StreamSubscription<OrderEvent>? _orderSub;
   StreamSubscription<Map<String, dynamic>>? _tableSub;
@@ -589,6 +590,7 @@ class _DineInScreenState extends State<DineInScreen>
     final showImages = await SettingsService.instance.getShowProductImages();
     final fpMode = await SettingsService.instance.getFloorPlanMode();
     final viewPref = await SettingsService.instance.getDineInTableView();
+    final showQr = await SettingsService.instance.getShowPrintQrInCart();
 
     await FloorPlanState.instance.ensureLoaded();
 
@@ -604,6 +606,7 @@ class _DineInScreenState extends State<DineInScreen>
       _roundOffValue = roundOff.value;
       _gridColumns = cols;
       _showProductImages = showImages;
+      _showPrintQrInCart = showQr;
       _floorPlanMode = fpMode;
       _isFloorPlanView = (viewPref == SettingsService.kDineInViewFloorPlan);
       _floors = floors;
@@ -783,6 +786,161 @@ class _DineInScreenState extends State<DineInScreen>
 
   void _closeCart() {
     setState(() => _cartTable = null);
+  }
+
+  void _showTableQrDialog(TableModel table) {
+    SmartOrderQrDialog.show(
+      context: context,
+      title: '${table.tableName} · Smart Ordering QR',
+      subtitle: 'Scan to order from ${table.tableName} (${table.floorName ?? "Dine-In Area"})',
+      fetchQr: () => SettingsService.instance.getTableQR(table.id),
+      defaultUrl: 'http://localhost:5173/?tableId=${table.id}',
+      placardTitle: table.tableName,
+      placardSubtitle: (table.floorName != null && table.floorName!.isNotEmpty)
+          ? 'Floor: ${table.floorName}'
+          : 'Dine-In Area',
+      placardType: 'SMART ORDERING TABLE PLACARD',
+      fileNamePrefix: 'table-${table.id}-qr',
+    );
+  }
+
+  Future<void> _voidDineInOrder(TableModel table, _TableCartState cartState) async {
+    final orderNumber = cartState.activeOrderNumber ?? 'ORD-${table.tableName.replaceAll(' ', '')}';
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+        contentPadding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+        actionsPadding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: AppConstants.posRed.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.remove_shopping_cart_rounded, color: AppConstants.posRed, size: 22),
+            ),
+            const SizedBox(width: 12),
+            Text(
+              'Void Order',
+              style: GoogleFonts.inter(
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+                color: AppConstants.posTextDark,
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Are you sure you want to void this order for ${table.tableName}?',
+              style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEF2F2),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFFECACA)),
+              ),
+              child: Row(
+                children: [
+                  Text(
+                    'Order Number: ',
+                    style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
+                  ),
+                  Text(
+                    orderNumber,
+                    style: GoogleFonts.inter(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posRed,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'All items in this order will be cleared and the table will be released. This cannot be undone.',
+              style: GoogleFonts.inter(fontSize: 12.5, color: AppConstants.posTextMedium),
+            ),
+          ],
+        ),
+        actions: [
+          OutlinedButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            style: OutlinedButton.styleFrom(
+              side: const BorderSide(color: AppConstants.posBorderMedium),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            ),
+            child: Text(
+              'Cancel',
+              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.posRed,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+              elevation: 0,
+            ),
+            child: Text(
+              'Void Order',
+              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    // 1. Cancel order in backend if existing
+    if (cartState.activeOrderId != null && cartState.activeOrderId! > 0) {
+      try {
+        await OrderService.instance.updateOrderStatus(cartState.activeOrderId!, 'Cancelled');
+      } catch (e) {
+        debugPrint('DineIn: Failed to update order status to Cancelled: $e');
+      }
+    }
+
+    // 2. Release table in backend and local state
+    try {
+      await FloorTableService.instance.updateTableStatus(table.id, 'Available');
+      await FloorPlanState.instance.onTableReleased(tableId: table.id);
+    } catch (e) {
+      debugPrint('DineIn: Failed to release table: $e');
+    }
+
+    // 3. Clear cart state
+    setState(() {
+      _tableCartMap.remove(table.id);
+      _closeCart();
+    });
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Order #$orderNumber for ${table.tableName} has been voided.'),
+          backgroundColor: AppConstants.posRed,
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
   }
 
   // ── CART OPERATIONS ──────────────────────────────────────────
@@ -3914,7 +4072,7 @@ class _DineInScreenState extends State<DineInScreen>
         children: [
           // Table info header
           Container(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             decoration: const BoxDecoration(
               color: Color(0xFFECFDF5),
               border: Border(bottom: BorderSide(color: Color(0xFFD1FAE5))),
@@ -3927,18 +4085,18 @@ class _DineInScreenState extends State<DineInScreen>
                   message: 'Back to tables',
                   child: InkWell(
                     onTap: _closeCart,
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(8),
                     child: Container(
-                      width: 36,
-                      height: 36,
+                      width: 32,
+                      height: 32,
                       decoration: BoxDecoration(
                         color: Colors.white,
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(8),
                         border: Border.all(color: AppConstants.posGreenBorder),
                       ),
                       child: const Icon(
                         Icons.arrow_back_rounded,
-                        size: 19,
+                        size: 18,
                         color: AppConstants.posGreenDark,
                       ),
                     ),
@@ -3967,24 +4125,57 @@ class _DineInScreenState extends State<DineInScreen>
                     ],
                   ),
                 ),
-                if (_currentCart.isNotEmpty)
-                  GestureDetector(
-                    onTap: () => setState(() {
-                      cartState.hasLocalEdits = true;
-                      cartState.items.clear();
-                      cartState.discountType = 'none';
-                      cartState.discountValue = 0.0;
-                      cartState.appliedCoupon = null;
-                    }),
-                    child: Text(
-                      'Clear',
-                      style: GoogleFonts.inter(
-                        fontSize: 12.5,
-                        color: AppConstants.posRed,
-                        fontWeight: FontWeight.w600,
+                if (_showPrintQrInCart)
+                  Tooltip(
+                    message: 'Print Smart Ordering QR Code',
+                    child: InkWell(
+                      onTap: () => _showTableQrDialog(table),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: AppConstants.posBorderMedium),
+                        ),
+                        child: const Icon(
+                          Icons.qr_code_2_rounded,
+                          size: 18,
+                          color: AppConstants.posGreenDark,
+                        ),
                       ),
                     ),
                   ),
+                if (_currentCart.isNotEmpty || cartState.isMovedToKitchenIn) ...[
+                  if (_showPrintQrInCart) const SizedBox(width: 8),
+                  InkWell(
+                    onTap: () => _voidDineInOrder(table, cartState),
+                    borderRadius: BorderRadius.circular(6),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF2F2),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: const Color(0xFFFECACA)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.delete_sweep_rounded, size: 15, color: AppConstants.posRed),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Void',
+                            style: GoogleFonts.inter(
+                              fontSize: 12.5,
+                              color: AppConstants.posRed,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),

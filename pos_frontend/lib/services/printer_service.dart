@@ -950,6 +950,78 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     );
   }
 
+  /// Directly sends a Smart Ordering QR Playcard to configured RPrinter(s).
+  ///
+  /// Prints the placard text and the QR code image / command directly to the thermal
+  /// receipt printer without saving or downloading any file to the device.
+  Future<PrintResult> printQrPlacard({
+    required String title,
+    required String subtitle,
+    required String qrUrl,
+    Uint8List? qrImageBytes,
+    String? restaurantName,
+    String? placardType,
+  }) async {
+    // 1. Identify configured Order Receipt printers (RPrinter)
+    final printers = await printersForRole(ReceiptRole.orderReceipt);
+    final targetPrinters = printers.isNotEmpty
+        ? printers
+        : (await list()).where((p) => p.isEnabled).toList();
+
+    if (targetPrinters.isEmpty) {
+      return const PrintResult(
+        success: false,
+        error: 'No active RPrinter configured. Please set up a printer under Settings > Printers.',
+      );
+    }
+
+    final bizName = (restaurantName != null && restaurantName.trim().isNotEmpty)
+        ? restaurantName.trim()
+        : 'IQ Restaurant POS';
+
+    final printed = <String>[];
+    final failures = <String>[];
+
+    for (final printer in targetPrinters) {
+      try {
+        final buffer = await buildQrPlacardBuffer(
+          businessName: bizName,
+          title: title,
+          subtitle: subtitle,
+          qrUrl: qrUrl,
+          qrImageBytes: qrImageBytes,
+          paperSize: printer.paperSize,
+          placardType: placardType,
+        );
+
+        if (printer.connectionType == 'lan') {
+          await sendToLanPrinter(printer.ipAddress, printer.port, buffer);
+        } else {
+          await sendRawToUsb(
+            deviceName: printer.usbDeviceKey ?? printer.printerName,
+            bytes: buffer,
+          );
+        }
+        printed.add(printer.printerName);
+      } catch (err) {
+        failures.add('${printer.printerName}: ${_message(err)}');
+      }
+    }
+
+    if (printed.isEmpty) {
+      return PrintResult(
+        success: false,
+        error: 'Printing failed: ${failures.join('; ')}',
+      );
+    }
+
+    return PrintResult(
+      success: true,
+      printerName: printed.join(', '),
+      error: failures.isEmpty ? null : 'Failed on: ${failures.join('; ')}',
+    );
+  }
+
   // ── SMALL PATH HELPERS (avoids a `path` package dependency) ───
 
   static String _message(Object err) {

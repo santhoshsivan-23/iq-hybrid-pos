@@ -220,6 +220,7 @@ class SettingsService {
   static const String prefSyncedSettingsJsonKey = 'synced_settings_json';
   static const String prefSyncedShiftIdKey = 'synced_cash_shift_id';
   static const String prefSyncedSettingsAt = 'synced_settings_at';
+  static const String prefShowPrintQrCartKey = 'show_print_qr_cart';
 
   /// Incremented whenever [syncSettings] updates local synced data.
   final ValueNotifier<int> syncRevision = ValueNotifier<int>(0);
@@ -737,10 +738,16 @@ class SettingsService {
   }
 
   // ── Combined single-round-trip fetch for Card 4 ───────────────────────────
-  /// Fetches register_with_password AND smart_ordering_base_url in one request.
-  /// Both values live in the same /api/settings response, so splitting them
-  /// into two sequential awaits was doubling the wait time unnecessarily.
-  Future<({bool registerWithPassword, String smartOrderingUrl})> getSmartOrderingSettings() async {
+  /// Fetches register_with_password, smart_ordering_base_url, and show_print_qr_cart.
+  Future<({bool registerWithPassword, String smartOrderingUrl, bool showPrintQrInCart})> getSmartOrderingSettings() async {
+    bool showPrintQr = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.containsKey(prefShowPrintQrCartKey)) {
+        showPrintQr = prefs.getBool(prefShowPrintQrCartKey) ?? true;
+      }
+    } catch (_) {}
+
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
       final response = await client
@@ -754,12 +761,75 @@ class SettingsService {
           final passStr = settings['register_with_password']?.toString() ?? 'false';
           final passReq = passStr == 'true' || passStr == '1';
           final url = settings['smart_ordering_base_url']?.toString() ?? 'http://localhost:5173';
-          return (registerWithPassword: passReq, smartOrderingUrl: url);
+          if (settings.containsKey('show_print_qr_cart')) {
+            final qrStr = settings['show_print_qr_cart']?.toString() ?? 'true';
+            showPrintQr = qrStr == 'true' || qrStr == '1';
+            try {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setBool(prefShowPrintQrCartKey, showPrintQr);
+            } catch (_) {}
+          }
+          return (registerWithPassword: passReq, smartOrderingUrl: url, showPrintQrInCart: showPrintQr);
         }
       }
     } catch (_) {}
     // Defaults when the backend is unreachable
-    return (registerWithPassword: false, smartOrderingUrl: 'http://localhost:5173');
+    return (registerWithPassword: false, smartOrderingUrl: 'http://localhost:5173', showPrintQrInCart: showPrintQr);
+  }
+
+  /// Get show print QR icon in cart setting (defaults to true)
+  Future<bool> getShowPrintQrInCart() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.containsKey(prefShowPrintQrCartKey)) {
+        return prefs.getBool(prefShowPrintQrCartKey) ?? true;
+      }
+    } catch (_) {}
+
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 4));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(response.body) as Map<String, dynamic>;
+        if (body['success'] == true) {
+          final settings = body['settings'] as Map<String, dynamic>? ?? {};
+          if (settings.containsKey('show_print_qr_cart')) {
+            final val = settings['show_print_qr_cart']?.toString();
+            final boolVal = val == 'true' || val == '1';
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setBool(prefShowPrintQrCartKey, boolVal);
+            return boolVal;
+          }
+        }
+      }
+    } catch (_) {}
+
+    return true;
+  }
+
+  /// Save show print QR icon in cart setting
+  Future<bool> setShowPrintQrInCart(bool enabled) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(prefShowPrintQrCartKey, enabled);
+
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+      final response = await client.post(
+        uri,
+        headers: AppConstants.jsonHeaders,
+        body: jsonEncode({
+          'setting_key': 'show_print_qr_cart',
+          'setting_value': enabled ? 'true' : 'false',
+        }),
+      ).timeout(const Duration(seconds: 10));
+
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      syncRevision.value++;
+      return body['success'] == true;
+    } catch (_) {
+      syncRevision.value++;
+      return true; // Local preference succeeded
+    }
   }
 
   /// Save Smart Ordering base web URL
@@ -776,6 +846,7 @@ class SettingsService {
       ).timeout(const Duration(seconds: 10));
 
       final body = jsonDecode(response.body) as Map<String, dynamic>;
+      syncRevision.value++;
       return body['success'] == true;
     } catch (_) {
       return false;
@@ -786,6 +857,18 @@ class SettingsService {
   Future<Map<String, dynamic>?> getTableQR(int tableId) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$tableId/qr');
+      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body) as Map<String, dynamic>;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Fetch Smart Ordering QR details (Takeaway or Sign Up) from backend
+  Future<Map<String, dynamic>?> getSmartOrderQR({String mode = 'takeaway'}) async {
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/smart-order/qr?mode=$mode');
       final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
       if (response.statusCode == 200) {
         return jsonDecode(response.body) as Map<String, dynamic>;

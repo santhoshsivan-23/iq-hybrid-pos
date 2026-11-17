@@ -25,6 +25,7 @@ import '../widgets/discount_dialog.dart';
 import '../widgets/payment_method_dialog.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
 import '../widgets/customer_order_section.dart';
+import '../widgets/smart_order_qr_dialog.dart';
 
 // ══════════════════════════════════════════════════════
 //  CART ITEM MODEL
@@ -102,6 +103,17 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   // Configurable Grid Columns (3, 4, 5, 6, 7 per row)
   int _gridColumns = 4;
   bool _showProductImages = true;
+  bool _showPrintQrInCart = true;
+
+  // Order session number for Quick Sale
+  String? _currentOrderNumber;
+
+  void _ensureOrderNumber() {
+    if (_currentOrderNumber == null) {
+      final millis = DateTime.now().millisecondsSinceEpoch.toString();
+      _currentOrderNumber = 'QS-${millis.substring(millis.length - 6)}';
+    }
+  }
 
   // Discount
   String _discountType = 'none'; // 'none' | 'fixed' | 'percentage'
@@ -190,6 +202,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     final roundOff = await SettingsService.instance.getRoundOffSettings();
     final cols = await SettingsService.instance.getProductGridColumns();
     final showImages = await SettingsService.instance.getShowProductImages();
+    final showQr = await SettingsService.instance.getShowPrintQrInCart();
 
     if (!mounted) return;
 
@@ -200,6 +213,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       _roundOffValue = roundOff.value;
       _gridColumns = cols;
       _showProductImages = showImages;
+      _showPrintQrInCart = showQr;
       _settingsLoaded = true;
     });
   }
@@ -312,6 +326,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     List<ProductModifierModel>? chosenModifiers,
     int quantity = 1,
   ]) {
+    _ensureOrderNumber();
     // The overlay already blocks the tap; this is the guarantee. Quantity
     // steppers on a cart line and the modifier popup both land here too, so a
     // dish that sells out while an order is open cannot be topped up.
@@ -1516,6 +1531,149 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   //  CART PANEL
   // ══════════════════════════════════════════════════
 
+  void _showTakeawayQrDialog() {
+    SmartOrderQrDialog.show(
+      context: context,
+      title: 'Takeaway · Smart Ordering QR',
+      subtitle: 'Scan to place online takeaway orders',
+      fetchQr: () => SettingsService.instance.getSmartOrderQR(mode: 'takeaway'),
+      defaultUrl: 'http://localhost:5173/?takeaway',
+      placardTitle: 'TAKEAWAY ORDER',
+      placardSubtitle: 'Scan with your phone camera to order online',
+      placardType: 'SMART ORDERING TAKEAWAY PLACARD',
+      fileNamePrefix: 'takeaway-qr',
+    );
+  }
+
+  Future<void> _voidQuickSaleOrder() async {
+    if (_cart.isEmpty) return;
+
+    final orderNumber = _currentOrderNumber ??
+        'QS-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}';
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+        contentPadding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+        actionsPadding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: AppConstants.posRed.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.remove_shopping_cart_rounded, color: AppConstants.posRed, size: 22),
+            ),
+            const SizedBox(width: 12),
+            Text(
+              'Void Order',
+              style: GoogleFonts.inter(
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+                color: AppConstants.posTextDark,
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Are you sure you want to void this Quick Sale order?',
+              style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEF2F2),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFFECACA)),
+              ),
+              child: Row(
+                children: [
+                  Text(
+                    'Order Number: ',
+                    style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
+                  ),
+                  Text(
+                    orderNumber,
+                    style: GoogleFonts.inter(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posRed,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'All items in this cart and any applied discounts or customer info will be cleared. This cannot be undone.',
+              style: GoogleFonts.inter(fontSize: 12.5, color: AppConstants.posTextMedium),
+            ),
+          ],
+        ),
+        actions: [
+          OutlinedButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            style: OutlinedButton.styleFrom(
+              side: const BorderSide(color: AppConstants.posBorderMedium),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            ),
+            child: Text(
+              'Cancel',
+              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.posRed,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+              elevation: 0,
+            ),
+            child: Text(
+              'Void Order',
+              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    setState(() {
+      _cart.clear();
+      _discountType = 'none';
+      _discountValue = 0.0;
+      _appliedCoupon = null;
+      _customerName = null;
+      _customerPhone = null;
+      _currentOrderNumber = null;
+    });
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Order #$orderNumber has been voided.'),
+          backgroundColor: AppConstants.posRed,
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
+  }
+
   Widget _buildCartPanel() {
     return Container(
       decoration: const BoxDecoration(
@@ -1526,31 +1684,28 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         children: [
           // Header
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             child: Row(
               children: [
                 Container(
-                  width: 36,
-                  height: 36,
+                  width: 32,
+                  height: 32,
                   decoration: BoxDecoration(
                     color: AppConstants.posGreenLight,
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(8),
                   ),
                   child: const Icon(
                     Icons.point_of_sale_rounded,
-                    size: 20,
+                    size: 18,
                     color: AppConstants.posGreen,
                   ),
                 ),
-                const SizedBox(width: 10),
-                // Flexible: "Clear All" only appears once the cart has an
-                // item, and on a narrow cart panel the two together overran
-                // the row. The title gives way rather than overflowing.
+                const SizedBox(width: 8),
                 Flexible(
                   child: Text(
                     'Quick Sale Cart',
                     style: GoogleFonts.inter(
-                      fontSize: 16,
+                      fontSize: 15,
                       fontWeight: FontWeight.w800,
                       color: AppConstants.posTextDark,
                     ),
@@ -1559,25 +1714,57 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                   ),
                 ),
                 const Spacer(),
-                if (_cart.isNotEmpty)
-                  GestureDetector(
-                    onTap: () => setState(() {
-                      _cart.clear();
-                      _discountType = 'none';
-                      _discountValue = 0.0;
-                      _appliedCoupon = null;
-                      _customerName = null;
-                      _customerPhone = null;
-                    }),
-                    child: Text(
-                      'Clear All',
-                      style: GoogleFonts.inter(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: AppConstants.posRed,
+                if (_showPrintQrInCart)
+                  Tooltip(
+                    message: 'Print Takeaway QR Code',
+                    child: InkWell(
+                      onTap: _showTakeawayQrDialog,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: AppConstants.posBorderMedium),
+                        ),
+                        child: const Icon(
+                          Icons.qr_code_2_rounded,
+                          size: 18,
+                          color: AppConstants.posGreenDark,
+                        ),
                       ),
                     ),
                   ),
+                if (_cart.isNotEmpty) ...[
+                  if (_showPrintQrInCart) const SizedBox(width: 8),
+                  InkWell(
+                    onTap: _voidQuickSaleOrder,
+                    borderRadius: BorderRadius.circular(6),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF2F2),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: const Color(0xFFFECACA)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.delete_sweep_rounded, size: 15, color: AppConstants.posRed),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Void',
+                            style: GoogleFonts.inter(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.posRed,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -2573,6 +2760,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         _appliedCoupon = null;
         _customerName = null;
         _customerPhone = null;
+        _currentOrderNumber = null;
       });
 
       // Only a completed order prints. Pending orders are printed later,

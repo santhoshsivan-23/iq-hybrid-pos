@@ -70,19 +70,18 @@ String itemRow(String qty, String name, String price, int width) {
   return '$qtyStr$nameStr $priceStr';
 }
 
-/// Rasterises the store logo into a `GS v 0` bit-image command.
+/// Rasterises any image into a `GS v 0` bit-image command.
 ///
-/// Port of `convertLogoToEscPos`: the source image is stretched to a fixed
-/// 160x160 px block (2 cm, divisible by 8) and thresholded to 1-bit using the
-/// same luminance/alpha rules as the Electron version.
-Future<Uint8List> convertLogoToEscPos(Uint8List? logoBytes) async {
-  if (logoBytes == null || logoBytes.isEmpty) return Uint8List(0);
+/// Divisible by 8 in width, thresholded to 1-bit monochrome using luminance/alpha.
+Future<Uint8List> convertImageToEscPos(
+  Uint8List? imageBytes, {
+  int targetWidth = 160,
+  int targetHeight = 160,
+}) async {
+  if (imageBytes == null || imageBytes.isEmpty) return Uint8List(0);
 
   try {
-    const targetWidth = 160; // 2cm = 160px (divisible by 8)
-    const targetHeight = 160; // 2cm = 160px
-
-    final buffer = await ui.ImmutableBuffer.fromUint8List(logoBytes);
+    final buffer = await ui.ImmutableBuffer.fromUint8List(imageBytes);
     final descriptor = await ui.ImageDescriptor.encoded(buffer);
     final codec = await descriptor.instantiateCodec(
       targetWidth: targetWidth,
@@ -99,8 +98,8 @@ Future<Uint8List> convertLogoToEscPos(Uint8List? logoBytes) async {
 
     final bitmap = byteData.buffer.asUint8List();
 
-    const width = targetWidth;
-    const height = targetHeight;
+    final width = targetWidth;
+    final height = targetHeight;
 
     final widthBytes = (width / 8).ceil();
     final xL = widthBytes % 256;
@@ -115,8 +114,6 @@ Future<Uint8List> convertLogoToEscPos(Uint8List? logoBytes) async {
     for (var y = 0; y < height; y++) {
       for (var x = 0; x < width; x++) {
         final offset = (y * width + x) * 4;
-        // dart:ui hands back RGBA; the Electron bitmap was BGRA. The channel
-        // values fed into the luminance formula below are the same either way.
         final r = bitmap[offset];
         final g = bitmap[offset + 1];
         final b = bitmap[offset + 2];
@@ -141,9 +138,128 @@ Future<Uint8List> convertLogoToEscPos(Uint8List? logoBytes) async {
     return _concat([header, data, _bytes('\n')]);
   } catch (err) {
     // ignore: avoid_print
-    print('Failed to convert logo to ESC/POS: $err');
+    print('Failed to convert image to ESC/POS: $err');
     return Uint8List(0);
   }
+}
+
+/// Rasterises the store logo into a `GS v 0` bit-image command.
+Future<Uint8List> convertLogoToEscPos(Uint8List? logoBytes) {
+  return convertImageToEscPos(logoBytes, targetWidth: 160, targetHeight: 160);
+}
+
+/// Generates ESC/POS standard QR code command bytes (GS ( k).
+Uint8List generateEscPosQrCode(String text, {int moduleSize = 8}) {
+  final textBytes = utf8.encode(text);
+  final len = textBytes.length + 3;
+  final pL = len % 256;
+  final pH = (len / 256).floor();
+
+  final bytes = <int>[];
+  // 1. Select Model: Model 2 (standard)
+  bytes.addAll([_gs, 0x28, 0x6b, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00]);
+  // 2. Set Module Size: moduleSize (1 to 16)
+  bytes.addAll([_gs, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x43, moduleSize.clamp(1, 16)]);
+  // 3. Set Error Correction Level: Level M (49 = '1')
+  bytes.addAll([_gs, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x45, 0x31]);
+  // 4. Store Data in Symbol Storage Area
+  bytes.addAll([_gs, 0x28, 0x6b, pL, pH, 0x31, 0x50, 0x30]);
+  bytes.addAll(textBytes);
+  // 5. Print Symbol
+  bytes.addAll([_gs, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x51, 0x30]);
+
+  return Uint8List.fromList(bytes);
+}
+
+/// Builds the raw ESC/POS byte stream for a Smart Ordering QR Playcard.
+Future<Uint8List> buildQrPlacardBuffer({
+  required String businessName,
+  required String title,
+  required String subtitle,
+  required String qrUrl,
+  Uint8List? qrImageBytes,
+  String paperSize = PaperSize.mm80,
+  String? placardType,
+}) async {
+  final width = charsPerLine[paperSize] ?? charsPerLine[PaperSize.mm80]!;
+  final sep = _bytes('${'-' * width}\n');
+  final dSep = _bytes('${'=' * width}\n');
+
+  final parts = <Uint8List>[
+    _init,
+    _alignCenter,
+  ];
+
+  if (businessName.trim().isNotEmpty) {
+    parts.addAll([
+      _sizeDouble,
+      _boldOn,
+      _bytes('${businessName.trim().toUpperCase()}\n'),
+      _sizeNormal,
+      _boldOff,
+      dSep,
+    ]);
+  }
+
+  final typeStr = (placardType ?? 'SMART ORDERING QR').toUpperCase();
+  parts.addAll([
+    _alignCenter,
+    _boldOn,
+    _bytes('$typeStr\n'),
+    _boldOff,
+    _sizeDouble,
+    _boldOn,
+    _bytes('${title.trim().toUpperCase()}\n'),
+    _sizeNormal,
+    _boldOff,
+  ]);
+
+  if (subtitle.trim().isNotEmpty) {
+    parts.addAll([
+      _bytes('${subtitle.trim()}\n'),
+    ]);
+  }
+
+  parts.add(sep);
+
+  // Rasterized QR Code image
+  if (qrImageBytes != null && qrImageBytes.isNotEmpty) {
+    final qrSize = paperSize == PaperSize.mm58 ? 240 : 288;
+    final qrBuffer = await convertImageToEscPos(
+      qrImageBytes,
+      targetWidth: qrSize,
+      targetHeight: qrSize,
+    );
+    if (qrBuffer.isNotEmpty) {
+      parts.addAll([_alignCenter, qrBuffer]);
+    }
+  } else {
+    // Native ESC/POS QR code fallback
+    final nativeQr = generateEscPosQrCode(qrUrl, moduleSize: paperSize == PaperSize.mm58 ? 6 : 8);
+    parts.addAll([_alignCenter, nativeQr, _bytes('\n')]);
+  }
+
+  final now = DateTime.now();
+  final dateTimeStr = 'Printed: ${formatReceiptDate(now)} ${formatReceiptTime(now)}';
+
+  parts.addAll([
+    sep,
+    _alignCenter,
+    _bytes('Scan with phone camera to view menu & order\n'),
+    _boldOn,
+    _bytes('$qrUrl\n'),
+    _boldOff,
+    sep,
+    _bytes('$dateTimeStr\n'),
+    _boldOn,
+    _bytes('Powered by IQ POS\n'),
+    _boldOff,
+    dSep,
+    _feed,
+    _cut,
+  ]);
+
+  return _concat(parts);
 }
 
 Uint8List _concat(List<Uint8List> parts) {

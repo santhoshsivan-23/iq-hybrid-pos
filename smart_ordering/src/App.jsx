@@ -81,6 +81,9 @@ export default function App() {
     return null;
   });
 
+  const tableInfoRef = useRef(tableInfo);
+  tableInfoRef.current = tableInfo;
+
   // Takeaway Completed Order State
   const [completedTakeawayOrder, setCompletedTakeawayOrder] = useState(() => {
     try {
@@ -173,6 +176,10 @@ export default function App() {
     }
     return 'no_table';
   });
+
+  const viewModeRef = useRef(viewMode);
+  viewModeRef.current = viewMode;
+  const isCheckingOrderRef = useRef(false);
 
   // Browser navigation sync (URL back/forward buttons)
   useEffect(() => {
@@ -379,7 +386,7 @@ export default function App() {
 
   // Table Information
   useEffect(() => {
-    if (viewMode === 'signup' || viewMode === 'login') {
+    if (viewModeRef.current === 'signup' || viewModeRef.current === 'login') {
       return;
     }
 
@@ -410,15 +417,28 @@ export default function App() {
       }
     }
     loadTable();
-  }, [tableId, isTakeaway, viewMode]);
+  }, [tableId, isTakeaway]);
 
   // Active Table Order Check
   const checkActiveOrder = useCallback(async () => {
-    if (isTakeaway || !tableId || viewMode === 'signup' || viewMode === 'login') return;
+    if (isTakeaway || !tableId || viewModeRef.current === 'signup' || viewModeRef.current === 'login') return;
+    if (isCheckingOrderRef.current) return;
+    isCheckingOrderRef.current = true;
     try {
       const data = await fetchActiveTableOrder(tableId);
-      if (data.success && data.has_active_order && data.order) {
-        setActiveOrder(data.order);
+      if (data && data.success && data.has_active_order && data.order) {
+        setActiveOrder((prev) => {
+          if (
+            prev &&
+            prev.id === data.order.id &&
+            prev.order_status === data.order.order_status &&
+            prev.payment_status === data.order.payment_status &&
+            prev.items?.length === data.order.items?.length
+          ) {
+            return prev;
+          }
+          return data.order;
+        });
 
         // If customer signed in, show Current Order; else show Table Occupied
         const storedCustomer = localStorage.getItem('smart_ordering_customer');
@@ -430,7 +450,7 @@ export default function App() {
       } else {
         // Table has no active order
         setActiveOrder(null);
-        if (tableInfo && tableInfo.status === 'Reserved') {
+        if (tableInfoRef.current && tableInfoRef.current.status === 'Reserved') {
           setViewMode('table_reserved');
         } else {
           setViewMode((current) => (current === 'menu' || current === 'account' ? current : 'table_available'));
@@ -438,8 +458,10 @@ export default function App() {
       }
     } catch (err) {
       console.warn('Active table order check error:', err);
+    } finally {
+      isCheckingOrderRef.current = false;
     }
-  }, [tableId, tableInfo, isTakeaway, viewMode]);
+  }, [tableId, isTakeaway]);
 
   useEffect(() => {
     checkActiveOrder();

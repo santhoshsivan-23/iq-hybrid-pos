@@ -158,6 +158,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _savedRegisterWithPassword = false;
   bool _draftRegisterWithPassword = false;
   String _savedSmartOrderingUrl = 'http://localhost:5173';
+  bool _savedShowPrintQrInCart = true;
+  bool _draftShowPrintQrInCart = true;
   final TextEditingController _smartOrderingUrlCtrl = TextEditingController();
   _CardFeedback? _smartOrderingFeedback;
 
@@ -1041,6 +1043,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _draftRegisterWithPassword = result.registerWithPassword;
         _savedSmartOrderingUrl = result.smartOrderingUrl;
         _smartOrderingUrlCtrl.text = result.smartOrderingUrl;
+        _savedShowPrintQrInCart = result.showPrintQrInCart;
+        _draftShowPrintQrInCart = result.showPrintQrInCart;
         _isLoadingSmartOrdering = false;
       });
     } catch (_) {
@@ -1058,7 +1062,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   bool get _isSmartOrderingDirty {
     return _draftRegisterWithPassword != _savedRegisterWithPassword ||
-        _smartOrderingUrlCtrl.text.trim() != _savedSmartOrderingUrl;
+        _smartOrderingUrlCtrl.text.trim() != _savedSmartOrderingUrl ||
+        _draftShowPrintQrInCart != _savedShowPrintQrInCart;
   }
 
   Future<void> _saveSmartOrderingSettings() async {
@@ -1069,13 +1074,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     final okPass = await SettingsService.instance.setRegisterWithPassword(_draftRegisterWithPassword);
     final okUrl = await SettingsService.instance.setSmartOrderingBaseUrl(_smartOrderingUrlCtrl.text.trim());
+    final okQr = await SettingsService.instance.setShowPrintQrInCart(_draftShowPrintQrInCart);
 
     if (!mounted) return;
     setState(() {
       _isSavingSmartOrdering = false;
-      if (okPass && okUrl) {
+      if (okPass && okUrl && okQr) {
         _savedRegisterWithPassword = _draftRegisterWithPassword;
         _savedSmartOrderingUrl = _smartOrderingUrlCtrl.text.trim();
+        _savedShowPrintQrInCart = _draftShowPrintQrInCart;
         _smartOrderingFeedback = const _CardFeedback('Smart Ordering settings saved successfully.');
       } else {
         _smartOrderingFeedback = const _CardFeedback('Could not save Smart Ordering settings.', isError: true);
@@ -3471,6 +3478,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         activeTrackColor: AppConstants.posGreen,
                         onChanged: (val) => setState(() {
                           _draftRegisterWithPassword = val;
+                          _smartOrderingFeedback = null;
+                        }),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF9FAFB),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFE5E7EB)),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Show Print QR Icon in Cart',
+                              style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              _draftShowPrintQrInCart
+                                  ? 'Enabled: Display the Print QR icon in Dine-In and Quick Sale Cart headers.'
+                                  : 'Disabled: Hide the Print QR icon from Dine-In and Quick Sale Cart headers.',
+                              style: GoogleFonts.inter(fontSize: 12.5, color: AppConstants.posTextMedium),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Switch(
+                        value: _draftShowPrintQrInCart,
+                        activeTrackColor: AppConstants.posGreen,
+                        onChanged: (val) => setState(() {
+                          _draftShowPrintQrInCart = val;
                           _smartOrderingFeedback = null;
                         }),
                       ),

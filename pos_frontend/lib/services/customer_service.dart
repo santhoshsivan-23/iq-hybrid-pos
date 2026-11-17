@@ -10,10 +10,10 @@ class CustomerService {
 
   http.Client client = http.Client();
 
-  Future<Map<String, String>> _headers() async {
+  Future<Map<String, String>> _headers({bool isJson = false}) async {
     final token = await AuthService.instance.getToken();
     return {
-      ...AppConstants.apiHeaders,
+      if (isJson) ...AppConstants.jsonHeaders else ...AppConstants.apiHeaders,
       if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
     };
   }
@@ -51,7 +51,7 @@ class CustomerService {
       final res = await client
           .post(
             uri,
-            headers: await _headers(),
+            headers: await _headers(isJson: true),
             body: jsonEncode({
               'name': cleanName.isEmpty ? 'Customer' : cleanName,
               'phone': cleanPhone,

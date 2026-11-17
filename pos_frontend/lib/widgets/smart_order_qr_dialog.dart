@@ -1,0 +1,347 @@
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:google_fonts/google_fonts.dart';
+
+import '../constants/app_constants.dart';
+import '../services/printer_service.dart';
+import '../services/receipt_service.dart';
+
+class SmartOrderQrDialog extends StatefulWidget {
+  final String title;
+  final String subtitle;
+  final Future<Map<String, dynamic>?> Function() fetchQr;
+  final String defaultUrl;
+  final String placardTitle;
+  final String placardSubtitle;
+  final String placardType;
+  final String fileNamePrefix;
+
+  const SmartOrderQrDialog({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.fetchQr,
+    required this.defaultUrl,
+    required this.placardTitle,
+    required this.placardSubtitle,
+    this.placardType = 'SMART ORDERING PLACARD',
+    required this.fileNamePrefix,
+  });
+
+  static Future<void> show({
+    required BuildContext context,
+    required String title,
+    required String subtitle,
+    required Future<Map<String, dynamic>?> Function() fetchQr,
+    required String defaultUrl,
+    required String placardTitle,
+    required String placardSubtitle,
+    String placardType = 'SMART ORDERING PLACARD',
+    required String fileNamePrefix,
+  }) {
+    return showDialog(
+      context: context,
+      builder: (ctx) => SmartOrderQrDialog(
+        title: title,
+        subtitle: subtitle,
+        fetchQr: fetchQr,
+        defaultUrl: defaultUrl,
+        placardTitle: placardTitle,
+        placardSubtitle: placardSubtitle,
+        placardType: placardType,
+        fileNamePrefix: fileNamePrefix,
+      ),
+    );
+  }
+
+  @override
+  State<SmartOrderQrDialog> createState() => _SmartOrderQrDialogState();
+}
+
+class _SmartOrderQrDialogState extends State<SmartOrderQrDialog> {
+  late Future<Map<String, dynamic>?> _qrFuture;
+  bool _isPrinting = false;
+  String? _loadedUrl;
+  String? _loadedQrDataUrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _qrFuture = widget.fetchQr();
+  }
+
+  Future<void> _handlePrint(String qrUrl, String? qrDataUrl) async {
+    setState(() => _isPrinting = true);
+    try {
+      Uint8List? qrImageBytes;
+      if (qrDataUrl != null && qrDataUrl.contains(',')) {
+        try {
+          qrImageBytes = base64Decode(qrDataUrl.split(',').last);
+        } catch (_) {}
+      }
+
+      final bizName = await ReceiptService.resolveBusinessName() ?? 'IQ Restaurant POS';
+      final res = await PrinterService.instance.printQrPlacard(
+        title: widget.placardTitle,
+        subtitle: widget.placardSubtitle,
+        qrUrl: qrUrl,
+        qrImageBytes: qrImageBytes,
+        restaurantName: bizName,
+        placardType: widget.placardType,
+      );
+
+      if (!mounted) return;
+
+      if (res.success) {
+        Navigator.pop(context);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('✅ QR Playcard sent directly to RPrinter (${res.printerName ?? "RPrinter"}).'),
+            backgroundColor: AppConstants.posGreenDark,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      } else {
+        setState(() => _isPrinting = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res.error ?? 'Failed to send to RPrinter.'),
+            backgroundColor: AppConstants.posRed,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isPrinting = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Printing error: $e'),
+            backgroundColor: AppConstants.posRed,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      titlePadding: const EdgeInsets.fromLTRB(20, 18, 16, 0),
+      contentPadding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
+      actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      title: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: AppConstants.posGreenLight,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Icon(Icons.qr_code_2_rounded, size: 22, color: AppConstants.posGreenDark),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.title,
+                  style: GoogleFonts.inter(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  widget.subtitle,
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    color: AppConstants.posTextMedium,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.close_rounded, size: 20, color: AppConstants.posTextMedium),
+            onPressed: () => Navigator.pop(context),
+            splashRadius: 18,
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 380,
+        child: FutureBuilder<Map<String, dynamic>?>(
+          future: _qrFuture,
+          builder: (ctx, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting) {
+              return const SizedBox(
+                height: 260,
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CircularProgressIndicator(color: AppConstants.posGreen),
+                      SizedBox(height: 14),
+                      Text('Generating QR Code...', style: TextStyle(fontSize: 13, color: AppConstants.posTextMedium)),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            final data = snapshot.data;
+            final qrDataUrl = data?['qr_data_url'] as String? ?? data?['qrCode'] as String?;
+            final qrUrl = data?['qr_url'] as String? ??
+                data?['target_url'] as String? ??
+                data?['url'] as String? ??
+                widget.defaultUrl;
+            _loadedUrl = qrUrl;
+            _loadedQrDataUrl = qrDataUrl;
+
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // QR Box
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFFE5E7EB)),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.04),
+                        blurRadius: 12,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: qrDataUrl != null && qrDataUrl.contains(',')
+                      ? Image.memory(
+                          base64Decode(qrDataUrl.split(',').last),
+                          width: 200,
+                          height: 200,
+                          fit: BoxFit.contain,
+                        )
+                      : Container(
+                          width: 200,
+                          height: 200,
+                          color: const Color(0xFFF9FAFB),
+                          child: const Center(
+                            child: Icon(Icons.qr_code_2_rounded, size: 100, color: AppConstants.posGreenDark),
+                          ),
+                        ),
+                ),
+                const SizedBox(height: 16),
+
+                // Link Display & Copy
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF9FAFB),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFE5E7EB)),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          qrUrl,
+                          style: GoogleFonts.robotoMono(
+                            fontSize: 11.5,
+                            color: AppConstants.posTextDark,
+                            fontWeight: FontWeight.w500,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      InkWell(
+                        onTap: () {
+                          Clipboard.setData(ClipboardData(text: qrUrl));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Link copied to clipboard!'),
+                              duration: Duration(seconds: 2),
+                            ),
+                          );
+                        },
+                        borderRadius: BorderRadius.circular(6),
+                        child: Container(
+                          padding: const EdgeInsets.all(5),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: AppConstants.posBorderMedium),
+                          ),
+                          child: const Icon(Icons.copy_rounded, size: 15, color: AppConstants.posGreenDark),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  'Customers can scan this QR code with their mobile device to view the menu and place orders.',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.inter(
+                    fontSize: 11.5,
+                    color: AppConstants.posTextMedium,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+      actions: [
+        OutlinedButton(
+          onPressed: () => Navigator.pop(context),
+          style: OutlinedButton.styleFrom(
+            side: const BorderSide(color: AppConstants.posBorderMedium),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          ),
+          child: Text(
+            'Close',
+            style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+          ),
+        ),
+        ElevatedButton.icon(
+          onPressed: _isPrinting
+              ? null
+              : () {
+                  final url = _loadedUrl ?? widget.defaultUrl;
+                  _handlePrint(url, _loadedQrDataUrl);
+                },
+          icon: _isPrinting
+              ? const SizedBox(
+                  width: 15,
+                  height: 15,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                )
+              : const Icon(Icons.print_rounded, size: 16, color: Colors.white),
+          label: Text(
+            _isPrinting ? 'Printing...' : 'Print QR Playcard',
+            style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white),
+          ),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFF0F766E),
+            elevation: 0,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          ),
+        ),
+      ],
+    );
+  }
+}
