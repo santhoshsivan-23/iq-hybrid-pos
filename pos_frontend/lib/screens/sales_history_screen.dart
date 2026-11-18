@@ -226,6 +226,9 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     final orderType  = order['order_type'] as String? ?? 'QuickSale';
     final floorName  = order['floor_name'] as String?;
     final tableName  = order['table_name'] as String?;
+    final customerId = order['customer_id'] != null ? AppConstants.parseInt(order['customer_id']) : null;
+    final customerName = order['customer_name'] as String?;
+    final customerCredits = order['customer_credits'] != null ? AppConstants.parseDouble(order['customer_credits']) : null;
 
     showDialog(
       context: context,
@@ -363,6 +366,9 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                           ? 'Dine-In · ${tableName ?? ''}'
                           : 'Quick Sale · Pending Order',
                       grandTotal: grandTotal,
+                      customerId: customerId,
+                      customerName: customerName,
+                      customerCredits: customerCredits,
                     );
                     if (chosenPayment == null || !mounted) return;
                     if (!RegisterClosedDialog.checkCanTransact(

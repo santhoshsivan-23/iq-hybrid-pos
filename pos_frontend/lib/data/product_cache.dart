@@ -105,8 +105,8 @@ abstract class ProductCache {
   ///
   /// Called before a read, so a till that has changed hands is not merely
   /// filtering the previous restaurant's menu out of its queries — it no longer
-  /// has it. The common case is that there is nothing to delete.
-  Future<void> retainOnly(String businessId);
+  /// has it. Returns true if rows belonging to another business were removed.
+  Future<bool> retainOnly(String businessId);
 
   /// Replaces one business's stored catalogue wholesale — the full-refresh path.
   ///
@@ -210,8 +210,10 @@ class InMemoryProductCache implements ProductCache {
   }
 
   @override
-  Future<void> retainOnly(String businessId) async {
+  Future<bool> retainOnly(String businessId) async {
+    final before = _byBusiness.length;
     _byBusiness.removeWhere((key, _) => key != businessId);
+    return _byBusiness.length < before;
   }
 
   @override

@@ -448,6 +448,56 @@ void main() {
       expect(directBytes, equals(lineBytes));
     });
 
+    test("buildShiftZReportLines for Today's Report omits Cash Float, Cash In, Cash Out and drawer calculation, showing only Cash Sales and Refunds", () {
+      final summary = Map<String, dynamic>.from(
+        _sampleTodaysPayload()['summary'] as Map,
+      );
+
+      final lines = buildShiftZReportLines(
+        businessName: 'IQ Bistro Test',
+        summary: summary,
+        isTodaysReport: true,
+      );
+
+      final textBlob = lines.map((l) => l.text).join('\n');
+
+      // Must NOT contain Cash Float / Cash In / Cash Out or drawer reconciliation
+      expect(textBlob, isNot(contains('Opening Float:')));
+      expect(textBlob, isNot(contains('Cash In')));
+      expect(textBlob, isNot(contains('Cash Out')));
+      expect(textBlob, isNot(contains('Expected in Drawer:')));
+      expect(textBlob, isNot(contains('Actual Counted Cash:')));
+      expect(textBlob, isNot(contains('Discrepancy (Variance):')));
+
+      // Must contain Cash Sales and Cash Refunds
+      expect(textBlob, contains('--- CASH RECONCILIATION ---'));
+      expect(textBlob, contains('(+) Cash Sales (4 orders):'));
+      expect(textBlob, contains('(-) Cash Refunds (1 refunds):'));
+    });
+
+    test('buildShiftZReportLines for standard Shift Z-Report retains Opening Float, Cash In, Cash Out, and Expected in Drawer', () {
+      final summary = Map<String, dynamic>.from(
+        _sampleTodaysPayload()['summary'] as Map,
+      );
+      summary['is_todays_report'] = false;
+      summary['shift_number'] = 'SHIFT-001';
+
+      final lines = buildShiftZReportLines(
+        businessName: 'IQ Bistro Test',
+        summary: summary,
+        isTodaysReport: false,
+      );
+
+      final textBlob = lines.map((l) => l.text).join('\n');
+
+      expect(textBlob, contains('Opening Float:'));
+      expect(textBlob, contains('(+) Cash In / Float In:'));
+      expect(textBlob, contains('(-) Cash Out / Payouts:'));
+      expect(textBlob, contains('(+) Cash Sales (4 orders):'));
+      expect(textBlob, contains('(-) Cash Refunds (1 refunds):'));
+      expect(textBlob, contains('Expected in Drawer:'));
+    });
+
     test('buildProductReportLines formats category headers, separators, refund quantities, and total sales', () {
       final payload = _sampleProductPayload();
       final lines = buildProductReportLines(
@@ -641,8 +691,12 @@ void main() {
       expect(find.byType(ThermalReceiptPreview), findsOneWidget);
       expect(find.textContaining('*** SHIFT Z-REPORT ***'), findsOneWidget);
       expect(find.textContaining('All Terminals (Consolidated)'), findsOneWidget);
-      expect(find.textContaining('Expected in Drawer:'), findsOneWidget);
-      expect(find.textContaining('Rs 4150.00'), findsWidgets);
+      expect(find.textContaining('Opening Float:'), findsNothing);
+      expect(find.textContaining('Cash In'), findsNothing);
+      expect(find.textContaining('Cash Out'), findsNothing);
+      expect(find.textContaining('Expected in Drawer:'), findsNothing);
+      expect(find.textContaining('(+) Cash Sales (4 orders):'), findsOneWidget);
+      expect(find.textContaining('(-) Cash Refunds (1 refunds):'), findsOneWidget);
       expect(find.textContaining('--- DISCOUNT ---'), findsOneWidget);
       expect(find.textContaining('--- COUPONS ---'), findsOneWidget);
       expect(find.textContaining('1. COUPON DISCOUNT'), findsOneWidget);

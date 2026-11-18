@@ -103,6 +103,7 @@ class OrderService {
     int? tableId,
     String? tableName,
     String orderType = typeQuickSale,
+    int? customerId,
     String? customerName,
     String? customerPhone,
     String paymentMethod = 'Cash',
@@ -142,6 +143,8 @@ class OrderService {
               'table_id':       tableId,
               'table_name':     tableName,
               'order_type':     orderType,
+              if (customerId != null && customerId > 0)
+                'customer_id':   customerId,
               'customer_name':  customerName,
               if (customerPhone != null && customerPhone.trim().isNotEmpty)
                 'customer_phone': customerPhone.trim(),
@@ -545,6 +548,7 @@ class OrderService {
     String? couponCode,
     bool removeCoupon = false,
     int? shiftId,
+    int? customerId,
     String? customerName,
     String? customerPhone,
   }) async {
@@ -578,6 +582,8 @@ class OrderService {
               if (couponCode != null && couponCode.trim().isNotEmpty)
                 'coupon_code': couponCode.trim().toUpperCase(),
               if (removeCoupon) 'remove_coupon': true,
+              if (customerId != null && customerId > 0)
+                'customer_id': customerId,
               if (customerName != null && customerName.trim().isNotEmpty)
                 'customer_name': customerName.trim(),
               if (customerPhone != null && customerPhone.trim().isNotEmpty)

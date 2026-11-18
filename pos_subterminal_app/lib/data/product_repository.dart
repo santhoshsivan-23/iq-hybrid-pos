@@ -177,19 +177,129 @@ class ProductRepository {
       );
     }
 
-    await _guard(
-      () => cache.replaceCatalog(
+    final wrote = await _guard(() async {
+      await cache.replaceCatalog(
         businessId: businessId,
         products: download.products,
         categories: categoryResult.categories,
         syncedAt: syncedAt,
-      ),
-      'write',
-    );
+      );
+      return true;
+    }, 'write');
+
+    // Remove ONLY this Sub-Terminal's ID from `product_sync_tracking` once both
+    // the Product API download and local SQLite write have succeeded.
+    if (wrote == true) {
+      await PosService.instance.acknowledgeProductSync();
+    }
 
     return SyncResult.success(
       products: download.products,
       categories: categoryResult.categories,
+      syncedAt: syncedAt,
+    );
+  }
+
+  /// Incremental delta sync: fetches ONLY newly added, updated, and deleted
+  /// products pending for this Sub-Terminal and updates SQLite accordingly.
+  Future<SyncResult> syncDelta({required String businessId}) async {
+    final existing = await loadFromCache(businessId);
+    if (existing.isEmpty) {
+      return sync(businessId: businessId);
+    }
+
+    final raw = await PosService.instance.fetchProductSyncDelta();
+    if (raw['unsupported'] == true) {
+      return sync(businessId: businessId);
+    }
+    if (raw['success'] != true) {
+      return SyncResult.failure(
+        raw['message']?.toString() ?? 'Could not synchronize product updates.',
+      );
+    }
+
+    final syncedAt = DateTime.now();
+    final upsertedRaw = raw['upserted_products'] as List<dynamic>? ?? const [];
+    final upserted = upsertedRaw
+        .whereType<Map>()
+        .map((m) => ProductModel.fromJson(Map<String, dynamic>.from(m)))
+        .toList(growable: false);
+
+    final deletedIds = (raw['deleted_product_ids'] as List<dynamic>? ?? const [])
+        .map((e) => int.tryParse('$e'))
+        .whereType<int>()
+        .toList(growable: false);
+
+    final syncedIds = (raw['synced_product_ids'] as List<dynamic>? ?? const [])
+        .map((e) => int.tryParse('$e'))
+        .whereType<int>()
+        .toList(growable: false);
+
+    final serverTime = raw['server_time']?.toString();
+
+    final hasChanges = raw['has_changes'] == true ||
+        upserted.isNotEmpty ||
+        deletedIds.isNotEmpty ||
+        syncedIds.isNotEmpty;
+
+    if (!hasChanges) {
+      return SyncResult.success(
+        products: existing.products,
+        categories: existing.categories,
+        syncedAt: syncedAt,
+      );
+    }
+
+    // Active products are upserted; products switched to Inactive are removed
+    // from the handset's active menu cache.
+    final activeUpserts =
+        upserted.where((p) => p.isActive).toList(growable: false);
+    final inactiveIds = upserted
+        .where((p) => !p.isActive)
+        .map((p) => p.id)
+        .toList(growable: false);
+    final allRemoveIds = {...deletedIds, ...inactiveIds}.toList(growable: false);
+
+    final categoriesRaw = raw['categories'] as List<dynamic>? ?? const [];
+    final categories = categoriesRaw
+        .whereType<Map>()
+        .map((m) => CategoryModel.fromJson(Map<String, dynamic>.from(m)))
+        .toList(growable: false);
+
+    final merged = await _guard<CachedCatalog>(() async {
+      if (activeUpserts.isNotEmpty) {
+        await cache.upsertProducts(businessId, activeUpserts, syncedAt: syncedAt);
+      }
+      if (allRemoveIds.isNotEmpty) {
+        await cache.removeProducts(businessId, allRemoveIds);
+      }
+      if (categories.isNotEmpty) {
+        await cache.replaceCatalog(
+          businessId: businessId,
+          products: (await cache.read(businessId)).products,
+          categories: categories,
+          syncedAt: syncedAt,
+        );
+      }
+      return cache.read(businessId);
+    }, 'delta write');
+
+    if (merged == null) {
+      return const SyncResult.failure(
+        'Could not update local product database. Please try again.',
+      );
+    }
+
+    await PosService.instance.acknowledgeProductSync(
+      productIds: syncedIds,
+      syncedBefore: serverTime,
+    );
+
+    return SyncResult.success(
+      products: merged.products,
+      categories: merged.categories.isNotEmpty
+          ? merged.categories
+          : existing.categories,
       syncedAt: syncedAt,
     );
   }

@@ -9,6 +9,9 @@ const {
   deleteCustomer,
   lookupCustomerByPhone,
   addCustomer,
+  topupCustomerCredits,
+  getCustomerCreditTransactions,
+  getAllCreditTransactions,
 } = require('../controllers/customerController');
 
 // Customer Public / Session endpoints
@@ -21,6 +24,13 @@ router.get('/me', getCustomerMe);
 router.get('/lookup', lookupCustomerByPhone);
 router.get('/by-phone/:phone', lookupCustomerByPhone);
 router.post('/add', addCustomer);
+
+// Customer Credits Top-Up & Transaction endpoints
+router.post('/credits/topup', topupCustomerCredits);
+router.get('/credits/transactions', getAllCreditTransactions);
+router.get('/credits/all', getAllCreditTransactions);
+router.get('/credits/transactions/:customerId', getCustomerCreditTransactions);
+router.get('/credits/:customerId', getCustomerCreditTransactions);
 
 // Admin / Management endpoints
 router.get('/all', getAllCustomers);

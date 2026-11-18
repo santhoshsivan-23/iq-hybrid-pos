@@ -36,6 +36,7 @@ String kitchenItemKey(int? productId, String formattedName, double price) {
 class KitchenLine {
   final String itemKey;
   final int? productId;
+  final int? categoryId;
 
   /// Name as printed, sub-lines included.
   final String productName;
@@ -46,6 +47,7 @@ class KitchenLine {
   const KitchenLine({
     required this.itemKey,
     required this.productId,
+    this.categoryId,
     required this.productName,
     required this.price,
     required this.quantity,
@@ -57,6 +59,10 @@ class KitchenLine {
     final productId = raw['product_id'] == null
         ? null
         : AppConstants.parseInt(raw['product_id']);
+    final rawCatId = raw['category_id'] == null
+        ? null
+        : AppConstants.parseInt(raw['category_id']);
+    final categoryId = (rawCatId != null && rawCatId > 0) ? rawCatId : null;
     final name = raw['product_name'] as String? ?? 'Product';
     final price = AppConstants.parseDouble(raw['price']);
 
@@ -66,6 +72,7 @@ class KitchenLine {
       // predates it so an older server cannot leave lines unkeyed.
       itemKey: raw['item_key'] as String? ?? kitchenItemKey(productId, name, price),
       productId: productId,
+      categoryId: categoryId,
       productName: name,
       price: price,
       quantity: AppConstants.parseInt(raw['quantity'], 0),
@@ -75,6 +82,7 @@ class KitchenLine {
   KitchenLine copyWithQuantity(int newQuantity) => KitchenLine(
         itemKey: itemKey,
         productId: productId,
+        categoryId: categoryId,
         productName: productName,
         price: price,
         quantity: newQuantity,

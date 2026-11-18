@@ -80,6 +80,8 @@ async function computeShiftMetrics(runner, shift, options = {}) {
   let cardOrderCount = 0;
   let upiSales = 0;
   let upiOrderCount = 0;
+  let creditsSales = 0;
+  let creditsOrderCount = 0;
   let otherSales = 0;
   let otherOrderCount = 0;
   const paymentBreakdown = [];
@@ -104,6 +106,9 @@ async function computeShiftMetrics(runner, shift, options = {}) {
     } else if (pm.includes('upi') || pm.includes('qr')) {
       upiSales = round2(upiSales + amt);
       upiOrderCount += cnt;
+    } else if (pm === 'credits' || pm === 'credit' || pm.includes('credit balance')) {
+      creditsSales = round2(creditsSales + amt);
+      creditsOrderCount += cnt;
     } else {
       otherSales = round2(otherSales + amt);
       otherOrderCount += cnt;
@@ -231,13 +236,14 @@ async function computeShiftMetrics(runner, shift, options = {}) {
     }
   }
 
-  const grossSales = round2(cashSales + cardSales + upiSales + otherSales);
+  const grossSales = round2(cashSales + cardSales + upiSales + creditsSales + otherSales);
   const netSales = round2(grossSales - totalRefunds);
-  const totalOrderCount = cashOrderCount + cardOrderCount + upiOrderCount + otherOrderCount;
+  const totalOrderCount = cashOrderCount + cardOrderCount + upiOrderCount + creditsOrderCount + otherOrderCount;
 
   // 4. Discount, Coupon Breakdown & Z-Report Revenue Metrics (refund-adjusted)
   const [revenueRows] = await runner.execute(
     `SELECT ord.id,
+            ord.payment_method,
             ord.subtotal,
             ord.discount_amount,
             ord.coupon_discount_amount,
@@ -263,6 +269,7 @@ async function computeShiftMetrics(runner, shift, options = {}) {
             c.coupon_type AS c_coupon_type
        FROM (
          SELECT id,
+                payment_method,
                 subtotal,
                 discount_amount,
                 coupon_discount_amount,
@@ -299,6 +306,8 @@ async function computeShiftMetrics(runner, shift, options = {}) {
     total_cash_refunds: cashRefunds,
     total_card_sales: cardSales,
     total_upi_sales: upiSales,
+    total_credits_sales: creditsSales,
+    credits_order_count: creditsOrderCount,
     total_other_sales: otherSales,
     expected_cash: expectedCash,
     actual_cash: actualCash,
@@ -317,6 +326,7 @@ async function computeShiftMetrics(runner, shift, options = {}) {
     payment_breakdown: paymentBreakdown,
     gross_sales: grossSales,
     net_sales: netSales,
+    credits: zReportRevenue.credits !== undefined ? zReportRevenue.credits : creditsSales,
     round_off: zReportRevenue.round_off,
     round_up: zReportRevenue.round_up,
     round_down: zReportRevenue.round_down,
@@ -335,6 +345,7 @@ function computeZReportRevenueFromOrders(orderRows = []) {
   const seenOrderIds = new Set();
   let revGrossSales = 0;
   let revDiscount = 0;
+  let revCredits = 0;
   let revGst = 0;
   let revRoundUp = 0;
   let revRoundDown = 0;
@@ -405,6 +416,13 @@ function computeZReportRevenueFromOrders(orderRows = []) {
     revDiscount = round2(revDiscount + remDiscount);
     revGst = round2(revGst + remTax);
 
+    const pm = String(ord.payment_method || '').trim().toLowerCase();
+    const isCredits = pm === 'credits' || pm === 'credit' || pm.includes('credit balance');
+    if (isCredits) {
+      const orderNet = isFullyRefunded ? 0 : round2(Math.max(0, remGross - remDiscount - remCoupon + remTax + ro));
+      revCredits = round2(revCredits + orderNet);
+    }
+
     if (remCoupon > 0) {
       const explicitType = String(ord.scd_coupon_type || ord.c_coupon_type || '').trim();
       let couponCategory = explicitType;
@@ -424,19 +442,19 @@ function computeZReportRevenueFromOrders(orderRows = []) {
 
       const nameCandidate = String(
         ord.scd_coupon_name ||
-          ord.c_coupon_name ||
-          ord.scd_coupon_code ||
-          ord.c_coupon_code ||
-          ord.applied_coupon_code ||
-          ''
+        ord.c_coupon_name ||
+        ord.scd_coupon_code ||
+        ord.c_coupon_code ||
+        ord.applied_coupon_code ||
+        ''
       ).trim();
       const codeCandidate = String(
         ord.scd_coupon_code ||
-          ord.c_coupon_code ||
-          ord.applied_coupon_code ||
-          ord.scd_coupon_name ||
-          ord.c_coupon_name ||
-          ''
+        ord.c_coupon_code ||
+        ord.applied_coupon_code ||
+        ord.scd_coupon_name ||
+        ord.c_coupon_name ||
+        ''
       ).trim();
 
       if (couponCategory === 'Discount') {
@@ -472,6 +490,7 @@ function computeZReportRevenueFromOrders(orderRows = []) {
     gross_sales: revGrossSales,
     discount: revDiscount,
     coupons: totalCoupons,
+    credits: revCredits,
     gst: revGst,
     net_sales: revNetSales,
     total_shift_revenue: totalShiftRevenue,
@@ -494,6 +513,7 @@ function computeZReportRevenueFromOrders(orderRows = []) {
 function mergeZReportRevenues(revenues = []) {
   let grossSales = 0;
   let discount = 0;
+  let credits = 0;
   let gst = 0;
   let roundUp = 0;
   let roundDown = 0;
@@ -517,6 +537,7 @@ function mergeZReportRevenues(revenues = []) {
     if (!rev) continue;
     grossSales = round2(grossSales + round2(rev.gross_sales));
     discount = round2(discount + round2(rev.discount));
+    credits = round2(credits + round2(rev.credits || rev.total_credits_sales || 0));
     gst = round2(gst + round2(rev.gst));
     roundUp = round2(roundUp + round2(rev.round_up));
     roundDown = round2(roundDown + round2(rev.round_down));
@@ -547,6 +568,7 @@ function mergeZReportRevenues(revenues = []) {
     gross_sales: grossSales,
     discount,
     coupons: totalCoupons,
+    credits,
     gst,
     net_sales: netSales,
     total_shift_revenue: totalShiftRevenue,
@@ -584,6 +606,9 @@ function formatEnrichedShiftRow(shift, m, selectedTerminal = null) {
     total_cash_refunds: m.total_cash_refunds,
     total_card_sales: m.total_card_sales,
     total_upi_sales: m.total_upi_sales,
+    total_credits_sales: m.total_credits_sales,
+    credits_order_count: m.credits_order_count,
+    credits: m.credits,
     total_other_sales: m.total_other_sales,
     expected_cash: m.expected_cash,
     actual_cash: m.actual_cash,
@@ -1589,13 +1614,13 @@ async function getShiftDetails(req, res) {
     // Transactions
     const [transactions] = selectedTerminal
       ? await db.execute(
-          'SELECT * FROM cash_float_transactions WHERE shift_id = ? AND terminal_id = ? ORDER BY id ASC',
-          [id, selectedTerminal.id]
-        )
+        'SELECT * FROM cash_float_transactions WHERE shift_id = ? AND terminal_id = ? ORDER BY id ASC',
+        [id, selectedTerminal.id]
+      )
       : await db.execute(
-          'SELECT * FROM cash_float_transactions WHERE shift_id = ? ORDER BY id ASC',
-          [id]
-        );
+        'SELECT * FROM cash_float_transactions WHERE shift_id = ? ORDER BY id ASC',
+        [id]
+      );
 
     // Orders linked or within unlinked shift window
     const [orders] = await db.execute(
@@ -1649,6 +1674,9 @@ async function getShiftDetails(req, res) {
         card_order_count: m.card_order_count,
         upi_sales: m.total_upi_sales,
         upi_order_count: m.upi_order_count,
+        credits_sales: m.total_credits_sales,
+        credits_order_count: m.credits_order_count,
+        credits: m.credits,
         other_sales: m.total_other_sales,
         other_order_count: m.other_order_count,
         total_order_count: m.total_order_count,
@@ -1718,7 +1746,7 @@ async function getShiftSummary(req, res) {
             ? JSON.parse(shift.denominations_json)
             : shift.denominations_json;
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     return res.status(200).json({
@@ -1750,6 +1778,9 @@ async function getShiftSummary(req, res) {
         card_order_count: m.card_order_count,
         upi_sales: m.total_upi_sales,
         upi_order_count: m.upi_order_count,
+        credits_sales: m.total_credits_sales,
+        credits_order_count: m.credits_order_count,
+        credits: m.credits,
         other_sales: m.total_other_sales,
         other_order_count: m.other_order_count,
         total_order_count: m.total_order_count,
@@ -1821,6 +1852,7 @@ async function getDailyConsolidated(req, res) {
     let totalRefunds = 0;
     let totalCardSales = 0;
     let totalUpiSales = 0;
+    let totalCreditsSales = 0;
     let totalOtherSales = 0;
     let totalGrossSales = 0;
     let totalNetSales = 0;
@@ -1838,6 +1870,7 @@ async function getDailyConsolidated(req, res) {
       totalRefunds = round2(totalRefunds + round2(s.total_refunds));
       totalCardSales = round2(totalCardSales + round2(s.total_card_sales));
       totalUpiSales = round2(totalUpiSales + round2(s.total_upi_sales));
+      totalCreditsSales = round2(totalCreditsSales + round2(s.total_credits_sales || s.credits || 0));
       totalOtherSales = round2(totalOtherSales + round2(s.total_other_sales));
       totalGrossSales = round2(totalGrossSales + round2(s.gross_sales));
       totalNetSales = round2(totalNetSales + round2(s.net_sales));
@@ -1868,6 +1901,8 @@ async function getDailyConsolidated(req, res) {
         total_refunds: totalRefunds,
         total_card_sales: totalCardSales,
         total_upi_sales: totalUpiSales,
+        total_credits_sales: totalCreditsSales,
+        credits: dailyZRevenue.credits !== undefined ? dailyZRevenue.credits : totalCreditsSales,
         total_other_sales: totalOtherSales,
         total_gross_sales: totalGrossSales,
         total_net_sales: totalNetSales,
@@ -1954,6 +1989,8 @@ async function getTerminalShiftReport(req, res) {
       let cardOrderCount = 0;
       let upiSales = 0;
       let upiOrderCount = 0;
+      let creditsSales = 0;
+      let creditsOrderCount = 0;
       let otherSales = 0;
       let otherOrderCount = 0;
       let totalRefunds = 0;
@@ -1993,6 +2030,8 @@ async function getTerminalShiftReport(req, res) {
         cardOrderCount += m.card_order_count;
         upiSales = round2(upiSales + m.total_upi_sales);
         upiOrderCount += m.upi_order_count;
+        creditsSales = round2(creditsSales + (m.total_credits_sales || 0));
+        creditsOrderCount += (m.credits_order_count || 0);
         otherSales = round2(otherSales + m.total_other_sales);
         otherOrderCount += m.other_order_count;
         totalRefunds = round2(totalRefunds + m.total_refunds);
@@ -2016,8 +2055,8 @@ async function getTerminalShiftReport(req, res) {
         continue;
       }
 
-      const nonCashSales = round2(cardSales + upiSales + otherSales);
-      const nonCashOrderCount = cardOrderCount + upiOrderCount + otherOrderCount;
+      const nonCashSales = round2(cardSales + upiSales + creditsSales + otherSales);
+      const nonCashOrderCount = cardOrderCount + upiOrderCount + creditsOrderCount + otherOrderCount;
       const mergedBreakdown = mergePaymentBreakdowns(shiftBreakdowns);
       const mergedZRevenue = mergeZReportRevenues(shiftZRevenues);
 
@@ -2047,6 +2086,9 @@ async function getTerminalShiftReport(req, res) {
           card_order_count: cardOrderCount,
           upi_sales: upiSales,
           upi_order_count: upiOrderCount,
+          credits_sales: creditsSales,
+          credits_order_count: creditsOrderCount,
+          credits: mergedZRevenue.credits !== undefined ? mergedZRevenue.credits : creditsSales,
           other_sales: otherSales,
           other_order_count: otherOrderCount,
           non_cash_sales: nonCashSales,

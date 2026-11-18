@@ -17,6 +17,9 @@ Future<String?> showPaymentMethodSelectionDialog(
   String? orderNumber,
   String? subtitle,
   double? grandTotal,
+  int? customerId,
+  String? customerName,
+  double? customerCredits,
 }) {
   return showDialog<String>(
     context: context,
@@ -25,15 +28,21 @@ Future<String?> showPaymentMethodSelectionDialog(
       orderNumber: orderNumber,
       subtitle: subtitle,
       grandTotal: grandTotal,
+      customerId: customerId,
+      customerName: customerName,
+      customerCredits: customerCredits,
     ),
   );
 }
 
 IconData iconForPaymentMethod({String? code, String? name}) {
   final haystack = '${code ?? ''} ${name ?? ''}'.trim().toLowerCase();
+  if (haystack.contains('credit balance') || haystack == 'credits' || haystack == 'credit') {
+    return Icons.account_balance_wallet_rounded;
+  }
   if (haystack.contains('cash')) return Icons.payments_rounded;
   if (haystack.contains('card') ||
-      haystack.contains('credit') ||
+      haystack.contains('credit card') ||
       haystack.contains('debit')) {
     return Icons.credit_card_rounded;
   }
@@ -58,12 +67,18 @@ class PaymentMethodSelectionDialog extends StatefulWidget {
   final String? orderNumber;
   final String? subtitle;
   final double? grandTotal;
+  final int? customerId;
+  final String? customerName;
+  final double? customerCredits;
 
   const PaymentMethodSelectionDialog({
     super.key,
     this.orderNumber,
     this.subtitle,
     this.grandTotal,
+    this.customerId,
+    this.customerName,
+    this.customerCredits,
   });
 
   @override
@@ -84,6 +99,51 @@ class _PaymentMethodSelectionDialogState
     _loadPosPaymentMethods();
   }
 
+  static bool _isCreditsMethod(Map<String, dynamic> method) {
+    final code = method['code']?.toString().toLowerCase().trim() ?? '';
+    final name = method['name']?.toString().toLowerCase().trim() ?? '';
+    return code == 'credits' || name == 'credits' || name == 'credit balance';
+  }
+
+  void _applyMethods(List<Map<String, dynamic>> list) {
+    final processed = List<Map<String, dynamic>>.from(list);
+    if (widget.customerId != null) {
+      final exists = processed.any(_isCreditsMethod);
+      if (!exists) {
+        processed.insert(0, {
+          'id': -999,
+          'name': 'Credits',
+          'code': 'credits',
+          'channel': 'POS',
+        });
+      }
+    } else {
+      processed.removeWhere(_isCreditsMethod);
+    }
+
+    String? defaultSelection = _selectedName;
+    if (widget.customerId != null) {
+      final creditsItem = processed.firstWhere(
+        _isCreditsMethod,
+        orElse: () => const {},
+      );
+      if (creditsItem.isNotEmpty) {
+        defaultSelection = creditsItem['name']?.toString() ?? 'Credits';
+      }
+    }
+    if (defaultSelection == null ||
+        !processed.any((m) => m['name']?.toString() == defaultSelection)) {
+      defaultSelection =
+          processed.isNotEmpty ? processed.first['name']?.toString() : null;
+    }
+
+    setState(() {
+      _methods = processed;
+      _selectedName = defaultSelection;
+      _isLoading = false;
+    });
+  }
+
   Future<void> _loadPosPaymentMethods({bool forceRefresh = false}) async {
     setState(() {
       _isLoading = true;
@@ -97,14 +157,7 @@ class _PaymentMethodSelectionDialogState
         channel: 'pos',
       );
       if (!mounted) return;
-      setState(() {
-        _methods = list;
-        _isLoading = false;
-        if (_selectedName != null &&
-            !list.any((m) => m['name']?.toString() == _selectedName)) {
-          _selectedName = null;
-        }
-      });
+      _applyMethods(list);
       return;
     }
 
@@ -120,14 +173,7 @@ class _PaymentMethodSelectionDialogState
       );
       await SettingsService.instance.saveSyncedPosPaymentMethods(list);
       if (!mounted) return;
-      setState(() {
-        _methods = list;
-        _isLoading = false;
-        if (_selectedName != null &&
-            !list.any((m) => m['name']?.toString() == _selectedName)) {
-          _selectedName = null;
-        }
-      });
+      _applyMethods(list);
     } else {
       setState(() {
         _methods = const [];
@@ -139,18 +185,37 @@ class _PaymentMethodSelectionDialogState
     }
   }
 
+  bool get _isCreditsSelected {
+    if (_selectedName == null) return false;
+    final match = _methods.firstWhere(
+      (m) => m['name']?.toString() == _selectedName,
+      orElse: () => const {},
+    );
+    return match.isNotEmpty && _isCreditsMethod(match);
+  }
+
+  bool get _hasInsufficientCredits {
+    if (!_isCreditsSelected) return false;
+    final avail = widget.customerCredits ?? 0.0;
+    final needed = widget.grandTotal ?? 0.0;
+    return avail < needed;
+  }
+
   @override
   Widget build(BuildContext context) {
     final canConfirm = !_isLoading &&
         _errorMessage == null &&
         _methods.isNotEmpty &&
-        _selectedName != null;
+        _selectedName != null &&
+        !_hasInsufficientCredits;
 
     final metaParts = <String>[
       if (widget.orderNumber != null && widget.orderNumber!.trim().isNotEmpty)
         '#${widget.orderNumber!.trim()}',
       if (widget.subtitle != null && widget.subtitle!.trim().isNotEmpty)
         widget.subtitle!.trim(),
+      if (widget.customerName != null && widget.customerName!.trim().isNotEmpty)
+        widget.customerName!.trim(),
     ];
 
     return Dialog(
@@ -422,6 +487,52 @@ class _PaymentMethodSelectionDialogState
           if (i > 0) const SizedBox(height: 8),
           _buildMethodTile(_methods[i]),
         ],
+        if (_hasInsufficientCredits) ...[
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFEF2F2),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFFECACA)),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(
+                  Icons.error_outline_rounded,
+                  color: Color(0xFFDC2626),
+                  size: 20,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Insufficient Credits',
+                        style: GoogleFonts.inter(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: const Color(0xFF991B1B),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Customer has ${formatCurrency(widget.customerCredits ?? 0.0)}, but order payable total is ${formatCurrency(widget.grandTotal ?? 0.0)}. Payment with credits cannot proceed until credits are topped up.',
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          color: const Color(0xFFB91C1C),
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -430,19 +541,29 @@ class _PaymentMethodSelectionDialogState
     final name = method['name']?.toString().trim() ?? '';
     final code = method['code']?.toString().trim() ?? '';
     final isSelected = _selectedName == name;
+    final isCredits = _isCreditsMethod(method);
+    final availableCredits = widget.customerCredits ?? 0.0;
+    final total = widget.grandTotal ?? 0.0;
+    final isCreditsInsufficient = isCredits && availableCredits < total;
 
     return InkWell(
       onTap: () => setState(() => _selectedName = name),
       borderRadius: BorderRadius.circular(12),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 140),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: BoxDecoration(
-          color: isSelected ? AppConstants.posGreenLight : Colors.white,
+          color: isSelected
+              ? (isCreditsInsufficient
+                  ? const Color(0xFFFEF2F2)
+                  : AppConstants.posGreenLight)
+              : Colors.white,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: isSelected
-                ? AppConstants.posGreen
+                ? (isCreditsInsufficient
+                    ? const Color(0xFFEF4444)
+                    : AppConstants.posGreen)
                 : const Color(0xFFE2E8F0),
             width: isSelected ? 1.8 : 1.0,
           ),
@@ -454,7 +575,9 @@ class _PaymentMethodSelectionDialogState
               height: 38,
               decoration: BoxDecoration(
                 color: isSelected
-                    ? AppConstants.posGreen.withValues(alpha: 0.16)
+                    ? (isCreditsInsufficient
+                        ? const Color(0xFFFEE2E2)
+                        : AppConstants.posGreen.withValues(alpha: 0.16))
                     : const Color(0xFFF1F5F9),
                 borderRadius: BorderRadius.circular(9),
               ),
@@ -462,21 +585,68 @@ class _PaymentMethodSelectionDialogState
                 iconForPaymentMethod(code: code, name: name),
                 size: 20,
                 color: isSelected
-                    ? AppConstants.posGreenDark
+                    ? (isCreditsInsufficient
+                        ? const Color(0xFFDC2626)
+                        : AppConstants.posGreenDark)
                     : const Color(0xFF475569),
               ),
             ),
             const SizedBox(width: 12),
             Expanded(
-              child: Text(
-                name,
-                style: GoogleFonts.inter(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                  color: isSelected
-                      ? AppConstants.posGreenDark
-                      : AppConstants.posTextDark,
-                ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        name,
+                        style: GoogleFonts.inter(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: isSelected
+                              ? (isCreditsInsufficient
+                                  ? const Color(0xFF991B1B)
+                                  : AppConstants.posGreenDark)
+                              : AppConstants.posTextDark,
+                        ),
+                      ),
+                      if (isCredits && isCreditsInsufficient) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFEE2E2),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: const Color(0xFFFECACA)),
+                          ),
+                          child: Text(
+                            'Insufficient',
+                            style: GoogleFonts.inter(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: const Color(0xFFDC2626),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (isCredits) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      'Available: ${formatCurrency(availableCredits)}',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: isCreditsInsufficient
+                            ? const Color(0xFFDC2626)
+                            : AppConstants.posTextMedium,
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
             Icon(
@@ -484,7 +654,9 @@ class _PaymentMethodSelectionDialogState
                   ? Icons.radio_button_checked_rounded
                   : Icons.radio_button_unchecked_rounded,
               color: isSelected
-                  ? AppConstants.posGreen
+                  ? (isCreditsInsufficient
+                      ? const Color(0xFFDC2626)
+                      : AppConstants.posGreen)
                   : const Color(0xFFCBD5E1),
               size: 22,
             ),

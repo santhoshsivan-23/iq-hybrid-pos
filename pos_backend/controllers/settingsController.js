@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { resolveBusinessId, formatPrinter } = require('./printerController');
 
 // GET /api/settings
 async function getSettings(req, res) {
@@ -87,15 +88,17 @@ async function updateSetting(req, res) {
 }
 
 // GET /api/settings/sync
-// Fetches Taxes/Settings, Floors, Tables, and Payment Types in one round trip
+// Fetches Taxes/Settings, Floors, Tables, Payment Types, and LAN Printers in one round trip
 // for local POS storage (SharedPreferences).
 async function syncSettings(req, res) {
   try {
+    const businessId = await resolveBusinessId(req);
     const [
       [settingRows],
       [floors],
       [tables],
       [paymentMethods],
+      [lanPrinters],
     ] = await Promise.all([
       db.execute('SELECT setting_key, setting_value FROM settings'),
       db.execute(
@@ -115,6 +118,10 @@ async function syncSettings(req, res) {
           ORDER BY t.id ASC`
       ),
       db.execute('SELECT * FROM payment_methods ORDER BY display_order ASC, id ASC'),
+      db.execute(
+        "SELECT * FROM printers WHERE business_id = ? AND connection_type = 'lan' ORDER BY is_default DESC, printer_name ASC",
+        [businessId]
+      ),
     ]);
 
     const settingsObj = {};
@@ -151,6 +158,8 @@ async function syncSettings(req, res) {
       floors,
       tables: formattedTables,
       payment_methods: paymentMethods,
+      lan_printers: (lanPrinters || []).map(formatPrinter),
+      lan_printer_count: (lanPrinters || []).length,
     });
   } catch (error) {
     console.error('syncSettings error:', error);

@@ -13,6 +13,7 @@ const {
 } = require('../utils/couponValidator');
 const { computeOrderRefundSnapshot } = require('../utils/refundCalculator');
 const { computeRoundOff, getBusinessRoundOffSettings } = require('../utils/roundOffCalculator');
+const { getPendingSyncForTerminal, parseTerminalId } = require('../utils/productSyncTracker');
 
 function attachRefundSummaries(orders) {
   if (!Array.isArray(orders)) return;
@@ -42,7 +43,93 @@ async function generateOrderNumber(runner = db) {
   return orderNumber;
 }
 
-// â”€â”€ Valid statuses & types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+/**
+ * Resolve or register customer in the centralized `customers` table.
+ * Returns { customerId, customerName, customerPhone }.
+ */
+async function resolveCustomerRecord(runner, { customerId = null, customerName = null, customerPhone = null, authCustomer = null } = {}) {
+  let resolvedId = customerId ? parseInt(customerId, 10) : (authCustomer?.id ? parseInt(authCustomer.id, 10) : null);
+  if (isNaN(resolvedId) || resolvedId <= 0) {
+    resolvedId = null;
+  }
+
+  let nameVal = (customerName !== undefined && customerName !== null && String(customerName).trim())
+    ? String(customerName).trim().substring(0, 150)
+    : (authCustomer?.name ? String(authCustomer.name).trim().substring(0, 150) : null);
+
+  let phoneVal = (customerPhone !== undefined && customerPhone !== null && String(customerPhone).trim())
+    ? String(customerPhone).trim().substring(0, 30)
+    : (authCustomer?.phone ? String(authCustomer.phone).trim().substring(0, 30) : null);
+
+  // 1. If customer_id provided, look up from customers table
+  if (resolvedId) {
+    const [cRows] = await runner.execute(
+      'SELECT id, name, phone, credits FROM customers WHERE id = ? LIMIT 1',
+      [resolvedId]
+    );
+    if (cRows.length > 0) {
+      nameVal = cRows[0].name;
+      phoneVal = cRows[0].phone;
+      return {
+        customerId: resolvedId,
+        customerName: nameVal,
+        customerPhone: phoneVal,
+        customerCredits: parseFloat(cRows[0].credits || 0),
+      };
+    }
+    resolvedId = null;
+  }
+
+  // 2. If phone provided, find or insert customer in centralized table
+  if (phoneVal) {
+    const [existing] = await runner.execute(
+      'SELECT id, name, phone, credits FROM customers WHERE phone = ? LIMIT 1',
+      [phoneVal]
+    );
+    if (existing.length > 0) {
+      resolvedId = existing[0].id;
+      nameVal = nameVal || existing[0].name;
+      if (nameVal && nameVal !== 'Customer' && existing[0].name !== nameVal) {
+        await runner.execute('UPDATE customers SET name = ? WHERE id = ?', [nameVal, resolvedId]);
+      }
+      return {
+        customerId: resolvedId,
+        customerName: nameVal,
+        customerPhone: phoneVal,
+        customerCredits: parseFloat(existing[0].credits || 0),
+      };
+    }
+
+    const nameToSave = nameVal || 'Customer';
+    const [ins] = await runner.execute(
+      'INSERT INTO customers (name, phone, credits, status) VALUES (?, ?, 0.00, ?)',
+      [nameToSave, phoneVal, 'Active']
+    );
+    return {
+      customerId: ins.insertId,
+      customerName: nameToSave,
+      customerPhone: phoneVal,
+      customerCredits: 0.0,
+    };
+  }
+
+  // 3. If only customer name provided (and not a generic walk-in label)
+  if (nameVal && nameVal.toLowerCase() !== 'walk-in' && nameVal.toLowerCase() !== 'walk-in customer') {
+    const [ins] = await runner.execute(
+      'INSERT INTO customers (name, phone, credits, status) VALUES (?, NULL, 0.00, ?)',
+      [nameVal, 'Active']
+    );
+    return {
+      customerId: ins.insertId,
+      customerName: nameVal,
+      customerPhone: null,
+      customerCredits: 0.0,
+    };
+  }
+
+  return { customerId: null, customerName: nameVal, customerPhone: null, customerCredits: 0.0 };
+}
+
 const VALID_STATUSES = ['Pending', 'KitchenIn', 'Completed', 'Cancelled', 'Canceled'];
 const VALID_TYPES = ['QuickSale', 'DineIn'];
 // Mirrors terminals.terminal_type. Whitelisted rather than interpolated so the
@@ -85,6 +172,10 @@ async function resolvePaymentMethod(rawMethod, { channel = 'POS', strict = true,
   }
 
   const target = raw.toLowerCase();
+  if (target === 'credits' || target === 'credit') {
+    return { ok: true, name: 'Credits', code: 'credits' };
+  }
+
   const match = rows.find(
     (r) =>
       String(r.name || '').trim().toLowerCase() === target ||
@@ -380,6 +471,7 @@ async function createOrder(req, res) {
       table_id = null,
       table_name = null,
       order_type = 'QuickSale',
+      customer_id = null,
       customer_name = null,
       customer_phone = null,
       payment_method = 'Cash',
@@ -474,11 +566,7 @@ async function createOrder(req, res) {
     // Validate type â€” QuickSale or DineIn
     const typeVal = VALID_TYPES.includes(order_type) ? order_type : 'QuickSale';
 
-    // Customer + payment method resolution
-    const customerVal = customer_name ? String(customer_name).trim().substring(0, 150) : (req.customer?.name ?? null);
-    const customerPhoneVal = customer_phone
-      ? String(customer_phone).trim().substring(0, 30)
-      : (req.customer?.phone ? String(req.customer.phone).trim().substring(0, 30) : null);
+    // Payment method resolution
     const paymentChannel = req._paymentChannel || (req.body && req.body.channel === 'Smart Ordering' ? 'Smart Ordering' : 'POS');
     const strictPayment = statusVal === 'Completed' || paymentChannel === 'Smart Ordering';
     const rawPaymentInput = req.body.payment_method !== undefined ? req.body.payment_method : (strictPayment ? null : payment_method);
@@ -501,12 +589,37 @@ async function createOrder(req, res) {
     const tName = (typeVal === 'DineIn' && table_name) ? String(table_name).trim() : null;
 
     // Who placed this, and from where.
-    const terminal = await resolveTerminal(terminal_id, businessId);
+    const rawTermId = terminal_id ?? req.headers['x-terminal-id'];
+    const terminal = await resolveTerminal(rawTermId, businessId);
     const termId = terminal?.id ?? null;
     const termName = terminal?.terminal_name ?? null;
     const termType = terminal?.terminal_type ?? null;
     const userId = req.user?.id ?? null;
     const userName = req.user?.username ?? null;
+
+    // Terminal-based product synchronization guard (Payment Protection):
+    // Block Proceed to Payment (Dine-In KitchenIn/Completed, QuickSale Pending/Completed)
+    // until this terminal has synchronized pending product updates into its local SQLite.
+    const syncCheckTermId = termId ?? parseTerminalId(rawTermId);
+    if (
+      paymentChannel !== 'Smart Ordering' &&
+      statusVal !== 'Cancelled' &&
+      syncCheckTermId
+    ) {
+      const syncStatus = await getPendingSyncForTerminal(syncCheckTermId, businessId);
+      if (syncStatus.sync_required) {
+        return res.status(409).json({
+          success: false,
+          code: 'PRODUCT_SYNC_REQUIRED',
+          sync_required: true,
+          terminal_id: syncCheckTermId,
+          pending_count: syncStatus.pending_count,
+          pending_product_ids: syncStatus.pending_product_ids,
+          message:
+            'Some products have been updated in the Admin Panel. Please synchronize the latest product information before proceeding with payment.',
+        });
+      }
+    }
 
     // Cash Shift linkage & validation: check active Open shift in cache/DB first
     const clientShiftId = req.body?.shift_id ? parseInt(req.body.shift_id, 10) : null;
@@ -540,6 +653,16 @@ async function createOrder(req, res) {
 
     conn = await db.getConnection();
     await conn.beginTransaction();
+
+    const resolvedCustomer = await resolveCustomerRecord(conn, {
+      customerId: customer_id,
+      customerName: customer_name,
+      customerPhone: customer_phone,
+      authCustomer: req.customer,
+    });
+    const resolvedCustomerId = resolvedCustomer.customerId;
+    const customerVal = resolvedCustomer.customerName;
+    const customerPhoneVal = resolvedCustomer.customerPhone;
 
     // Server-side coupon validation (never trust client-computed discount or totals).
     // Lock the coupon row with FOR UPDATE only when the order is actually completing
@@ -598,6 +721,35 @@ async function createOrder(req, res) {
       }
     }
 
+    let finalCustomerCredits = resolvedCustomer.customerCredits ?? 0.0;
+    if (statusVal === 'Completed' && (paymentVal === 'Credits' || String(req.body.payment_method).trim().toLowerCase() === 'credits')) {
+      if (!resolvedCustomerId) {
+        await conn.rollback();
+        return res.status(400).json({
+          success: false,
+          message: 'A customer must be assigned to the order to pay using Credits.',
+        });
+      }
+      const [custRows] = await conn.execute(
+        'SELECT id, credits FROM customers WHERE id = ? FOR UPDATE',
+        [resolvedCustomerId]
+      );
+      const availableCredits = parseFloat(custRows[0]?.credits || 0);
+      const requiredCredits = parseFloat(payableAmountVal.toFixed(2));
+      if (availableCredits < requiredCredits) {
+        await conn.rollback();
+        return res.status(400).json({
+          success: false,
+          message: `Insufficient customer credits (Available: ${availableCredits}, Required: ${requiredCredits}).`,
+        });
+      }
+      finalCustomerCredits = parseFloat((availableCredits - requiredCredits).toFixed(2));
+      await conn.execute(
+        'UPDATE customers SET credits = ? WHERE id = ?',
+        [finalCustomerCredits, resolvedCustomerId]
+      );
+    }
+
     // Check if an active KitchenIn order already exists for this DineIn table
     let orderId = null;
     let finalOrderNum = '';
@@ -627,8 +779,7 @@ async function createOrder(req, res) {
             original_amount = ?, round_off_amount = ?, payable_amount = ?,
             applied_coupon_id = ?, applied_coupon_code = ?,
             coupon_discount_amount = ?, coupon_deduction_mode = ?,
-            customer_name = COALESCE(?, customer_name),
-            customer_phone = COALESCE(?, customer_phone),
+            customer_id = COALESCE(?, customer_id),
             payment_method = ?,
             terminal_id = COALESCE(terminal_id, ?), terminal_name = COALESCE(terminal_name, ?),
             terminal_type = COALESCE(terminal_type, ?),
@@ -640,7 +791,7 @@ async function createOrder(req, res) {
             taxPct, taxAmt, finalGrandTotalVal,
             originalAmountVal, roundOffAmountVal, payableAmountVal,
             appliedCouponId, appliedCouponCode, couponDiscountAmt, couponDeductionMode,
-            customerVal, customerPhoneVal, paymentVal,
+            resolvedCustomerId, paymentVal,
             termId, termName, termType, userId, userName,
             cashShiftId,
             orderId,
@@ -670,9 +821,9 @@ async function createOrder(req, res) {
            applied_coupon_id, applied_coupon_code, coupon_discount_amount, coupon_deduction_mode,
            payment_status, order_status,
            floor_id, floor_name, table_id, table_name, order_type,
-           customer_name, customer_phone, payment_method,
+           customer_id, payment_method,
            terminal_id, terminal_name, terminal_type, user_id, username, cash_shift_id)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           finalOrderNum,
           businessId,
@@ -696,8 +847,7 @@ async function createOrder(req, res) {
           tId,
           tName,
           typeVal,
-          customerVal,
-          customerPhoneVal,
+          resolvedCustomerId,
           paymentVal,
           termId,
           termName,
@@ -893,6 +1043,7 @@ async function createOrder(req, res) {
         payment_method: paymentVal,
         table_id: tId,
         table_name: tName,
+        customer_id: resolvedCustomerId,
         customer_name: customerVal,
         customer_phone: customerPhoneVal,
         item_count: normalizedItems.length,
@@ -936,6 +1087,11 @@ async function createOrder(req, res) {
       terminal_id: termId,
       terminal_name: termName,
       terminal_type: termType,
+      customer_id: resolvedCustomerId,
+      customer_name: customerVal,
+      customer_phone: customerPhoneVal,
+      customer_credits: finalCustomerCredits,
+      customer_points: resolvedCustomer.customerPoints ?? 0,
       order: {
         id: orderId,
         order_number: finalOrderNum,
@@ -958,6 +1114,7 @@ async function createOrder(req, res) {
         order_type: typeVal,
         table_id: tId,
         table_name: tName,
+        customer_id: resolvedCustomerId,
         customer_name: customerVal,
         customer_phone: customerPhoneVal,
         payment_method: paymentVal,
@@ -998,46 +1155,59 @@ async function getOrders(req, res) {
     const limitNum = Math.max(1, parseInt(limit, 10) || 40);
     const offset = (pageNum - 1) * limitNum;
 
-    let sql = 'SELECT * FROM orders';
-    let countSql = 'SELECT COUNT(*) as total FROM orders';
+    let sql = `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points
+                 FROM orders o
+                 LEFT JOIN customers c ON o.customer_id = c.id`;
+    let countSql = 'SELECT COUNT(*) as total FROM orders o LEFT JOIN customers c ON o.customer_id = c.id';
     const whereClauses = [];
     const params = [];
 
     if (status && VALID_STATUSES.includes(status)) {
       const matchStatus = (status === 'Canceled') ? 'Cancelled' : status;
-      whereClauses.push('(order_status = ? OR (order_status = "Cancelled" AND ? = "Canceled"))');
+      whereClauses.push('(o.order_status = ? OR (o.order_status = "Cancelled" AND ? = "Canceled"))');
       params.push(matchStatus, status);
     }
 
     if (floor_id && !isNaN(parseInt(floor_id, 10))) {
-      whereClauses.push('floor_id = ?');
+      whereClauses.push('o.floor_id = ?');
       params.push(parseInt(floor_id, 10));
     }
 
     if (table_id && !isNaN(parseInt(table_id, 10))) {
-      whereClauses.push('table_id = ?');
+      whereClauses.push('o.table_id = ?');
       params.push(parseInt(table_id, 10));
     }
 
     if (order_type && VALID_TYPES.includes(order_type)) {
-      whereClauses.push('order_type = ?');
+      whereClauses.push('o.order_type = ?');
       params.push(order_type);
     }
 
     // Which station rang the order.
     if (terminal_type && VALID_TERMINAL_TYPES.includes(terminal_type)) {
-      whereClauses.push('terminal_type = ?');
+      whereClauses.push('o.terminal_type = ?');
       params.push(terminal_type);
     }
 
     if (start_date) {
-      whereClauses.push('created_at >= ?');
+      whereClauses.push('o.created_at >= ?');
       params.push(start_date.length === 10 ? `${start_date} 00:00:00` : start_date);
     }
 
     if (end_date) {
-      whereClauses.push('created_at <= ?');
+      whereClauses.push('o.created_at <= ?');
       params.push(end_date.length === 10 ? `${end_date} 23:59:59` : end_date);
+    }
+
+    if (req.query.customer_id && !isNaN(parseInt(req.query.customer_id, 10))) {
+      whereClauses.push('o.customer_id = ?');
+      params.push(parseInt(req.query.customer_id, 10));
+    }
+
+    if (req.query.search) {
+      const s = `%${String(req.query.search).trim()}%`;
+      whereClauses.push('(o.order_number LIKE ? OR c.name LIKE ? OR c.phone LIKE ?)');
+      params.push(s, s, s);
     }
 
     if (whereClauses.length > 0) {
@@ -1046,16 +1216,16 @@ async function getOrders(req, res) {
       countSql += whereStr;
     }
 
-    sql += ` ORDER BY created_at DESC LIMIT ${limitNum} OFFSET ${offset}`;
+    sql += ` ORDER BY o.created_at DESC LIMIT ${limitNum} OFFSET ${offset}`;
 
     const [orders] = await db.execute(sql, params);
     const [countRes] = await db.execute(countSql, params);
     const total = countRes[0].total;
 
-    // Fetch line items for each order
+    // Fetch line items for each order (enriched with category_id for Printer Group routing)
     for (const ord of orders) {
       const [items] = await db.execute(
-        'SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC',
+        'SELECT oi.*, p.category_id FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
         [ord.id]
       );
       ord.items = items;
@@ -1195,7 +1365,7 @@ async function deleteOrderById(req, res) {
     try {
       emitToBusiness(businessId, 'order:deleted', { orderId, orderNumber: order.order_number });
       emitToBusiness(businessId, 'order:changed', { action: 'delete', orderId });
-    } catch (_) {}
+    } catch (_) { }
 
     return res.status(200).json({
       success: true,
@@ -1205,7 +1375,7 @@ async function deleteOrderById(req, res) {
     if (conn) {
       try {
         await conn.rollback();
-      } catch (_) {}
+      } catch (_) { }
     }
     console.error('deleteOrderById error:', error);
     return res.status(500).json({
@@ -1280,10 +1450,33 @@ async function updateOrderStatus(req, res) {
     const effectivePaymentMethod = nextPaymentMethod || orderRow.payment_method || 'Cash';
 
     const reqTermIdRaw = req.body?.terminal_id || req.headers['x-terminal-id'];
-    const reqTermIdParsed = reqTermIdRaw ? parseInt(reqTermIdRaw, 10) : null;
-    const actingTermOnUpdate = (reqTermIdParsed && !isNaN(reqTermIdParsed))
+    const reqTermIdParsed = parseTerminalId(reqTermIdRaw);
+    const actingTermOnUpdate = reqTermIdParsed
       ? await resolveTerminal(reqTermIdParsed, orderBusinessId, conn)
       : null;
+
+    // Terminal-based product synchronization guard on status transitions
+    // (e.g., Dine-In Complete Order, KitchenIn, or Pending confirmation).
+    if (order_status !== 'Cancelled' && reqTermIdParsed) {
+      const syncStatus = await getPendingSyncForTerminal(
+        actingTermOnUpdate?.id ?? reqTermIdParsed,
+        orderBusinessId,
+        conn
+      );
+      if (syncStatus.sync_required) {
+        await conn.rollback();
+        return res.status(409).json({
+          success: false,
+          code: 'PRODUCT_SYNC_REQUIRED',
+          sync_required: true,
+          terminal_id: actingTermOnUpdate?.id ?? reqTermIdParsed,
+          pending_count: syncStatus.pending_count,
+          pending_product_ids: syncStatus.pending_product_ids,
+          message:
+            'Some products have been updated in the Admin Panel. Please synchronize the latest product information before proceeding with payment.',
+        });
+      }
+    }
     const actingTermType = actingTermOnUpdate?.terminal_type ?? null;
     const isPosTerminalUpdate = actingTermType === 'Primary' || actingTermType === 'Sub';
 
@@ -1492,19 +1685,52 @@ async function updateOrderStatus(req, res) {
       }
     }
 
-    const reqCustomerName = req.body?.customer_name !== undefined && req.body?.customer_name !== null
-      ? (String(req.body.customer_name).trim().substring(0, 150) || null)
-      : null;
-    const reqCustomerPhone = req.body?.customer_phone !== undefined && req.body?.customer_phone !== null
-      ? (String(req.body.customer_phone).trim().substring(0, 30) || null)
-      : null;
+    let resolvedUpdateCustomerId = null;
+    if (req.body?.customer_id !== undefined || req.body?.customer_name !== undefined || req.body?.customer_phone !== undefined) {
+      const resolvedCustomer = await resolveCustomerRecord(conn, {
+        customerId: req.body?.customer_id,
+        customerName: req.body?.customer_name,
+        customerPhone: req.body?.customer_phone,
+      });
+      resolvedUpdateCustomerId = resolvedCustomer.customerId;
+    }
+
+    let finalUpdateCustomerCredits = null;
+    const effectivePayment = nextPaymentMethod || orderRow.payment_method;
+    if (order_status === 'Completed' && (effectivePayment === 'Credits' || String(effectivePayment).trim().toLowerCase() === 'credits')) {
+      const targetCustId = resolvedUpdateCustomerId || orderRow.customer_id;
+      if (!targetCustId) {
+        await conn.rollback();
+        return res.status(400).json({
+          success: false,
+          message: 'A customer must be assigned to the order to pay using Credits.',
+        });
+      }
+      const [custRows] = await conn.execute(
+        'SELECT id, credits FROM customers WHERE id = ? FOR UPDATE',
+        [targetCustId]
+      );
+      const availableCredits = parseFloat(custRows[0]?.credits || 0);
+      const requiredCredits = parseFloat(payableAmount.toFixed(2));
+      if (availableCredits < requiredCredits) {
+        await conn.rollback();
+        return res.status(400).json({
+          success: false,
+          message: `Insufficient customer credits (Available: ${availableCredits}, Required: ${requiredCredits}).`,
+        });
+      }
+      finalUpdateCustomerCredits = parseFloat((availableCredits - requiredCredits).toFixed(2));
+      await conn.execute(
+        'UPDATE customers SET credits = ? WHERE id = ?',
+        [finalUpdateCustomerCredits, targetCustId]
+      );
+    }
 
     await conn.execute(
       `UPDATE orders
           SET order_status = ?,
               payment_method = COALESCE(?, payment_method),
-              customer_name = COALESCE(?, customer_name),
-              customer_phone = COALESCE(?, customer_phone),
+              customer_id = COALESCE(?, customer_id),
               cash_shift_id = COALESCE(?, cash_shift_id),
               subtotal = ?,
               discount_type = ?,
@@ -1526,8 +1752,7 @@ async function updateOrderStatus(req, res) {
       [
         order_status,
         nextPaymentMethod,
-        reqCustomerName,
-        reqCustomerPhone,
+        resolvedUpdateCustomerId,
         attachShiftId,
         nextSubtotal,
         nextDiscountType,
@@ -1619,8 +1844,13 @@ async function updateOrderStatus(req, res) {
     try {
       const [existingRows] = await db.execute(
         `SELECT o.*,
+                c.name AS customer_name,
+                c.phone AS customer_phone,
+                c.credits AS customer_credits,
+                c.points AS customer_points,
                 t.print_receipt AS terminal_print_receipt
            FROM orders o
+           LEFT JOIN customers c ON c.id = o.customer_id
            LEFT JOIN terminals t ON t.id = o.terminal_id
           WHERE o.id = ?`,
         [orderIdNum]
@@ -1695,8 +1925,11 @@ async function updateOrderStatus(req, res) {
           order_number: ord.order_number,
           table_id: ord.table_id,
           table_name: ord.table_name,
+          customer_id: ord.customer_id,
           customer_name: ord.customer_name,
           customer_phone: ord.customer_phone,
+          customer_credits: ord.customer_credits != null ? parseFloat(ord.customer_credits) : finalUpdateCustomerCredits,
+          customer_points: ord.customer_points != null ? parseInt(ord.customer_points, 10) : 0,
           payment_method: ord.payment_method,
           order_type: ord.order_type,
           order_status: order_status,
@@ -1754,6 +1987,7 @@ async function updateOrderStatus(req, res) {
       original_amount: origAmount,
       round_off_amount: roundOffAmount,
       payable_amount: payableAmount,
+      customer_credits: finalUpdateCustomerCredits,
     });
   } catch (error) {
     if (conn) {
@@ -1820,7 +2054,7 @@ function itemKeyFor(productId, productName, price) {
 /** What the table has ordered right now, collapsed by kitchen identity. */
 async function readCurrentKitchenLines(runner, orderId) {
   const [rows] = await runner.execute(
-    'SELECT product_id, product_name, quantity, price FROM order_items WHERE order_id = ? ORDER BY id ASC',
+    'SELECT oi.product_id, oi.product_name, oi.quantity, oi.price, p.category_id FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
     [orderId]
   );
 
@@ -1835,6 +2069,7 @@ async function readCurrentKitchenLines(runner, orderId) {
     lines.set(key, {
       item_key: key,
       product_id: row.product_id === null ? null : parseInt(row.product_id, 10),
+      category_id: row.category_id === null || row.category_id === undefined ? null : parseInt(row.category_id, 10),
       product_name: row.product_name,
       price: Number(row.price) || 0,
       quantity: parseInt(row.quantity, 10) || 0,
@@ -1846,7 +2081,7 @@ async function readCurrentKitchenLines(runner, orderId) {
 /** What the kitchen has already been told about this order. */
 async function readSentKitchenLines(runner, orderId) {
   const [rows] = await runner.execute(
-    'SELECT item_key, product_id, product_name, price, sent_quantity FROM order_kitchen_items WHERE order_id = ? ORDER BY id ASC',
+    'SELECT oki.item_key, oki.product_id, oki.product_name, oki.price, oki.sent_quantity, p.category_id FROM order_kitchen_items oki LEFT JOIN products p ON p.id = oki.product_id WHERE oki.order_id = ? ORDER BY oki.id ASC',
     [orderId]
   );
 
@@ -1855,6 +2090,7 @@ async function readSentKitchenLines(runner, orderId) {
     lines.set(row.item_key, {
       item_key: row.item_key,
       product_id: row.product_id === null ? null : parseInt(row.product_id, 10),
+      category_id: row.category_id === null || row.category_id === undefined ? null : parseInt(row.category_id, 10),
       product_name: row.product_name,
       price: Number(row.price) || 0,
       quantity: parseInt(row.sent_quantity, 10) || 0,
@@ -1901,7 +2137,12 @@ async function claimKitchenBatch(req, res) {
     await conn.beginTransaction();
 
     const [orderRows] = await conn.execute(
-      'SELECT id, order_number, order_type, order_status, table_name, customer_name, customer_phone, terminal_name, created_at FROM orders WHERE id = ? FOR UPDATE',
+      `SELECT o.id, o.order_number, o.order_type, o.order_status, o.table_name,
+              c.name AS customer_name, c.phone AS customer_phone,
+              o.terminal_name, o.created_at
+         FROM orders o
+         LEFT JOIN customers c ON o.customer_id = c.id
+        WHERE o.id = ? FOR UPDATE`,
       [orderId]
     );
     if (orderRows.length === 0) {
@@ -2163,14 +2404,23 @@ async function attachKitchenSentItems(orders) {
 async function getOrderById(req, res) {
   try {
     const { id } = req.params;
-    const [rows] = await db.execute('SELECT * FROM orders WHERE id = ?', [id]);
+    const [rows] = await db.execute(
+      `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points
+         FROM orders o
+         LEFT JOIN customers c ON o.customer_id = c.id
+        WHERE o.id = ?`,
+      [id]
+    );
 
     if (rows.length === 0) {
       return res.status(404).json({ success: false, message: 'Order not found.' });
     }
 
     const order = rows[0];
-    const [items] = await db.execute('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC', [id]);
+    const [items] = await db.execute(
+      'SELECT oi.*, p.category_id FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
+      [id]
+    );
     order.items = items;
     await attachKitchenSentItems([order]);
     await attachCouponDetails([order]);
@@ -2208,10 +2458,12 @@ async function getActiveOrderByTable(req, res) {
     }
 
     const [rows] = await db.execute(
-      `SELECT o.*, t.table_name, t.floor_id, f.name AS floor_name
+      `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points,
+              t.table_name, t.floor_id, f.name AS floor_name
        FROM orders o
        JOIN tables t ON o.table_id = t.id
        LEFT JOIN floors f ON t.floor_id = f.id
+       LEFT JOIN customers c ON o.customer_id = c.id
        WHERE o.table_id = ? AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn')
        ORDER BY o.created_at DESC LIMIT 1`,
       [tId]
@@ -2227,7 +2479,7 @@ async function getActiveOrderByTable(req, res) {
 
     const order = rows[0];
     const [items] = await db.execute(
-      'SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC',
+      'SELECT oi.*, p.category_id FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
       [order.id]
     );
     order.items = items;
@@ -2268,10 +2520,12 @@ async function appendItemsToTableOrder(req, res) {
 
     // Check for existing active order on this table
     const [existingOrders] = await db.execute(
-      `SELECT o.*, t.table_name, t.floor_id, f.name AS floor_name
+      `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone,
+              t.table_name, t.floor_id, f.name AS floor_name
        FROM orders o
        JOIN tables t ON o.table_id = t.id
        LEFT JOIN floors f ON t.floor_id = f.id
+       LEFT JOIN customers c ON o.customer_id = c.id
        WHERE o.table_id = ? AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn')
        ORDER BY o.created_at DESC LIMIT 1`,
       [tId]
@@ -2436,10 +2690,29 @@ async function appendItemsToTableOrder(req, res) {
       }
     }
 
-    const customerVal = customer_name ? String(customer_name).trim().substring(0, 150) : order.customer_name;
-    const customerPhoneVal = customer_phone
+    let resolvedAppendCustomerId = req.body?.customer_id
+      ? parseInt(req.body.customer_id, 10)
+      : (req.customer?.id ? parseInt(req.customer.id, 10) : (order.customer_id ? parseInt(order.customer_id, 10) : null));
+    if (isNaN(resolvedAppendCustomerId) || resolvedAppendCustomerId <= 0) {
+      resolvedAppendCustomerId = order.customer_id ? parseInt(order.customer_id, 10) : null;
+    }
+
+    let customerVal = customer_name ? String(customer_name).trim().substring(0, 150) : order.customer_name;
+    let customerPhoneVal = customer_phone
       ? String(customer_phone).trim().substring(0, 30)
       : (order.customer_phone || (req.customer?.phone ? String(req.customer.phone).trim().substring(0, 30) : null));
+
+    if (customer_id || customer_name || customer_phone || req.customer) {
+      const resolvedCust = await resolveCustomerRecord(db, {
+        customerId: resolvedAppendCustomerId,
+        customerName: customerVal,
+        customerPhone: customerPhoneVal,
+        authCustomer: req.customer,
+      });
+      resolvedAppendCustomerId = resolvedCust.customerId || resolvedAppendCustomerId;
+      customerVal = resolvedCust.customerName || customerVal;
+      customerPhoneVal = resolvedCust.customerPhone || customerPhoneVal;
+    }
     const paymentVal = resolvedAppendPayment.name;
 
     await db.execute(
@@ -2455,8 +2728,7 @@ async function appendItemsToTableOrder(req, res) {
         applied_coupon_code = ?,
         coupon_discount_amount = ?,
         coupon_deduction_mode = ?,
-        customer_name = COALESCE(?, customer_name),
-        customer_phone = COALESCE(?, customer_phone),
+        customer_id = COALESCE(?, customer_id),
         payment_method = ?,
         order_status = 'KitchenIn'
        WHERE id = ?`,
@@ -2472,8 +2744,7 @@ async function appendItemsToTableOrder(req, res) {
         appliedCoupon ? appliedCoupon.coupon_code : null,
         totals.coupon_discount_amount,
         totals.deduction_mode,
-        customerVal,
-        customerPhoneVal,
+        resolvedAppendCustomerId,
         paymentVal,
         orderId,
       ]
@@ -2515,6 +2786,7 @@ async function appendItemsToTableOrder(req, res) {
       order_status: 'KitchenIn',
       table_id: tId,
       table_name: order.table_name,
+      customer_id: resolvedAppendCustomerId,
       customer_name: customerVal,
       customer_phone: customerPhoneVal,
       payment_method: paymentVal,
@@ -2527,10 +2799,12 @@ async function appendItemsToTableOrder(req, res) {
     emitToTable(tId, 'table_order.updated', broadcastPayload);
 
     const [updatedOrderRows] = await db.execute(
-      `SELECT o.*, t.table_name, t.floor_id, f.name AS floor_name
+      `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points,
+              t.table_name, t.floor_id, f.name AS floor_name
        FROM orders o
        JOIN tables t ON o.table_id = t.id
        LEFT JOIN floors f ON t.floor_id = f.id
+       LEFT JOIN customers c ON o.customer_id = c.id
        WHERE o.id = ?`,
       [orderId]
     );
@@ -3208,6 +3482,7 @@ module.exports = {
   getRefundableOrder,
   processRefund,
   getOrderRefunds,
+  resolveCustomerRecord,
   itemKeyFor,
   computeKitchenDelta,
 };

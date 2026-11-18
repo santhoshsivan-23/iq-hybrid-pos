@@ -412,6 +412,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
           summary: _todaysSummary!,
           paperSize: _headerInfo.paperSize,
           includeDetailedRevenue: true,
+          isTodaysReport: true,
         );
       case _ReportOption.productReport:
         if (_productDate.isEmpty) return const [];
@@ -465,6 +466,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
         await ReceiptService.printShiftZReportResult(
           summary: _todaysSummary!,
           includeDetailedRevenue: true,
+          isTodaysReport: true,
         ),
       _ReportOption.productReport =>
         await ReceiptService.printProductReportResult(

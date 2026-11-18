@@ -241,9 +241,13 @@ class ReceiptService {
       final name = it['product_name'] as String? ?? 'Item';
       final qty  = AppConstants.parseInt(it['refund_quantity'], 1);
       final lineTot = AppConstants.parseDouble(it['item_net_refund']);
+      final pId = it['product_id'] != null ? AppConstants.parseInt(it['product_id'], 0) : 0;
+      final cId = it['category_id'] != null ? AppConstants.parseInt(it['category_id'], 0) : 0;
       receiptItems.add(
         ReceiptItem(
           cartItemId: i + 1,
+          productId: pId > 0 ? pId : null,
+          categoryId: cId > 0 ? cId : null,
           name: '$name (REFUND)',
           quantity: qty,
           lineTotal: lineTot,
@@ -434,6 +438,8 @@ class ReceiptService {
       final line = lines[i];
       out.add(ReceiptItem.fromOrderItem({
         'id': i,
+        'product_id': line.productId,
+        'category_id': line.categoryId,
         'product_name': line.productName,
         'quantity': line.quantity,
         'price': line.price,
@@ -453,6 +459,55 @@ class ReceiptService {
   static Future<String?> resolveBusinessName() async {
     final user = await AuthService.instance.getStoredUser();
     return user?.companyName;
+  }
+
+  /// Prints a VOID ticket when an order is voided in Dine-In or Quick Sale.
+  ///
+  /// Takes the list of items being removed, builds the void ticket payload,
+  /// and sends it to the configured printers via [PrinterService.printVoidReceipt].
+  static Future<PrintResult?> printVoidOrder({
+    required String orderNumber,
+    required String orderType,
+    required List<ReceiptItem> voidedItems,
+    String? tableName,
+    String? customerName,
+    String? customerPhone,
+    String? businessName,
+  }) async {
+    if (voidedItems.isEmpty) return null;
+    if (!PrintGate.allowed) return null;
+
+    if (!TerminalService.instance.isCurrentTerminalReceiptPrintEnabled()) {
+      return null;
+    }
+
+    try {
+      final terminal = TerminalService.instance.current;
+      final resolvedName = businessName ?? await resolveBusinessName();
+
+      final receiptData = ReceiptData(
+        businessName: resolvedName,
+        order: ReceiptOrder(
+          orderNumber: orderNumber,
+          status: 'Cancelled',
+          orderType: orderType,
+          tableName: tableName,
+          customerName: customerName,
+          customerPhone: customerPhone,
+          terminalName: terminal?.terminalName,
+          createdAt: DateTime.now(),
+        ),
+        items: voidedItems,
+        voidedItems: voidedItems,
+        document: PrintDocument.voidTicket,
+        paperSize: PaperSize.mm80,
+      );
+
+      return await PrinterService.instance.printVoidReceipt(receiptData);
+    } catch (e) {
+      debugPrint('ReceiptService.printVoidOrder error: $e');
+      return PrintResult(success: false, error: e.toString());
+    }
   }
 
   // ══════════════════════════════════════════════════════
@@ -517,10 +572,12 @@ class ReceiptService {
   static Future<bool> printShiftZReport({
     required Map<String, dynamic> summary,
     bool includeDetailedRevenue = false,
+    bool isTodaysReport = false,
   }) async {
     final res = await printShiftZReportResult(
       summary: summary,
       includeDetailedRevenue: includeDetailedRevenue,
+      isTodaysReport: isTodaysReport,
     );
     return res.success;
   }
@@ -574,6 +631,7 @@ class ReceiptService {
   static Future<PrintResult> printShiftZReportResult({
     required Map<String, dynamic> summary,
     bool includeDetailedRevenue = false,
+    bool isTodaysReport = false,
   }) async {
     if (!canPrintHere) {
       return PrintResult(success: false, error: PrintGate.reason);
@@ -587,6 +645,7 @@ class ReceiptService {
         summary: summary,
         paperSize: header.paperSize,
         includeDetailedRevenue: includeDetailedRevenue,
+        isTodaysReport: isTodaysReport,
       );
       return await PrinterService.instance.sendRawBytes(zReportBytes);
     } catch (e) {

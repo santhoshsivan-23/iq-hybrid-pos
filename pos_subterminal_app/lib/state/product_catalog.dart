@@ -6,6 +6,7 @@ import '../data/product_cache.dart';
 import '../data/product_repository.dart';
 import '../models/models.dart';
 import '../services/auth_service.dart';
+import '../services/pos_service.dart';
 
 // ══════════════════════════════════════════════════════
 //  PRODUCT CATALOGUE  —  the shared product state
@@ -181,17 +182,15 @@ class ProductCatalog extends ChangeNotifier {
     }
   }
 
-  /// Forces a server read: the Refresh button.
-  ///
-  /// Returns whether it worked, so the caller can say so. Returns false
-  /// immediately if a sync is already running — two taps must not become two
-  /// downloads of 5,000 products over a restaurant's wifi.
-  Future<bool> refresh() async {
+  /// Synchronizes the catalogue from the server.
+  /// Uses incremental delta sync when a cached catalogue and active terminal
+  /// exist (unless [forceFull] is true), falling back to full sync otherwise.
+  Future<bool> refresh({bool forceFull = false}) async {
     if (_isRefreshing) return false;
-    return _sync();
+    return _sync(forceFull: forceFull);
   }
 
-  Future<bool> _sync() async {
+  Future<bool> _sync({bool forceFull = false}) async {
     _isRefreshing = true;
     _lastError = null;
     notifyListeners();
@@ -203,10 +202,15 @@ class ProductCatalog extends ChangeNotifier {
       // *now*.
       _businessId = await resolveBusinessId();
 
-      final result = await repository.sync(
-        businessId: _businessId,
-        since: _lastSyncedAt,
-      );
+      final hasTerminal = (PosService.instance.terminal?.id ?? 0) > 0;
+      final useIncremental = !forceFull && hasTerminal && _products.isNotEmpty;
+
+      final result = useIncremental
+          ? await repository.syncDelta(businessId: _businessId)
+          : await repository.sync(
+              businessId: _businessId,
+              since: _lastSyncedAt,
+            );
 
       if (!result.success) {
         // Everything already loaded stays exactly where it is. A handset that

@@ -787,8 +787,9 @@ export default function App() {
         const chosenPayment = validPayment ? validPayment.name : (selectedPaymentMethod || 'Card');
         const takeawayPayload = {
           channel: 'Smart Ordering',
-          customer_name: customer.name,
-          customer_phone: customer.phone,
+          customer_id: customer?.id || null,
+          customer_name: customer?.name || null,
+          customer_phone: customer?.phone || null,
           payment_method: chosenPayment,
           items: orderItemsPayload,
           subtotal: cartSubtotal,
@@ -826,8 +827,9 @@ export default function App() {
         table_name: tableInfo?.table_name || `Table ${tableId}`,
         floor_id: tableInfo?.floor_id || null,
         floor_name: tableInfo?.floor_name || 'Ground Floor',
-        customer_name: customer.name,
-        customer_phone: customer.phone,
+        customer_id: customer?.id || null,
+        customer_name: customer?.name || null,
+        customer_phone: customer?.phone || null,
         payment_method: validPayment.name,
         items: orderItemsPayload,
         subtotal: cartSubtotal,

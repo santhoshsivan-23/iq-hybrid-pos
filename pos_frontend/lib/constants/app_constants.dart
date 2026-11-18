@@ -6,7 +6,7 @@ class AppConstants {
 
   // ── API ──────────────────────────────────────────
   // static const String baseUrl = 'http://localhost:5000';
-  static const String baseUrl = 'https://couch-durably-mankind.ngrok-free.dev';
+  static const String baseUrl = 'https://unissued-facecloth-stole.ngrok-free.dev';
   static const String registerEndpoint = '/api/auth/register';
   static const String loginEndpoint = '/api/auth/login';
 
@@ -42,6 +42,8 @@ class AppConstants {
   static const String terminalsEndpoint = '/api/terminals';
   static const String sendReportEmailEndpoint = '/api/reports/send-email';
   static const String syncSettingsEndpoint = '/api/settings/sync';
+  static const String printersEndpoint = '/api/printers';
+  static const String syncPrintersEndpoint = '/api/printers/sync';
 
   // ── SharedPreferences Keys ───────────────────────
   static const String prefToken = 'auth_token';

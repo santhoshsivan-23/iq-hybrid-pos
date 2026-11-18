@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../constants/app_constants.dart';
+import '../models/printer_group_model.dart';
 import '../models/printer_settings_model.dart';
 import '../models/receipt_model.dart';
 import '../models/receipt_routing_model.dart';
@@ -14,6 +15,8 @@ import '../printing/android_usb_printer.dart';
 import '../printing/esc_pos.dart';
 import '../printing/lan_printer.dart';
 import '../printing/usb_printer.dart';
+import '../state/product_catalog.dart';
+import 'auth_service.dart';
 import 'upload_service.dart';
 
 // ══════════════════════════════════════════════════════
@@ -43,6 +46,141 @@ class PrinterService {
   http.Client client = http.Client();
 
   Directory? _logosDir;
+
+  // ── PRINTER GROUPS ───────────────────────────────────────────
+
+  List<PrinterGroupModel> _cachedPrinterGroups = const [];
+  List<PrinterGroupModel> get cachedPrinterGroups => _cachedPrinterGroups;
+
+  @visibleForTesting
+  void resetPrinterGroupsCache() {
+    _cachedPrinterGroups = const [];
+  }
+
+  /// Fetches printer groups from `/api/printer-groups`.
+  /// Persists in SharedPreferences for offline resilience and refreshes any
+  /// locally saved USB/LAN printers linked to those groups.
+  Future<List<PrinterGroupModel>> fetchPrinterGroups({bool forceRefresh = false}) async {
+    if (!forceRefresh && _cachedPrinterGroups.isNotEmpty) {
+      return _cachedPrinterGroups;
+    }
+    try {
+      String? businessId;
+      try {
+        final user = await AuthService.instance.getStoredUser();
+        if (user != null && user.businessId.isNotEmpty) {
+          businessId = user.businessId;
+        }
+      } catch (_) {}
+
+      final baseUri = Uri.parse('${AppConstants.baseUrl}/api/printer-groups');
+      final uri = (businessId != null && businessId.isNotEmpty)
+          ? baseUri.replace(queryParameters: {'business_id': businessId})
+          : baseUri;
+      final headers = await _authHeaders(json: true);
+      final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 10));
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final body = jsonDecode(res.body);
+        final dynamic rawList = body is Map
+            ? (body['printer_groups'] ?? body['groups'])
+            : (body is List ? body : null);
+        final list = rawList is List ? rawList : const [];
+        final groups = list
+            .whereType<Map>()
+            .map((e) => PrinterGroupModel.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+        _cachedPrinterGroups = groups;
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString(
+            'cached_printer_groups',
+            jsonEncode(groups.map((g) => g.toJson()).toList()),
+          );
+        } catch (_) {}
+        await _refreshLocalPrintersFromGroups(groups);
+        return groups;
+      }
+    } catch (e) {
+      debugPrint('PrinterService.fetchPrinterGroups warning: $e');
+    }
+
+    if (_cachedPrinterGroups.isEmpty) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final raw = prefs.getString('cached_printer_groups');
+        if (raw != null && raw.isNotEmpty) {
+          final decoded = jsonDecode(raw) as List;
+          _cachedPrinterGroups = decoded
+              .whereType<Map>()
+              .map((e) => PrinterGroupModel.fromJson(Map<String, dynamic>.from(e)))
+              .toList();
+        }
+      } catch (_) {}
+    }
+    return _cachedPrinterGroups;
+  }
+
+  /// Keeps locally stored USB & LAN printers in SharedPreferences synchronized
+  /// with any updated Printer Group definitions fetched from the Admin Panel.
+  Future<void> _refreshLocalPrintersFromGroups(List<PrinterGroupModel> groups) async {
+    if (groups.isEmpty) return;
+    try {
+      final groupMap = <int, PrinterGroupModel>{
+        for (final g in groups) g.id: g,
+      };
+      final printers = await _readAll();
+      var changed = false;
+      for (var i = 0; i < printers.length; i++) {
+        final p = printers[i];
+        if (p.printerGroupId == null) continue;
+        final g = groupMap[p.printerGroupId!];
+        if (g == null) continue;
+        final updated = p.copyWith(
+          printerGroupName: g.name,
+          assignmentType: g.assignmentType,
+          categoryIds: g.categoryIds,
+          productIds: g.productIds,
+          categoryNames: g.categoryNames,
+          productNames: g.productNames,
+        );
+        if (updated.printerGroupName != p.printerGroupName ||
+            updated.assignmentType != p.assignmentType ||
+            !listEquals(updated.categoryIds, p.categoryIds) ||
+            !listEquals(updated.productIds, p.productIds) ||
+            !listEquals(updated.categoryNames, p.categoryNames) ||
+            !listEquals(updated.productNames, p.productNames)) {
+          printers[i] = updated;
+          changed = true;
+        }
+      }
+      if (changed) {
+        await _writeAll(printers);
+      }
+    } catch (e) {
+      debugPrint('PrinterService._refreshLocalPrintersFromGroups warning: $e');
+    }
+  }
+
+  /// Ensures a printer has the latest group routing rules before printing
+  /// (works consistently for both USB and LAN printers).
+  PrinterSettings _resolvePrinterWithGroup(PrinterSettings printer) {
+    if (printer.printerGroupId == null || _cachedPrinterGroups.isEmpty) {
+      return printer;
+    }
+    for (final g in _cachedPrinterGroups) {
+      if (g.id == printer.printerGroupId) {
+        return printer.copyWith(
+          printerGroupName: g.name,
+          assignmentType: g.assignmentType,
+          categoryIds: g.categoryIds,
+          productIds: g.productIds,
+          categoryNames: g.categoryNames,
+          productNames: g.productNames,
+        );
+      }
+    }
+    return printer;
+  }
 
   // ── STORE LOGO FILE HELPERS ───────────────────────────────────
 
@@ -326,6 +464,259 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     return next;
   }
 
+  // ── LAN PRINTER SERVER SYNC & PERSISTENCE ────────────────────
+
+  Future<Map<String, String>> _authHeaders({bool json = false}) async {
+    final headers = Map<String, String>.from(
+      json ? AppConstants.jsonHeaders : AppConstants.apiHeaders,
+    );
+    try {
+      final token = await AuthService.instance.getToken();
+      if (token != null && token.isNotEmpty) {
+        headers['Authorization'] = 'Bearer $token';
+      }
+      final user = await AuthService.instance.getStoredUser();
+      if (user != null && user.businessId.isNotEmpty) {
+        headers['x-business-id'] = user.businessId;
+      }
+    } catch (_) {}
+    return headers;
+  }
+
+  Future<void> _syncLanPrinterToServer(PrinterSettings printer) async {
+    try {
+      final user = await AuthService.instance.getStoredUser();
+      final businessId = user?.businessId;
+      final payload = printer.toJson();
+      if (businessId != null && businessId.isNotEmpty) {
+        payload['business_id'] = businessId;
+      }
+
+      final uri = Uri.parse('${AppConstants.baseUrl}${AppConstants.printersEndpoint}');
+      final headers = await _authHeaders(json: true);
+      final res = await client
+          .post(uri, headers: headers, body: jsonEncode(payload))
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        if (body['success'] == true && body['printer'] is Map) {
+          final savedMap = Map<String, dynamic>.from(body['printer'] as Map);
+          final serverId = AppConstants.parseInt(savedMap['id']);
+          if (serverId > 0 && serverId != printer.id) {
+            final all = await _readAll();
+            final idx = all.indexWhere((p) =>
+                p.id == printer.id ||
+                (p.connectionType == 'lan' &&
+                    p.ipAddress == printer.ipAddress &&
+                    p.port == printer.port));
+            if (idx >= 0) {
+              all[idx] = all[idx].copyWith(id: serverId);
+              await _writeAll(all);
+            }
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('PrinterService: _syncLanPrinterToServer warning: $e');
+    }
+  }
+
+  Future<void> _updateLanPrinterOnServer(PrinterSettings printer) async {
+    try {
+      final user = await AuthService.instance.getStoredUser();
+      final businessId = user?.businessId;
+      final payload = printer.toJson();
+      if (businessId != null && businessId.isNotEmpty) {
+        payload['business_id'] = businessId;
+      }
+
+      final uri = printer.id > 0
+          ? Uri.parse('${AppConstants.baseUrl}${AppConstants.printersEndpoint}/${printer.id}')
+          : Uri.parse('${AppConstants.baseUrl}${AppConstants.printersEndpoint}');
+      final headers = await _authHeaders(json: true);
+      if (printer.id > 0) {
+        await client
+            .put(uri, headers: headers, body: jsonEncode(payload))
+            .timeout(const Duration(seconds: 10));
+      } else {
+        await client
+            .post(uri, headers: headers, body: jsonEncode(payload))
+            .timeout(const Duration(seconds: 10));
+      }
+    } catch (e) {
+      debugPrint('PrinterService: _updateLanPrinterOnServer warning: $e');
+    }
+  }
+
+  Future<void> _deleteLanPrinterOnServer(int id) async {
+    if (id <= 0) return;
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}${AppConstants.printersEndpoint}/$id');
+      final headers = await _authHeaders(json: true);
+      await client
+          .delete(uri, headers: headers)
+          .timeout(const Duration(seconds: 10));
+    } catch (e) {
+      debugPrint('PrinterService: _deleteLanPrinterOnServer warning: $e');
+    }
+  }
+
+  /// Merges server LAN printers into local storage while preserving all local USB printers.
+  Future<void> applyServerLanPrinters(List<dynamic> serverPrinters) async {
+    final currentPrinters = await _readAll();
+    final usbPrinters =
+        currentPrinters.where((p) => p.connectionType != 'lan').toList();
+
+    int maxId = 0;
+    for (final p in usbPrinters) {
+      if (p.id > maxId) maxId = p.id;
+    }
+
+    final newLanPrinters = <PrinterSettings>[];
+    for (final raw in serverPrinters) {
+      if (raw is! Map) continue;
+      final map = Map<String, dynamic>.from(raw);
+      if ((map['connection_type'] ?? 'lan') != 'lan') continue;
+
+      int id = AppConstants.parseInt(map['id']);
+      if (id <= 0) {
+        maxId++;
+        id = maxId;
+      } else {
+        if (id > maxId) maxId = id;
+      }
+
+      final printerGroupId = map['printer_group_id'] != null
+          ? AppConstants.parseInt(map['printer_group_id'])
+          : null;
+      final printerGroupName = map['printer_group_name'] as String?;
+      final assignmentType = map['assignment_type'] as String?;
+      final catIds = <int>[];
+      if (map['category_ids'] is List) {
+        for (final item in (map['category_ids'] as List)) {
+          catIds.add(AppConstants.parseInt(item));
+        }
+      }
+      final prodIds = <int>[];
+      if (map['product_ids'] is List) {
+        for (final item in (map['product_ids'] as List)) {
+          prodIds.add(AppConstants.parseInt(item));
+        }
+      }
+
+      final catNames = <String>[];
+      if (map['category_names'] is List) {
+        for (final item in (map['category_names'] as List)) {
+          final s = item.toString().trim();
+          if (s.isNotEmpty) catNames.add(s);
+        }
+      }
+      final prodNames = <String>[];
+      if (map['product_names'] is List) {
+        for (final item in (map['product_names'] as List)) {
+          final s = item.toString().trim();
+          if (s.isNotEmpty) prodNames.add(s);
+        }
+      }
+
+      newLanPrinters.add(_resolvePrinterWithGroup(PrinterSettings(
+        id: id,
+        businessName: map['business_name'] as String? ?? '',
+        printerName: (map['printer_name'] as String? ?? '').trim(),
+        connectionType: 'lan',
+        ipAddress: (map['ip_address'] as String? ?? '').trim(),
+        port: map['port'] != null ? AppConstants.parseInt(map['port']) : 9100,
+        paperSize: map['paper_size'] as String? ?? 'mm80',
+        storeLogoPath: map['store_logo_path'] as String?,
+        addrLine1: map['addr_line1'] as String?,
+        addrLine2: map['addr_line2'] as String?,
+        addrLine3: map['addr_line3'] as String?,
+        addrLine4: map['addr_line4'] as String?,
+        phoneNumber: map['phone_number'] as String?,
+        isDefault: map['is_default'] == 1 ||
+            map['is_default'] == true ||
+            map['is_default'] == '1',
+        isEnabled: map['is_enabled'] == null
+            ? true
+            : (map['is_enabled'] == 1 ||
+                map['is_enabled'] == true ||
+                map['is_enabled'] == '1'),
+        orderReceiptEnabled: map['order_receipt_enabled'] == null
+            ? true
+            : (map['order_receipt_enabled'] == 1 ||
+                map['order_receipt_enabled'] == true ||
+                map['order_receipt_enabled'] == '1'),
+        kitchenReceiptEnabled: map['kitchen_receipt_enabled'] == null
+            ? true
+            : (map['kitchen_receipt_enabled'] == 1 ||
+                map['kitchen_receipt_enabled'] == true ||
+                map['kitchen_receipt_enabled'] == '1'),
+        printerGroupId: printerGroupId != null && printerGroupId > 0 ? printerGroupId : null,
+        printerGroupName: printerGroupName,
+        assignmentType: assignmentType,
+        categoryIds: catIds,
+        productIds: prodIds,
+        categoryNames: catNames,
+        productNames: prodNames,
+      )));
+    }
+
+    final combined = [...usbPrinters, ...newLanPrinters];
+    await _writeAll(combined);
+
+    final prefs = await SharedPreferences.getInstance();
+    final currentNext = prefs.getInt(_prefsNextIdKey) ?? 0;
+    if (maxId >= currentNext) {
+      await prefs.setInt(_prefsNextIdKey, maxId + 1);
+    }
+  }
+
+  /// Uploads all local LAN printers to `/api/printers/sync`, merges with server,
+  /// refreshes Printer Groups for all USB & LAN printers, and updates local storage.
+  Future<PrintResult> syncLanPrintersWithServer() async {
+    try {
+      await fetchPrinterGroups(forceRefresh: true);
+      final currentPrinters = await _readAll();
+      final lanPrinters =
+          currentPrinters.where((p) => p.connectionType == 'lan').toList();
+
+      final user = await AuthService.instance.getStoredUser();
+      final businessId = user?.businessId;
+
+      final payload = {
+        if (businessId != null && businessId.isNotEmpty) 'business_id': businessId,
+        'printers': lanPrinters.map((p) => p.toJson()).toList(),
+      };
+
+      final uri =
+          Uri.parse('${AppConstants.baseUrl}${AppConstants.syncPrintersEndpoint}');
+      final headers = await _authHeaders(json: true);
+      final response = await client
+          .post(uri, headers: headers, body: jsonEncode(payload))
+          .timeout(const Duration(seconds: 15));
+
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        final body = jsonDecode(response.body) as Map<String, dynamic>;
+        if (body['success'] == true && body['printers'] is List) {
+          await applyServerLanPrinters(body['printers'] as List<dynamic>);
+          return const PrintResult(success: true);
+        } else {
+          return PrintResult(
+            success: false,
+            error: body['message']?.toString() ?? 'Sync failed.',
+          );
+        }
+      } else {
+        return PrintResult(
+          success: false,
+          error: 'Server returned HTTP ${response.statusCode}',
+        );
+      }
+    } catch (e) {
+      return PrintResult(success: false, error: e.toString());
+    }
+  }
+
   /// In-flight migration, so two concurrent reads cannot both decide it has
   /// not run yet and stamp the printers twice.
   Future<void>? _migration;
@@ -390,6 +781,13 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     String? addrLine3,
     String? addrLine4,
     String? phoneNumber,
+    int? printerGroupId,
+    String? printerGroupName,
+    String? assignmentType,
+    List<int>? categoryIds,
+    List<int>? productIds,
+    List<String>? categoryNames,
+    List<String>? productNames,
   }) async {
     if (printerName.trim().isEmpty) {
       return const PrintResult(
@@ -408,8 +806,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       // Bring the logo into the app data dir and store only the filename.
       final logoFilename = await _resolveLogoForSave(storeLogo);
 
-      final printers = await _readAll();
-      printers.add(PrinterSettings(
+      final newPrinter = PrinterSettings(
         id: await _nextId(),
         businessName: businessName ?? '',
         printerName: printerName.trim(),
@@ -426,8 +823,20 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         phoneNumber: phoneNumber,
         isDefault: false,
         isEnabled: true,
-      ));
+        printerGroupId: printerGroupId,
+        printerGroupName: printerGroupName,
+        assignmentType: assignmentType,
+        categoryIds: categoryIds ?? const [],
+        productIds: productIds ?? const [],
+        categoryNames: categoryNames ?? const [],
+        productNames: productNames ?? const [],
+      );
+      final printers = await _readAll();
+      printers.add(newPrinter);
       await _writeAll(printers);
+      if (connectionType == 'lan') {
+        _syncLanPrinterToServer(newPrinter);
+      }
       return const PrintResult(success: true);
     } catch (err) {
       return PrintResult(success: false, error: err.toString());
@@ -450,6 +859,13 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     String? addrLine3,
     String? addrLine4,
     String? phoneNumber,
+    int? printerGroupId,
+    String? printerGroupName,
+    String? assignmentType,
+    List<int>? categoryIds,
+    List<int>? productIds,
+    List<String>? categoryNames,
+    List<String>? productNames,
   }) async {
     if (printerName.trim().isEmpty) {
       return const PrintResult(
@@ -484,7 +900,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     // Rebuilt rather than copied: every nullable column must be able to go
     // back to null (switching LAN → USB, removing a logo, clearing an
     // address line), which `copyWith`'s null-coalescing cannot express.
-    printers[idx] = PrinterSettings(
+    final updatedPrinter = PrinterSettings(
       id: printers[idx].id,
       businessName: businessName ?? '',
       printerName: printerName.trim(),
@@ -505,44 +921,76 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       // row, not in this form, so an edit here must not silently undo them.
       orderReceiptEnabled: printers[idx].orderReceiptEnabled,
       kitchenReceiptEnabled: printers[idx].kitchenReceiptEnabled,
+      printerGroupId: printerGroupId,
+      printerGroupName: printerGroupName,
+      assignmentType: assignmentType,
+      categoryIds: categoryIds ?? const [],
+      productIds: productIds ?? const [],
+      categoryNames: categoryNames ?? const [],
+      productNames: productNames ?? const [],
     );
+    printers[idx] = updatedPrinter;
     await _writeAll(printers);
+    if (connectionType == 'lan') {
+      _updateLanPrinterOnServer(updatedPrinter);
+    }
     return const PrintResult(success: true);
   }
 
   /// `printers:delete`
   Future<PrintResult> delete(int id) async {
     final printers = await _readAll();
-    printers.removeWhere((p) => p.id == id);
-    await _writeAll(printers);
+    final idx = printers.indexWhere((p) => p.id == id);
+    if (idx >= 0) {
+      final target = printers[idx];
+      printers.removeAt(idx);
+      await _writeAll(printers);
+      if (target.connectionType == 'lan') {
+        _deleteLanPrinterOnServer(id);
+      }
+    }
     return const PrintResult(success: true);
   }
 
   /// `printers:setDefault` — clears every other default and enables the target.
   Future<PrintResult> setDefault(int id) async {
     final printers = await _readAll();
+    PrinterSettings? targetLanPrinter;
     for (var i = 0; i < printers.length; i++) {
       if (printers[i].id == id) {
         printers[i] = printers[i].copyWith(isDefault: true, isEnabled: true);
+        if (printers[i].connectionType == 'lan') {
+          targetLanPrinter = printers[i];
+        }
       } else {
         printers[i] = printers[i].copyWith(isDefault: false);
       }
     }
     await _writeAll(printers);
+    if (targetLanPrinter != null) {
+      _updateLanPrinterOnServer(targetLanPrinter);
+    }
     return const PrintResult(success: true);
   }
 
   /// `printers:toggleEnabled` — disabling a printer also clears its default.
   Future<PrintResult> toggleEnabled(int id, bool isEnabled) async {
     final printers = await _readAll();
+    PrinterSettings? targetLanPrinter;
     for (var i = 0; i < printers.length; i++) {
       if (printers[i].id != id) continue;
       printers[i] = printers[i].copyWith(
         isEnabled: isEnabled,
         isDefault: isEnabled ? printers[i].isDefault : false,
       );
+      if (printers[i].connectionType == 'lan') {
+        targetLanPrinter = printers[i];
+      }
     }
     await _writeAll(printers);
+    if (targetLanPrinter != null) {
+      _updateLanPrinterOnServer(targetLanPrinter);
+    }
     return const PrintResult(success: true);
   }
 
@@ -564,7 +1012,11 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     }
 
     printers[idx] = printers[idx].withRole(role, enabled);
+    final target = printers[idx];
     await _writeAll(printers);
+    if (target.connectionType == 'lan') {
+      _updateLanPrinterOnServer(target);
+    }
     return const PrintResult(success: true);
   }
 
@@ -672,6 +1124,27 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 
   // ── PRINTING ──────────────────────────────────────────────────
 
+  /// Optional test seam to intercept dispatched print payloads for USB & LAN printers.
+  @visibleForTesting
+  Future<void> Function(PrinterSettings printer, ReceiptData receiptData)?
+      sendReceiptOverride;
+
+  /// Loads cached printer groups from SharedPreferences if memory cache is empty.
+  Future<void> _ensurePrinterGroupsLoadedFromPrefs() async {
+    if (_cachedPrinterGroups.isNotEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('cached_printer_groups');
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw) as List;
+        _cachedPrinterGroups = decoded
+            .whereType<Map>()
+            .map((e) => PrinterGroupModel.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      }
+    } catch (_) {}
+  }
+
   /// Routes one receipt to one printer, LAN over raw TCP or USB via the
   /// Windows spooler — same branch as the JS `sendReceiptToPrinter`.
   Future<void> sendReceiptToPrinter(
@@ -679,6 +1152,11 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     ReceiptData receiptData,
   ) async {
     final payload = receiptData.copyWith(paperSize: printer.paperSize);
+
+    if (sendReceiptOverride != null) {
+      await sendReceiptOverride!(printer, payload);
+      return;
+    }
 
     if (printer.connectionType == 'lan') {
       final buffer = await buildReceiptBuffer(payload);
@@ -773,6 +1251,9 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
   /// either. The two documents are configured independently on every printer;
   /// either can be off anywhere without affecting the other.
   Future<PrintResult> printReceipt(ReceiptData receiptData) {
+    if (receiptData.document == PrintDocument.voidTicket) {
+      return printVoidReceipt(receiptData);
+    }
     return receiptData.document == PrintDocument.kitchenTicket
         ? printKitchenReceipt(receiptData)
         : printOrderReceipt(receiptData);
@@ -791,6 +1272,158 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     return _printForRole(
       ReceiptRole.kitchenReceipt,
       receiptData.copyWith(document: PrintDocument.kitchenTicket),
+    );
+  }
+
+  /// Filters receipt items for a specific printer based on its assigned Printer Group.
+  ///
+  /// Printer Group filtering applies ONLY to Kitchen Receipts
+  /// (`role == ReceiptRole.kitchenReceipt`). Order Receipts always ignore
+  /// Printer Group configurations and print all products in the order.
+  ///
+  /// If no Printer Group is assigned (or assignmentType is empty), all items are returned.
+  /// If Category-based, only items matching categoryIds are returned.
+  /// If Product-based, only items matching productIds are returned.
+  List<ReceiptItem> filterItemsForPrinter(
+    PrinterSettings printer,
+    List<ReceiptItem> items, {
+    ReceiptRole role = ReceiptRole.kitchenReceipt,
+  }) {
+    if (role != ReceiptRole.kitchenReceipt || !printer.hasItemFilter || items.isEmpty) {
+      return items;
+    }
+
+    final type = printer.assignmentType?.trim().toLowerCase();
+    if (type == 'category') {
+      if (printer.categoryIds.isEmpty) return items;
+      final allowed = printer.categoryIds.toSet();
+      return items.where((item) {
+        final catId = item.categoryId ??
+            (item.productId != null
+                ? ProductCatalog.instance.productById(item.productId!)?.categoryId
+                : null);
+        return catId != null && allowed.contains(catId);
+      }).toList();
+    } else if (type == 'product') {
+      if (printer.productIds.isEmpty) return items;
+      final allowed = printer.productIds.toSet();
+      return items.where((item) {
+        return item.productId != null && allowed.contains(item.productId!);
+      }).toList();
+    }
+
+    return items;
+  }
+
+  /// A VOID ticket, to every printer set to take Kitchen Receipts and Order Receipts.
+  ///
+  /// Deduplicated by printer ID so a machine taking both roles prints the void ticket
+  /// exactly once. If no roles are set, falls back to any enabled printer.
+  Future<PrintResult> printVoidReceipt(ReceiptData receiptData) async {
+    final payload = receiptData.copyWith(document: PrintDocument.voidTicket);
+
+    final kitchenPrinters = await printersForRole(ReceiptRole.kitchenReceipt);
+    final orderPrinters = await printersForRole(ReceiptRole.orderReceipt);
+
+    final targetMap = <int, PrinterSettings>{};
+    for (final p in kitchenPrinters) {
+      targetMap[p.id] = p;
+    }
+    for (final p in orderPrinters) {
+      targetMap[p.id] = p;
+    }
+
+    if (targetMap.isEmpty) {
+      final allPrinters = await list();
+      for (final p in allPrinters) {
+        if (p.isEnabled) {
+          targetMap[p.id] = p;
+        }
+      }
+    }
+
+    if (targetMap.isEmpty) {
+      return const PrintResult(
+        success: false,
+        error: 'No active printer configured to print void ticket.',
+      );
+    }
+
+    await _ensurePrinterGroupsLoadedFromPrefs();
+    final printed = <String>[];
+    final failures = <String>[];
+
+    for (final rawPrinter in targetMap.values) {
+      final printer = _resolvePrinterWithGroup(rawPrinter);
+      try {
+        // Printer Group filtering applies only to Kitchen Receipts. Printers
+        // enabled for Order Receipts print all items; kitchen-only printers
+        // filter voided items to their assigned Printer Group.
+        final applyGroupFilter =
+            printer.kitchenReceiptEnabled && !printer.orderReceiptEnabled;
+        final filteredItems = applyGroupFilter
+            ? filterItemsForPrinter(
+                printer,
+                payload.items,
+                role: ReceiptRole.kitchenReceipt,
+              )
+            : payload.items;
+        final filteredVoided = applyGroupFilter
+            ? filterItemsForPrinter(
+                printer,
+                payload.voidedItems,
+                role: ReceiptRole.kitchenReceipt,
+              )
+            : payload.voidedItems;
+
+        // If a kitchen-only printer has a group filter and no matching items,
+        // skip to prevent empty void tickets.
+        if (applyGroupFilter &&
+            printer.hasItemFilter &&
+            filteredItems.isEmpty &&
+            filteredVoided.isEmpty) {
+          continue;
+        }
+
+        final logoBytes = await readLogoBytes(printer.storeLogoPath);
+        final printerPayload = ReceiptData(
+          businessName: payload.businessName,
+          logoBytes: logoBytes,
+          addrLine1: printer.addrLine1,
+          addrLine2: printer.addrLine2,
+          addrLine3: printer.addrLine3,
+          addrLine4: printer.addrLine4,
+          phoneNumber: printer.phoneNumber,
+          order: payload.order,
+          items: filteredItems,
+          paperSize: printer.paperSize,
+          document: PrintDocument.voidTicket,
+          voidedItems: filteredVoided,
+        );
+        await sendReceiptToPrinter(printer, printerPayload);
+        printed.add(printer.printerName);
+      } catch (err) {
+        failures.add('${printer.printerName}: ${_message(err)}');
+      }
+    }
+
+    if (printed.isEmpty) {
+      if (failures.isNotEmpty) {
+        return PrintResult(
+          success: false,
+          error: 'Void printing failed on ${failures.join('; ')}',
+        );
+      }
+      return const PrintResult(
+        success: true,
+        printerName: 'None (no matching void items for printer groups)',
+      );
+    }
+
+    return PrintResult(
+      success: true,
+      printerName: printed.join(', '),
+      error: failures.isEmpty ? null : 'Void printing failed on ${failures.join('; ')}',
     );
   }
 
@@ -814,14 +1447,39 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       return PrintResult(success: false, error: await describeRole(role));
     }
 
+    final applyPrinterGroup = role == ReceiptRole.kitchenReceipt;
+    if (applyPrinterGroup) {
+      await _ensurePrinterGroupsLoadedFromPrefs();
+    }
     final printed = <String>[];
     final failures = <String>[];
 
     // Sequential, not concurrent. Two USB jobs racing into the Windows spooler
     // is how interleaved ESC/POS bytes produce two unreadable receipts, and a
     // second printer starting a moment later costs nobody anything.
-    for (final printer in printers) {
+    for (final rawPrinter in printers) {
+      final printer =
+          applyPrinterGroup ? _resolvePrinterWithGroup(rawPrinter) : rawPrinter;
       try {
+        // Printer Group configuration applies ONLY to Kitchen Receipts.
+        // Order Receipts ignore Printer Group filtering and always print every
+        // product in the order across both USB and LAN printers.
+        final filteredItems = applyPrinterGroup
+            ? filterItemsForPrinter(printer, receiptData.items, role: role)
+            : receiptData.items;
+        final filteredVoided = applyPrinterGroup
+            ? filterItemsForPrinter(printer, receiptData.voidedItems, role: role)
+            : receiptData.voidedItems;
+
+        // If this is a Kitchen Receipt and the printer has a Printer Group
+        // configured with no matching items, skip to avoid printing empty tickets.
+        if (applyPrinterGroup &&
+            printer.hasItemFilter &&
+            filteredItems.isEmpty &&
+            filteredVoided.isEmpty) {
+          continue;
+        }
+
         // Built explicitly (not via copyWith) because the printer's own
         // branding must replace these fields even when it defines none — the
         // same unconditional override the JS spread performs. Rebuilt per
@@ -836,10 +1494,10 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
           addrLine4: printer.addrLine4,
           phoneNumber: printer.phoneNumber,
           order: receiptData.order,
-          items: receiptData.items,
+          items: filteredItems,
           paperSize: receiptData.paperSize,
           document: receiptData.document,
-          voidedItems: receiptData.voidedItems,
+          voidedItems: filteredVoided,
           kitchenAmendment: receiptData.kitchenAmendment,
         );
         await sendReceiptToPrinter(printer, payload);
@@ -850,9 +1508,15 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     }
 
     if (printed.isEmpty) {
-      return PrintResult(
-        success: false,
-        error: 'Printing failed on ${failures.join('; ')}',
+      if (failures.isNotEmpty) {
+        return PrintResult(
+          success: false,
+          error: 'Printing failed on ${failures.join('; ')}',
+        );
+      }
+      return const PrintResult(
+        success: true,
+        printerName: 'None (no matching items for printer groups)',
       );
     }
 
@@ -961,6 +1625,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     Uint8List? qrImageBytes,
     String? restaurantName,
     String? placardType,
+    String? instructionText,
   }) async {
     // 1. Identify configured Order Receipt printers (RPrinter)
     final printers = await printersForRole(ReceiptRole.orderReceipt);
@@ -992,6 +1657,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
           qrImageBytes: qrImageBytes,
           paperSize: printer.paperSize,
           placardType: placardType,
+          instructionText: instructionText,
         );
 
         if (printer.connectionType == 'lan') {

@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import '../constants/app_constants.dart';
+import '../state/product_catalog.dart';
 import '../utils/refund_calculator.dart';
 
 // ══════════════════════════════════════════════════════
@@ -17,7 +18,7 @@ import '../utils/refund_calculator.dart';
 /// A kitchen ticket carries no money at all — the line cook needs the dish and
 /// the count, and printing prices there just invites the wrong paper reaching
 /// the customer.
-enum PrintDocument { receipt, kitchenTicket }
+enum PrintDocument { receipt, kitchenTicket, voidTicket }
 
 /// A combo component or modifier line printed under its parent item.
 class ReceiptSubItem {
@@ -31,6 +32,8 @@ class ReceiptSubItem {
 /// exactly like the JS `item.lineTotal`.
 class ReceiptItem {
   final int cartItemId;
+  final int? productId;
+  final int? categoryId;
   final String name;
   final int quantity;
   final double lineTotal;
@@ -42,6 +45,8 @@ class ReceiptItem {
 
   const ReceiptItem({
     required this.cartItemId,
+    this.productId,
+    this.categoryId,
     required this.name,
     required this.quantity,
     required this.lineTotal,
@@ -54,6 +59,8 @@ class ReceiptItem {
 
   ReceiptItem copyWith({
     int? cartItemId,
+    int? productId,
+    int? categoryId,
     String? name,
     int? quantity,
     double? lineTotal,
@@ -65,6 +72,8 @@ class ReceiptItem {
   }) {
     return ReceiptItem(
       cartItemId: cartItemId ?? this.cartItemId,
+      productId: productId ?? this.productId,
+      categoryId: categoryId ?? this.categoryId,
       name: name ?? this.name,
       quantity: quantity ?? this.quantity,
       lineTotal: lineTotal ?? this.lineTotal,
@@ -120,8 +129,17 @@ class ReceiptItem {
       }
     }
 
+    final pId = raw['product_id'] != null ? AppConstants.parseInt(raw['product_id'], 0) : null;
+    final productId = (pId != null && pId > 0) ? pId : null;
+    final cId = raw['category_id'] != null ? AppConstants.parseInt(raw['category_id'], 0) : null;
+    final categoryId = (cId != null && cId > 0)
+        ? cId
+        : (productId != null ? ProductCatalog.instance.productById(productId)?.categoryId : null);
+
     return ReceiptItem(
       cartItemId: AppConstants.parseInt(raw['id'], index),
+      productId: productId,
+      categoryId: categoryId,
       name: mainName,
       quantity: quantity,
       lineTotal: lineTotal,

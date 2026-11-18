@@ -381,6 +381,11 @@ class SocketService {
       if (event != null) _ticketCreatedCtrl.add(event);
     });
 
+    socket.on('kitchen_ticket_updated', (data) {
+      final event = _parseTicket(data);
+      if (event != null) _ticketCreatedCtrl.add(event);
+    });
+
     socket.on('kitchen_ticket_ready', (data) {
       final event = _parseTicket(data);
       if (event != null) _ticketReadyCtrl.add(event);
@@ -427,36 +432,56 @@ class SocketService {
     });
 
     // ── Stock and inventory updates ───────────────────────
-    socket.on('stock.updated', (data) {
+    bool isOwnTerminalEcho(Map payload) {
+      final originRaw = payload['origin_terminal_id'];
+      final originId = originRaw is int
+          ? originRaw
+          : int.tryParse(originRaw?.toString() ?? '');
+      final mine = TerminalService.instance.current?.id;
+      return originId != null && mine != null && originId == mine;
+    }
+
+    socket.on('stock.updated', (data) async {
       if (data is Map && data['updates'] is List) {
+        if (isOwnTerminalEcho(data)) return;
         final updates = (data['updates'] as List)
             .whereType<Map>()
             .map((m) => Map<String, dynamic>.from(m))
             .toList();
-        ProductCatalog.instance.applyStockUpdates(updates);
+        await ProductCatalog.instance.applyStockUpdates(updates);
       }
     });
 
-    socket.on('product.created', (data) {
-      ProductCatalog.instance.refresh();
-    });
-
-    socket.on('product.updated', (data) {
+    socket.on('product.created', (data) async {
       if (data is Map) {
+        if (isOwnTerminalEcho(data)) return;
         try {
           final prod = ProductModel.fromJson(Map<String, dynamic>.from(data));
-          ProductCatalog.instance.saveProduct(prod);
+          await ProductCatalog.instance.saveProduct(prod);
+          return;
+        } catch (_) {}
+      }
+      unawaited(ProductCatalog.instance.refresh());
+    });
+
+    socket.on('product.updated', (data) async {
+      if (data is Map) {
+        if (isOwnTerminalEcho(data)) return;
+        try {
+          final prod = ProductModel.fromJson(Map<String, dynamic>.from(data));
+          await ProductCatalog.instance.saveProduct(prod);
         } catch (_) {
-          ProductCatalog.instance.refresh();
+          unawaited(ProductCatalog.instance.refresh());
         }
       }
     });
 
-    socket.on('product.deleted', (data) {
+    socket.on('product.deleted', (data) async {
       if (data is Map && data['product_id'] != null) {
+        if (isOwnTerminalEcho(data)) return;
         final id = int.tryParse(data['product_id'].toString());
         if (id != null) {
-          ProductCatalog.instance.removeProduct(id);
+          await ProductCatalog.instance.removeProduct(id);
         }
       }
     });

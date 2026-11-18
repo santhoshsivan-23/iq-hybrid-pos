@@ -46,6 +46,15 @@ class PrinterSettings {
   /// Whether kitchen tickets print on this machine.
   final bool kitchenReceiptEnabled;
 
+  /// Linked Printer Group for category-based or product-based routing.
+  final int? printerGroupId;
+  final String? printerGroupName;
+  final String? assignmentType; // 'Category' | 'Product' | null
+  final List<int> categoryIds;
+  final List<int> productIds;
+  final List<String> categoryNames;
+  final List<String> productNames;
+
   const PrinterSettings({
     required this.id,
     this.businessName = '',
@@ -65,7 +74,21 @@ class PrinterSettings {
     this.isEnabled = true,
     this.orderReceiptEnabled = true,
     this.kitchenReceiptEnabled = true,
+    this.printerGroupId,
+    this.printerGroupName,
+    this.assignmentType,
+    this.categoryIds = const [],
+    this.productIds = const [],
+    this.categoryNames = const [],
+    this.productNames = const [],
   });
+
+  bool get hasItemFilter {
+    if (printerGroupId == null || assignmentType == null) return false;
+    final type = assignmentType!.trim().toLowerCase();
+    return (type == 'category' && categoryIds.isNotEmpty) ||
+        (type == 'product' && productIds.isNotEmpty);
+  }
 
   /// Whether this printer is configured to take [role].
   ///
@@ -118,7 +141,42 @@ class PrinterSettings {
           ? true
           : _truthy(j['order_receipt_enabled']),
       kitchenReceiptEnabled: _legacyKitchenFlag(j),
+      printerGroupId: j['printer_group_id'] != null
+          ? AppConstants.parseInt(j['printer_group_id'])
+          : (j['printerGroupId'] != null
+              ? AppConstants.parseInt(j['printerGroupId'])
+              : null),
+      printerGroupName: j['printer_group_name'] as String? ??
+          j['printerGroupName'] as String?,
+      assignmentType: j['assignment_type'] as String? ??
+          j['assignmentType'] as String?,
+      categoryIds: _parseIntList(j['category_ids'] ?? j['categoryIds']),
+      productIds: _parseIntList(j['product_ids'] ?? j['productIds']),
+      categoryNames: _parseStringList(j['category_names'] ?? j['categoryNames']),
+      productNames: _parseStringList(j['product_names'] ?? j['productNames']),
     );
+  }
+
+  static List<int> _parseIntList(dynamic raw) {
+    if (raw == null) return const [];
+    if (raw is List) {
+      return raw
+          .map((e) => AppConstants.parseInt(e))
+          .where((e) => e > 0)
+          .toList();
+    }
+    return const [];
+  }
+
+  static List<String> _parseStringList(dynamic raw) {
+    if (raw == null) return const [];
+    if (raw is List) {
+      return raw
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+    }
+    return const [];
   }
 
   /// The kitchen toggle, falling back through the flag it replaced.
@@ -156,6 +214,13 @@ class PrinterSettings {
         'is_enabled': isEnabled ? 1 : 0,
         'order_receipt_enabled': orderReceiptEnabled ? 1 : 0,
         'kitchen_receipt_enabled': kitchenReceiptEnabled ? 1 : 0,
+        'printer_group_id': printerGroupId,
+        'printer_group_name': printerGroupName,
+        'assignment_type': assignmentType,
+        'category_ids': categoryIds,
+        'product_ids': productIds,
+        'category_names': categoryNames,
+        'product_names': productNames,
       };
 
   PrinterSettings copyWith({
@@ -177,6 +242,14 @@ class PrinterSettings {
     bool? isEnabled,
     bool? orderReceiptEnabled,
     bool? kitchenReceiptEnabled,
+    int? printerGroupId,
+    String? printerGroupName,
+    String? assignmentType,
+    List<int>? categoryIds,
+    List<int>? productIds,
+    List<String>? categoryNames,
+    List<String>? productNames,
+    bool clearPrinterGroup = false,
   }) {
     return PrinterSettings(
       id: id ?? this.id,
@@ -198,6 +271,13 @@ class PrinterSettings {
       orderReceiptEnabled: orderReceiptEnabled ?? this.orderReceiptEnabled,
       kitchenReceiptEnabled:
           kitchenReceiptEnabled ?? this.kitchenReceiptEnabled,
+      printerGroupId: clearPrinterGroup ? null : (printerGroupId ?? this.printerGroupId),
+      printerGroupName: clearPrinterGroup ? null : (printerGroupName ?? this.printerGroupName),
+      assignmentType: clearPrinterGroup ? null : (assignmentType ?? this.assignmentType),
+      categoryIds: clearPrinterGroup ? const [] : (categoryIds ?? this.categoryIds),
+      productIds: clearPrinterGroup ? const [] : (productIds ?? this.productIds),
+      categoryNames: clearPrinterGroup ? const [] : (categoryNames ?? this.categoryNames),
+      productNames: clearPrinterGroup ? const [] : (productNames ?? this.productNames),
     );
   }
 

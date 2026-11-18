@@ -7,7 +7,6 @@ import '../services/order_service.dart';
 import '../services/settings_service.dart';
 import '../services/socket_service.dart';
 import '../utils/currency.dart';
-import 'ods_screen.dart';
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 //  KITCHEN MODE (FULL-SCREEN KDS)
@@ -794,12 +793,14 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
   // ── DINE IN CARD ──────────────────────────────────────────────
 
   Widget _buildDineInCard(Map<String, dynamic> ticket, {bool isGridCard = false}) {
+    final items      = ticket['items']        as List<dynamic>? ?? [];
+    if (items.isEmpty) return const SizedBox.shrink();
+
     final ticketId   = AppConstants.parseInt(ticket['ticket_id']);
     final orderNum   = ticket['order_number'] as String? ?? 'ORD-0000';
     final tableName  = ticket['table_name']   as String? ?? '—';
     final grandTotal = AppConstants.parseDouble(ticket['grand_total']);
     final createdAt  = ticket['created_at']   as String?;
-    final items      = ticket['items']        as List<dynamic>? ?? [];
     final isCompleting = _busyIds.contains(ticketId);
 
     final ticketStatus = ticket['kitchen_ticket_status'] as String? ?? 'KitchenIn';
@@ -1030,13 +1031,15 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
   // ── QUICK SALE CARD ───────────────────────────────────────────
 
   Widget _buildQuickSaleCard(Map<String, dynamic> ticket, {bool isGridCard = false}) {
+    final items      = ticket['items']        as List<dynamic>? ?? [];
+    if (items.isEmpty) return const SizedBox.shrink();
+
     final ticketId   = AppConstants.parseInt(ticket['ticket_id']);
     final orderNum   = ticket['order_number'] as String? ?? 'ORD-0000';
     final customer   = ticket['customer_name'] as String?;
     final terminal   = ticket['terminal_name'] as String?;
     final grandTotal = AppConstants.parseDouble(ticket['grand_total']);
     final createdAt  = ticket['created_at']   as String?;
-    final items      = ticket['items']        as List<dynamic>? ?? [];
     final isBusy     = _busyIds.contains(ticketId);
 
     final ticketStatus = ticket['kitchen_ticket_status'] as String? ?? 'KitchenIn';

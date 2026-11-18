@@ -190,7 +190,7 @@ async function getSmartOrderQR(req, res) {
       baseUrl = settingRows[0].setting_value.replace(/\/+$/, '');
     }
 
-    const targetUrl = isTakeaway ? `${baseUrl}/?takeaway` : `${baseUrl}/?signup`;
+    const targetUrl = isTakeaway ? `${baseUrl}/?takeaway` : 'http://localhost:5173/?signup';
 
     // Fetch business / company name
     const [userRows] = await db.execute(

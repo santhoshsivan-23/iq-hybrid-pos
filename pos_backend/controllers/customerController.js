@@ -95,7 +95,7 @@ async function registerCustomer(req, res) {
     }
 
     const [result] = await db.execute(
-      'INSERT INTO customers (name, phone, password_hash, status) VALUES (?, ?, ?, ?)',
+      'INSERT INTO customers (name, phone, password_hash, credits, status) VALUES (?, ?, ?, 0.00, ?)',
       [trimmedName, trimmedPhone, passwordHash, 'Active']
     );
 
@@ -114,6 +114,8 @@ async function registerCustomer(req, res) {
         id: customerId,
         name: trimmedName,
         phone: trimmedPhone,
+        credits: 0.0,
+        points: 0,
         status: 'Active',
       },
       token,
@@ -147,7 +149,7 @@ async function loginCustomer(req, res) {
     const isPasswordRequired = registerWithPasswordVal === 'true' || registerWithPasswordVal === '1';
 
     const [rows] = await db.execute(
-      'SELECT id, name, phone, password_hash, status FROM customers WHERE phone = ? LIMIT 1',
+      'SELECT id, name, phone, password_hash, credits, points, status FROM customers WHERE phone = ? LIMIT 1',
       [trimmedPhone]
     );
 
@@ -156,7 +158,7 @@ async function loginCustomer(req, res) {
       if (!isPasswordRequired && name && String(name).trim() !== '') {
         const trimmedName = String(name).trim();
         const [result] = await db.execute(
-          'INSERT INTO customers (name, phone, password_hash, status) VALUES (?, ?, ?, ?)',
+          'INSERT INTO customers (name, phone, password_hash, credits, points, status) VALUES (?, ?, ?, 0.00, 0, ?)',
           [trimmedName, trimmedPhone, null, 'Active']
         );
         const customerId = result.insertId;
@@ -172,6 +174,8 @@ async function loginCustomer(req, res) {
             id: customerId,
             name: trimmedName,
             phone: trimmedPhone,
+            credits: 0.0,
+            points: 0,
             status: 'Active',
           },
           token,
@@ -231,6 +235,8 @@ async function loginCustomer(req, res) {
         id: customer.id,
         name: customer.name,
         phone: customer.phone,
+        credits: parseFloat(customer.credits || 0),
+        points: parseInt(customer.points || 0, 10),
         status: customer.status,
       },
       token,
@@ -269,7 +275,7 @@ async function getCustomerMe(req, res) {
     }
 
     const [rows] = await db.execute(
-      'SELECT id, name, phone, status, created_at FROM customers WHERE id = ? LIMIT 1',
+      'SELECT id, name, phone, credits, points, status, created_at FROM customers WHERE id = ? LIMIT 1',
       [payload.id]
     );
 
@@ -282,7 +288,11 @@ async function getCustomerMe(req, res) {
 
     return res.status(200).json({
       success: true,
-      customer: rows[0],
+      customer: {
+        ...rows[0],
+        credits: parseFloat(rows[0].credits || 0),
+        points: parseInt(rows[0].points || 0, 10),
+      },
     });
   } catch (error) {
     return res.status(401).json({
@@ -319,7 +329,7 @@ async function getAllCustomers(req, res) {
     const total = countRows[0] ? countRows[0].total : 0;
 
     const [customers] = await db.execute(
-      `SELECT id, name, phone, status, 
+      `SELECT id, name, phone, credits, points, status, 
               (password_hash IS NOT NULL AND password_hash != '') AS has_password,
               created_at, updated_at 
        FROM customers 
@@ -331,7 +341,11 @@ async function getAllCustomers(req, res) {
 
     return res.status(200).json({
       success: true,
-      customers,
+      customers: customers.map((c) => ({
+        ...c,
+        credits: parseFloat(c.credits || 0),
+        points: parseInt(c.points || 0, 10),
+      })),
       pagination: {
         total,
         page,
@@ -393,7 +407,7 @@ async function lookupCustomerByPhone(req, res) {
 
     // 1. Search customers table using index idx_customers_phone
     const [rows] = await db.execute(
-      'SELECT id, name, phone, status FROM customers WHERE phone = ? LIMIT 1',
+      'SELECT id, name, phone, credits, points, status FROM customers WHERE phone = ? LIMIT 1',
       [phone]
     );
 
@@ -401,25 +415,10 @@ async function lookupCustomerByPhone(req, res) {
       return res.status(200).json({
         success: true,
         found: true,
-        customer: rows[0],
-      });
-    }
-
-    // 2. Fallback: Search recent orders if not yet in customers table
-    const [orderRows] = await db.execute(
-      'SELECT customer_name, customer_phone FROM orders WHERE customer_phone = ? AND customer_name IS NOT NULL AND customer_name != "" ORDER BY id DESC LIMIT 1',
-      [phone]
-    );
-
-    if (orderRows.length > 0) {
-      return res.status(200).json({
-        success: true,
-        found: true,
         customer: {
-          id: null,
-          name: orderRows[0].customer_name,
-          phone: orderRows[0].customer_phone,
-          status: 'Active',
+          ...rows[0],
+          credits: parseFloat(rows[0].credits || 0),
+          points: parseInt(rows[0].points || 0, 10),
         },
       });
     }
@@ -441,60 +440,310 @@ async function lookupCustomerByPhone(req, res) {
  */
 async function addCustomer(req, res) {
   try {
-      const body = req.body || {};
-      const rawPhone = body.phone || req.query?.phone;
-      const rawName = body.name || req.query?.name;
+    const body = req.body || {};
+    const rawPhone = body.phone || req.query?.phone;
+    const rawName = body.name || req.query?.name;
 
-      if (!rawPhone || String(rawPhone).trim() === '') {
-        return res.status(400).json({ success: false, message: 'Phone number is required.' });
+    if (!rawPhone || String(rawPhone).trim() === '') {
+      return res.status(400).json({ success: false, message: 'Phone number is required.' });
+    }
+    const cleanPhone = String(rawPhone).trim();
+    const cleanName = (rawName && String(rawName).trim()) ? String(rawName).trim() : 'Customer';
+
+    const [existing] = await db.execute(
+      'SELECT id, name, phone, credits, points, status FROM customers WHERE phone = ? LIMIT 1',
+      [cleanPhone]
+    );
+    if (existing.length > 0) {
+      if (cleanName && cleanName !== 'Customer' && existing[0].name !== cleanName) {
+        await db.execute('UPDATE customers SET name = ? WHERE id = ?', [cleanName, existing[0].id]);
+        existing[0].name = cleanName;
       }
-      const cleanPhone = String(rawPhone).trim();
-      const cleanName = (rawName && String(rawName).trim()) ? String(rawName).trim() : 'Customer';
-
-      const [existing] = await db.execute(
-        'SELECT id, name, phone, status FROM customers WHERE phone = ? LIMIT 1',
-        [cleanPhone]
-      );
-      if (existing.length > 0) {
-        if (cleanName && cleanName !== 'Customer' && existing[0].name !== cleanName) {
-          await db.execute('UPDATE customers SET name = ? WHERE id = ?', [cleanName, existing[0].id]);
-          existing[0].name = cleanName;
-        }
-        return res.status(200).json({
-          success: true,
-          message: 'Customer found.',
-          customer: existing[0],
-        });
-      }
-
-      const [result] = await db.execute(
-        'INSERT INTO customers (name, phone, status) VALUES (?, ?, ?)',
-        [cleanName, cleanPhone, 'Active']
-      );
-
-      return res.status(201).json({
+      return res.status(200).json({
         success: true,
-        message: 'Customer added successfully.',
+        message: 'Customer found.',
         customer: {
-          id: result.insertId,
-          name: cleanName,
-          phone: cleanPhone,
-          status: 'Active',
+          ...existing[0],
+          credits: parseFloat(existing[0].credits || 0),
+          points: parseInt(existing[0].points || 0, 10),
         },
       });
-    } catch (error) {
-      console.error('addCustomer error:', error);
-      return res.status(500).json({ success: false, message: 'Failed to add customer.' });
     }
+
+    const [result] = await db.execute(
+      'INSERT INTO customers (name, phone, credits, points, status) VALUES (?, ?, 0.00, 0, ?)',
+      [cleanName, cleanPhone, 'Active']
+    );
+
+    return res.status(201).json({
+      success: true,
+      message: 'Customer added successfully.',
+      customer: {
+        id: result.insertId,
+        name: cleanName,
+        phone: cleanPhone,
+        credits: 0.0,
+        points: 0,
+        status: 'Active',
+      },
+    });
+  } catch (error) {
+    console.error('addCustomer error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to add customer.' });
   }
+}
+
+/**
+ * POST /api/customer/credits/topup
+ * Top up customer credits and record in customer_credit_transactions table.
+ *
+ * Stores:
+ * - Transaction ID (id / transaction_id)
+ * - Customer ID (Foreign Key)
+ * - Credit Top-Up Amount (amount / topup_amount)
+ * - Payment Method
+ * - Created Date and Time (created_at)
+ */
+async function topupCustomerCredits(req, res) {
+  let conn;
+  try {
+    const { customer_id, customerId, amount, topup_amount, payment_method } = req.body || {};
+
+    const targetCustomerId = parseInt(customer_id || customerId, 10);
+    if (isNaN(targetCustomerId) || targetCustomerId <= 0) {
+      return res.status(400).json({ success: false, message: 'Valid customer ID is required.' });
+    }
+
+    const topupAmount = parseFloat(amount !== undefined ? amount : topup_amount);
+    if (isNaN(topupAmount) || topupAmount <= 0) {
+      return res.status(400).json({ success: false, message: 'Top-up amount must be greater than 0.' });
+    }
+
+    const paymentMethod = String(payment_method || 'Cash').trim();
+    if (!paymentMethod) {
+      return res.status(400).json({ success: false, message: 'Payment method is required.' });
+    }
+
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+
+    // 1. Verify customer exists
+    const [custRows] = await conn.execute(
+      'SELECT id, name, phone, credits, points, status FROM customers WHERE id = ? FOR UPDATE',
+      [targetCustomerId]
+    );
+
+    if (custRows.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({ success: false, message: 'Customer not found.' });
+    }
+
+    const customer = custRows[0];
+    if (customer.status === 'Inactive') {
+      await conn.rollback();
+      return res.status(403).json({ success: false, message: 'Cannot top up credits for inactive customer.' });
+    }
+
+    const currentBalance = parseFloat(customer.credits || 0);
+    const newBalance = parseFloat((currentBalance + topupAmount).toFixed(2));
+
+    // 2. Insert into customer_credit_transactions (stores only credit top-ups)
+    const [txResult] = await conn.execute(
+      `INSERT INTO customer_credit_transactions 
+       (customer_id, amount, payment_method) 
+       VALUES (?, ?, ?)`,
+      [targetCustomerId, topupAmount, paymentMethod]
+    );
+
+    // 3. Update customer's available credit balance
+    await conn.execute(
+      'UPDATE customers SET credits = ? WHERE id = ?',
+      [newBalance, targetCustomerId]
+    );
+
+    await conn.commit();
+
+    return res.status(201).json({
+      success: true,
+      message: 'Credit top-up successful.',
+      transaction: {
+        id: txResult.insertId,
+        transaction_id: txResult.insertId,
+        customer_id: targetCustomerId,
+        amount: topupAmount,
+        topup_amount: topupAmount,
+        payment_method: paymentMethod,
+        created_at: new Date().toISOString(),
+      },
+      customer: {
+        id: targetCustomerId,
+        name: customer.name,
+        phone: customer.phone,
+        credits: newBalance,
+        points: parseInt(customer.points || 0, 10),
+      },
+    });
+  } catch (error) {
+    if (conn) {
+      try { await conn.rollback(); } catch (_) { }
+    }
+    console.error('topupCustomerCredits error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to process credit top-up.' });
+  } finally {
+    if (conn) conn.release();
+  }
+}
+
+/**
+ * GET /api/customer/credits/transactions/:customerId
+ * Get credit top-up transactions for a customer.
+ */
+async function getCustomerCreditTransactions(req, res) {
+  try {
+    const rawId = req.params.customerId || req.params.customer_id || req.query.customer_id;
+    const customerId = parseInt(rawId, 10);
+    if (isNaN(customerId) || customerId <= 0) {
+      return res.status(400).json({ success: false, message: 'Valid customer ID is required.' });
+    }
+
+    const [custRows] = await db.execute(
+      'SELECT id, name, phone, credits, points, status FROM customers WHERE id = ? LIMIT 1',
+      [customerId]
+    );
+
+    if (custRows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Customer not found.' });
+    }
+
+    const [transactions] = await db.execute(
+      `SELECT id, id AS transaction_id, customer_id, amount, amount AS topup_amount, 
+              payment_method, created_at 
+       FROM customer_credit_transactions 
+       WHERE customer_id = ? 
+       ORDER BY created_at DESC, id DESC`,
+      [customerId]
+    );
+
+    return res.status(200).json({
+      success: true,
+      customer: {
+        id: custRows[0].id,
+        name: custRows[0].name,
+        phone: custRows[0].phone,
+        credits: parseFloat(custRows[0].credits || 0),
+        points: parseInt(custRows[0].points || 0, 10),
+      },
+      transactions: transactions.map((t) => ({
+        id: t.id,
+        transaction_id: t.transaction_id,
+        customer_id: t.customer_id,
+        amount: parseFloat(t.amount || 0),
+        topup_amount: parseFloat(t.topup_amount || 0),
+        payment_method: t.payment_method,
+        created_at: t.created_at,
+      })),
+    });
+  } catch (error) {
+    console.error('getCustomerCreditTransactions error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to fetch credit transactions.' });
+  }
+}
+
+/**
+ * GET /api/customers/credits/transactions
+ * GET /api/customer/credits/transactions
+ * Admin endpoint: List customer credit top-up transactions with server-side pagination and search.
+ * Only displays credit top-up records, not regular order payments or credit deductions.
+ */
+async function getAllCreditTransactions(req, res) {
+  try {
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.max(1, Math.min(100, parseInt(req.query.limit, 10) || 20));
+    const offset = (page - 1) * limit;
+    const search = String(req.query.search || '').trim();
+
+    let whereConditions = [];
+    const params = [];
+
+    if (search) {
+      whereConditions.push('(c.name LIKE ? OR c.phone LIKE ? OR t.payment_method LIKE ?)');
+      const wildcard = `%${search}%`;
+      params.push(wildcard, wildcard, wildcard);
+    }
+
+    const whereClause = whereConditions.length > 0 ? `WHERE ${whereConditions.join(' AND ')}` : '';
+
+    const [countRows] = await db.execute(
+      `SELECT COUNT(*) AS total, COALESCE(SUM(t.amount), 0) AS total_amount
+       FROM customer_credit_transactions t
+       INNER JOIN customers c ON c.id = t.customer_id
+       ${whereClause}`,
+      params
+    );
+    const total = countRows[0] ? parseInt(countRows[0].total, 10) : 0;
+    const totalAmount = countRows[0] ? parseFloat(countRows[0].total_amount) : 0.0;
+
+    const [transactions] = await db.execute(
+      `SELECT t.id,
+              t.id AS transaction_id,
+              t.customer_id,
+              t.amount AS credit_amount,
+              t.amount,
+              t.payment_method,
+              t.created_at,
+              c.name AS customer_name,
+              c.phone AS customer_phone,
+              c.credits AS customer_available_credits,
+              c.points AS customer_points
+       FROM customer_credit_transactions t
+       INNER JOIN customers c ON c.id = t.customer_id
+       ${whereClause}
+       ORDER BY t.created_at DESC, t.id DESC
+       LIMIT ${limit} OFFSET ${offset}`,
+      params
+    );
+
+    return res.status(200).json({
+      success: true,
+      transactions: transactions.map((t) => ({
+        id: t.id,
+        transaction_id: t.id,
+        customer_id: t.customer_id,
+        customer_name: t.customer_name,
+        customer_phone: t.customer_phone,
+        credit_amount: parseFloat(t.amount || 0),
+        amount: parseFloat(t.amount || 0),
+        payment_method: t.payment_method,
+        created_at: t.created_at,
+        customer_available_credits: parseFloat(t.customer_available_credits || 0),
+      })),
+      summary: {
+        total_transactions: total,
+        total_credit_amount: totalAmount,
+      },
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit) || 1,
+      },
+    });
+  } catch (error) {
+    console.error('getAllCreditTransactions error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to fetch credit top-up transactions.' });
+  }
+}
 
 module.exports = {
-    getCustomerSettings,
-    registerCustomer,
-    loginCustomer,
-    getCustomerMe,
-    getAllCustomers,
-    deleteCustomer,
-    lookupCustomerByPhone,
-    addCustomer,
-  };
+  getCustomerSettings,
+  registerCustomer,
+  loginCustomer,
+  getCustomerMe,
+  getAllCustomers,
+  deleteCustomer,
+  lookupCustomerByPhone,
+  addCustomer,
+  topupCustomerCredits,
+  getCustomerCreditTransactions,
+  getAllCreditTransactions,
+};

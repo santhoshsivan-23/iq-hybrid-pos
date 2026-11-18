@@ -9,6 +9,7 @@
 
 const db = require('../config/db');
 const { emitToBusiness } = require('../socket');
+const { cleanupDeletedTerminal } = require('../utils/productSyncTracker');
 
 const TERMINAL_TYPES = ['Primary', 'Sub'];
 const STATUSES = ['Active', 'Inactive'];
@@ -194,7 +195,7 @@ async function updateTerminal(req, res) {
     const terminalStatus = status || existing[0].status;
     const printReceipt = print_receipt === false || print_receipt === 0 ? 0
       : print_receipt === true || print_receipt === 1 ? 1
-      : existing[0].print_receipt;
+        : existing[0].print_receipt;
 
     const [duplicateCode] = await db.execute(
       'SELECT id FROM terminals WHERE business_id = ? AND terminal_code = ? AND id != ?',
@@ -355,30 +356,48 @@ async function updateTerminalPrintReceipt(req, res) {
 // DELETE /api/terminals/:id
 // ─────────────────────────────────────────
 async function deleteTerminal(req, res) {
+  let conn;
   try {
     const { business_id } = req.user;
     const { id } = req.params;
 
-    const [existing] = await db.execute(
-      'SELECT id FROM terminals WHERE id = ? AND business_id = ?',
+      conn = await db.getConnection();
+    await conn.beginTransaction();
+
+    const [existing] = await conn.execute(
+      'SELECT id FROM terminals WHERE id = ? AND business_id = ? FOR UPDATE',
       [id, business_id]
     );
     if (existing.length === 0) {
+      await conn.rollback();
       return res.status(404).json({ success: false, message: 'Terminal not found.' });
     }
 
-    await db.execute('DELETE FROM terminals WHERE id = ? AND business_id = ?', [
+      // Remove all pending product synchronization records for this terminal
+      // inside the same transaction as deleting the terminal.
+      await cleanupDeletedTerminal(id, business_id, conn);
+
+    await conn.execute('DELETE FROM terminals WHERE id = ? AND business_id = ?', [
       id,
       business_id,
     ]);
+
+    await conn.commit();
 
     return res.status(200).json({
       success: true,
       message: 'Terminal deleted successfully.',
     });
   } catch (error) {
+    if (conn) {
+      try {
+        await conn.rollback();
+      } catch (_) { }
+    }
     console.error('deleteTerminal error:', error);
     return res.status(500).json({ success: false, message: 'Internal server error.' });
+  } finally {
+    if (conn) conn.release();
   }
 }
 

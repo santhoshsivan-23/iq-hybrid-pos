@@ -10,7 +10,7 @@
  * status — those remain the POS cashier's responsibility.
  */
 
-const db               = require('../config/db');
+const db = require('../config/db');
 const { emitToBusiness, emitToTable } = require('../socket');
 
 // ── Helpers ────────────────────────────────────────────────────
@@ -51,10 +51,10 @@ async function createTicketForOrder({
   orderNumber,
   orderType,
   businessId,
-  tableId    = null,
-  tableName  = null,
+  tableId = null,
+  tableName = null,
   customerName = null,
-  items      = [],
+  items = [],
 }) {
   try {
     // Always use the complete accumulated item list for the order so the
@@ -68,19 +68,49 @@ async function createTicketForOrder({
         );
         if (orderItemRows && orderItemRows.length > 0) {
           fullItems = orderItemRows;
+        } else if (orderItemRows && orderItemRows.length === 0 && (!items || items.length === 0)) {
+          fullItems = [];
         }
       } catch (dbErr) {
         console.warn('createTicketForOrder fetch order_items warning:', dbErr.message);
       }
     }
 
-    const itemsJson = JSON.stringify(fullItems || []);
-
     // Check if a ticket already exists for this order
     const [existing] = await db.execute(
       'SELECT id, kitchen_ticket_status FROM kitchen_tickets WHERE order_id = ?',
       [orderId]
     );
+
+    // If all items have been removed/voided from the order, close the kitchen ticket and remove it from KDS
+    if (!fullItems || fullItems.length === 0) {
+      if (existing.length > 0) {
+        const ticketId = existing[0].id;
+        await db.execute(
+          "UPDATE kitchen_tickets SET kitchen_ticket_status = 'Closed', items = '[]', updated_at = NOW() WHERE id = ?",
+          [ticketId]
+        );
+        const closedPayload = {
+          ticket_id: ticketId,
+          order_id: orderId,
+          order_number: orderNumber,
+          order_type: orderType,
+          business_id: businessId,
+          table_id: tableId,
+          table_name: tableName,
+          customer_name: customerName,
+          kitchen_ticket_status: 'Closed',
+          is_voided: true,
+        };
+        emitToBusiness(businessId, 'kitchen_ticket_closed', closedPayload);
+        if (tableId) {
+          emitToTable(tableId, 'kitchen_ticket_closed', closedPayload);
+        }
+      }
+      return;
+    }
+
+    const itemsJson = JSON.stringify(fullItems || []);
 
     let ticketId = null;
 
@@ -101,7 +131,7 @@ async function createTicketForOrder({
           itemsJson,
           safeStr(orderNumber),
           orderType,
-          tableId   ? safeInt(tableId)   : null,
+          tableId ? safeInt(tableId) : null,
           tableName ? safeStr(tableName) : null,
           customerName ? safeStr(customerName) : null,
           ticketId,
@@ -124,7 +154,7 @@ async function createTicketForOrder({
           safeStr(orderNumber),
           orderType,
           safeStr(businessId),
-          tableId   ? safeInt(tableId)   : null,
+          tableId ? safeInt(tableId) : null,
           tableName ? safeStr(tableName) : null,
           customerName ? safeStr(customerName) : null,
           itemsJson,
@@ -134,16 +164,16 @@ async function createTicketForOrder({
     }
 
     const payload = {
-      ticket_id:             ticketId,
-      order_id:              orderId,
-      order_number:          orderNumber,
-      order_type:            orderType,
-      business_id:           businessId,
-      table_id:              tableId,
-      table_name:            tableName,
-      customer_name:         customerName,
+      ticket_id: ticketId,
+      order_id: orderId,
+      order_number: orderNumber,
+      order_type: orderType,
+      business_id: businessId,
+      table_id: tableId,
+      table_name: tableName,
+      customer_name: customerName,
       kitchen_ticket_status: 'KitchenIn',
-      items:                 fullItems || [],
+      items: fullItems || [],
     };
 
     emitToBusiness(businessId, 'kitchen_ticket_created', payload);
@@ -171,9 +201,12 @@ async function getKitchenTickets(req, res) {
     const { status = '', order_type = '' } = req.query;
 
     const VALID_TICKET_STATUSES = ['KitchenIn', 'Ready', 'Closed'];
-    const VALID_TYPES           = ['DineIn', 'QuickSale'];
+    const VALID_TYPES = ['DineIn', 'QuickSale'];
 
-    const where  = ['kt.kitchen_ticket_status <> \'Closed\''];
+    const where = [
+      'kt.kitchen_ticket_status <> \'Closed\'',
+      'o.order_status NOT IN (\'Cancelled\', \'Canceled\')',
+    ];
     const params = [];
 
     if (status && VALID_TICKET_STATUSES.includes(status)) {
@@ -198,7 +231,7 @@ async function getKitchenTickets(req, res) {
          kt.business_id,
          COALESCE(kt.table_id, o.table_id)                                  AS table_id,
          COALESCE(NULLIF(kt.table_name, ''), o.table_name)                  AS table_name,
-         COALESCE(NULLIF(kt.customer_name, ''), o.customer_name)            AS customer_name,
+         COALESCE(NULLIF(kt.customer_name, ''), c.name)                    AS customer_name,
          kt.kitchen_ticket_status,
          kt.items                 AS ticket_items,
          kt.created_at,
@@ -209,6 +242,7 @@ async function getKitchenTickets(req, res) {
          o.order_status           AS pos_order_status
        FROM kitchen_tickets kt
        JOIN orders o ON o.id = kt.order_id
+       LEFT JOIN customers c ON c.id = o.customer_id
        ${whereStr}
        ORDER BY kt.created_at ASC`,
       params
@@ -267,9 +301,10 @@ async function markTicketReady(req, res) {
          COALESCE(NULLIF(kt.order_type, ''), o.order_type, 'QuickSale')     AS order_type,
          COALESCE(kt.table_id, o.table_id)                                  AS table_id,
          COALESCE(NULLIF(kt.table_name, ''), o.table_name)                  AS table_name,
-         COALESCE(NULLIF(kt.customer_name, ''), o.customer_name)            AS customer_name
+         COALESCE(NULLIF(kt.customer_name, ''), c.name)                    AS customer_name
        FROM kitchen_tickets kt
        LEFT JOIN orders o ON o.id = kt.order_id
+       LEFT JOIN customers c ON c.id = o.customer_id
        WHERE kt.id = ?`,
       [ticketId]
     );
@@ -290,14 +325,14 @@ async function markTicketReady(req, res) {
     );
 
     const readyPayload = {
-      ticket_id:             ticketId,
-      order_id:              ticket.order_id,
-      order_number:          ticket.order_number,
-      order_type:            ticket.order_type,
-      business_id:           ticket.business_id,
-      table_id:              ticket.table_id,
-      table_name:            ticket.table_name,
-      customer_name:         ticket.customer_name,
+      ticket_id: ticketId,
+      order_id: ticket.order_id,
+      order_number: ticket.order_number,
+      order_type: ticket.order_type,
+      business_id: ticket.business_id,
+      table_id: ticket.table_id,
+      table_name: ticket.table_name,
+      customer_name: ticket.customer_name,
       kitchen_ticket_status: 'Ready',
     };
     emitToBusiness(ticket.business_id, 'kitchen_ticket_ready', readyPayload);
@@ -309,9 +344,9 @@ async function markTicketReady(req, res) {
     }
 
     return res.status(200).json({
-      success:               true,
-      message:               'Ticket marked as ready.',
-      ticket_id:             ticketId,
+      success: true,
+      message: 'Ticket marked as ready.',
+      ticket_id: ticketId,
       kitchen_ticket_status: 'Ready',
     });
   } catch (error) {
@@ -344,9 +379,10 @@ async function closeTicket(req, res) {
          COALESCE(NULLIF(kt.order_type, ''), o.order_type, 'QuickSale')     AS order_type,
          COALESCE(kt.table_id, o.table_id)                                  AS table_id,
          COALESCE(NULLIF(kt.table_name, ''), o.table_name)                  AS table_name,
-         COALESCE(NULLIF(kt.customer_name, ''), o.customer_name)            AS customer_name
+         COALESCE(NULLIF(kt.customer_name, ''), c.name)                    AS customer_name
        FROM kitchen_tickets kt
        LEFT JOIN orders o ON o.id = kt.order_id
+       LEFT JOIN customers c ON c.id = o.customer_id
        WHERE kt.id = ?`,
       [ticketId]
     );
@@ -360,9 +396,9 @@ async function closeTicket(req, res) {
     if (ticket.kitchen_ticket_status === 'Closed') {
       // Idempotent — already closed is fine
       return res.status(200).json({
-        success:               true,
-        message:               'Ticket was already closed.',
-        ticket_id:             ticketId,
+        success: true,
+        message: 'Ticket was already closed.',
+        ticket_id: ticketId,
         kitchen_ticket_status: 'Closed',
       });
     }
@@ -373,14 +409,14 @@ async function closeTicket(req, res) {
     );
 
     const closedPayload = {
-      ticket_id:             ticketId,
-      order_id:              ticket.order_id,
-      order_number:          ticket.order_number,
-      order_type:            ticket.order_type,
-      business_id:           ticket.business_id,
-      table_id:              ticket.table_id,
-      table_name:            ticket.table_name,
-      customer_name:         ticket.customer_name,
+      ticket_id: ticketId,
+      order_id: ticket.order_id,
+      order_number: ticket.order_number,
+      order_type: ticket.order_type,
+      business_id: ticket.business_id,
+      table_id: ticket.table_id,
+      table_name: ticket.table_name,
+      customer_name: ticket.customer_name,
       kitchen_ticket_status: 'Closed',
     };
     emitToBusiness(ticket.business_id, 'kitchen_ticket_closed', closedPayload);
@@ -391,9 +427,9 @@ async function closeTicket(req, res) {
     }
 
     return res.status(200).json({
-      success:               true,
-      message:               'Ticket closed.',
-      ticket_id:             ticketId,
+      success: true,
+      message: 'Ticket closed.',
+      ticket_id: ticketId,
       kitchen_ticket_status: 'Closed',
     });
   } catch (error) {

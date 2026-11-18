@@ -120,6 +120,13 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
     final tableId = order['table_id'] != null
         ? AppConstants.parseInt(order['table_id'])
         : null;
+    final customerId = order['customer_id'] != null
+        ? AppConstants.parseInt(order['customer_id'])
+        : null;
+    final customerName = order['customer_name'] as String?;
+    final customerCredits = order['customer_credits'] != null
+        ? AppConstants.parseDouble(order['customer_credits'])
+        : null;
 
     if (_completingIds.contains(orderId)) return;
 
@@ -130,6 +137,9 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
           ? 'Dine-In · $tableName'
           : 'Dine-In · Kitchen In',
       grandTotal: grandTotal > 0 ? grandTotal : null,
+      customerId: customerId,
+      customerName: customerName,
+      customerCredits: customerCredits,
     );
     if (selectedPaymentMethod == null || !mounted) return;
 

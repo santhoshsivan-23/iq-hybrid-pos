@@ -164,14 +164,20 @@
         ? '<span class="badge badge-primary">Password Set</span>'
         : '<span class="badge badge-sub">Phone Verified</span>';
 
+      var creditsVal = parseFloat(c.credits || 0);
+
       return (
         '<tr>' +
           '<td><strong>#' + escapeHtml(String(c.id)) + '</strong></td>' +
           '<td><strong style="color:var(--text);">' + escapeHtml(c.name) + '</strong></td>' +
           '<td>' + escapeHtml(c.phone) + '</td>' +
+          '<td><strong style="color:var(--green-dark);">₹' + creditsVal.toFixed(2) + '</strong></td>' +
           '<td>' + securityBadge + '</td>' +
           '<td><span style="color:var(--text-med);font-size:12px;">' + escapeHtml(dateStr) + '</span></td>' +
           '<td>' +
+            '<a href="customer-credits.html?search=' + encodeURIComponent(c.phone) + '" class="btn btn-sub btn-sm" style="margin-right: 6px; text-decoration: none;">' +
+              'Credits' +
+            '</a>' +
             '<button class="btn btn-danger btn-sm" data-action="delete" data-id="' + c.id + '" data-name="' + escapeHtml(c.name) + '">' +
               'Delete' +
             '</button>' +
@@ -187,6 +193,7 @@
             '<th>ID</th>' +
             '<th>Customer Name</th>' +
             '<th>Phone Number</th>' +
+            '<th>Credits Balance</th>' +
             '<th>Security</th>' +
             '<th>Registered Date</th>' +
             '<th>Actions</th>' +

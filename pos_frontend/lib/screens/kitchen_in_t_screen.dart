@@ -277,12 +277,22 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
     final orderNum = order['order_number'] as String?;
     final grandTotal = AppConstants.parseDouble(order['grand_total']);
     final statusLabel = _isPending(order) ? 'Direct Complete' : 'Kitchen In';
+    final customerId = order['customer_id'] != null
+        ? AppConstants.parseInt(order['customer_id'])
+        : null;
+    final customerName = order['customer_name'] as String?;
+    final customerCredits = order['customer_credits'] != null
+        ? AppConstants.parseDouble(order['customer_credits'])
+        : null;
 
     final selectedPaymentMethod = await showPaymentMethodSelectionDialog(
       context,
       orderNumber: orderNum,
       subtitle: 'Quick Sale · $statusLabel',
       grandTotal: grandTotal > 0 ? grandTotal : null,
+      customerId: customerId,
+      customerName: customerName,
+      customerCredits: customerCredits,
     );
     if (selectedPaymentMethod == null || !mounted) return;
 

@@ -1,0 +1,308 @@
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+
+import '../constants/app_constants.dart';
+import '../services/product_service.dart';
+import '../state/product_catalog.dart';
+
+/// Outcome of checking whether the terminal must synchronize products before
+/// proceeding with Dine-In (Kitchen In / Complete Order) or Quick Sale
+/// (Pending Order / Complete Order).
+enum ProductSyncGateResult {
+  /// No pending product updates for this terminal — proceed immediately.
+  upToDate,
+
+  /// Pending updates were detected and the user successfully synchronized
+  /// local SQLite + product images via "Update Products".
+  synced,
+
+  /// User cancelled or closed the dialog without synchronizing — block payment.
+  cancelled,
+}
+
+/// Checks `product_sync_tracking` on the backend for the active terminal.
+/// If pending updates exist (or if [forcePrompt] is true after a backend 409
+/// `PRODUCT_SYNC_REQUIRED` response), shows [ProductSyncRequiredDialog] and
+/// blocks payment until synchronization succeeds.
+Future<ProductSyncGateResult> checkProductSyncBeforeProceeding(
+  BuildContext context, {
+  int? pendingCount,
+  String? message,
+  bool forcePrompt = false,
+}) async {
+  int count = pendingCount ?? 0;
+  String? promptMessage = message;
+
+  if (!forcePrompt) {
+    final status = await ProductService.instance.checkSyncStatus();
+    if (!status.syncRequired) {
+      return ProductSyncGateResult.upToDate;
+    }
+    count = status.pendingCount;
+    promptMessage = status.message;
+  }
+
+  if (!context.mounted) return ProductSyncGateResult.cancelled;
+
+  final updated = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => ProductSyncRequiredDialog(
+      pendingCount: count,
+      message: promptMessage,
+    ),
+  );
+
+  return updated == true
+      ? ProductSyncGateResult.synced
+      : ProductSyncGateResult.cancelled;
+}
+
+class ProductSyncRequiredDialog extends StatefulWidget {
+  final int pendingCount;
+  final String? message;
+
+  const ProductSyncRequiredDialog({
+    super.key,
+    this.pendingCount = 0,
+    this.message,
+  });
+
+  @override
+  State<ProductSyncRequiredDialog> createState() =>
+      _ProductSyncRequiredDialogState();
+}
+
+class _ProductSyncRequiredDialogState extends State<ProductSyncRequiredDialog> {
+  bool _syncing = false;
+  String? _error;
+
+  Future<void> _handleUpdateProducts() async {
+    if (_syncing) return;
+    setState(() {
+      _syncing = true;
+      _error = null;
+    });
+
+    final ok = await ProductCatalog.instance.refresh();
+    if (!mounted) return;
+
+    if (ok) {
+      Navigator.of(context).pop(true);
+    } else {
+      setState(() {
+        _syncing = false;
+        _error = ProductCatalog.instance.lastError ??
+            'Failed to synchronize products. Please check your connection and try again.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final badgeText = widget.pendingCount > 0
+        ? '${widget.pendingCount} ${widget.pendingCount == 1 ? 'update' : 'updates'} pending'
+        : 'Updates pending';
+
+    return Dialog(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Header icon + title
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 46,
+                    height: 46,
+                    decoration: BoxDecoration(
+                      color: AppConstants.posGreenLight,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppConstants.posGreenBorder),
+                    ),
+                    child: const Icon(
+                      Icons.sync_rounded,
+                      size: 24,
+                      color: AppConstants.posGreen,
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Product Synchronization Required',
+                          style: GoogleFonts.inter(
+                            fontSize: 16.5,
+                            fontWeight: FontWeight.w800,
+                            color: AppConstants.posTextDark,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFFF7ED),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(color: const Color(0xFFFED7AA)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.schedule_rounded,
+                                size: 13,
+                                color: Color(0xFFD97706),
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                badgeText,
+                                style: GoogleFonts.inter(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: const Color(0xFFB45309),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+
+              Text(
+                widget.message?.trim().isNotEmpty == true
+                    ? widget.message!
+                    : 'Some products have been updated in the Admin Panel. Please synchronize the latest product information before proceeding with payment.',
+                style: GoogleFonts.inter(
+                  fontSize: 13.5,
+                  height: 1.48,
+                  color: AppConstants.posTextMedium,
+                ),
+              ),
+
+              if (_error != null) ...[
+                const SizedBox(height: 14),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppConstants.posRedLight,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: AppConstants.posRed.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.error_outline_rounded,
+                        size: 17,
+                        color: AppConstants.posRed,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _error!,
+                          style: GoogleFonts.inter(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: AppConstants.posRed,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
+              const SizedBox(height: 22),
+
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed:
+                          _syncing ? null : () => Navigator.of(context).pop(false),
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: AppConstants.posBorderMedium),
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      child: Text(
+                        'Cancel',
+                        style: GoogleFonts.inter(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    flex: 2,
+                    child: ElevatedButton.icon(
+                      key: const Key('sync_required_update_btn'),
+                      onPressed: _syncing ? null : _handleUpdateProducts,
+                      icon: _syncing
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(
+                              Icons.refresh_rounded,
+                              size: 18,
+                              color: Colors.white,
+                            ),
+                      label: Text(
+                        _syncing ? 'Updating…' : 'Update Products',
+                        style: GoogleFonts.inter(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppConstants.posGreen,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

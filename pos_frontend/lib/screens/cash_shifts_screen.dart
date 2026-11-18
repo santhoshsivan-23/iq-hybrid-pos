@@ -1099,6 +1099,10 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
       ),
     ];
 
+    if (shift.totalCreditsSales > 0) {
+      statItems.add(_StatEntry('Credits', formatCurrency(shift.totalCreditsSales)));
+    }
+
     if (shift.roundOff != 0 || shift.totalCollection > 0) {
       final ro = shift.roundOff;
       final roStr = ro == 0
@@ -3017,6 +3021,7 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
                       final shiftModel = CashShiftModel.fromJson(shiftMap);
                       final nonCash = shiftModel.totalCardSales +
                           shiftModel.totalUpiSales +
+                          shiftModel.totalCreditsSales +
                           shiftModel.totalOtherSales;
                       final ordCount = AppConstants.parseInt(shiftMap['total_order_count']);
 
@@ -3480,6 +3485,14 @@ class _RevenueAndRoundOffBreakdownSection extends StatelessWidget {
             ? AppConstants.parseDouble(cb['total_coupons'])
             : (totalCouponDiscount + totalCouponPromoCode + totalCouponVoucher));
 
+    final totalCredits = rev.containsKey('credits')
+        ? AppConstants.parseDouble(rev['credits'])
+        : (rev.containsKey('total_credits_sales')
+            ? AppConstants.parseDouble(rev['total_credits_sales'])
+            : (rev.containsKey('credits_sales')
+                ? AppConstants.parseDouble(rev['credits_sales'])
+                : 0.0));
+
     final revNetSales = rev.containsKey('net_sales')
         ? AppConstants.parseDouble(rev['net_sales'])
         : (revGrossSales - revDiscount - totalCoupons - revGst);
@@ -3687,6 +3700,23 @@ class _RevenueAndRoundOffBreakdownSection extends StatelessWidget {
                   subtotal: totalCouponVoucher,
                 ),
                 buildKeyValueRow('TOTAL COUPONS', totalCoupons, bold: true, highlight: true),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: const BoxDecoration(
+                    color: Color(0xFFF9FAFB),
+                    border: Border(top: BorderSide(color: Color(0xFFE5E7EB))),
+                  ),
+                  child: Text(
+                    'C. CREDITS',
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: AppConstants.posTextMedium,
+                    ),
+                  ),
+                ),
+                buildKeyValueRow('TOTAL CREDITS', totalCredits, bold: true, highlight: true),
               ],
             ),
           ),
@@ -3767,6 +3797,7 @@ class _RevenueAndRoundOffBreakdownSection extends StatelessWidget {
                 buildKeyValueRow('GROSS SALES', revGrossSales, bold: true),
                 buildKeyValueRow('DISCOUNT', revDiscount),
                 buildKeyValueRow('COUPONS', totalCoupons),
+                buildKeyValueRow('CREDITS', totalCredits),
                 buildKeyValueRow('GST', revGst),
                 buildKeyValueRow('TOTAL SHIFT REVENUE', totalShiftRevenue, bold: true, highlight: true),
                 buildKeyValueRow('TOTAL COLLECTION', revTotalCollection, bold: true, highlight: true),
@@ -3992,7 +4023,7 @@ class _ShiftBreakdownDialogState extends State<_ShiftBreakdownDialog> {
         ? AppConstants.parseDouble(rawZRev['gross_sales'])
         : (sum.containsKey('gross_sales')
             ? AppConstants.parseDouble(sum['gross_sales'])
-            : (s.totalCashSales + s.totalCardSales + s.totalUpiSales + s.totalOtherSales));
+            : (s.totalCashSales + s.totalCardSales + s.totalUpiSales + s.totalCreditsSales + s.totalOtherSales));
     final totalRefunds = sum.containsKey('total_refunds')
         ? AppConstants.parseDouble(sum['total_refunds'])
         : s.totalCashRefunds;
@@ -4006,7 +4037,14 @@ class _ShiftBreakdownDialogState extends State<_ShiftBreakdownDialog> {
         : (sum.containsKey('net_sales')
             ? AppConstants.parseDouble(sum['net_sales'])
             : (grossSales - totalRefunds));
-    final nonCashSales = s.totalCardSales + s.totalUpiSales + s.totalOtherSales;
+    final nonCashSales = s.totalCardSales + s.totalUpiSales + s.totalCreditsSales + s.totalOtherSales;
+    final creditsUsed = rawZRev != null && rawZRev.containsKey('credits')
+        ? AppConstants.parseDouble(rawZRev['credits'])
+        : (sum.containsKey('credits')
+            ? AppConstants.parseDouble(sum['credits'])
+            : (sum.containsKey('total_credits_sales')
+                ? AppConstants.parseDouble(sum['total_credits_sales'])
+                : s.totalCreditsSales));
 
     final rawBreakdown = sum['payment_breakdown'] ??
         (rawShift is Map ? rawShift['payment_breakdown'] : null);
@@ -4024,6 +4062,7 @@ class _ShiftBreakdownDialogState extends State<_ShiftBreakdownDialog> {
       _StatEntry('Refunds', formatCurrency(s.totalCashRefunds)),
       _StatEntry('Expected in Till', formatCurrency(s.expectedCash), bold: true),
       _StatEntry('Non-Cash Sales', formatCurrency(nonCashSales)),
+      _StatEntry('Credits Used', formatCurrency(creditsUsed)),
       _StatEntry('Gross Sales', formatCurrency(grossSales), bold: true),
       _StatEntry('Total Refunds', formatCurrency(totalRefunds)),
       _StatEntry('Net Sales', formatCurrency(netSales), bold: true),
@@ -4274,7 +4313,7 @@ class _ShiftBreakdownDialogState extends State<_ShiftBreakdownDialog> {
         child: Text(
           widget.terminalId != null
               ? 'No completed payments recorded for this terminal in this shift.'
-              : 'Cash: ${formatCurrency(s.totalCashSales)}  •  Card: ${formatCurrency(s.totalCardSales)}  •  UPI: ${formatCurrency(s.totalUpiSales)}  •  Other: ${formatCurrency(s.totalOtherSales)}',
+              : 'Cash: ${formatCurrency(s.totalCashSales)}  •  Card: ${formatCurrency(s.totalCardSales)}  •  UPI: ${formatCurrency(s.totalUpiSales)}  •  Credits: ${formatCurrency(s.totalCreditsSales)}  •  Other: ${formatCurrency(s.totalOtherSales)}',
           style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
         ),
       );

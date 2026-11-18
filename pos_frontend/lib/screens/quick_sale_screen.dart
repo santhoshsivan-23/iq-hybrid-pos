@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
@@ -23,6 +25,7 @@ import '../models/receipt_model.dart';
 import '../widgets/receipt_preview_dialog.dart';
 import '../widgets/discount_dialog.dart';
 import '../widgets/payment_method_dialog.dart';
+import '../widgets/product_sync_required_dialog.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
 import '../widgets/customer_order_section.dart';
 import '../widgets/smart_order_qr_dialog.dart';
@@ -123,8 +126,11 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   CouponModel? _appliedCoupon;
 
   // Customer Details (Walk-in by default)
+  int? _customerId;
   String? _customerName;
   String? _customerPhone;
+  double? _customerCredits;
+  int? _customerPoints;
 
   // Tax from settings
   double _taxPercentage = 5.0;
@@ -1653,13 +1659,54 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
     if (confirmed != true) return;
 
+    // Snapshot voided items before clearing cart
+    final itemsToVoid = List<_CartItem>.from(_cart);
+    final customerName = _customerName;
+    final customerPhone = _customerPhone;
+
+    // 1. Print void ticket for removed products
+    if (itemsToVoid.isNotEmpty) {
+      final receiptItems = <ReceiptItem>[];
+      for (var i = 0; i < itemsToVoid.length; i++) {
+        final item = itemsToVoid[i];
+        receiptItems.add(
+          ReceiptItem(
+            cartItemId: i,
+            productId: item.product.id,
+            categoryId: item.product.categoryId,
+            name: item.product.name,
+            quantity: item.quantity,
+            lineTotal: item.total,
+            selectedModifiers: item.selectedModifiers
+                .map((m) => ReceiptSubItem(id: m.id ?? 0, name: m.name))
+                .toList(),
+            comboItems: item.product.comboItems
+                .map((c) => ReceiptSubItem(id: c.id, name: c.name))
+                .toList(),
+          ),
+        );
+      }
+
+      unawaited(ReceiptService.printVoidOrder(
+        orderNumber: orderNumber,
+        orderType: 'QuickSale',
+        customerName: customerName,
+        customerPhone: customerPhone,
+        voidedItems: receiptItems,
+      ));
+    }
+
+    // 2. Clear cart state
     setState(() {
       _cart.clear();
       _discountType = 'none';
       _discountValue = 0.0;
       _appliedCoupon = null;
+      _customerId = null;
       _customerName = null;
       _customerPhone = null;
+      _customerCredits = null;
+      _customerPoints = null;
       _currentOrderNumber = null;
     });
 
@@ -1784,9 +1831,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
           ),
 
           // Totals + Discount + Coupon + Place Order
-          if (_cart.isNotEmpty) ...[
-            const Divider(height: 1, color: Color(0xFFF0F0F0)),
-            Padding(
+          const Divider(height: 1, color: Color(0xFFF0F0F0)),
+          Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
               child: Column(
                 children: [
@@ -1978,55 +2024,64 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
                   // Customer details section (Dotted Divider, Add Customer / Customer Details button, Customer Info / Walk-in)
                   CustomerOrderSection(
+                    customerId: _customerId,
                     customerName: _customerName,
                     customerPhone: _customerPhone,
+                    customerCredits: _customerCredits,
+                    customerPoints: _customerPoints,
                     onCustomerChanged: (result) {
                       setState(() {
                         if (result.isRemoved) {
+                          _customerId = null;
                           _customerName = null;
                           _customerPhone = null;
+                          _customerCredits = null;
+                          _customerPoints = null;
                         } else {
+                          _customerId = result.id;
                           _customerName = result.name;
                           _customerPhone = result.phone;
+                          _customerCredits = result.credits;
+                          _customerPoints = result.points;
                         }
                       });
                     },
                   ),
-                  const SizedBox(height: 10),
-
-                  // Place Order button
-                  GestureDetector(
-                    onTap: _handlePlaceOrder,
-                    child: Container(
-                      width: double.infinity,
-                      height: 50,
-                      decoration: BoxDecoration(
-                        color: AppConstants.posGreen,
-                        borderRadius: BorderRadius.circular(12),
-                        boxShadow: [
-                          BoxShadow(
-                            color: AppConstants.posGreen.withValues(alpha: 0.3),
-                            blurRadius: 10,
-                            offset: const Offset(0, 4),
-                          ),
-                        ],
-                      ),
-                      child: Center(
-                        child: Text(
-                          'Place Order',
-                          style: GoogleFonts.inter(
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
+                  // Place Order button (hidden only when cart is empty)
+                  if (_cart.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    GestureDetector(
+                      onTap: _handlePlaceOrder,
+                      child: Container(
+                        width: double.infinity,
+                        height: 50,
+                        decoration: BoxDecoration(
+                          color: AppConstants.posGreen,
+                          borderRadius: BorderRadius.circular(12),
+                          boxShadow: [
+                            BoxShadow(
+                              color: AppConstants.posGreen.withValues(alpha: 0.3),
+                              blurRadius: 10,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
+                        ),
+                        child: Center(
+                          child: Text(
+                            'Place Order',
+                            style: GoogleFonts.inter(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
-          ],
         ],
       ),
     );
@@ -2574,6 +2629,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       out.add(
         ReceiptItem(
           cartItemId: idx,
+          productId: i.product.id,
+          categoryId: i.product.categoryId,
           name: i.product.name,
           quantity: i.quantity,
           lineTotal: i.total,
@@ -2585,9 +2642,78 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     return out;
   }
 
+  /// Updates items in [_cart] from the newly synchronized [ProductCatalog].
+  /// Returns true if any cart item was removed or had its price/quantity changed.
+  bool _reconcileCartWithCatalog() {
+    bool changed = false;
+    final updatedCart = <_CartItem>[];
+    for (final item in _cart) {
+      final fresh = _catalog.productById(item.product.id);
+      if (fresh == null || !fresh.isActive) {
+        changed = true;
+        continue;
+      }
+      final modSum =
+          item.selectedModifiers.fold(0.0, (s, m) => s + m.price);
+      final oldStdPrice = item.product.isCombo
+          ? item.product.price
+          : (item.product.price + modSum);
+      final wasStdPrice = (item.customPrice - oldStdPrice).abs() < 0.005;
+      final newStdPrice =
+          fresh.isCombo ? fresh.price : (fresh.price + modSum);
+      final newPrice = wasStdPrice ? newStdPrice : item.customPrice;
+      if ((newPrice - item.customPrice).abs() >= 0.005 ||
+          fresh.name != item.product.name) {
+        changed = true;
+      }
+      int nextQty = item.quantity;
+      if (fresh.trackStock && fresh.availableQuantity < nextQty) {
+        changed = true;
+        if (fresh.availableQuantity <= 0) {
+          continue;
+        }
+        nextQty = fresh.availableQuantity;
+      }
+      updatedCart.add(
+        _CartItem(
+          product: fresh,
+          quantity: nextQty,
+          customPrice: newPrice,
+          selectedModifiers: List.from(item.selectedModifiers),
+        ),
+      );
+    }
+    setState(() {
+      _cart
+        ..clear()
+        ..addAll(updatedCart);
+    });
+    return changed;
+  }
+
   Future<void> _handlePlaceOrder() async {
     if (_cart.isEmpty) return;
     if (!_revalidateAppliedCoupon()) return;
+
+    // Terminal-based product synchronization check before Quick Sale
+    // Pending Order or Complete Order.
+    final syncGate = await checkProductSyncBeforeProceeding(context);
+    if (!mounted || syncGate == ProductSyncGateResult.cancelled) return;
+    if (syncGate == ProductSyncGateResult.synced) {
+      final changed = _reconcileCartWithCatalog();
+      if (changed) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Products synchronized. Cart updated with latest prices/stock — please review and proceed again.',
+            ),
+            backgroundColor: AppConstants.posGreenDark,
+          ),
+        );
+        return;
+      }
+      if (_cart.isEmpty) return;
+    }
 
     final mode = await _askPlaceOrderMode();
     if (mode == null || !mounted) return;
@@ -2599,6 +2725,9 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         context,
         subtitle: 'Quick Sale · Complete Order',
         grandTotal: _grandTotal,
+        customerId: _customerId,
+        customerName: _customerName,
+        customerCredits: _customerCredits,
       );
       if (chosen == null || !mounted) return;
       selectedPaymentMethod = chosen;
@@ -2658,6 +2787,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
           ? OrderService.statusCompleted
           : OrderService.statusPending,
       orderType: OrderService.typeQuickSale,
+      customerId: _customerId,
       customerName: _customerName,
       customerPhone: _customerPhone,
       paymentMethod: selectedPaymentMethod,
@@ -2758,8 +2888,11 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         _discountType = 'none';
         _discountValue = 0.0;
         _appliedCoupon = null;
+        _customerId = null;
         _customerName = null;
         _customerPhone = null;
+        _customerCredits = null;
+        _customerPoints = null;
         _currentOrderNumber = null;
       });
 
@@ -2906,7 +3039,25 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         ),
       );
     } else {
-      if (res['register_closed'] == true) {
+      if (res['sync_required'] == true) {
+        final gate = await checkProductSyncBeforeProceeding(
+          context,
+          forcePrompt: true,
+          pendingCount: AppConstants.parseInt(res['pending_count']),
+          message: res['message']?.toString(),
+        );
+        if (mounted && gate == ProductSyncGateResult.synced) {
+          _reconcileCartWithCatalog();
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Products synchronized. Please tap Proceed to Payment again to continue.',
+              ),
+              backgroundColor: AppConstants.posGreenDark,
+            ),
+          );
+        }
+      } else if (res['register_closed'] == true) {
         RegisterClosedDialog.handleRegisterClosedResponse(
           context,
           customMessage: res['message'] as String?,

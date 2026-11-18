@@ -180,6 +180,7 @@ Future<Uint8List> buildQrPlacardBuffer({
   Uint8List? qrImageBytes,
   String paperSize = PaperSize.mm80,
   String? placardType,
+  String? instructionText,
 }) async {
   final width = charsPerLine[paperSize] ?? charsPerLine[PaperSize.mm80]!;
   final sep = _bytes('${'-' * width}\n');
@@ -242,10 +243,14 @@ Future<Uint8List> buildQrPlacardBuffer({
   final now = DateTime.now();
   final dateTimeStr = 'Printed: ${formatReceiptDate(now)} ${formatReceiptTime(now)}';
 
+  final instruction = (instructionText != null && instructionText.trim().isNotEmpty)
+      ? instructionText.trim()
+      : 'Scan with phone camera to view menu & order';
+
   parts.addAll([
     sep,
     _alignCenter,
-    _bytes('Scan with phone camera to view menu & order\n'),
+    _bytes('$instruction\n'),
     _boldOn,
     _bytes('$qrUrl\n'),
     _boldOff,
@@ -296,6 +301,9 @@ String formatReceiptTime(DateTime dt) =>
 /// Async only because the logo has to be decoded through `dart:ui`; the
 /// resulting receipt bytes are identical to the synchronous JS builder.
 Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
+  if (receipt.document == PrintDocument.voidTicket) {
+    return buildVoidTicketBuffer(receipt);
+  }
   if (receipt.document == PrintDocument.kitchenTicket) {
     return buildKitchenTicketBuffer(receipt);
   }
@@ -743,6 +751,117 @@ Future<Uint8List> buildKitchenTicketBuffer(ReceiptData receipt) async {
   return _concat(parts);
 }
 
+/// Builds the raw ESC/POS byte stream for a VOID ORDER ticket.
+///
+/// Printed when an order in Dine-In or Quick Sale is voided.
+/// Lists every product removed with its quantity, modifiers, combos,
+/// and total voided item count so the kitchen/cashier knows items were removed.
+Future<Uint8List> buildVoidTicketBuffer(ReceiptData receipt) async {
+  final width = charsPerLine[receipt.paperSize] ?? charsPerLine[PaperSize.mm80]!;
+  final sep = _bytes('${'=' * width}\n');
+  final thinSep = _bytes('${'-' * width}\n');
+
+  final order = receipt.order;
+  final dateObj = order.createdAt ?? DateTime.now();
+
+  final parts = <Uint8List>[
+    _init,
+    _setLeftMarginZero,
+  ];
+
+  parts.addAll([
+    // ── Header / Title ──
+    _alignCenter,
+    _sizeDouble,
+    _boldOn,
+    _bytes('*** VOID ORDER ***\n'),
+    _boldOff,
+    _sizeNormal,
+    sep,
+
+    // ── Order Number ──
+    _alignCenter,
+    _sizeDouble,
+    _boldOn,
+    _bytes('${order.orderNumber ?? ''}\n'),
+    _boldOff,
+    _sizeNormal,
+  ]);
+
+  // ── Destination (Table or Customer / Quick Sale) ──
+  final isDineIn = order.orderType == 'DineIn';
+  final destination = isDineIn
+      ? (order.tableName?.isNotEmpty ?? false ? order.tableName! : 'Dine In')
+      : (order.customerName?.isNotEmpty ?? false
+          ? order.customerName!
+          : 'Quick Sale');
+
+  parts.addAll([
+    _alignCenter,
+    _boldOn,
+    _bytes('$destination\n'),
+    _boldOff,
+  ]);
+
+  if (order.terminalName != null && order.terminalName!.isNotEmpty) {
+    parts.add(_bytes('${order.terminalName}\n'));
+  }
+
+  parts.addAll([
+    _alignLeft,
+    _bytes(
+        '${padLine('Date: ${formatReceiptDate(dateObj)}', 'Time: ${formatReceiptTime(dateObj)}', width)}\n'),
+    thinSep,
+    _alignCenter,
+    _sizeDouble,
+    _boldOn,
+    _bytes('VOIDED ITEMS\n'),
+    _boldOff,
+    _sizeNormal,
+    thinSep,
+    _alignLeft,
+  ]);
+
+  // ── Voided Dishes ──
+  final voidItems = receipt.voidedItems.isNotEmpty ? receipt.voidedItems : receipt.items;
+  int totalQty = 0;
+  for (final item in voidItems) {
+    totalQty += item.quantity;
+    parts.addAll([
+      _sizeDouble,
+      _boldOn,
+      _bytes('${item.quantity} x ${item.name}\n'),
+      _boldOff,
+      _sizeNormal,
+    ]);
+    for (final combo in item.comboItems) {
+      parts.add(_bytes('    > ${combo.name}\n'));
+    }
+    for (final mod in item.selectedModifiers) {
+      parts.add(_bytes('    * ${mod.name}\n'));
+    }
+    parts.add(_bytes('\n'));
+  }
+
+  parts.addAll([
+    thinSep,
+    _alignLeft,
+    _boldOn,
+    _bytes('Total Voided Items: $totalQty\n'),
+    _boldOff,
+    sep,
+    _alignCenter,
+    _boldOn,
+    _bytes('** ALL ITEMS REMOVED **\n'),
+    _boldOff,
+    _bytes('Order Cancelled / Voided\n'),
+    _feed,
+    _cut,
+  ]);
+
+  return _concat(parts);
+}
+
 /// Heading over quantity the kitchen was already told about and must now stop
 /// — a reduced line, or a dish deleted outright.
 const String kitchenVoidHeading = 'VOID';
@@ -909,6 +1028,7 @@ List<ThermalReceiptLine> buildShiftZReportLines({
   required Map<String, dynamic> summary,
   String paperSize = PaperSize.mm80,
   bool includeDetailedRevenue = false,
+  bool isTodaysReport = false,
 }) {
   final width = charsPerLine[paperSize] ?? 48;
   final sep = '-' * width;
@@ -953,6 +1073,10 @@ List<ThermalReceiptLine> buildShiftZReportLines({
   final terminalName = summary['terminal_name']?.toString() ?? 'Primary Terminal';
   final terminalType = summary['terminal_type']?.toString() ?? 'Primary';
   final isTerminalReport = summary['is_terminal_report'] == true;
+  final isToday = isTodaysReport ||
+      summary['is_todays_report'] == true ||
+      shiftNumber.startsWith('TODAY') ||
+      shiftNumber.startsWith('SUMMARY');
   final isOpenShift = summary['status']?.toString() == 'Open';
   final openedBy = summary['opened_by']?.toString() ?? 'Staff';
   final closedBy = summary['closed_by']?.toString() ??
@@ -981,6 +1105,8 @@ List<ThermalReceiptLine> buildShiftZReportLines({
   final cardOrders = parseCount(summary['card_order_count']);
   final upiSales = parseNum(summary['upi_sales']);
   final upiOrders = parseCount(summary['upi_order_count']);
+  final creditsSales = parseNum(summary['credits_sales'] ?? summary['total_credits_sales'] ?? summary['credits']);
+  final creditsOrders = parseCount(summary['credits_order_count']);
   final otherSales = parseNum(summary['other_sales']);
   final otherOrders = parseCount(summary['other_order_count']);
 
@@ -995,7 +1121,7 @@ List<ThermalReceiptLine> buildShiftZReportLines({
   }
 
   final grossSales = parseNullableNum(summary['gross_sales']) ??
-      (cashSales + cardSales + upiSales + otherSales);
+      (cashSales + cardSales + upiSales + creditsSales + otherSales);
   final totalRefunds =
       parseNullableNum(summary['total_refunds']) ?? cashRefunds;
   final netSales =
@@ -1044,17 +1170,21 @@ List<ThermalReceiptLine> buildShiftZReportLines({
     ThermalReceiptLine(padLine('Closed By:', closedBy, width)),
     ThermalReceiptLine(sep, isSeparator: true),
     ThermalReceiptLine('--- CASH RECONCILIATION ---', bold: true),
-    ThermalReceiptLine(padLine('Opening Float:', formatRs(openingFloat), width)),
-    ThermalReceiptLine(padLine('(+) Cash In / Float In:', formatRs(cashIn), width)),
-    ThermalReceiptLine(padLine('(-) Cash Out / Payouts:', formatRs(cashOut), width)),
+    if (!isToday) ...[
+      ThermalReceiptLine(padLine('Opening Float:', formatRs(openingFloat), width)),
+      ThermalReceiptLine(padLine('(+) Cash In / Float In:', formatRs(cashIn), width)),
+      ThermalReceiptLine(padLine('(-) Cash Out / Payouts:', formatRs(cashOut), width)),
+    ],
     ThermalReceiptLine(padLine('(+) Cash Sales ($cashOrders orders):', formatRs(cashSales), width)),
     ThermalReceiptLine(padLine('(-) Cash Refunds ($cashRefundCnt refunds):', formatRs(cashRefunds), width)),
-    ThermalReceiptLine(sep, isSeparator: true),
-    ThermalReceiptLine(padLine('Expected in Drawer:', formatRs(expectedCash), width), bold: true),
-    if (actualCash != null)
-      ThermalReceiptLine(padLine('Actual Counted Cash:', formatRs(actualCash), width), bold: true),
-    if (discrepancy != null)
-      ThermalReceiptLine(padLine('Discrepancy (Variance):', discrepancyLabel, width), bold: true),
+    if (!isToday) ...[
+      ThermalReceiptLine(sep, isSeparator: true),
+      ThermalReceiptLine(padLine('Expected in Drawer:', formatRs(expectedCash), width), bold: true),
+      if (actualCash != null)
+        ThermalReceiptLine(padLine('Actual Counted Cash:', formatRs(actualCash), width), bold: true),
+      if (discrepancy != null)
+        ThermalReceiptLine(padLine('Discrepancy (Variance):', discrepancyLabel, width), bold: true),
+    ],
     ThermalReceiptLine(sep, isSeparator: true),
   ];
 
@@ -1090,12 +1220,15 @@ List<ThermalReceiptLine> buildShiftZReportLines({
   } else {
     final customMethods = breakdownList.where((item) {
       final pm = (item['payment_method']?.toString() ?? '').trim().toLowerCase();
-      return pm != 'cash' && !pm.contains('card') && !pm.contains('upi') && !pm.contains('qr');
+      return pm != 'cash' && !pm.contains('card') && !pm.contains('upi') && !pm.contains('qr') && !pm.contains('credit');
     }).toList();
 
     lines.add(const ThermalReceiptLine('--- OTHER PAYMENT METHODS ---', bold: true));
     lines.add(ThermalReceiptLine(padLine('Credit Card ($cardOrders orders):', formatRs(cardSales), width)));
     lines.add(ThermalReceiptLine(padLine('UPI / QR Pay ($upiOrders orders):', formatRs(upiSales), width)));
+    if (creditsSales > 0 || creditsOrders > 0) {
+      lines.add(ThermalReceiptLine(padLine('Credits ($creditsOrders orders):', formatRs(creditsSales), width)));
+    }
     if (customMethods.isNotEmpty) {
       for (final item in customMethods) {
         lines.add(ThermalReceiptLine(padLine(
@@ -1178,6 +1311,13 @@ List<ThermalReceiptLine> buildShiftZReportLines({
         : (summary.containsKey('total_shift_revenue')
             ? parseNum(summary['total_shift_revenue'])
             : revNetSales);
+    final revCredits = hasRev && rev.containsKey('credits')
+        ? parseNum(rev['credits'])
+        : (summary.containsKey('credits')
+            ? parseNum(summary['credits'])
+            : (summary.containsKey('total_credits_sales')
+                ? parseNum(summary['total_credits_sales'])
+                : creditsSales));
     final revTotalCollection = hasRev && rev.containsKey('total_collection')
         ? parseNum(rev['total_collection'])
         : (summary.containsKey('total_collection')
@@ -1269,6 +1409,15 @@ List<ThermalReceiptLine> buildShiftZReportLines({
         padLine('TOTAL COUPONS:', formatRs(totalCoupons), width),
         bold: true));
 
+    // C. CREDITS
+    lines.addAll([
+      ThermalReceiptLine(sep, isSeparator: true),
+      const ThermalReceiptLine('--- CREDITS ---', bold: true),
+      ThermalReceiptLine(
+          padLine('TOTAL CREDITS:', formatRs(revCredits), width),
+          bold: true),
+    ]);
+
     // ROUND OFF SECTION
     lines.addAll([
       ThermalReceiptLine(sep, isSeparator: true),
@@ -1289,6 +1438,7 @@ List<ThermalReceiptLine> buildShiftZReportLines({
           bold: true),
       ThermalReceiptLine(padLine('DISCOUNT:', formatRs(revDiscount), width)),
       ThermalReceiptLine(padLine('COUPONS:', formatRs(revCoupons), width)),
+      ThermalReceiptLine(padLine('CREDITS:', formatRs(revCredits), width)),
       ThermalReceiptLine(padLine('GST:', formatRs(revGst), width)),
       ThermalReceiptLine(sep, isSeparator: true),
       ThermalReceiptLine(padLine('TOTAL SHIFT REVENUE:', formatRs(totalShiftRevenue), width),
@@ -1308,6 +1458,8 @@ List<ThermalReceiptLine> buildShiftZReportLines({
           bold: true),
       ThermalReceiptLine(padLine('Net Sales:', formatRs(netSales), width),
           bold: true),
+      if (creditsSales > 0)
+        ThermalReceiptLine(padLine('Credits Used:', formatRs(creditsSales), width)),
     ]);
   }
 
@@ -1353,6 +1505,7 @@ Uint8List buildShiftZReport({
   required Map<String, dynamic> summary,
   String paperSize = PaperSize.mm80,
   bool includeDetailedRevenue = false,
+  bool isTodaysReport = false,
 }) {
   return encodeThermalReceiptLines(
     buildShiftZReportLines(
@@ -1362,6 +1515,7 @@ Uint8List buildShiftZReport({
       summary: summary,
       paperSize: paperSize,
       includeDetailedRevenue: includeDetailedRevenue,
+      isTodaysReport: isTodaysReport,
     ),
   );
 }
@@ -1851,6 +2005,7 @@ List<ThermalReceiptLine> buildHourlyReportLines({
       final gst = parseNum(h['gst']);
       final discount = parseNum(h['discount']);
       final coupon = parseNum(h['coupon']);
+      final credits = parseNum(h['credits']);
       final netSales = parseNum(h['net_sales']);
 
       lines.add(ThermalReceiptLine(
@@ -1861,6 +2016,7 @@ List<ThermalReceiptLine> buildHourlyReportLines({
       lines.add(ThermalReceiptLine(padLine('  GST:', formatRs(gst), width)));
       lines.add(ThermalReceiptLine(padLine('  Discount:', formatRs(discount), width)));
       lines.add(ThermalReceiptLine(padLine('  Coupon:', formatRs(coupon), width)));
+      lines.add(ThermalReceiptLine(padLine('  Credits:', formatRs(credits), width)));
       lines.add(ThermalReceiptLine(padLine('  Net Sales:', formatRs(netSales), width), bold: true));
       lines.add(ThermalReceiptLine(sep, isSeparator: true));
     }
@@ -1871,6 +2027,7 @@ List<ThermalReceiptLine> buildHourlyReportLines({
   final totalGst = parseNum(summary['gst']);
   final totalDiscount = parseNum(summary['discount']);
   final totalCoupon = parseNum(summary['coupon']);
+  final totalCredits = parseNum(summary['credits'] ?? summary['total_credits']);
   final totalNet = parseNum(summary['net_sales']);
 
   lines.addAll([
@@ -1881,6 +2038,7 @@ List<ThermalReceiptLine> buildHourlyReportLines({
     ThermalReceiptLine(padLine('Total GST:', formatRs(totalGst), width)),
     ThermalReceiptLine(padLine('Total Discount:', formatRs(totalDiscount), width)),
     ThermalReceiptLine(padLine('Total Coupon:', formatRs(totalCoupon), width)),
+    ThermalReceiptLine(padLine('Total Credits:', formatRs(totalCredits), width)),
     ThermalReceiptLine(padLine('Total Net Sales:', formatRs(totalNet), width), bold: true),
     ThermalReceiptLine(dSep, isSeparator: true),
   ]);
@@ -1947,9 +2105,10 @@ Uint8List buildDailyConsolidatedReport({
   final totalCashRefunds = parseNum(summary['total_cash_refunds']);
   final totalCardSales = parseNum(summary['total_card_sales']);
   final totalUpiSales = parseNum(summary['total_upi_sales']);
+  final totalCreditsSales = parseNum(summary['total_credits_sales'] ?? summary['credits']);
   final totalOtherSales = parseNum(summary['total_other_sales']);
   final totalGrossSales = parseNullableNum(summary['total_gross_sales']) ??
-      (totalCashSales + totalCardSales + totalUpiSales + totalOtherSales);
+      (totalCashSales + totalCardSales + totalUpiSales + totalCreditsSales + totalOtherSales);
   final totalAllRefunds =
       parseNullableNum(summary['total_refunds']) ?? totalCashRefunds;
   final totalNetSales = parseNullableNum(summary['total_net_sales']) ??
@@ -2027,6 +2186,8 @@ Uint8List buildDailyConsolidatedReport({
       _bytes('${padLine('Total Card Sales:', formatRs(totalCardSales), width)}\n'),
     if (totalUpiSales > 0)
       _bytes('${padLine('Total UPI / QR Sales:', formatRs(totalUpiSales), width)}\n'),
+    if (totalCreditsSales > 0)
+      _bytes('${padLine('Total Credits Sales:', formatRs(totalCreditsSales), width)}\n'),
     if (totalOtherSales > 0)
       _bytes('${padLine('Total Other Non-Cash:', formatRs(totalOtherSales), width)}\n'),
     sep,

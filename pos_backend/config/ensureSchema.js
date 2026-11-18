@@ -122,6 +122,60 @@ async function ensureNullable(table, column, definition) {
   return true;
 }
 
+/** Check whether a column exists in a table. */
+async function columnExists(table, column) {
+  const [rows] = await db.execute(
+    `SELECT COUNT(*) AS cnt
+       FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME   = ?
+        AND COLUMN_NAME  = ?`,
+    [table, column]
+  );
+  return (rows[0] && rows[0].cnt) > 0;
+}
+
+/** Drop a column if it exists. */
+async function dropColumn(table, column) {
+  if (!(await columnExists(table, column))) return false;
+  await db.query(`ALTER TABLE \`${table}\` DROP COLUMN \`${column}\``);
+  console.log(`🛠️  Dropped column ${table}.${column}`);
+  return true;
+}
+
+/** Drop an index by name if it exists. */
+async function dropIndex(table, indexName) {
+  const [rows] = await db.execute(
+    `SELECT COUNT(*) AS cnt
+       FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME   = ?
+        AND INDEX_NAME   = ?`,
+    [table, indexName]
+  );
+  if ((rows[0] && rows[0].cnt) === 0) return false;
+  await db.query(`ALTER TABLE \`${table}\` DROP INDEX \`${indexName}\``);
+  console.log(`🛠️  Dropped index ${table}.${indexName}`);
+  return true;
+}
+
+/** Add a foreign key constraint only when missing. */
+async function ensureForeignKey(table, constraintName, definition) {
+  const [rows] = await db.execute(
+    `SELECT COUNT(*) AS cnt
+       FROM information_schema.TABLE_CONSTRAINTS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME   = ?
+        AND CONSTRAINT_NAME = ?
+        AND CONSTRAINT_TYPE = 'FOREIGN KEY'`,
+    [table, constraintName]
+  );
+  if ((rows[0] && rows[0].cnt) > 0) return false;
+  await db.query(`ALTER TABLE \`${table}\` ADD CONSTRAINT \`${constraintName}\` FOREIGN KEY ${definition}`);
+  console.log(`🛠️  Added foreign key ${table}.${constraintName}`);
+  return true;
+}
+
 /**
  * Everything the Terminal Management Portal needs.
  *
@@ -228,9 +282,6 @@ async function ensureTerminalPortalSchema() {
  */
 async function ensureDashboardSchema() {
   try {
-    await ensureColumn('orders', 'customer_name', 'VARCHAR(150) NULL');
-    await ensureColumn('orders', 'customer_phone', 'VARCHAR(30) NULL');
-    await ensureIndex('orders', 'idx_orders_customer_phone', 'customer_phone');
     await ensureColumn('orders', 'payment_method', "VARCHAR(100) NOT NULL DEFAULT 'Cash'");
     await ensureColumnLength('orders', 'payment_method', "VARCHAR(100) NOT NULL DEFAULT 'Cash'", 100);
     await ensureIndex('orders', 'idx_orders_created_at', 'created_at');
@@ -445,8 +496,10 @@ async function ensureCustomerSchema() {
         CREATE TABLE customers (
           id            INT AUTO_INCREMENT PRIMARY KEY,
           name          VARCHAR(150) NOT NULL,
-          phone         VARCHAR(30)  NOT NULL UNIQUE,
+          phone         VARCHAR(30)  NULL,
           password_hash VARCHAR(255) NULL,
+          credits       DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+          points        INT NOT NULL DEFAULT 0,
           status        ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
           created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
           updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -457,11 +510,138 @@ async function ensureCustomerSchema() {
       console.log('🛠️  Created table customers');
     } else {
       await ensureColumn('customers', 'name', 'VARCHAR(150) NOT NULL');
-      await ensureColumn('customers', 'phone', 'VARCHAR(30) NOT NULL');
+      await ensureColumn('customers', 'phone', 'VARCHAR(30) NULL');
+      await ensureNullable('customers', 'phone', 'VARCHAR(30)');
       await ensureColumn('customers', 'password_hash', 'VARCHAR(255) NULL');
+      await ensureColumn('customers', 'credits', 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('customers', 'points', 'INT NOT NULL DEFAULT 0');
       await ensureColumn('customers', 'status', "ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active'");
       await ensureIndex('customers', 'idx_customers_phone', 'phone');
+      await db.query('UPDATE customers SET credits = 0.00 WHERE credits IS NULL');
+      await db.query('UPDATE customers SET points = 0 WHERE points IS NULL');
     }
+
+    // ── Customer Credit Transactions Table (Top-Up transactions only) ──
+    if (!(await tableExists('customer_credit_transactions'))) {
+      await db.query(`
+        CREATE TABLE customer_credit_transactions (
+          id                INT AUTO_INCREMENT PRIMARY KEY,
+          customer_id       INT NOT NULL,
+          amount            DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+          payment_method    VARCHAR(50) NOT NULL,
+          created_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          transaction_id    INT AS (id) VIRTUAL,
+          topup_amount      DECIMAL(10, 2) AS (amount) VIRTUAL,
+          KEY idx_cct_customer (customer_id),
+          KEY idx_cct_created_at (created_at),
+          CONSTRAINT fk_cct_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table customer_credit_transactions');
+    } else {
+      await ensureColumn('customer_credit_transactions', 'customer_id', 'INT NOT NULL');
+      await ensureColumn('customer_credit_transactions', 'amount', 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('customer_credit_transactions', 'payment_method', 'VARCHAR(50) NOT NULL');
+      if (await columnExists('customer_credit_transactions', 'payment_reference')) {
+        await db.query('ALTER TABLE customer_credit_transactions DROP COLUMN payment_reference');
+        console.log('🛠️  Dropped payment_reference column from customer_credit_transactions');
+      }
+      await ensureColumn('customer_credit_transactions', 'transaction_id', 'INT AS (id) VIRTUAL');
+      await ensureColumn('customer_credit_transactions', 'topup_amount', 'DECIMAL(10, 2) AS (amount) VIRTUAL');
+      await ensureIndex('customer_credit_transactions', 'idx_cct_customer', 'customer_id');
+      await ensureIndex('customer_credit_transactions', 'idx_cct_created_at', 'created_at');
+      await ensureForeignKey(
+        'customer_credit_transactions',
+        'fk_cct_customer',
+        '(customer_id) REFERENCES customers(id) ON DELETE CASCADE'
+      );
+    }
+
+    // ── Centralized Customer Table Integration for Orders ──
+    // 1. Ensure customer_id foreign key column exists on orders table
+    await ensureColumn('orders', 'customer_id', 'INT NULL');
+    await ensureIndex('orders', 'idx_orders_customer_id', 'customer_id');
+
+    // 2. Data Migration: if legacy customer_phone or customer_name columns exist on orders,
+    // migrate customer details to the centralized customers table.
+    const hasCustomerPhoneCol = await columnExists('orders', 'customer_phone');
+    const hasCustomerNameCol = await columnExists('orders', 'customer_name');
+
+    if (hasCustomerPhoneCol || hasCustomerNameCol) {
+      const phoneColSql = hasCustomerPhoneCol ? 'customer_phone' : "'' AS customer_phone";
+      const nameColSql = hasCustomerNameCol ? 'customer_name' : "'' AS customer_name";
+
+      const [unlinkedOrders] = await db.query(
+        `SELECT DISTINCT ${nameColSql}, ${phoneColSql}
+           FROM orders
+          WHERE customer_id IS NULL
+            AND ((${hasCustomerPhoneCol ? "customer_phone IS NOT NULL AND TRIM(customer_phone) != ''" : '0 = 1'})
+                 OR (${hasCustomerNameCol ? "customer_name IS NOT NULL AND TRIM(customer_name) != ''" : '0 = 1'}))`
+      );
+
+      for (const row of unlinkedOrders) {
+        const rawPhone = row.customer_phone ? String(row.customer_phone).trim() : null;
+        const rawName = row.customer_name ? String(row.customer_name).trim() : 'Customer';
+        let targetCustomerId = null;
+
+        if (rawPhone) {
+          const [custRows] = await db.execute(
+            'SELECT id FROM customers WHERE phone = ? LIMIT 1',
+            [rawPhone]
+          );
+          if (custRows.length > 0) {
+            targetCustomerId = custRows[0].id;
+          } else {
+            const [ins] = await db.execute(
+              'INSERT INTO customers (name, phone, credits, status) VALUES (?, ?, 0.00, ?)',
+              [rawName, rawPhone, 'Active']
+            );
+            targetCustomerId = ins.insertId;
+          }
+          if (hasCustomerPhoneCol) {
+            await db.execute(
+              'UPDATE orders SET customer_id = ? WHERE customer_phone = ? AND customer_id IS NULL',
+              [targetCustomerId, rawPhone]
+            );
+          }
+        } else if (rawName) {
+          const [ins] = await db.execute(
+            'INSERT INTO customers (name, phone, credits, status) VALUES (?, NULL, 0.00, ?)',
+            [rawName, 'Active']
+          );
+          targetCustomerId = ins.insertId;
+          if (hasCustomerNameCol) {
+            await db.execute(
+              'UPDATE orders SET customer_id = ? WHERE customer_name = ? AND customer_id IS NULL',
+              [targetCustomerId, rawName]
+            );
+          }
+        }
+      }
+
+      // 3. Drop legacy index on customer_phone if present
+      await dropIndex('orders', 'idx_orders_customer_phone');
+
+      // 4. Drop legacy columns customer_name and customer_phone from orders table
+      if (hasCustomerPhoneCol) {
+        await dropColumn('orders', 'customer_phone');
+      }
+      if (hasCustomerNameCol) {
+        await dropColumn('orders', 'customer_name');
+      }
+    }
+
+    // Ensure referential integrity before applying FK constraint
+    await db.query(
+      'UPDATE orders SET customer_id = NULL WHERE customer_id IS NOT NULL AND customer_id NOT IN (SELECT id FROM customers)'
+    );
+
+    // 5. Ensure Foreign Key constraint: orders(customer_id) -> customers(id)
+    await ensureForeignKey(
+      'orders',
+      'fk_orders_customer',
+      '(customer_id) REFERENCES customers(id) ON DELETE SET NULL'
+    );
   } catch (error) {
     console.error('⚠️  ensureCustomerSchema failed:', error.message);
   }
@@ -557,6 +737,18 @@ async function ensurePaymentMethodsSchema() {
          VALUES ('Card', 'card', 1, 2, 'Both', 0)`
       );
       console.log('🛠️  Inserted default Card payment method');
+    }
+
+    // Ensure Credits method exists for POS
+    const [creditRows] = await db.execute(
+      "SELECT id FROM payment_methods WHERE LOWER(code) = 'credits' OR LOWER(TRIM(name)) = 'credits' LIMIT 1"
+    );
+    if (creditRows.length === 0) {
+      await db.execute(
+        `INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent)
+         VALUES ('Credits', 'credits', 1, 6, 'POS', 0)`
+      );
+      console.log('🛠️  Inserted default Credits payment method');
     }
   } catch (error) {
     console.error('⚠️  ensurePaymentMethodsSchema failed:', error.message);
@@ -1084,7 +1276,7 @@ async function ensureRoundOffSchema() {
         await db.execute(
           'UPDATE orders SET original_amount = grand_total, payable_amount = grand_total WHERE payable_amount = 0.00 AND grand_total > 0'
         );
-      } catch (_) {}
+      } catch (_) { }
     }
 
     if (await tableExists('settings')) {
@@ -1102,6 +1294,172 @@ async function ensureRoundOffSchema() {
     }
   } catch (error) {
     console.error('⚠️  ensureRoundOffSchema failed:', error.message);
+  }
+}
+
+/**
+ * Ensures the `printers` table exists for storing LAN printer configurations per business.
+ */
+async function ensurePrintersSchema() {
+  try {
+    if (!(await tableExists('printers'))) {
+      await db.query(`
+        CREATE TABLE printers (
+          id                      INT AUTO_INCREMENT PRIMARY KEY,
+          business_id             VARCHAR(50) NOT NULL DEFAULT '100',
+          printer_name            VARCHAR(150) NOT NULL,
+          connection_type         VARCHAR(30) NOT NULL DEFAULT 'lan',
+          ip_address              VARCHAR(100) NOT NULL,
+          port                    INT NOT NULL DEFAULT 9100,
+          paper_size              VARCHAR(20) NOT NULL DEFAULT 'mm80',
+          is_enabled              TINYINT(1) NOT NULL DEFAULT 1,
+          is_default              TINYINT(1) NOT NULL DEFAULT 0,
+          order_receipt_enabled   TINYINT(1) NOT NULL DEFAULT 1,
+          kitchen_receipt_enabled TINYINT(1) NOT NULL DEFAULT 1,
+          store_logo_path         TEXT NULL,
+          addr_line1              VARCHAR(255) NULL,
+          addr_line2              VARCHAR(255) NULL,
+          addr_line3              VARCHAR(255) NULL,
+          addr_line4              VARCHAR(255) NULL,
+          phone_number            VARCHAR(50) NULL,
+          business_name           VARCHAR(255) NULL,
+          printer_group_id        INT NULL,
+          created_at              TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at              TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_business_lan_ip_port (business_id, ip_address, port),
+          KEY idx_printers_business (business_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table printers');
+    } else {
+      await ensureColumn('printers', 'business_id', "VARCHAR(50) NOT NULL DEFAULT '100'");
+      await ensureColumn('printers', 'printer_name', 'VARCHAR(150) NOT NULL');
+      await ensureColumn('printers', 'connection_type', "VARCHAR(30) NOT NULL DEFAULT 'lan'");
+      await ensureColumn('printers', 'ip_address', 'VARCHAR(100) NOT NULL');
+      await ensureColumn('printers', 'port', 'INT NOT NULL DEFAULT 9100');
+      await ensureColumn('printers', 'paper_size', "VARCHAR(20) NOT NULL DEFAULT 'mm80'");
+      await ensureColumn('printers', 'is_enabled', 'TINYINT(1) NOT NULL DEFAULT 1');
+      await ensureColumn('printers', 'is_default', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('printers', 'order_receipt_enabled', 'TINYINT(1) NOT NULL DEFAULT 1');
+      await ensureColumn('printers', 'kitchen_receipt_enabled', 'TINYINT(1) NOT NULL DEFAULT 1');
+      await ensureColumn('printers', 'store_logo_path', 'TEXT NULL');
+      await ensureColumn('printers', 'addr_line1', 'VARCHAR(255) NULL');
+      await ensureColumn('printers', 'addr_line2', 'VARCHAR(255) NULL');
+      await ensureColumn('printers', 'addr_line3', 'VARCHAR(255) NULL');
+      await ensureColumn('printers', 'addr_line4', 'VARCHAR(255) NULL');
+      await ensureColumn('printers', 'phone_number', 'VARCHAR(50) NULL');
+      await ensureColumn('printers', 'business_name', 'VARCHAR(255) NULL');
+      await ensureColumn('printers', 'printer_group_id', 'INT NULL');
+      await ensureIndex('printers', 'idx_printers_business', 'business_id');
+      try {
+        await db.execute('ALTER TABLE printers ADD UNIQUE KEY uq_business_lan_ip_port (business_id, ip_address, port)');
+      } catch (_) { }
+    }
+  } catch (error) {
+    console.error('⚠️  ensurePrintersSchema failed:', error.message);
+  }
+}
+
+/**
+ * Printer Groups schema: stores printer groups for Category/Product assignment.
+ */
+async function ensurePrinterGroupsSchema() {
+  try {
+    if (!(await tableExists('printer_groups'))) {
+      await db.query(`
+        CREATE TABLE printer_groups (
+          id              INT AUTO_INCREMENT PRIMARY KEY,
+          business_id     VARCHAR(50) NOT NULL DEFAULT '100',
+          name            VARCHAR(150) NOT NULL,
+          assignment_type ENUM('Category', 'Product') NOT NULL DEFAULT 'Category',
+          category_ids    JSON NULL,
+          product_ids     JSON NULL,
+          description     VARCHAR(255) NULL,
+          created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          KEY idx_printer_groups_biz (business_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table printer_groups');
+    } else {
+      await ensureColumn('printer_groups', 'business_id', "VARCHAR(50) NOT NULL DEFAULT '100'");
+      await ensureColumn('printer_groups', 'name', 'VARCHAR(150) NOT NULL');
+      await ensureColumn('printer_groups', 'assignment_type', "ENUM('Category', 'Product') NOT NULL DEFAULT 'Category'");
+      await ensureColumn('printer_groups', 'category_ids', 'JSON NULL');
+      await ensureColumn('printer_groups', 'product_ids', 'JSON NULL');
+      await ensureColumn('printer_groups', 'description', 'VARCHAR(255) NULL');
+    }
+  } catch (error) {
+    console.error('⚠️  ensurePrinterGroupsSchema failed:', error.message);
+  }
+}
+
+/**
+ * Terminal-Based Product Sync Tracking schema: normalized per-(product, terminal)
+ * tracking table storing which terminals have not yet synchronized product updates.
+ */
+async function ensureProductSyncTrackingSchema() {
+  try {
+    if (!(await tableExists('product_sync_tracking'))) {
+      await db.query(`
+        CREATE TABLE product_sync_tracking (
+          id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+          business_id VARCHAR(50) NOT NULL DEFAULT '100',
+          product_id  INT NOT NULL,
+          terminal_id INT NOT NULL,
+          change_type ENUM('created', 'updated', 'deleted') NOT NULL DEFAULT 'updated',
+          sync_status ENUM('pending') NOT NULL DEFAULT 'pending',
+          created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_product_sync_prod_term (business_id, product_id, terminal_id),
+          KEY idx_product_sync_biz_term (business_id, terminal_id, sync_status),
+          KEY idx_product_sync_prod (product_id),
+          KEY idx_product_sync_terminal (terminal_id),
+          CONSTRAINT fk_product_sync_terminal
+            FOREIGN KEY (terminal_id) REFERENCES terminals(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table product_sync_tracking');
+    } else {
+      await ensureColumn('product_sync_tracking', 'business_id', "VARCHAR(50) NOT NULL DEFAULT '100'");
+      await ensureColumn('product_sync_tracking', 'product_id', 'INT NOT NULL');
+      await ensureColumn('product_sync_tracking', 'terminal_id', 'INT NOT NULL');
+      await ensureColumn('product_sync_tracking', 'change_type', "ENUM('created', 'updated', 'deleted') NOT NULL DEFAULT 'updated'");
+      await ensureColumn('product_sync_tracking', 'sync_status', "ENUM('pending') NOT NULL DEFAULT 'pending'");
+      await ensureIndex('product_sync_tracking', 'idx_product_sync_biz_term', 'business_id, terminal_id, sync_status');
+      await ensureIndex('product_sync_tracking', 'idx_product_sync_prod', 'product_id');
+      await ensureIndex('product_sync_tracking', 'idx_product_sync_terminal', 'terminal_id');
+
+      // Remove any orphaned tracking rows pointing to already-deleted terminals,
+      // then ensure ON DELETE CASCADE foreign key onto terminals(id).
+      try {
+        await db.execute(
+          `DELETE pst FROM product_sync_tracking pst
+            LEFT JOIN terminals t ON t.id = pst.terminal_id
+           WHERE t.id IS NULL`
+        );
+        const [fks] = await db.execute(
+          `SELECT CONSTRAINT_NAME
+             FROM information_schema.TABLE_CONSTRAINTS
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = 'product_sync_tracking'
+              AND CONSTRAINT_TYPE = 'FOREIGN KEY'
+              AND CONSTRAINT_NAME = 'fk_product_sync_terminal'`
+        );
+        if (fks.length === 0) {
+          await db.query(
+            `ALTER TABLE product_sync_tracking
+               ADD CONSTRAINT fk_product_sync_terminal
+               FOREIGN KEY (terminal_id) REFERENCES terminals(id) ON DELETE CASCADE`
+          );
+          console.log('🛠️  Added ON DELETE CASCADE FK product_sync_tracking.fk_product_sync_terminal');
+        }
+      } catch (fkErr) {
+        console.warn('⚠️  Could not add fk_product_sync_terminal:', fkErr.message);
+      }
+    }
+  } catch (error) {
+    console.error('⚠️  ensureProductSyncTrackingSchema failed:', error.message);
   }
 }
 
@@ -1125,6 +1483,9 @@ module.exports = {
   ensureCouponSchema,
   ensureStockManagementSchema,
   ensureRoundOffSchema,
+  ensurePrintersSchema,
+  ensurePrinterGroupsSchema,
+  ensureProductSyncTrackingSchema,
 };
 
 

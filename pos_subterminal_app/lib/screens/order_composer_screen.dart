@@ -5,6 +5,7 @@ import '../models/models.dart';
 import '../state/product_catalog.dart';
 import '../utils/kitchen_delta.dart';
 import '../widgets/out_of_stock_overlay.dart';
+import '../widgets/product_sync_required_dialog.dart';
 import '../widgets/refresh_products_button.dart';
 
 /// The order-building screen, shared by Dining and Quick Sale.
@@ -554,6 +555,38 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
     );
   }
 
+  bool _reconcileCartWithCatalog() {
+    bool changed = false;
+    final byId = {
+      for (final p in ProductCatalog.instance.products) p.id: p,
+    };
+    final nextCart = <CartItem>[];
+    for (final item in _cart) {
+      final fresh = byId[item.product.id];
+      if (fresh == null || !fresh.isActive || fresh.isOutOfStock) {
+        changed = true;
+        continue;
+      }
+      if ((fresh.price - item.product.price).abs() >= 0.005 ||
+          fresh.name != item.product.name) {
+        changed = true;
+      }
+      nextCart.add(
+        CartItem(
+          product: fresh,
+          quantity: item.quantity,
+          selectedModifiers: List.from(item.selectedModifiers),
+        ),
+      );
+    }
+    setState(() {
+      _cart
+        ..clear()
+        ..addAll(nextCart);
+    });
+    return changed;
+  }
+
   Future<void> _submit() async {
     if (_cart.isEmpty) return;
 
@@ -568,6 +601,26 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
         ),
       );
       return;
+    }
+
+    // Terminal-based product synchronization check before Sub-Terminal
+    // Kitchen In or Pending Order submission.
+    final syncGate = await checkSubTerminalProductSync(context);
+    if (!mounted || syncGate == SubTerminalSyncGateResult.cancelled) return;
+    if (syncGate == SubTerminalSyncGateResult.synced) {
+      final changed = _reconcileCartWithCatalog();
+      if (changed) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Products synchronized. Cart updated with latest prices/stock — please review and submit again.',
+            ),
+            backgroundColor: AppConstants.green,
+          ),
+        );
+        return;
+      }
+      if (_cart.isEmpty) return;
     }
 
     setState(() => _isSubmitting = true);
@@ -585,6 +638,24 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
       // Pop with the response so the caller can refresh its own view — the
       // dining screen repaints the table it just seated, for instance.
       Navigator.of(context).pop(result);
+    } else if (result['sync_required'] == true) {
+      final gate = await checkSubTerminalProductSync(
+        context,
+        forcePrompt: true,
+        pendingCount: int.tryParse('${result['pending_count'] ?? 0}') ?? 0,
+        message: result['message']?.toString(),
+      );
+      if (mounted && gate == SubTerminalSyncGateResult.synced) {
+        _reconcileCartWithCatalog();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Products synchronized. Please tap again to submit the order.',
+            ),
+            backgroundColor: AppConstants.green,
+          ),
+        );
+      }
     } else if (result['register_closed'] == true) {
       showDialog(
         context: context,

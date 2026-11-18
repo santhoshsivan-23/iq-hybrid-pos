@@ -113,6 +113,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int? _syncedFloorCount;
   int? _syncedTableCount;
   int? _syncedPaymentMethodCount;
+  int? _syncedLanPrinterCount;
   _CardFeedback? _syncSettingsFeedback;
 
   // ── Card 1: Product, ODS & KDS grid layout ─────────────────
@@ -237,6 +238,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final paymentMethods = hasPayments
         ? await svc.getLocalPaymentMethods()
         : const <Map<String, dynamic>>[];
+    final lanCount = await svc.getSyncedLanPrinterCount();
     final roundOff = await svc.getRoundOffSettings();
     if (!mounted) return;
     setState(() {
@@ -248,6 +250,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _syncedTableCount = (lastAt != null && hasTables) ? tables.length : null;
       _syncedPaymentMethodCount =
           (lastAt != null && hasPayments) ? paymentMethods.length : null;
+      _syncedLanPrinterCount =
+          (lastAt != null && lanCount != null) ? lanCount : null;
       _syncedRoundOffLabel = lastAt != null
           ? (roundOff.enabled
               ? '${roundOff.type} ${roundOff.value.toStringAsFixed(2)}'
@@ -273,6 +277,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _syncedFloorCount = res['floorCount'] as int?;
         _syncedTableCount = res['tableCount'] as int?;
         _syncedPaymentMethodCount = res['paymentMethodCount'] as int?;
+        _syncedLanPrinterCount = res['lanPrinterCount'] as int?;
         _syncSettingsFeedback = const _CardFeedback(
           'Settings synced and saved to local storage.',
         );
@@ -1895,6 +1900,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ? '$_syncedPaymentMethodCount type${_syncedPaymentMethodCount == 1 ? '' : 's'}'
                     : '\u2014',
                 synced: _syncedPaymentMethodCount != null,
+              ),
+              _syncChip(
+                icon: Icons.print_rounded,
+                label: 'LAN Printers',
+                value: _syncedLanPrinterCount != null
+                    ? '$_syncedLanPrinterCount printer${_syncedLanPrinterCount == 1 ? '' : 's'}'
+                    : '\u2014',
+                synced: _syncedLanPrinterCount != null,
               ),
               _syncChip(
                 icon: Icons.price_change_outlined,

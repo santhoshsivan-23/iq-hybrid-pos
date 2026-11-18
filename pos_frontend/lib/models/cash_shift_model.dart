@@ -53,6 +53,7 @@ class CashShiftModel {
   final double totalCashRefunds;
   final double totalCardSales;
   final double totalUpiSales;
+  final double totalCreditsSales;
   final double totalOtherSales;
   final double expectedCash;
   final double? actualCash;
@@ -65,6 +66,7 @@ class CashShiftModel {
   // Live enriched counters (if available from getCurrentShift)
   final int liveCashOrderCount;
   final int liveCashRefundCount;
+  final int liveCreditsOrderCount;
   final List<ShiftPaymentMethodTotal> paymentBreakdown;
 
   // Round-Off and Revenue Metrics
@@ -96,6 +98,7 @@ class CashShiftModel {
     this.totalCashRefunds = 0.0,
     this.totalCardSales = 0.0,
     this.totalUpiSales = 0.0,
+    this.totalCreditsSales = 0.0,
     this.totalOtherSales = 0.0,
     required this.expectedCash,
     this.actualCash,
@@ -105,6 +108,7 @@ class CashShiftModel {
     this.closingNotes,
     this.liveCashOrderCount = 0,
     this.liveCashRefundCount = 0,
+    this.liveCreditsOrderCount = 0,
     this.paymentBreakdown = const [],
     this.roundOff = 0.0,
     this.roundUp = 0.0,
@@ -212,6 +216,7 @@ class CashShiftModel {
       totalCashRefunds: cashRefunds,
       totalCardSales: parseDouble(json['total_card_sales'] ?? json['live_card_sales']),
       totalUpiSales: parseDouble(json['total_upi_sales'] ?? json['live_upi_sales']),
+      totalCreditsSales: parseDouble(json['total_credits_sales'] ?? json['credits_sales'] ?? json['credits']),
       totalOtherSales: parseDouble(json['total_other_sales'] ?? json['live_other_sales']),
       expectedCash: parseDouble(json['expected_cash']),
       actualCash: json['actual_cash'] != null ? parseDouble(json['actual_cash']) : null,
@@ -221,6 +226,7 @@ class CashShiftModel {
       closingNotes: json['closing_notes']?.toString(),
       liveCashOrderCount: parseInt(json['live_cash_order_count']),
       liveCashRefundCount: parseInt(json['live_cash_refund_count']),
+      liveCreditsOrderCount: parseInt(json['credits_order_count'] ?? json['live_credits_order_count']),
       paymentBreakdown: (json['payment_breakdown'] is List)
           ? (json['payment_breakdown'] as List)
               .whereType<Map>()
@@ -257,6 +263,10 @@ class CashShiftModel {
     'total_cash_refunds': totalCashRefunds,
     'total_card_sales': totalCardSales,
     'total_upi_sales': totalUpiSales,
+    'total_credits_sales': totalCreditsSales,
+    'credits_sales': totalCreditsSales,
+    'credits': totalCreditsSales,
+    'credits_order_count': liveCreditsOrderCount,
     'total_other_sales': totalOtherSales,
     'expected_cash': expectedCash,
     'actual_cash': actualCash,

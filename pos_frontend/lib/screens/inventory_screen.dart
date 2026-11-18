@@ -7,6 +7,7 @@ import '../models/category_model.dart';
 import '../models/product_model.dart';
 import '../services/product_lookup_service.dart';
 import '../services/product_service.dart';
+import '../services/terminal_service.dart';
 import '../state/product_catalog.dart';
 import '../widgets/app_dropdown.dart';
 import '../widgets/custom_on_screen_keyboard.dart';
@@ -22,6 +23,8 @@ class InventoryScreen extends StatefulWidget {
 
 class _InventoryScreenState extends State<InventoryScreen>
     with SingleTickerProviderStateMixin {
+  bool get _isSubTerminal => TerminalService.instance.current?.isSub ?? false;
+
   bool _isLoading = true;
   List<ProductModel> _products = [];
   List<ProductModel> _allAvailableProducts = [];
@@ -614,18 +617,18 @@ class _InventoryScreenState extends State<InventoryScreen>
       // till would keep ringing up the copy taken before this edit.
       ProductLookupService.instance.clearCache();
 
-      // The shared catalogue is corrected from the row the server just
-      // confirmed — SQLite and the ordering screens both, without a request
-      // between them.
+      // Incremental local sync on Primary POS: update ONLY this changed product
+      // and its image in SQLite + shared state without an unnecessary full API call.
       final saved = res['product'];
       if (saved is Map) {
-        ProductCatalog.instance.saveProduct(
-          ProductModel.fromJson(Map<String, dynamic>.from(saved)),
+        unawaited(
+          ProductCatalog.instance.saveProduct(
+            ProductModel.fromJson(Map<String, dynamic>.from(saved)),
+          ),
         );
+      } else {
+        unawaited(ProductCatalog.instance.refresh());
       }
-      // Automatically trigger Header Refresh to fetch complete latest data,
-      // update SQLite DB, shared catalog state, and refresh all screens.
-      unawaited(ProductCatalog.instance.refresh());
 
       _closeProductDrawer();
       _showSnackBar(
@@ -672,12 +675,13 @@ class _InventoryScreenState extends State<InventoryScreen>
         }
       });
 
-      // "Sold out" is the edit the floor needs fastest, so it goes straight
-      // through to the cache and the ordering screens immediately.
+      // "Sold out" is the edit the floor needs fastest: update ONLY this product
+      // in SQLite and shared state without triggering a full catalog reload.
       if (updated != null) {
-        ProductCatalog.instance.saveProduct(updated);
+        unawaited(ProductCatalog.instance.saveProduct(updated));
+      } else {
+        unawaited(ProductCatalog.instance.refresh());
       }
-      unawaited(ProductCatalog.instance.refresh());
 
       _showSnackBar(
         updated != null && updated.isOutOfStock
@@ -765,7 +769,7 @@ class _InventoryScreenState extends State<InventoryScreen>
     }
 
     final String tooltipMsg = product.trackStock
-        ? 'Tracked: ${product.stock ?? 0} units available. Tap to toggle availability or use Adjust Stock icon.'
+        ? 'Tracked: ${product.stock ?? 0} units available. Tap to toggle availability.'
         : (inStock ? 'Unlimited stock (∞) — tap to mark out of stock' : 'Out of stock — tap to restore');
 
     return Tooltip(
@@ -827,157 +831,6 @@ class _InventoryScreenState extends State<InventoryScreen>
     );
   }
 
-  Future<void> _showQuickAdjustStockDialog(ProductModel product) async {
-    final ctrl = TextEditingController();
-    String mode = 'add'; // 'add' or 'set'
-
-    await showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlgState) {
-          return AlertDialog(
-            backgroundColor: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            title: Row(
-              children: [
-                const Icon(Icons.inventory_2_outlined, color: AppConstants.posGreen),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Adjust Stock — ${product.name}',
-                    style: GoogleFonts.inter(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                      color: AppConstants.posTextDark,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Current Stock: ${product.stock ?? 0} units',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    color: AppConstants.posTextMedium,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    ChoiceChip(
-                      label: const Text('Add Stock (+)'),
-                      selected: mode == 'add',
-                      selectedColor: AppConstants.posGreenLight,
-                      backgroundColor: AppConstants.posBackground,
-                      side: BorderSide(
-                        color: mode == 'add' ? AppConstants.posGreen : AppConstants.posBorderMedium,
-                      ),
-                      labelStyle: TextStyle(
-                        color: mode == 'add' ? AppConstants.posGreenDark : AppConstants.posTextDark,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      onSelected: (sel) => setDlgState(() => mode = 'add'),
-                    ),
-                    const SizedBox(width: 8),
-                    ChoiceChip(
-                      label: const Text('Set New Total (=)'),
-                      selected: mode == 'set',
-                      selectedColor: AppConstants.posGreenLight,
-                      backgroundColor: AppConstants.posBackground,
-                      side: BorderSide(
-                        color: mode == 'set' ? AppConstants.posGreen : AppConstants.posBorderMedium,
-                      ),
-                      labelStyle: TextStyle(
-                        color: mode == 'set' ? AppConstants.posGreenDark : AppConstants.posTextDark,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      onSelected: (sel) => setDlgState(() => mode = 'set'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: ctrl,
-                  keyboardType: TextInputType.number,
-                  autofocus: true,
-                  cursorColor: AppConstants.posGreen,
-                  style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
-                  decoration: InputDecoration(
-                    filled: true,
-                    fillColor: Colors.white,
-                    labelText: mode == 'add' ? 'Quantity to Add' : 'New Total Stock Count',
-                    labelStyle: GoogleFonts.inter(color: AppConstants.posTextMedium),
-                    hintText: mode == 'add' ? 'e.g. 20' : 'e.g. 100',
-                    hintStyle: GoogleFonts.inter(color: AppConstants.posTextLight),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: const BorderSide(color: AppConstants.posBorderMedium),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: const BorderSide(color: AppConstants.posBorderMedium),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: const BorderSide(color: AppConstants.posGreen, width: 2),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                style: TextButton.styleFrom(
-                  foregroundColor: AppConstants.posTextMedium,
-                ),
-                child: const Text('Cancel'),
-              ),
-              ElevatedButton(
-                onPressed: () async {
-                  final qty = int.tryParse(ctrl.text.trim());
-                  if (qty == null || qty < 0) return;
-                  Navigator.pop(ctx);
-
-                  final res = await ProductService.instance.adjustStock(
-                    id: product.id,
-                    adjustment: mode == 'add' ? qty : null,
-                    newStock: mode == 'set' ? qty : null,
-                    notes: mode == 'add' ? 'Quick restock' : 'Quick set stock',
-                  );
-
-                  if (res['success'] == true) {
-                    final saved = res['product'];
-                    if (saved is Map) {
-                      ProductCatalog.instance.saveProduct(
-                        ProductModel.fromJson(Map<String, dynamic>.from(saved)),
-                      );
-                    }
-                    _showSnackBar('Stock updated successfully!');
-                  } else {
-                    _showSnackBar(res['message']?.toString() ?? 'Failed to update stock');
-                  }
-                },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppConstants.posGreen,
-                  foregroundColor: Colors.white,
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                ),
-                child: const Text('Save', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-
   void _confirmDeleteProduct(ProductModel product) {
     showDialog(
       context: context,
@@ -1016,8 +869,9 @@ class _InventoryScreenState extends State<InventoryScreen>
                 // has just been removed from the catalogue — and the ordering
                 // screens would keep offering it for sale.
                 ProductLookupService.instance.clearCache();
-                ProductCatalog.instance.removeProduct(product.id);
-                unawaited(ProductCatalog.instance.refresh());
+                // Remove ONLY this deleted product from SQLite and delete its
+                // local image file without making a full Product API call.
+                unawaited(ProductCatalog.instance.removeProduct(product.id));
                 _showSnackBar('Product deleted successfully');
               } else {
                 setState(() => _isLoading = false);
@@ -1217,30 +1071,31 @@ class _InventoryScreenState extends State<InventoryScreen>
                 },
               ),
 
-              // Add Product Button (Triggers Product Type Selection Dialog)
-              SizedBox(
-                height: 46,
-                child: ElevatedButton.icon(
-                  onPressed: _showProductTypeSelectionDialog,
-                  icon: const Icon(Icons.add_rounded, size: 20, color: Colors.white),
-                  label: Text(
-                    'Add Product',
-                    style: GoogleFonts.inter(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 14,
+              // Add Product Button (Hidden when logged in as a Sub-Terminal)
+              if (!_isSubTerminal)
+                SizedBox(
+                  height: 46,
+                  child: ElevatedButton.icon(
+                    onPressed: _showProductTypeSelectionDialog,
+                    icon: const Icon(Icons.add_rounded, size: 20, color: Colors.white),
+                    label: Text(
+                      'Add Product',
+                      style: GoogleFonts.inter(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 14,
+                      ),
                     ),
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppConstants.posGreen,
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppConstants.posGreen,
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      elevation: 0,
                     ),
-                    elevation: 0,
                   ),
                 ),
-              ),
             ],
           );
 
@@ -1561,13 +1416,14 @@ class _InventoryScreenState extends State<InventoryScreen>
                 )
               : _horizontallyScrollable(
                   Table(
-                    columnWidths: const {
-                      0: FlexColumnWidth(1.8), // Product Name
-                      1: FlexColumnWidth(1.1), // Type
-                      2: FlexColumnWidth(1.1), // Category
-                      3: FlexColumnWidth(0.9), // Price
-                      4: FlexColumnWidth(0.9), // Status
-                      5: FixedColumnWidth(200), // Actions
+                    columnWidths: {
+                      0: const FlexColumnWidth(1.8), // Product Name
+                      1: const FlexColumnWidth(1.1), // Type
+                      2: const FlexColumnWidth(1.1), // Category
+                      3: const FlexColumnWidth(0.9), // Price
+                      4: const FlexColumnWidth(0.9), // Status
+                      if (!_isSubTerminal)
+                        5: const FixedColumnWidth(200), // Actions
                     },
                     defaultVerticalAlignment: TableCellVerticalAlignment.middle,
                     children: [
@@ -1611,16 +1467,17 @@ class _InventoryScreenState extends State<InventoryScreen>
                             ),
                             child: _tableHeader('STATUS'),
                           ),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 14,
+                          if (!_isSubTerminal)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 14,
+                              ),
+                              child: _tableHeader(
+                                'ACTIONS',
+                                textAlign: TextAlign.center,
+                              ),
                             ),
-                            child: _tableHeader(
-                              'ACTIONS',
-                              textAlign: TextAlign.center,
-                            ),
-                          ),
                         ],
                       ),
                       for (var product in _products)
@@ -1844,43 +1701,36 @@ class _InventoryScreenState extends State<InventoryScreen>
                               ),
                             ),
 
-                            // Actions (Availability, Edit & Delete)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 10,
-                              ),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.end,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Flexible(child: _buildStockToggle(product)),
-                                  const SizedBox(width: 2),
-                                  if (product.trackStock)
+                            // Actions (Availability, Edit & Delete) — hidden on Sub-Terminal
+                            if (!_isSubTerminal)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 10,
+                                ),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Flexible(child: _buildStockToggle(product)),
+                                    const SizedBox(width: 2),
                                     _iconAction(
-                                      icon: Icons.add_circle_outline_rounded,
-                                      color: const Color(0xFF10B981),
-                                      tooltip: 'Quick Adjust Stock',
+                                      icon: Icons.edit_outlined,
+                                      color: const Color(0xFF3B82F6),
+                                      tooltip: 'Edit',
                                       onPressed: () =>
-                                          _showQuickAdjustStockDialog(product),
+                                          _openProductDrawer(product: product),
                                     ),
-                                  _iconAction(
-                                    icon: Icons.edit_outlined,
-                                    color: const Color(0xFF3B82F6),
-                                    tooltip: 'Edit',
-                                    onPressed: () =>
-                                        _openProductDrawer(product: product),
-                                  ),
-                                  _iconAction(
-                                    icon: Icons.delete_outline_rounded,
-                                    color: AppConstants.posRed,
-                                    tooltip: 'Delete',
-                                    onPressed: () =>
-                                        _confirmDeleteProduct(product),
-                                  ),
-                                ],
+                                    _iconAction(
+                                      icon: Icons.delete_outline_rounded,
+                                      color: AppConstants.posRed,
+                                      tooltip: 'Delete',
+                                      onPressed: () =>
+                                          _confirmDeleteProduct(product),
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
                           ],
                         ),
                     ],

@@ -46,6 +46,9 @@ const {
   ensureCouponSchema,
   ensureStockManagementSchema,
   ensureRoundOffSchema,
+  ensurePrintersSchema,
+  ensurePrinterGroupsSchema,
+  ensureProductSyncTrackingSchema,
 } = require('./config/ensureSchema');
 const cryptoUtil = require('./utils/cryptoUtil');
 const { requireAuth } = require('./middleware/requireAuth');
@@ -72,6 +75,7 @@ app.use(
       'bypass-tunnel-reminder',
       'Accept',
       'X-Requested-With',
+      'X-Terminal-Id',
     ],
   })
 );
@@ -143,6 +147,10 @@ const couponRoutes = require('./routes/couponRoutes');
 app.use('/api/coupons', couponRoutes);
 const reportRoutes = require('./routes/reportRoutes');
 app.use('/api/reports', reportRoutes);
+const printerRoutes = require('./routes/printerRoutes');
+app.use('/api/printers', printerRoutes);
+const printerGroupRoutes = require('./routes/printerGroupRoutes');
+app.use('/api/printer-groups', printerGroupRoutes);
 
 // ── Report Email Sending (Protected & Multi-part upload) ──────
 const reportUpload = multer({
@@ -208,6 +216,12 @@ server.listen(PORT, async () => {
   await ensureStockManagementSchema();
   // Round-Off configuration & order columns schema
   await ensureRoundOffSchema();
+  // LAN Printers schema
+  await ensurePrintersSchema();
+  // Printer Groups schema
+  await ensurePrinterGroupsSchema();
+  // Terminal-based product synchronization tracking schema
+  await ensureProductSyncTrackingSchema();
 });
 
 

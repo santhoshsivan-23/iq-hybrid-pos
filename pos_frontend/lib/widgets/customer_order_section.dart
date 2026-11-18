@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../constants/app_constants.dart';
+import '../services/customer_service.dart';
+import '../utils/currency.dart';
 import 'add_customer_dialog.dart';
+import 'customer_details_dialog.dart';
 import 'dotted_divider.dart';
 
 /// Customer Details section in Dine-In and QuickSale cart footer.
@@ -11,14 +14,20 @@ import 'dotted_divider.dart';
 /// - Add Customer / Customer Details button on the left
 /// - Customer Name & Phone Number (or "Walk-in") on the right
 class CustomerOrderSection extends StatelessWidget {
+  final int? customerId;
   final String? customerName;
   final String? customerPhone;
+  final double? customerCredits;
+  final int? customerPoints;
   final ValueChanged<CustomerDialogResult> onCustomerChanged;
 
   const CustomerOrderSection({
     super.key,
+    this.customerId,
     required this.customerName,
     required this.customerPhone,
+    this.customerCredits,
+    this.customerPoints,
     required this.onCustomerChanged,
   });
 
@@ -29,6 +38,53 @@ class CustomerOrderSection extends StatelessWidget {
           customerName!.trim().toLowerCase() != 'walk-in');
 
   Future<void> _openDialog(BuildContext context) async {
+    if (hasCustomer) {
+      int? resolvedId = (customerId != null && customerId! > 0) ? customerId : null;
+      String resolvedName = customerName?.isNotEmpty == true ? customerName! : 'Customer';
+      String resolvedPhone = customerPhone ?? '';
+      double? resolvedCredits = customerCredits;
+      int? resolvedPoints = customerPoints;
+
+      // If customer is attached by phone but ID wasn't hydrated yet, resolve via lookup
+      if (resolvedId == null && resolvedPhone.trim().isNotEmpty) {
+        try {
+          final lookup = await CustomerService.instance.lookupCustomer(resolvedPhone.trim());
+          if (lookup['success'] == true && lookup['found'] == true && lookup['customer'] is Map) {
+            final cust = Map<String, dynamic>.from(lookup['customer'] as Map);
+            final parsedId = AppConstants.parseInt(cust['id']);
+            if (parsedId > 0) {
+              resolvedId = parsedId;
+              resolvedName = cust['name']?.toString().trim().isNotEmpty == true
+                  ? cust['name'].toString().trim()
+                  : resolvedName;
+              resolvedPhone = cust['phone']?.toString().trim().isNotEmpty == true
+                  ? cust['phone'].toString().trim()
+                  : resolvedPhone;
+              resolvedCredits = AppConstants.parseDouble(cust['credits']);
+              resolvedPoints = AppConstants.parseInt(cust['points']);
+            }
+          }
+        } catch (_) {}
+      }
+
+      if (!context.mounted) return;
+
+      if (resolvedId != null && resolvedId > 0) {
+        final result = await showCustomerDetailsDialog(
+          context,
+          customerId: resolvedId,
+          customerName: resolvedName,
+          customerPhone: resolvedPhone,
+          initialCredits: resolvedCredits,
+          initialPoints: resolvedPoints,
+        );
+        if (result != null) {
+          onCustomerChanged(result);
+        }
+        return;
+      }
+    }
+
     final result = await showAddCustomerDialog(
       context,
       currentName: customerName,
@@ -127,19 +183,44 @@ class CustomerOrderSection extends StatelessWidget {
                                 color: AppConstants.posTextDark,
                               ),
                             ),
-                            if (customerPhone?.isNotEmpty == true) ...[
-                              const SizedBox(height: 1),
-                              Text(
-                                customerPhone!,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: GoogleFonts.inter(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w500,
-                                  color: AppConstants.posTextMedium,
-                                ),
-                              ),
-                            ],
+                            const SizedBox(height: 1),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (customerCredits != null) ...[
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFF0FDF4),
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(color: const Color(0xFFBBF7D0), width: 0.8),
+                                    ),
+                                    child: Text(
+                                      'Cr: ${formatCurrency(customerCredits!)}',
+                                      style: GoogleFonts.inter(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: const Color(0xFF15803D),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                ],
+                                if (customerPhone?.isNotEmpty == true)
+                                  Flexible(
+                                    child: Text(
+                                      customerPhone!,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w500,
+                                        color: AppConstants.posTextMedium,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ],
                         )
                       : Text(

@@ -29,9 +29,11 @@
     { key: 'tables', label: 'Tables & QR Codes', href: 'tables.html' },
     { key: 'smart-ordering', label: 'Smart Ordering', href: 'smart-ordering.html' },
     { key: 'customers', label: 'Customers', href: 'customers.html' },
+    { key: 'customer-credits', label: 'View Credits', href: 'customer-credits.html', isSubItem: true },
     { key: 'coupons', label: 'Coupon Management', href: 'coupons.html' },
     { key: 'categories', label: 'Category Management', href: 'categories.html' },
     { key: 'products', label: 'Product Inventory', href: 'products.html' },
+    { key: 'printer-groups', label: 'Printer Groups', href: 'printer-groups.html' },
     { key: 'terminals', label: 'Terminal Management', href: 'terminals.html' },
     { key: 'users', label: 'Users', href: 'users.html' },
   ];
@@ -68,10 +70,13 @@
     if (!root) return;
 
     var links = NAV.map(function (item) {
+      var isSub = item.isSubItem;
+      var styleAttr = isSub ? ' style="padding-left: 28px; font-size: 13px;"' : '';
+      var subPrefix = isSub ? '<span style="margin-right: 6px; opacity: 0.65;">↳</span>' : '';
       return (
-        '<a class="nav-item' + (item.key === activeKey ? ' active' : '') +
-        '" href="' + item.href + '">' +
-        '<span>' + escapeHtml(item.label) + '</span>' +
+        '<a class="nav-item' + (item.key === activeKey ? ' active' : '') + (isSub ? ' nav-sub-item' : '') +
+        '" href="' + item.href + '"' + styleAttr + '>' +
+        '<span>' + subPrefix + escapeHtml(item.label) + '</span>' +
         '</a>'
       );
     }).join('');

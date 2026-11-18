@@ -412,24 +412,26 @@ async function getRecentOrders(req, res) {
 
     const status = req.query.status;
     if (status && ['Pending', 'KitchenIn', 'Completed', 'Cancelled', 'Canceled'].includes(status)) {
-      where.push('order_status = ?');
+      where.push('o.order_status = ?');
       params.push(status === 'Canceled' ? 'Cancelled' : status);
     }
 
     const whereSql = where.length > 0 ? ` WHERE ${where.join(' AND ')}` : '';
 
     const [countRows] = await db.execute(
-      `SELECT COUNT(*) AS total FROM orders${whereSql}`,
+      `SELECT COUNT(*) AS total FROM orders o${whereSql}`,
       params
     );
     const total = int(countRows[0] && countRows[0].total);
 
     const [rows] = await db.execute(
       `SELECT
-         id, order_number, customer_name, table_name, order_type,
-         grand_total, payment_method, payment_status, order_status, created_at
-       FROM orders${whereSql}
-       ORDER BY created_at DESC, id DESC
+         o.id, o.order_number, c.name AS customer_name, o.table_name, o.order_type,
+         o.grand_total, o.payment_method, o.payment_status, o.order_status, o.created_at
+       FROM orders o
+       LEFT JOIN customers c ON o.customer_id = c.id
+       ${whereSql}
+       ORDER BY o.created_at DESC, o.id DESC
        LIMIT ${limit} OFFSET ${offset}`,
       params
     );

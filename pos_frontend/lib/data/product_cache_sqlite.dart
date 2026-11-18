@@ -224,7 +224,7 @@ class SqliteProductCache implements ProductCache {
       // finer belongs to the screens, which sort and filter what they are given.
       final productRows = await db.query(
         'products',
-        columns: const ['payload'],
+        columns: const ['payload', 'local_image_path'],
         where: 'business_id = ?',
         whereArgs: [businessId],
         orderBy: 'id ASC',
@@ -240,7 +240,12 @@ class SqliteProductCache implements ProductCache {
 
       return CachedCatalog(
         products: productRows
-            .map((row) => _decodeProduct(row['payload']))
+            .map(
+              (row) => _decodeProduct(
+                row['payload'],
+                localImagePath: row['local_image_path'] as String?,
+              ),
+            )
             .whereType<ProductModel>()
             .toList(growable: false),
         categories: categoryRows
@@ -279,7 +284,7 @@ class SqliteProductCache implements ProductCache {
       // Raw rather than `query` because the tie-breaker is a bound value inside
       // ORDER BY, which `whereArgs` cannot reach.
       final rows = await db.rawQuery(
-        'SELECT payload FROM products '
+        'SELECT payload, local_image_path FROM products '
         ' WHERE business_id = ? '
         '   AND (sku = ? COLLATE NOCASE OR barcode = ? COLLATE NOCASE) '
         ' ORDER BY (sku = ? COLLATE NOCASE) DESC, id ASC '
@@ -287,7 +292,10 @@ class SqliteProductCache implements ProductCache {
         [businessId, wanted, wanted, wanted],
       );
       if (rows.isEmpty) return null;
-      return _decodeProduct(rows.first['payload']);
+      return _decodeProduct(
+        rows.first['payload'],
+        localImagePath: rows.first['local_image_path'] as String?,
+      );
     } catch (error) {
       debugPrint('Product cache scan lookup failed: $error');
       return null;
@@ -295,19 +303,20 @@ class SqliteProductCache implements ProductCache {
   }
 
   @override
-  Future<void> retainOnly(String businessId) async {
+  Future<bool> retainOnly(String businessId) async {
     await open();
     final db = _db;
     if (db == null) return _fallback.retainOnly(businessId);
 
     try {
+      var dropped = false;
       await db.transaction((txn) async {
         final removed = await txn.delete(
           'products',
           where: 'business_id != ?',
           whereArgs: [businessId],
         );
-        await txn.delete(
+        final removedCats = await txn.delete(
           'categories',
           where: 'business_id != ?',
           whereArgs: [businessId],
@@ -318,6 +327,7 @@ class SqliteProductCache implements ProductCache {
           whereArgs: ['synced_at:%', _syncedAtKey(businessId)],
         );
 
+        dropped = removed > 0 || removedCats > 0;
         if (removed > 0) {
           debugPrint(
             'Product cache: dropped $removed product(s) belonging to another '
@@ -325,17 +335,26 @@ class SqliteProductCache implements ProductCache {
           );
         }
       });
+      return dropped;
     } catch (error) {
       debugPrint('Product cache scope-to-business failed: $error');
+      return false;
     }
   }
 
-  static ProductModel? _decodeProduct(Object? payload) {
+  static ProductModel? _decodeProduct(
+    Object? payload, {
+    String? localImagePath,
+  }) {
     if (payload is! String) return null;
     try {
       final decoded = jsonDecode(payload);
       if (decoded is! Map) return null;
-      return ProductModel.fromJson(Map<String, dynamic>.from(decoded));
+      final map = Map<String, dynamic>.from(decoded);
+      if (localImagePath != null) {
+        map['local_image_path'] = localImagePath;
+      }
+      return ProductModel.fromJson(map);
     } catch (_) {
       // One unreadable row is not a reason to lose the other 4,999.
       return null;
@@ -406,7 +425,11 @@ class SqliteProductCache implements ProductCache {
           final batch = txn.batch();
           final end = (start + _batchSize).clamp(0, products.length);
           for (final product in products.sublist(start, end)) {
-            batch.insert('products', _productRow(businessId, product));
+            batch.insert(
+              'products',
+              _productRow(businessId, product),
+              conflictAlgorithm: ConflictAlgorithm.replace,
+            );
           }
           await batch.commit(noResult: true);
         }
@@ -416,6 +439,7 @@ class SqliteProductCache implements ProductCache {
           categoryBatch.insert(
             'categories',
             _categoryRow(businessId, categories[i], i),
+            conflictAlgorithm: ConflictAlgorithm.replace,
           );
         }
         await categoryBatch.commit(noResult: true);

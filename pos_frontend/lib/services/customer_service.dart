@@ -65,4 +65,46 @@ class CustomerService {
       return {'success': false, 'message': 'Network error: $e'};
     }
   }
+
+  /// Top up customer credits
+  Future<Map<String, dynamic>> topupCredits({
+    required int customerId,
+    required double amount,
+    required String paymentMethod,
+  }) async {
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/customer/credits/topup');
+      final res = await client
+          .post(
+            uri,
+            headers: await _headers(isJson: true),
+            body: jsonEncode({
+              'customer_id': customerId,
+              'amount': amount,
+              'payment_method': paymentMethod,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      return body;
+    } catch (e) {
+      return {'success': false, 'message': 'Network error: $e'};
+    }
+  }
+
+  /// Get credit top-up transactions for a customer
+  Future<Map<String, dynamic>> getCreditTransactions(int customerId) async {
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/customer/credits/transactions/$customerId');
+      final res = await client.get(uri, headers: await _headers()).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        return body;
+      }
+      return {'success': false, 'message': 'Failed to fetch credit transactions (${res.statusCode}).'};
+    } catch (e) {
+      return {'success': false, 'message': 'Network error: $e'};
+    }
+  }
 }

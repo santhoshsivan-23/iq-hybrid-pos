@@ -1,5 +1,34 @@
 const db = require('../config/db');
 const { emitToBusiness } = require('../socket');
+const {
+  parseTerminalId,
+  markProductUpdatedForAllTerminals,
+  getPendingSyncForTerminal,
+  getPendingDeltaForTerminal,
+  acknowledgeTerminalSync,
+} = require('../utils/productSyncTracker');
+
+/**
+ * Extracts the originating POS terminal ID from request headers/body/query.
+ * Returns null when the change originates from the Admin Panel web portal.
+ */
+function resolveOriginTerminalId(req) {
+  return parseTerminalId(
+    req.headers['x-terminal-id'] ?? req.body?.terminal_id ?? req.query?.terminal_id
+  );
+}
+
+/**
+ * Extracts an explicit business_id from JWT user, request body, or query.
+ * Returns null when absent so `markProductUpdatedForAllTerminals` can resolve
+ * the authoritative business_id from the originating terminal record.
+ */
+function resolveExplicitBusinessId(req) {
+  if (req.user && req.user.business_id) return String(req.user.business_id).trim();
+  if (req.body && req.body.business_id) return String(req.body.business_id).trim();
+  if (req.query && req.query.business_id) return String(req.query.business_id).trim();
+  return null;
+}
 
 // ─────────────────────────────────────────
 // ENSURE TABLES & COLUMNS EXIST
@@ -430,12 +459,28 @@ async function addProduct(req, res) {
     );
 
     const formattedProduct = await formatProduct(newProd[0]);
+    const originTerminalId = resolveOriginTerminalId(req);
+    const explicitBizId = resolveExplicitBusinessId(req);
+
+    // Record pending synchronization for all other active terminals
+    // (excludes Primary POS terminal ID when the product was added from Primary POS).
+    const syncTrack = await markProductUpdatedForAllTerminals(
+      productId,
+      explicitBizId,
+      'created',
+      { excludeTerminalId: originTerminalId }
+    );
+    const effectiveBizId = syncTrack.businessId || explicitBizId || bId;
 
     try {
-      emitToBusiness(bId, 'product.created', formattedProduct);
+      emitToBusiness(effectiveBizId, 'product.created', {
+        ...formattedProduct,
+        ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+      });
       if (formattedProduct.track_stock) {
-        emitToBusiness(bId, 'stock.updated', {
-          business_id: bId,
+        emitToBusiness(effectiveBizId, 'stock.updated', {
+          business_id: effectiveBizId,
+          ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
           updates: [{
             product_id: formattedProduct.id,
             stock: formattedProduct.stock,
@@ -465,7 +510,20 @@ async function addProduct(req, res) {
 // ─────────────────────────────────────────
 async function getProducts(req, res) {
   try {
-    const { page = 1, limit = 20, search = '', status = '', category_id = '', product_type = '', product_type_not = '', updated_since = '' } = req.query;
+    const { page = 1, limit = 20, search = '', status = '', category_id = '', product_type = '', product_type_not = '', updated_since = '', all = 'false' } = req.query;
+
+    if (all === 'true') {
+      const [rows] = await db.execute(`
+        SELECT p.id, p.name, p.price, p.sku, p.category_id, p.status, c.name AS category_name
+        FROM products p
+        LEFT JOIN categories c ON p.category_id = c.id
+        ORDER BY p.name ASC
+      `);
+      return res.status(200).json({
+        success: true,
+        products: rows.map((r) => ({ ...r, price: parseFloat(r.price) || 0.0 })),
+      });
+    }
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.max(1, parseInt(limit, 10) || 20);
@@ -540,8 +598,14 @@ async function getProducts(req, res) {
     const [statActiveItems] = await db.execute("SELECT COUNT(*) as cnt FROM products WHERE status = 'Active'");
     const [statLowStock] = await db.execute('SELECT COUNT(*) as cnt FROM products WHERE stock < 10');
 
+    // Every Product API call from POS sends terminal_id (query param or header).
+    const reqTerminalId = parseTerminalId(
+      req.query.terminal_id ?? req.headers['x-terminal-id']
+    );
+
     return res.status(200).json({
       success: true,
+      ...(reqTerminalId ? { terminal_id: reqTerminalId } : {}),
       products: formattedProducts,
       pagination: {
         total,
@@ -862,11 +926,27 @@ async function updateProduct(req, res) {
     );
 
     const formattedProduct = await formatProduct(updated[0]);
+    const originTerminalId = resolveOriginTerminalId(req);
+    const explicitBizId = resolveExplicitBusinessId(req);
+
+    // Record pending synchronization for all other active terminals
+    // (excludes Primary POS terminal ID when updated from Primary POS).
+    const syncTrack = await markProductUpdatedForAllTerminals(
+      id,
+      explicitBizId,
+      'updated',
+      { excludeTerminalId: originTerminalId }
+    );
+    const effectiveBizId = syncTrack.businessId || explicitBizId || bId;
 
     try {
-      emitToBusiness(bId, 'product.updated', formattedProduct);
-      emitToBusiness(bId, 'stock.updated', {
-        business_id: bId,
+      emitToBusiness(effectiveBizId, 'product.updated', {
+        ...formattedProduct,
+        ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+      });
+      emitToBusiness(effectiveBizId, 'stock.updated', {
+        business_id: effectiveBizId,
+        ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
         updates: [{
           product_id: formattedProduct.id,
           stock: formattedProduct.stock,
@@ -907,9 +987,22 @@ async function deleteProduct(req, res) {
 
     await db.execute('DELETE FROM products WHERE id = ?', [id]);
 
-    const bId = (req.user && req.user.business_id) ? String(req.user.business_id).trim() : '100';
+    const explicitBizId = resolveExplicitBusinessId(req);
+    const originTerminalId = resolveOriginTerminalId(req);
+    // Record pending synchronization for all other active terminals
+    // (excludes Primary POS terminal ID when deleted from Primary POS).
+    const syncTrack = await markProductUpdatedForAllTerminals(
+      id,
+      explicitBizId,
+      'deleted',
+      { excludeTerminalId: originTerminalId }
+    );
+    const bId = syncTrack.businessId || explicitBizId || '100';
     try {
-      emitToBusiness(bId, 'product.deleted', { product_id: parseInt(id, 10) });
+      emitToBusiness(bId, 'product.deleted', {
+        product_id: parseInt(id, 10),
+        ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+      });
     } catch (_) {}
 
     return res.status(200).json({
@@ -973,11 +1066,23 @@ async function updateStockStatus(req, res) {
     );
 
     const formattedProduct = await formatProduct(rows[0]);
-    const bId = (req.user && req.user.business_id) ? String(req.user.business_id).trim() : '100';
+    const explicitBizId = resolveExplicitBusinessId(req);
+    const originTerminalId = resolveOriginTerminalId(req);
+
+    // Record pending synchronization for all other active terminals
+    // (excludes Primary POS terminal ID when toggled from Primary POS).
+    const syncTrack = await markProductUpdatedForAllTerminals(
+      id,
+      explicitBizId,
+      'updated',
+      { excludeTerminalId: originTerminalId }
+    );
+    const bId = syncTrack.businessId || explicitBizId || '100';
 
     try {
       emitToBusiness(bId, 'stock.updated', {
         business_id: bId,
+        ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
         updates: [{
           product_id: parseInt(id, 10),
           stock: formattedProduct.stock,
@@ -1035,7 +1140,15 @@ async function adjustStock(req, res) {
         [id]
       );
 
-      const bId = (req.user && req.user.business_id) ? String(req.user.business_id).trim() : '100';
+      const explicitBizId = resolveExplicitBusinessId(req);
+      const originTerminalId = resolveOriginTerminalId(req);
+      const syncTrack = await markProductUpdatedForAllTerminals(
+        id,
+        explicitBizId,
+        'updated',
+        { excludeTerminalId: originTerminalId }
+      );
+      const bId = syncTrack.businessId || explicitBizId || '100';
       try {
         await db.execute(
           `INSERT INTO stock_movements (business_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
@@ -1049,6 +1162,7 @@ async function adjustStock(req, res) {
       try {
         emitToBusiness(bId, 'stock.updated', {
           business_id: bId,
+          ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
           updates: [{
             product_id: parseInt(id, 10),
             stock: null,
@@ -1095,7 +1209,15 @@ async function adjustStock(req, res) {
       [finalStock, newStockStatus, id]
     );
 
-    const bId = (req.user && req.user.business_id) ? String(req.user.business_id).trim() : '100';
+    const explicitBizId = resolveExplicitBusinessId(req);
+    const originTerminalId = resolveOriginTerminalId(req);
+    const syncTrack = await markProductUpdatedForAllTerminals(
+      id,
+      explicitBizId,
+      'updated',
+      { excludeTerminalId: originTerminalId }
+    );
+    const bId = syncTrack.businessId || explicitBizId || '100';
     try {
       await db.execute(
         `INSERT INTO stock_movements (business_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
@@ -1118,6 +1240,7 @@ async function adjustStock(req, res) {
     try {
       emitToBusiness(bId, 'stock.updated', {
         business_id: bId,
+        ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
         updates: [{
           product_id: parseInt(id, 10),
           stock: finalStock,
@@ -1138,6 +1261,169 @@ async function adjustStock(req, res) {
   }
 }
 
+// ─────────────────────────────────────────
+// GET /api/products/sync-status?terminal_id=5
+// Check whether a terminal has pending product updates to synchronize
+// ─────────────────────────────────────────
+async function getProductSyncStatus(req, res) {
+  try {
+    const rawTermId = req.query.terminal_id ?? req.headers['x-terminal-id'];
+    const tid = parseTerminalId(rawTermId);
+    if (!tid) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid terminal_id is required.',
+      });
+    }
+
+    const explicitBizId = (req.user && req.user.business_id)
+      ? String(req.user.business_id).trim()
+      : (req.query.business_id ? String(req.query.business_id).trim() : null);
+
+    const status = await getPendingSyncForTerminal(tid, explicitBizId);
+    return res.status(200).json({
+      success: true,
+      terminal_id: tid,
+      sync_required: status.sync_required,
+      pending_count: status.pending_count,
+      pending_product_ids: status.pending_product_ids,
+      message: status.sync_required
+        ? 'Some products have been updated in the Admin Panel. Please synchronize the latest product information before proceeding with payment.'
+        : 'Products are up to date.',
+    });
+  } catch (error) {
+    console.error('getProductSyncStatus error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+// ─────────────────────────────────────────
+// GET /api/products/sync-delta?terminal_id=5
+// Fetch ONLY newly added, updated, and deleted products pending for this terminal
+// ─────────────────────────────────────────
+async function getProductSyncDelta(req, res) {
+  try {
+    const rawTermId = req.query.terminal_id ?? req.headers['x-terminal-id'];
+    const tid = parseTerminalId(rawTermId);
+    if (!tid) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid terminal_id is required.',
+      });
+    }
+
+    const explicitBizId = (req.user && req.user.business_id)
+      ? String(req.user.business_id).trim()
+      : (req.query.business_id ? String(req.query.business_id).trim() : null);
+
+    const delta = await getPendingDeltaForTerminal(tid, explicitBizId);
+
+    const upsertedProducts = [];
+    const deletedSet = new Set(delta.deleted_product_ids);
+
+    if (delta.upsert_product_ids.length > 0) {
+      const placeholders = delta.upsert_product_ids.map(() => '?').join(', ');
+      const [rows] = await db.execute(
+        `SELECT p.*, c.name AS category_name
+           FROM products p
+           LEFT JOIN categories c ON p.category_id = c.id
+          WHERE p.id IN (${placeholders})
+          ORDER BY p.id ASC`,
+        delta.upsert_product_ids
+      );
+
+      const foundIds = new Set();
+      for (const row of rows) {
+        const formatted = await formatProduct(row);
+        upsertedProducts.push(formatted);
+        foundIds.add(parseInt(formatted.id, 10));
+      }
+
+      // If a tracked created/updated product was subsequently removed directly
+      // in SQL, include it in deleted_product_ids so the POS deletes it too.
+      for (const pid of delta.upsert_product_ids) {
+        if (!foundIds.has(pid)) {
+          deletedSet.add(pid);
+        }
+      }
+    }
+
+    const deletedProductIds = Array.from(deletedSet);
+    const hasChanges =
+      upsertedProducts.length > 0 ||
+      deletedProductIds.length > 0 ||
+      delta.all_product_ids.length > 0;
+
+    let categories = [];
+    if (hasChanges) {
+      const [catRows] = await db.execute(
+        'SELECT * FROM categories ORDER BY id ASC'
+      );
+      categories = catRows;
+    }
+
+    return res.status(200).json({
+      success: true,
+      terminal_id: tid,
+      has_changes: hasChanges,
+      server_time: delta.server_time,
+      upserted_products: upsertedProducts,
+      deleted_product_ids: deletedProductIds,
+      synced_product_ids: delta.all_product_ids,
+      categories,
+    });
+  } catch (error) {
+    console.error('getProductSyncDelta error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+// ─────────────────────────────────────────
+// POST /api/products/sync-ack
+// Confirm that a terminal fetched the Product API AND updated local SQLite;
+// removes ONLY this terminal's ID from product_sync_tracking.
+// ─────────────────────────────────────────
+async function acknowledgeProductSync(req, res) {
+  try {
+    const rawTermId = req.body?.terminal_id ?? req.query.terminal_id ?? req.headers['x-terminal-id'];
+    const tid = parseTerminalId(rawTermId);
+    if (!tid) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid terminal_id is required.',
+      });
+    }
+
+    const explicitBizId = (req.user && req.user.business_id)
+      ? String(req.user.business_id).trim()
+      : (req.body?.business_id ? String(req.body.business_id).trim() : null);
+    const productIds = Array.isArray(req.body?.product_ids) ? req.body.product_ids : null;
+    const syncedBefore = req.body?.synced_before || null;
+
+    const result = await acknowledgeTerminalSync(tid, explicitBizId, {
+      productIds,
+      syncedBefore,
+    });
+    if (!result.success) {
+      return res.status(500).json({
+        success: false,
+        message: result.message || 'Failed to acknowledge product sync.',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      terminal_id: tid,
+      cleared_count: result.cleared_count,
+      sync_required: false,
+      message: 'Terminal product synchronization confirmed.',
+    });
+  } catch (error) {
+    console.error('acknowledgeProductSync error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
 module.exports = {
   addProduct,
   getProducts,
@@ -1147,4 +1433,7 @@ module.exports = {
   updateStockStatus,
   adjustStock,
   deleteProduct,
+  getProductSyncStatus,
+  getProductSyncDelta,
+  acknowledgeProductSync,
 };

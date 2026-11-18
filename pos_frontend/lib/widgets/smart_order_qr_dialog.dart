@@ -2,20 +2,104 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+// ignore: depend_on_referenced_packages
+import 'package:qr/qr.dart';
 
 import '../constants/app_constants.dart';
 import '../services/printer_service.dart';
 import '../services/receipt_service.dart';
+
+// ═════════════════════════════════════════════════════════════════════════════
+// QR CODE CANVAS PAINTER & WIDGET (Instant zero-dependency offline rendering)
+// ═════════════════════════════════════════════════════════════════════════════
+
+class QrCodePainter extends CustomPainter {
+  final QrImage qrImage;
+  final Color color;
+
+  QrCodePainter({
+    required this.qrImage,
+    this.color = const Color(0xFF111827),
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final count = qrImage.moduleCount;
+    if (count == 0) return;
+    final squareSize = size.width / count;
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+
+    for (int x = 0; x < count; x++) {
+      for (int y = 0; y < count; y++) {
+        if (qrImage.isDark(y, x)) {
+          final rect = Rect.fromLTWH(
+            x * squareSize,
+            y * squareSize,
+            squareSize,
+            squareSize,
+          );
+          canvas.drawRect(rect, paint);
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant QrCodePainter oldDelegate) =>
+      oldDelegate.qrImage != qrImage || oldDelegate.color != color;
+}
+
+class QrCodeView extends StatelessWidget {
+  final String data;
+  final double size;
+  final Color color;
+
+  const QrCodeView({
+    super.key,
+    required this.data,
+    this.size = 200,
+    this.color = const Color(0xFF111827),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    try {
+      final qrCode = QrCode.fromData(
+        data: data,
+        errorCorrectLevel: QrErrorCorrectLevel.M,
+      );
+      final qrImage = QrImage(qrCode);
+
+      return CustomPaint(
+        size: Size(size, size),
+        painter: QrCodePainter(qrImage: qrImage, color: color),
+      );
+    } catch (_) {
+      return Container(
+        width: size,
+        height: size,
+        color: const Color(0xFFF9FAFB),
+        child: const Center(
+          child: Icon(Icons.qr_code_2_rounded, size: 80, color: AppConstants.posGreenDark),
+        ),
+      );
+    }
+  }
+}
 
 class SmartOrderQrDialog extends StatefulWidget {
   final String title;
   final String subtitle;
   final Future<Map<String, dynamic>?> Function() fetchQr;
   final String defaultUrl;
+  final String? forcedUrl;
   final String placardTitle;
   final String placardSubtitle;
   final String placardType;
   final String fileNamePrefix;
+  final String? infoText;
 
   const SmartOrderQrDialog({
     super.key,
@@ -23,10 +107,12 @@ class SmartOrderQrDialog extends StatefulWidget {
     required this.subtitle,
     required this.fetchQr,
     required this.defaultUrl,
+    this.forcedUrl,
     required this.placardTitle,
     required this.placardSubtitle,
     this.placardType = 'SMART ORDERING PLACARD',
     required this.fileNamePrefix,
+    this.infoText,
   });
 
   static Future<void> show({
@@ -35,10 +121,12 @@ class SmartOrderQrDialog extends StatefulWidget {
     required String subtitle,
     required Future<Map<String, dynamic>?> Function() fetchQr,
     required String defaultUrl,
+    String? forcedUrl,
     required String placardTitle,
     required String placardSubtitle,
     String placardType = 'SMART ORDERING PLACARD',
     required String fileNamePrefix,
+    String? infoText,
   }) {
     return showDialog(
       context: context,
@@ -47,10 +135,12 @@ class SmartOrderQrDialog extends StatefulWidget {
         subtitle: subtitle,
         fetchQr: fetchQr,
         defaultUrl: defaultUrl,
+        forcedUrl: forcedUrl,
         placardTitle: placardTitle,
         placardSubtitle: placardSubtitle,
         placardType: placardType,
         fileNamePrefix: fileNamePrefix,
+        infoText: infoText,
       ),
     );
   }
@@ -89,6 +179,7 @@ class _SmartOrderQrDialogState extends State<SmartOrderQrDialog> {
         qrImageBytes: qrImageBytes,
         restaurantName: bizName,
         placardType: widget.placardType,
+        instructionText: widget.infoText,
       );
 
       if (!mounted) return;
@@ -198,7 +289,8 @@ class _SmartOrderQrDialogState extends State<SmartOrderQrDialog> {
 
             final data = snapshot.data;
             final qrDataUrl = data?['qr_data_url'] as String? ?? data?['qrCode'] as String?;
-            final qrUrl = data?['qr_url'] as String? ??
+            final qrUrl = widget.forcedUrl ??
+                data?['qr_url'] as String? ??
                 data?['target_url'] as String? ??
                 data?['url'] as String? ??
                 widget.defaultUrl;
@@ -223,20 +315,16 @@ class _SmartOrderQrDialogState extends State<SmartOrderQrDialog> {
                       ),
                     ],
                   ),
-                  child: qrDataUrl != null && qrDataUrl.contains(',')
+                  child: (widget.forcedUrl == null && qrDataUrl != null && qrDataUrl.contains(','))
                       ? Image.memory(
                           base64Decode(qrDataUrl.split(',').last),
                           width: 200,
                           height: 200,
                           fit: BoxFit.contain,
                         )
-                      : Container(
-                          width: 200,
-                          height: 200,
-                          color: const Color(0xFFF9FAFB),
-                          child: const Center(
-                            child: Icon(Icons.qr_code_2_rounded, size: 100, color: AppConstants.posGreenDark),
-                          ),
+                      : QrCodeView(
+                          data: qrUrl,
+                          size: 200,
                         ),
                 ),
                 const SizedBox(height: 16),
@@ -290,7 +378,8 @@ class _SmartOrderQrDialogState extends State<SmartOrderQrDialog> {
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  'Customers can scan this QR code with their mobile device to view the menu and place orders.',
+                  widget.infoText ??
+                      'Customers can scan this QR code with their mobile device to view the menu and place orders.',
                   textAlign: TextAlign.center,
                   style: GoogleFonts.inter(
                     fontSize: 11.5,

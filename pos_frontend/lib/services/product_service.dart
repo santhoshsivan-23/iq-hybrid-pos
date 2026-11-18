@@ -2,7 +2,80 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
+import '../models/category_model.dart';
 import '../models/product_model.dart';
+import 'auth_service.dart';
+import 'terminal_service.dart';
+
+/// Result of checking whether this terminal has pending product updates
+/// recorded in `product_sync_tracking`.
+class ProductSyncStatus {
+  final bool syncRequired;
+  final int pendingCount;
+  final List<int> pendingProductIds;
+  final String? message;
+  final bool reachable;
+
+  const ProductSyncStatus({
+    required this.syncRequired,
+    this.pendingCount = 0,
+    this.pendingProductIds = const [],
+    this.message,
+    this.reachable = true,
+  });
+
+  const ProductSyncStatus.notRequired({bool reachable = true})
+      : this(syncRequired: false, reachable: reachable);
+}
+
+/// Result of `GET /api/products/sync-delta?terminal_id=<id>` containing ONLY
+/// newly added, modified, and deleted products pending for this terminal.
+class ProductSyncDelta {
+  final bool success;
+  final bool unsupported;
+  final bool hasChanges;
+  final String? serverTime;
+  final List<ProductModel> upsertedProducts;
+  final List<int> deletedProductIds;
+  final List<int> syncedProductIds;
+  final List<CategoryModel> categories;
+  final String? error;
+
+  const ProductSyncDelta._({
+    required this.success,
+    this.unsupported = false,
+    this.hasChanges = false,
+    this.serverTime,
+    this.upsertedProducts = const [],
+    this.deletedProductIds = const [],
+    this.syncedProductIds = const [],
+    this.categories = const [],
+    this.error,
+  });
+
+  const ProductSyncDelta.ok({
+    required bool hasChanges,
+    String? serverTime,
+    List<ProductModel> upsertedProducts = const [],
+    List<int> deletedProductIds = const [],
+    List<int> syncedProductIds = const [],
+    List<CategoryModel> categories = const [],
+  }) : this._(
+          success: true,
+          hasChanges: hasChanges,
+          serverTime: serverTime,
+          upsertedProducts: upsertedProducts,
+          deletedProductIds: deletedProductIds,
+          syncedProductIds: syncedProductIds,
+          categories: categories,
+        );
+
+  const ProductSyncDelta.unsupported()
+      : this._(success: false, unsupported: true);
+
+  const ProductSyncDelta.failed(String message)
+      : this._(success: false, error: message);
+}
 
 class ProductService {
   ProductService._();
@@ -17,13 +90,27 @@ class ProductService {
   @visibleForTesting
   http.Client client = http.Client();
 
+  Future<Map<String, String>> _buildHeaders({
+    bool json = false,
+    int? terminalId,
+  }) async {
+    String? token;
+    try {
+      token = await AuthService.instance.getToken();
+    } catch (_) {}
+    final tid = terminalId ?? TerminalService.instance.current?.id;
+    return {
+      ...(json ? AppConstants.jsonHeaders : AppConstants.apiHeaders),
+      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+      if (tid != null && tid > 0) 'X-Terminal-Id': '$tid',
+    };
+  }
+
   // ── Get Products ──
   ///
-  /// [updatedSince] asks the server for only the products changed since a given
-  /// moment — the delta sync the local catalogue is built to use. The endpoint
-  /// does not honour it yet and ignores the extra parameter, so nothing passes
-  /// it: `ProductRepository.deltaSyncEnabled` is the one switch that turns the
-  /// whole path on, once the backend answers it.
+  /// Always includes the active POS terminal ID (`terminal_id` query param and
+  /// `X-Terminal-Id` header) when a terminal is selected on this device so the
+  /// backend knows which terminal fetched the catalog.
   Future<Map<String, dynamic>> getProducts({
     int page = 1,
     int limit = 40,
@@ -31,16 +118,21 @@ class ProductService {
     String status = '',
     String categoryId = '',
     DateTime? updatedSince,
+    int? terminalId,
   }) async {
     try {
+      final tid = terminalId ?? TerminalService.instance.current?.id;
       final since = updatedSince == null
           ? ''
           : '&updated_since=${Uri.encodeComponent(updatedSince.toUtc().toIso8601String())}';
+      final termParam = (tid != null && tid > 0) ? '&terminal_id=$tid' : '';
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/products?page=$page&limit=$limit&search=${Uri.encodeComponent(search)}&status=$status&category_id=$categoryId$since',
+        '${AppConstants.baseUrl}/api/products?page=$page&limit=$limit&search=${Uri.encodeComponent(search)}&status=$status&category_id=$categoryId$since$termParam',
       );
 
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final response = await client
+          .get(uri, headers: await _buildHeaders(terminalId: tid))
+          .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
 
       if (body['success'] == true) {
@@ -72,6 +164,153 @@ class ProductService {
         'products': <ProductModel>[],
         'stats': InventoryStats(),
       };
+    }
+  }
+
+  /// Checks `product_sync_tracking` on the backend for this terminal before
+  /// proceeding to payment (Dine-In Kitchen In / Complete Order, Quick Sale
+  /// Pending Order / Complete Order).
+  Future<ProductSyncStatus> checkSyncStatus({int? terminalId}) async {
+    final tid = terminalId ?? TerminalService.instance.current?.id;
+    if (tid == null || tid <= 0) {
+      return const ProductSyncStatus.notRequired();
+    }
+
+    try {
+      final uri = Uri.parse(
+        '${AppConstants.baseUrl}/api/products/sync-status?terminal_id=$tid',
+      );
+      final response = await client
+          .get(uri, headers: await _buildHeaders(terminalId: tid))
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode != 200) {
+        return const ProductSyncStatus.notRequired(reachable: false);
+      }
+      final body = jsonDecode(response.body);
+      if (body is! Map || body['success'] != true) {
+        return const ProductSyncStatus.notRequired(reachable: false);
+      }
+
+      final rawIds = body['pending_product_ids'] as List<dynamic>? ?? const [];
+      final ids = rawIds
+          .map((e) => int.tryParse('$e'))
+          .whereType<int>()
+          .toList(growable: false);
+      final count = AppConstants.parseInt(body['pending_count'], ids.length);
+      final required = body['sync_required'] == true || count > 0;
+
+      return ProductSyncStatus(
+        syncRequired: required,
+        pendingCount: count,
+        pendingProductIds: ids,
+        message: body['message']?.toString(),
+        reachable: true,
+      );
+    } catch (e) {
+      debugPrint('Product sync status check skipped: $e');
+      return const ProductSyncStatus.notRequired(reachable: false);
+    }
+  }
+
+  /// Fetches ONLY newly added, updated, and deleted products pending for this
+  /// terminal from `GET /api/products/sync-delta?terminal_id=<id>`.
+  Future<ProductSyncDelta> fetchSyncDelta({int? terminalId}) async {
+    final tid = terminalId ?? TerminalService.instance.current?.id;
+    if (tid == null || tid <= 0) {
+      return const ProductSyncDelta.unsupported();
+    }
+
+    try {
+      final uri = Uri.parse(
+        '${AppConstants.baseUrl}/api/products/sync-delta?terminal_id=$tid',
+      );
+      final response = await client
+          .get(uri, headers: await _buildHeaders(terminalId: tid))
+          .timeout(const Duration(seconds: 15));
+
+      if (response.statusCode == 404) {
+        return const ProductSyncDelta.unsupported();
+      }
+      final body = jsonDecode(response.body);
+      if (body is! Map || body['success'] != true) {
+        return ProductSyncDelta.failed(
+          (body is Map ? body['message']?.toString() : null) ??
+              'Could not load product updates.',
+        );
+      }
+
+      final upsertedRaw = body['upserted_products'] as List<dynamic>? ?? const [];
+      final upserted = upsertedRaw
+          .whereType<Map>()
+          .map((m) => ProductModel.fromJson(Map<String, dynamic>.from(m)))
+          .toList(growable: false);
+
+      final deletedRaw = body['deleted_product_ids'] as List<dynamic>? ?? const [];
+      final deletedIds = deletedRaw
+          .map((e) => int.tryParse('$e'))
+          .whereType<int>()
+          .toList(growable: false);
+
+      final syncedRaw = body['synced_product_ids'] as List<dynamic>? ?? const [];
+      final syncedIds = syncedRaw
+          .map((e) => int.tryParse('$e'))
+          .whereType<int>()
+          .toList(growable: false);
+
+      final categoriesRaw = body['categories'] as List<dynamic>? ?? const [];
+      final categories = categoriesRaw
+          .whereType<Map>()
+          .map((m) => CategoryModel.fromJson(Map<String, dynamic>.from(m)))
+          .toList(growable: false);
+
+      return ProductSyncDelta.ok(
+        hasChanges: body['has_changes'] == true ||
+            upserted.isNotEmpty ||
+            deletedIds.isNotEmpty ||
+            syncedIds.isNotEmpty,
+        serverTime: body['server_time']?.toString(),
+        upsertedProducts: upserted,
+        deletedProductIds: deletedIds,
+        syncedProductIds: syncedIds,
+        categories: categories,
+      );
+    } catch (e) {
+      return ProductSyncDelta.failed('Error connecting to server: $e');
+    }
+  }
+
+  /// Confirms to the backend that THIS terminal has successfully fetched the
+  /// latest products from the Product API AND updated its local SQLite table.
+  /// Removes ONLY this terminal's ID from `product_sync_tracking`.
+  Future<bool> acknowledgeSync({
+    int? terminalId,
+    List<int>? productIds,
+    String? syncedBefore,
+  }) async {
+    final tid = terminalId ?? TerminalService.instance.current?.id;
+    if (tid == null || tid <= 0) return true;
+
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/products/sync-ack');
+      final response = await client
+          .post(
+            uri,
+            headers: await _buildHeaders(json: true, terminalId: tid),
+            body: jsonEncode({
+              'terminal_id': tid,
+              if (productIds != null && productIds.isNotEmpty)
+                'product_ids': productIds,
+              if (syncedBefore != null && syncedBefore.trim().isNotEmpty)
+                'synced_before': syncedBefore.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode != 200) return false;
+      final body = jsonDecode(response.body);
+      return body is Map && body['success'] == true;
+    } catch (e) {
+      debugPrint('Product sync ack failed: $e');
+      return false;
     }
   }
 
@@ -148,11 +387,12 @@ class ProductService {
     List<int>? comboItemIds,
   }) async {
     try {
+      final tid = TerminalService.instance.current?.id;
       final uri = Uri.parse('${AppConstants.baseUrl}/api/products');
       final response = await client
           .post(
             uri,
-            headers: AppConstants.jsonHeaders,
+            headers: await _buildHeaders(json: true, terminalId: tid),
             body: jsonEncode({
               'name': name,
               'subtitle': subtitle,
@@ -165,8 +405,9 @@ class ProductService {
               'status': status,
               'image_url': imageUrl,
               'product_type': productType,
-              if (modifiers != null) 'modifiers': modifiers,
-              if (comboItemIds != null) 'combo_item_ids': comboItemIds,
+              if (tid != null && tid > 0) 'terminal_id': tid,
+              'modifiers': ?modifiers,
+              'combo_item_ids': ?comboItemIds,
             }),
           )
           .timeout(const Duration(seconds: 15));
@@ -199,11 +440,12 @@ class ProductService {
     List<int>? comboItemIds,
   }) async {
     try {
+      final tid = TerminalService.instance.current?.id;
       final uri = Uri.parse('${AppConstants.baseUrl}/api/products/$id');
       final response = await client
           .put(
             uri,
-            headers: AppConstants.jsonHeaders,
+            headers: await _buildHeaders(json: true, terminalId: tid),
             body: jsonEncode({
               'name': name,
               'subtitle': subtitle,
@@ -216,8 +458,9 @@ class ProductService {
               'status': status,
               'image_url': imageUrl,
               'product_type': productType,
-              if (modifiers != null) 'modifiers': modifiers,
-              if (comboItemIds != null) 'combo_item_ids': comboItemIds,
+              if (tid != null && tid > 0) 'terminal_id': tid,
+              'modifiers': ?modifiers,
+              'combo_item_ids': ?comboItemIds,
             }),
           )
           .timeout(const Duration(seconds: 15));
@@ -243,14 +486,16 @@ class ProductService {
     required bool outOfStock,
   }) async {
     try {
+      final tid = TerminalService.instance.current?.id;
       final uri =
           Uri.parse('${AppConstants.baseUrl}/api/products/$id/stock-status');
       final response = await client
           .patch(
             uri,
-            headers: AppConstants.jsonHeaders,
+            headers: await _buildHeaders(json: true, terminalId: tid),
             body: jsonEncode({
               'stock_status': outOfStock ? 'OutOfStock' : 'InStock',
+              if (tid != null && tid > 0) 'terminal_id': tid,
             }),
           )
           .timeout(const Duration(seconds: 15));
@@ -273,17 +518,19 @@ class ProductService {
     String? notes,
   }) async {
     try {
+      final tid = TerminalService.instance.current?.id;
       final uri =
           Uri.parse('${AppConstants.baseUrl}/api/products/$id/adjust-stock');
       final response = await client
           .patch(
             uri,
-            headers: AppConstants.jsonHeaders,
+            headers: await _buildHeaders(json: true, terminalId: tid),
             body: jsonEncode({
-              if (adjustment != null) 'adjustment': adjustment,
-              if (newStock != null) 'new_stock': newStock,
-              if (trackStock != null) 'track_stock': trackStock,
-              if (notes != null) 'notes': notes,
+              'adjustment': ?adjustment,
+              'new_stock': ?newStock,
+              'track_stock': ?trackStock,
+              'notes': ?notes,
+              if (tid != null && tid > 0) 'terminal_id': tid,
             }),
           )
           .timeout(const Duration(seconds: 15));
@@ -299,8 +546,12 @@ class ProductService {
 
   Future<Map<String, dynamic>> deleteProduct(int id) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/products/$id');
-      final response = await client.delete(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final tid = TerminalService.instance.current?.id;
+      final query = (tid != null && tid > 0) ? '?terminal_id=$tid' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/products/$id$query');
+      final response = await client
+          .delete(uri, headers: await _buildHeaders(terminalId: tid))
+          .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
     } catch (e) {

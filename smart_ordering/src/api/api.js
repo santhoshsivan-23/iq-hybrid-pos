@@ -1,7 +1,7 @@
 // export const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 
 // export const API_BASE = import.meta.env.VITE_API_URL || 'https://eleni-unjoyous-nonprovocatively.ngrok-free.dev';
-export const API_BASE = import.meta.env.VITE_API_URL || 'https://couch-durably-mankind.ngrok-free.dev';
+export const API_BASE = import.meta.env.VITE_API_URL || 'https://unissued-facecloth-stole.ngrok-free.dev';
 export function resolveImageUrl(imageUrl) {
   if (!imageUrl || typeof imageUrl !== 'string') return null;
   const trimmed = imageUrl.trim();

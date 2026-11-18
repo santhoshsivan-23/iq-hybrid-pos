@@ -10,6 +10,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 import '../constants/app_constants.dart';
 import '../models/floor_table_model.dart';
 import '../state/floor_plan_state.dart';
+import 'printer_service.dart';
 
 class SettingsService {
   SettingsService._();
@@ -220,6 +221,7 @@ class SettingsService {
   static const String prefSyncedSettingsJsonKey = 'synced_settings_json';
   static const String prefSyncedShiftIdKey = 'synced_cash_shift_id';
   static const String prefSyncedSettingsAt = 'synced_settings_at';
+  static const String prefSyncedLanPrinterCountKey = 'synced_lan_printer_count';
   static const String prefShowPrintQrCartKey = 'show_print_qr_cart';
 
   /// Incremented whenever [syncSettings] updates local synced data.
@@ -869,11 +871,22 @@ class SettingsService {
   Future<Map<String, dynamic>?> getSmartOrderQR({String mode = 'takeaway'}) async {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/smart-order/qr?mode=$mode');
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
+      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 4));
       if (response.statusCode == 200) {
         return jsonDecode(response.body) as Map<String, dynamic>;
       }
     } catch (_) {}
+
+    // Fallback to localhost:5000 if configured baseUrl is unreachable
+    if (!AppConstants.baseUrl.contains('localhost:5000') && !AppConstants.baseUrl.contains('127.0.0.1:5000')) {
+      try {
+        final localUri = Uri.parse('http://localhost:5000/api/smart-order/qr?mode=$mode');
+        final response = await client.get(localUri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 3));
+        if (response.statusCode == 200) {
+          return jsonDecode(response.body) as Map<String, dynamic>;
+        }
+      } catch (_) {}
+    }
     return null;
   }
 
@@ -1176,6 +1189,7 @@ class SettingsService {
     List<FloorModel>? floors;
     List<TableModel>? tables;
     List<Map<String, dynamic>>? paymentMethods;
+    List<Map<String, dynamic>>? lanPrinters;
     String? syncedAtRaw;
     final errors = <String>[];
     var useLegacyFallback = false;
@@ -1240,6 +1254,12 @@ class SettingsService {
 
           if (body['payment_methods'] is List) {
             paymentMethods = (body['payment_methods'] as List<dynamic>)
+                .map((item) => Map<String, dynamic>.from(item as Map))
+                .toList();
+          }
+
+          if (body['lan_printers'] is List) {
+            lanPrinters = (body['lan_printers'] as List<dynamic>)
                 .map((item) => Map<String, dynamic>.from(item as Map))
                 .toList();
           }
@@ -1363,6 +1383,26 @@ class SettingsService {
       }
     }
 
+    if (errors.isEmpty && (useLegacyFallback || lanPrinters == null)) {
+      try {
+        final uri = Uri.parse('${AppConstants.baseUrl}${AppConstants.printersEndpoint}');
+        final response = await client
+            .get(uri, headers: AppConstants.apiHeaders)
+            .timeout(const Duration(seconds: 10));
+
+        if (response.statusCode == 200) {
+          final body = jsonDecode(response.body) as Map<String, dynamic>;
+          if (body['success'] == true && body['printers'] is List) {
+            lanPrinters = (body['printers'] as List<dynamic>)
+                .map((item) => Map<String, dynamic>.from(item as Map))
+                .toList();
+          }
+        }
+      } catch (e) {
+        debugPrint('SyncSettings: lan printers fetch failed: $e');
+      }
+    }
+
     // ── 3. Persist to SharedPreferences, SQLite, & FloorPlanState ──
     final nowIso = (syncedAtRaw != null && DateTime.tryParse(syncedAtRaw) != null)
         ? syncedAtRaw
@@ -1431,10 +1471,19 @@ class SettingsService {
       } catch (_) {}
     }
 
+    if (lanPrinters != null) {
+      await PrinterService.instance.applyServerLanPrinters(lanPrinters);
+      await _setSqliteValue('synced_lan_printer_count', lanPrinters.length.toString());
+      try {
+        await prefs?.setInt(prefSyncedLanPrinterCountKey, lanPrinters.length);
+      } catch (_) {}
+    }
+
     final persistedAny = tax != null ||
         floors != null ||
         tables != null ||
         paymentMethods != null ||
+        lanPrinters != null ||
         roundOffEnabled != null ||
         roundOffType != null ||
         roundOffValue != null;
@@ -1478,7 +1527,23 @@ class SettingsService {
       'floorCount': floors?.length,
       'tableCount': tables?.length,
       'paymentMethodCount': paymentMethods?.length,
+      'lanPrinterCount': lanPrinters?.length,
     };
+  }
+
+  /// Returns the most recently synced LAN printer count from local storage.
+  Future<int?> getSyncedLanPrinterCount() async {
+    final sqliteVal = await _getSqliteValue('synced_lan_printer_count');
+    if (sqliteVal != null) {
+      final parsed = int.tryParse(sqliteVal);
+      if (parsed != null) return parsed;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getInt(prefSyncedLanPrinterCountKey);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Returns the most recently synced tax percentage from local storage.

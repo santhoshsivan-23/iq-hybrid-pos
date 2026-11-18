@@ -12,13 +12,19 @@ enum CustomerPopupTab { search, add }
 
 /// Result returned from [showAddCustomerDialog].
 class CustomerDialogResult {
+  final int? id;
   final String? name;
   final String? phone;
+  final double? credits;
+  final int? points;
   final bool isRemoved;
 
   const CustomerDialogResult({
+    this.id,
     this.name,
     this.phone,
+    this.credits,
+    this.points,
     this.isRemoved = false,
   });
 }
@@ -205,15 +211,23 @@ class _AddCustomerDialogState extends State<AddCustomerDialog> {
 
   void _applyFoundCustomer() {
     if (_foundCustomer == null) return;
+    final rawId = _foundCustomer!['id'];
+    final parsedId = AppConstants.parseInt(rawId);
     final name = _searchFoundNameController.text.trim().isNotEmpty
         ? _searchFoundNameController.text.trim()
         : (_foundCustomer!['name']?.toString() ?? 'Customer');
     final phone = _foundCustomer!['phone']?.toString() ?? _searchPhoneController.text.trim();
 
+    final credits = AppConstants.parseDouble(_foundCustomer!['credits']);
+    final points = AppConstants.parseInt(_foundCustomer!['points']);
+
     Navigator.of(context).pop(
       CustomerDialogResult(
+        id: parsedId > 0 ? parsedId : null,
         name: name,
         phone: phone,
+        credits: credits,
+        points: points,
       ),
     );
   }
@@ -251,6 +265,8 @@ class _AddCustomerDialogState extends State<AddCustomerDialog> {
 
       if (res['success'] == true) {
         final cust = res['customer'] as Map<String, dynamic>?;
+        final rawId = cust?['id'];
+        final parsedId = AppConstants.parseInt(rawId);
         final savedName = cust?['name']?.toString() ?? name;
         final savedPhone = cust?['phone']?.toString() ?? phone;
 
@@ -268,8 +284,11 @@ class _AddCustomerDialogState extends State<AddCustomerDialog> {
           if (!mounted) return;
           Navigator.of(context).pop(
             CustomerDialogResult(
+              id: parsedId > 0 ? parsedId : null,
               name: savedName,
               phone: savedPhone,
+              credits: 0.0,
+              points: 0,
             ),
           );
         });
@@ -289,20 +308,22 @@ class _AddCustomerDialogState extends State<AddCustomerDialog> {
   }
 
   // ═════════════════════════════════════════════════════════════════════════
-  // 3. PRINT QR ACTION (Smart Ordering Sign-Up QR)
+  // 3. PRINT QR ACTION (Smart Ordering Customer Sign-Up QR)
   // ═════════════════════════════════════════════════════════════════════════
 
   void _handlePrintQr() {
     SmartOrderQrDialog.show(
       context: context,
-      title: 'Sign Up · Smart Ordering QR',
+      title: 'Customer Signup QR Code',
       subtitle: 'Scan with mobile camera to register for Smart Ordering',
       fetchQr: () => SettingsService.instance.getSmartOrderQR(mode: 'signup'),
       defaultUrl: 'http://localhost:5173/?signup',
+      forcedUrl: 'http://localhost:5173/?signup',
       placardTitle: 'CUSTOMER SIGN UP',
       placardSubtitle: 'Scan with your phone camera to register',
       placardType: 'SMART ORDERING SIGN UP PLACARD',
-      fileNamePrefix: 'smart-ordering-signup-qr',
+      fileNamePrefix: 'customer-signup-qr',
+      infoText: 'Customers can scan this QR code with their mobile device to register for Smart Ordering.',
     );
   }
 
@@ -442,7 +463,7 @@ class _AddCustomerDialogState extends State<AddCustomerDialog> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Customer Details',
+                            'Add Customer',
                             style: GoogleFonts.inter(
                               fontSize: 18,
                               fontWeight: FontWeight.w800,
@@ -465,7 +486,7 @@ class _AddCustomerDialogState extends State<AddCustomerDialog> {
                     // Print QR icon (controlled by Settings -> Smart Ordering toggle)
                     if (_showPrintQr) ...[
                       Tooltip(
-                        message: 'Print Smart Ordering QR',
+                        message: 'Print Customer Signup QR Code',
                         child: Material(
                           color: Colors.transparent,
                           child: InkWell(
@@ -545,16 +566,20 @@ class _AddCustomerDialogState extends State<AddCustomerDialog> {
                                       : AppConstants.posTextMedium,
                                 ),
                                 const SizedBox(width: 6),
-                                Text(
-                                  'Search Customer',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 13,
-                                    fontWeight: _activeTab == CustomerPopupTab.search
-                                        ? FontWeight.w700
-                                        : FontWeight.w600,
-                                    color: _activeTab == CustomerPopupTab.search
-                                        ? AppConstants.posGreenDark
-                                        : AppConstants.posTextMedium,
+                                Flexible(
+                                  child: Text(
+                                    'Search Customer',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.inter(
+                                      fontSize: 13,
+                                      fontWeight: _activeTab == CustomerPopupTab.search
+                                          ? FontWeight.w700
+                                          : FontWeight.w600,
+                                      color: _activeTab == CustomerPopupTab.search
+                                          ? AppConstants.posGreenDark
+                                          : AppConstants.posTextMedium,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -597,16 +622,20 @@ class _AddCustomerDialogState extends State<AddCustomerDialog> {
                                       : AppConstants.posTextMedium,
                                 ),
                                 const SizedBox(width: 6),
-                                Text(
-                                  'Add Customer',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 13,
-                                    fontWeight: _activeTab == CustomerPopupTab.add
-                                        ? FontWeight.w700
-                                        : FontWeight.w600,
-                                    color: _activeTab == CustomerPopupTab.add
-                                        ? AppConstants.posGreenDark
-                                        : AppConstants.posTextMedium,
+                                Flexible(
+                                  child: Text(
+                                    'Add Customer',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.inter(
+                                      fontSize: 13,
+                                      fontWeight: _activeTab == CustomerPopupTab.add
+                                          ? FontWeight.w700
+                                          : FontWeight.w600,
+                                      color: _activeTab == CustomerPopupTab.add
+                                          ? AppConstants.posGreenDark
+                                          : AppConstants.posTextMedium,
+                                    ),
                                   ),
                                 ),
                               ],

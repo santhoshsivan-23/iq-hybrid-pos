@@ -217,25 +217,30 @@ class PosService {
   /// Paged rather than "the first 200 and hope": a shop with 5,000 products had
   /// 4,800 of them simply unreachable from this handset. The repository walks
   /// the pages to the end and stores the result.
-  ///
-  /// [updatedSince] asks for only what changed — the delta sync the local
-  /// catalogue is built for. The endpoint ignores it today; see
-  /// `ProductRepository.deltaSyncEnabled`.
+  /// Always includes the active Sub-Terminal's `terminal_id` (query param and
+  /// `X-Terminal-Id` header) when selected so the backend knows which terminal
+  /// fetched the product catalog.
   Future<ProductPageFetch> fetchProductPage({
     int page = 1,
     int limit = 500,
     DateTime? updatedSince,
   }) async {
     try {
+      final tid = _terminal?.id;
       final since = updatedSince == null
           ? ''
           : '&updated_since=${Uri.encodeComponent(updatedSince.toUtc().toIso8601String())}';
+      final termParam = (tid != null && tid > 0) ? '&terminal_id=$tid' : '';
       final uri = Uri.parse(
         '${AppConstants.baseUrl}/api/products'
-        '?page=$page&limit=$limit&status=Active$since',
+        '?page=$page&limit=$limit&status=Active$since$termParam',
       );
+      final headers = {
+        ...(await AuthService.instance.authHeaders()),
+        if (tid != null && tid > 0) 'X-Terminal-Id': '$tid',
+      };
       final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
+          .get(uri, headers: headers)
           .timeout(const Duration(seconds: 20));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       if (body['success'] != true) {
@@ -256,6 +261,107 @@ class PosService {
       );
     } catch (_) {
       return ProductPageFetch.failed('Could not reach the server.');
+    }
+  }
+
+  /// Checks `product_sync_tracking` on the backend for this Sub-Terminal before
+  /// proceeding with Kitchen In or Pending Order.
+  Future<Map<String, dynamic>> checkProductSyncStatus() async {
+    final tid = _terminal?.id;
+    if (tid == null || tid <= 0) {
+      return {'sync_required': false, 'pending_count': 0};
+    }
+
+    try {
+      final uri = Uri.parse(
+        '${AppConstants.baseUrl}/api/products/sync-status?terminal_id=$tid',
+      );
+      final headers = {
+        ...(await AuthService.instance.authHeaders()),
+        'X-Terminal-Id': '$tid',
+      };
+      final response = await client
+          .get(uri, headers: headers)
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode != 200) {
+        return {'sync_required': false, 'pending_count': 0};
+      }
+      final body = jsonDecode(response.body);
+      if (body is Map<String, dynamic> && body['success'] == true) {
+        return body;
+      }
+      return {'sync_required': false, 'pending_count': 0};
+    } catch (_) {
+      return {'sync_required': false, 'pending_count': 0};
+    }
+  }
+
+  /// Fetches ONLY newly added, updated, and deleted products pending for this
+  /// Sub-Terminal from `GET /api/products/sync-delta?terminal_id=<id>`.
+  Future<Map<String, dynamic>> fetchProductSyncDelta() async {
+    final tid = _terminal?.id;
+    if (tid == null || tid <= 0) {
+      return {'success': false, 'unsupported': true};
+    }
+
+    try {
+      final uri = Uri.parse(
+        '${AppConstants.baseUrl}/api/products/sync-delta?terminal_id=$tid',
+      );
+      final headers = {
+        ...(await AuthService.instance.authHeaders()),
+        'X-Terminal-Id': '$tid',
+      };
+      final response = await client
+          .get(uri, headers: headers)
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 404) {
+        return {'success': false, 'unsupported': true};
+      }
+      final body = jsonDecode(response.body);
+      if (body is Map<String, dynamic>) {
+        return body;
+      }
+      return {'success': false, 'message': 'Unexpected sync response.'};
+    } catch (_) {
+      return {'success': false, 'message': 'Could not reach the server.'};
+    }
+  }
+
+  /// Confirms to the backend that THIS Sub-Terminal has fetched the latest
+  /// products from the Product API AND updated its local SQLite database.
+  /// Removes ONLY this Sub-Terminal's ID from `product_sync_tracking`.
+  Future<bool> acknowledgeProductSync({
+    List<int>? productIds,
+    String? syncedBefore,
+  }) async {
+    final tid = _terminal?.id;
+    if (tid == null || tid <= 0) return true;
+
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/products/sync-ack');
+      final headers = {
+        ...(await AuthService.instance.authHeaders(json: true)),
+        'X-Terminal-Id': '$tid',
+      };
+      final response = await client
+          .post(
+            uri,
+            headers: headers,
+            body: jsonEncode({
+              'terminal_id': tid,
+              if (productIds != null && productIds.isNotEmpty)
+                'product_ids': productIds,
+              if (syncedBefore != null && syncedBefore.trim().isNotEmpty)
+                'synced_before': syncedBefore.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode != 200) return false;
+      final body = jsonDecode(response.body);
+      return body is Map && body['success'] == true;
+    } catch (_) {
+      return false;
     }
   }
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
@@ -8,6 +9,7 @@ import '../models/category_model.dart';
 import '../models/product_model.dart';
 import '../services/auth_service.dart';
 import '../services/product_lookup_service.dart';
+import '../services/terminal_service.dart';
 
 // ══════════════════════════════════════════════════════
 //  PRODUCT CATALOGUE  —  the shared product state
@@ -221,17 +223,27 @@ class ProductCatalog extends ChangeNotifier {
     }
   }
 
-  /// Forces a server read: the header's Refresh button.
+  /// Synchronizes the catalogue from the server.
   ///
-  /// Returns whether it worked, so the caller can say so. Returns false
-  /// immediately if a sync is already running — two presses of Refresh must not
-  /// become two downloads of 5,000 products.
-  Future<bool> refresh() async {
+  /// When the device already holds a cached catalogue and a POS terminal is
+  /// active (and [forceFull] is false), performs an optimized incremental delta
+  /// sync (`GET /api/products/sync-delta`) that fetches and updates ONLY added,
+  /// modified, and deleted products + their images.
+  ///
+  /// Falls back to a full sync when [forceFull] is true, when the local cache
+  /// is empty, or when no terminal is selected.
+  ///
+  /// Returns false immediately if a sync is already running.
+  Future<bool> refresh({bool forceFull = false}) async {
     if (_isRefreshing) return false;
-    return _sync();
+    return _sync(forceFull: forceFull);
   }
 
-  Future<bool> _sync() async {
+  /// Explicit alias for incremental delta synchronization (used by the
+  /// "Update Products" button when pending updates are detected).
+  Future<bool> syncPendingUpdates() => refresh(forceFull: false);
+
+  Future<bool> _sync({bool forceFull = false}) async {
     _isRefreshing = true;
     _lastError = null;
     notifyListeners();
@@ -243,10 +255,12 @@ class ProductCatalog extends ChangeNotifier {
       // *now*.
       _businessId = await resolveBusinessId();
 
-      final result = await repository.sync(
-        businessId: _businessId,
-        since: _lastSyncedAt,
-      );
+      final hasTerminal = (TerminalService.instance.current?.id ?? 0) > 0;
+      final useIncremental = !forceFull && hasTerminal && _products.isNotEmpty;
+
+      final result = useIncremental
+          ? await repository.syncDelta(businessId: _businessId)
+          : await repository.sync(businessId: _businessId);
 
       if (!result.success) {
         // Everything already loaded stays exactly where it is. A till that
@@ -306,13 +320,51 @@ class ProductCatalog extends ChangeNotifier {
   // the form. A rejected or adjusted write then leaves the till showing what
   // was actually stored rather than what someone hoped to store.
 
-  /// Adds or replaces one product, everywhere.
+  /// Adds or replaces one product, everywhere, keeping its local image file
+  /// in Android storage synchronized (downloading new images and deleting old
+  /// ones when the image is updated or cleared).
   Future<void> saveProduct(ProductModel product) async {
-    final byId = {for (final p in _products) p.id: p};
-    byId[product.id] = product;
+    final previous = _byId[product.id];
+    final prevUrl = previous?.resolvedImageUrl?.trim();
+    final nextUrl = product.resolvedImageUrl?.trim();
+    final urlUnchanged = prevUrl == nextUrl;
 
+    // If the image URL did not change and we already have a valid local file on
+    // disk, preserve it immediately without re-downloading.
+    final prevPath = previous?.localImagePath;
+    final hasValidExistingFile = urlUnchanged &&
+        prevPath != null &&
+        prevPath.isNotEmpty &&
+        File(prevPath).existsSync() &&
+        File(prevPath).lengthSync() > 0;
+
+    final immediateProduct = hasValidExistingFile
+        ? ProductModel.fromJson({
+            ...product.toJson(),
+            'local_image_path': prevPath,
+          })
+        : product;
+
+    final byId = {for (final p in _products) p.id: p};
+    byId[immediateProduct.id] = immediateProduct;
     _republish(products: byId.values.toList(growable: false));
-    await repository.saveProduct(_businessId, product);
+
+    final persisted = await repository.saveProduct(
+      _businessId,
+      immediateProduct,
+      previousLocalPath: prevPath,
+      syncImage: !hasValidExistingFile,
+    );
+
+    // If image sync generated a new local path (or cleared a removed one) and
+    // the product is still present in memory, republish so UI switches directly
+    // to the local Android storage file.
+    if (persisted.localImagePath != immediateProduct.localImagePath &&
+        _byId.containsKey(persisted.id)) {
+      final refreshedById = {for (final p in _products) p.id: p};
+      refreshedById[persisted.id] = persisted;
+      _republish(products: refreshedById.values.toList(growable: false));
+    }
   }
 
   /// Applies real-time stock updates received from WebSockets or order completion
@@ -371,14 +423,20 @@ class ProductCatalog extends ChangeNotifier {
     }
   }
 
-  /// Removes one product, everywhere.
+  /// Removes one product everywhere (in-memory state, SQLite, and its local
+  /// image file in Android storage).
   Future<void> removeProduct(int id) async {
     if (!_byId.containsKey(id)) return;
+    final previousLocalPath = _byId[id]?.localImagePath;
 
     _republish(
       products: _products.where((p) => p.id != id).toList(growable: false),
     );
-    await repository.deleteProduct(_businessId, id);
+    await repository.deleteProduct(
+      _businessId,
+      id,
+      localImagePath: previousLocalPath,
+    );
   }
 
   /// Adds or replaces one category, everywhere.
