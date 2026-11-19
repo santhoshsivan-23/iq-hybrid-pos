@@ -4,6 +4,7 @@ import '../constants/app_constants.dart';
 import '../services/analytics_service.dart';
 import '../widgets/analysis_tab_header.dart';
 import '../widgets/circular_percent_indicator.dart';
+import '../widgets/product_image.dart';
 import '../widgets/product_sales_line_chart.dart';
 import '../widgets/product_units_bar_chart.dart';
 import 'category_analysis_screen.dart';
@@ -855,10 +856,6 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
   }
 
   Widget _buildProductThumbnail(String? imageUrl, String name) {
-    final resolvedUrl = (imageUrl != null && imageUrl.isNotEmpty)
-        ? (imageUrl.startsWith('http') ? imageUrl : '${AppConstants.baseUrl}$imageUrl')
-        : null;
-
     return Container(
       width: 42,
       height: 42,
@@ -867,17 +864,14 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: const Color(0xFFE2E8F0)),
       ),
-      child: resolvedUrl != null
-          ? ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: Image.network(
-                resolvedUrl,
-                fit: BoxFit.cover,
-                headers: AppConstants.apiHeaders,
-                errorBuilder: (_, __, ___) => _buildInitialFallback(name),
-              ),
-            )
-          : _buildInitialFallback(name),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(10),
+        child: CachedUrlImage(
+          imageUrl: imageUrl,
+          fit: BoxFit.cover,
+          fallback: _buildInitialFallback(name),
+        ),
+      ),
     );
   }
 

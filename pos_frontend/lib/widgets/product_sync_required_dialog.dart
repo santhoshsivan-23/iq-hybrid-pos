@@ -84,7 +84,8 @@ class _ProductSyncRequiredDialogState extends State<ProductSyncRequiredDialog> {
       _error = null;
     });
 
-    final ok = await ProductCatalog.instance.refresh();
+    // Incremental synchronization: fetches only newly added/updated products and images
+    final ok = await ProductCatalog.instance.syncPendingUpdates();
     if (!mounted) return;
 
     if (ok) {

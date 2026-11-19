@@ -45,6 +45,7 @@ class _RefreshProductsButtonState extends State<RefreshProductsButton>
     vsync: this,
     duration: const Duration(milliseconds: 900),
   );
+  bool _manualRefreshing = false;
 
   @override
   void dispose() {
@@ -53,118 +54,113 @@ class _RefreshProductsButtonState extends State<RefreshProductsButton>
   }
 
   Future<void> _refresh() async {
+    if (_manualRefreshing) return;
+
     final catalog = ProductCatalog.instance;
-
-    // The ViewModel refuses a second concurrent sync on its own; this stops the
-    // press from even getting that far, so a double tap cannot flash the button
-    // through its loading state twice.
-    if (catalog.isRefreshing) return;
-
     final messenger = ScaffoldMessenger.of(context);
+    setState(() {
+      _manualRefreshing = true;
+    });
     _spin.repeat();
 
-    // Trigger both catalog refresh and floor/table sync in parallel
-    unawaited(FloorPlanState.instance.refresh());
-    final ok = await catalog.refresh();
+    try {
+      // Trigger floor/table sync alongside catalog refresh
+      unawaited(FloorPlanState.instance.refresh());
+      // Manual header refresh performs a full synchronization: downloads all
+      // product details and images into Android local storage & SQLite cache.
+      final ok = await catalog.refresh(forceFull: true);
 
-    _spin.stop();
-    _spin.reset();
-    if (!mounted) return;
-
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(
-          ok
-              ? 'Products updated.'
-              : catalog.lastError ??
+      if (!mounted) return;
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? 'Products updated.'
+                : catalog.lastError ??
                     'Unable to refresh products. Please try again.',
-          style: GoogleFonts.inter(color: Colors.white),
+            style: GoogleFonts.inter(color: Colors.white),
+          ),
+          backgroundColor: ok ? AppConstants.posGreenDark : AppConstants.posRed,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          margin: const EdgeInsets.all(16),
+          duration: Duration(seconds: ok ? 2 : 4),
         ),
-        backgroundColor: ok ? AppConstants.posGreenDark : AppConstants.posRed,
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        margin: const EdgeInsets.all(16),
-        duration: Duration(seconds: ok ? 2 : 4),
-      ),
-    );
+      );
+    } finally {
+      _spin.stop();
+      _spin.reset();
+      if (mounted) {
+        setState(() {
+          _manualRefreshing = false;
+        });
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: ProductCatalog.instance,
-      builder: (context, _) {
-        final busy = ProductCatalog.instance.isRefreshing;
+    // Only spin and show loading state when manually clicked by the user.
+    // Background delta syncs (e.g. from order completion or sockets) must
+    // NEVER cause this button to load or animate automatically.
+    final busy = _manualRefreshing;
 
-        // A sync started from somewhere else — the background re-sync after an
-        // Inventory edit — should spin this too, so the header always says
-        // whether the catalogue is moving.
-        if (busy && !_spin.isAnimating) {
-          _spin.repeat();
-        } else if (!busy && _spin.isAnimating) {
-          _spin.stop();
-          _spin.reset();
-        }
-
-        return Tooltip(
-          message: busy
-              ? 'Refreshing products…'
-              : 'Refresh products from the server',
-          child: InkWell(
-            // Null while syncing: this is what stops a second request, and it
-            // greys the button so the reason is visible rather than mysterious.
-            onTap: busy ? null : _refresh,
+    return Tooltip(
+      message: busy
+          ? 'Refreshing products…'
+          : 'Refresh products from the server',
+      child: InkWell(
+        // Disabled while syncing to prevent repeated taps
+        onTap: busy ? null : _refresh,
+        borderRadius: BorderRadius.circular(12),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          height: 44,
+          padding: EdgeInsets.symmetric(
+            horizontal: widget.showLabel ? 14 : 12,
+          ),
+          decoration: BoxDecoration(
+            color: busy
+                ? const Color(0xFFF3F4F6)
+                : AppConstants.posGreenLight,
             borderRadius: BorderRadius.circular(12),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              height: 44,
-              padding: EdgeInsets.symmetric(
-                horizontal: widget.showLabel ? 14 : 12,
-              ),
-              decoration: BoxDecoration(
-                color: busy
-                    ? const Color(0xFFF3F4F6)
-                    : AppConstants.posGreenLight,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: busy
-                      ? AppConstants.posBorderMedium
-                      : AppConstants.posGreenBorder,
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  RotationTransition(
-                    turns: _spin,
-                    child: Icon(
-                      Icons.refresh_rounded,
-                      size: 19,
-                      color: busy
-                          ? AppConstants.posTextLight
-                          : AppConstants.posGreenDark,
-                    ),
-                  ),
-                  if (widget.showLabel) ...[
-                    const SizedBox(width: 9),
-                    Text(
-                      busy ? 'Refreshing…' : 'Refresh',
-                      style: GoogleFonts.inter(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: busy
-                            ? AppConstants.posTextLight
-                            : AppConstants.posTextDark,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
+            border: Border.all(
+              color: busy
+                  ? AppConstants.posBorderMedium
+                  : AppConstants.posGreenBorder,
             ),
           ),
-        );
-      },
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              RotationTransition(
+                turns: _spin,
+                child: Icon(
+                  Icons.refresh_rounded,
+                  size: 19,
+                  color: busy
+                      ? AppConstants.posTextLight
+                      : AppConstants.posGreenDark,
+                ),
+              ),
+              if (widget.showLabel) ...[
+                const SizedBox(width: 9),
+                Text(
+                  busy ? 'Refreshing…' : 'Refresh',
+                  style: GoogleFonts.inter(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: busy
+                        ? AppConstants.posTextLight
+                        : AppConstants.posTextDark,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

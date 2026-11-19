@@ -16,6 +16,7 @@ import '../services/cash_float_service.dart';
 import '../widgets/cash_float/open_shift_dialog.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
 import '../state/floor_plan_state.dart';
+import '../state/product_catalog.dart';
 
 /// Sits between sign-in and the POS: the cashier says which station this
 /// device is before any order can be rung up.
@@ -153,6 +154,9 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
     // Pre-load the floor plan from SQLite in the background so Dine-In
     // opens instantly without a network request.
     unawaited(FloorPlanState.instance.ensureLoaded());
+
+    // When connecting to the POS terminal, check product_sync_tracking for pending updates
+    unawaited(ProductCatalog.instance.syncPendingUpdates());
 
     if (!mounted) return;
     Navigator.of(context).pushReplacementNamed('/main');

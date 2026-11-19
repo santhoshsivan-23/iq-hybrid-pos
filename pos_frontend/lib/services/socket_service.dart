@@ -461,7 +461,7 @@ class SocketService {
           return;
         } catch (_) {}
       }
-      unawaited(ProductCatalog.instance.refresh());
+      unawaited(ProductCatalog.instance.syncPendingUpdates());
     });
 
     socket.on('product.updated', (data) async {
@@ -471,7 +471,7 @@ class SocketService {
           final prod = ProductModel.fromJson(Map<String, dynamic>.from(data));
           await ProductCatalog.instance.saveProduct(prod);
         } catch (_) {
-          unawaited(ProductCatalog.instance.refresh());
+          unawaited(ProductCatalog.instance.syncPendingUpdates());
         }
       }
     });
@@ -484,6 +484,7 @@ class SocketService {
           await ProductCatalog.instance.removeProduct(id);
         }
       }
+      unawaited(ProductCatalog.instance.syncPendingUpdates());
     });
 
     _socket = socket;

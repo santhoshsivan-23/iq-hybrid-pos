@@ -547,5 +547,126 @@ void main() {
       expect(find.text('FALLBACK'), findsOneWidget);
       expect(find.byType(Image), findsNothing);
     });
+
+    test('optimized sync downloads ONLY newly added/updated images and reopens app with ZERO API or image downloads', () async {
+      final downloadedImagePaths = <String>[];
+      ImageSyncService.instance.client = MockClient((request) async {
+        downloadedImagePaths.add(request.url.path);
+        final bytes = request.url.path.contains('v2') || request.url.path.contains('new')
+            ? _validPngBytesB
+            : _validPngBytesA;
+        return http.Response.bytes(
+          bytes,
+          200,
+          headers: {'content-type': 'image/png'},
+        );
+      });
+
+      // Step 1: Initial load downloads images for #1 and #2 once.
+      await ProductCatalog.instance.ensureLoaded();
+      expect(recordedProductRequests, hasLength(1));
+      expect(downloadedImagePaths, hasLength(2));
+      final initialBurgerPath = ProductCatalog.instance.productById(1)!.localImagePath!;
+      final initialFriesPath = ProductCatalog.instance.productById(2)!.localImagePath!;
+
+      // Step 2: Simulate closing and reopening the app (new session + fresh SQLite handle).
+      downloadedImagePaths.clear();
+      recordedProductRequests.clear();
+      ProductCatalog.instance.endSession();
+      ProductRepository.instance.cache = SqliteProductCache();
+
+      await ProductCatalog.instance.ensureLoaded();
+      // ZERO Product API calls and ZERO image downloads on app reopen!
+      expect(recordedProductRequests, isEmpty);
+      expect(downloadedImagePaths, isEmpty);
+      expect(ProductCatalog.instance.productById(1)!.localImagePath, initialBurgerPath);
+      expect(ProductCatalog.instance.productById(2)!.localImagePath, initialFriesPath);
+      expect(File(initialBurgerPath).existsSync(), isTrue);
+      expect(File(initialFriesPath).existsSync(), isTrue);
+
+      // Step 3: Refresh when #1 is unchanged (even price changed), #2 has a NEW image, and #3 is newly added.
+      serverProducts = [
+        {
+          'id': 1,
+          'name': 'Classic Burger (New Price)',
+          'sku': 'BRG-001',
+          'price': 11.5,
+          'status': 'Active',
+          'stock_status': 'InStock',
+          'category_id': 1,
+          'category_name': 'Mains',
+          'image_url': '/uploads/burger_v1.png', // SAME image!
+          'product_type': 'normal',
+        },
+        {
+          'id': 2,
+          'name': 'Loaded Fries',
+          'sku': 'FRS-002',
+          'price': 5.5,
+          'status': 'Active',
+          'stock_status': 'InStock',
+          'category_id': 2,
+          'category_name': 'Sides',
+          'image_url': '/uploads/fries_v2.png', // UPDATED image!
+          'product_type': 'normal',
+        },
+        {
+          'id': 3,
+          'name': 'New Salad',
+          'sku': 'SLD-003',
+          'price': 7.0,
+          'status': 'Active',
+          'stock_status': 'InStock',
+          'category_id': 2,
+          'category_name': 'Sides',
+          'image_url': '/uploads/salad_new.png', // NEW product!
+          'product_type': 'normal',
+        },
+      ];
+
+      final ok = await ProductCatalog.instance.refresh(forceFull: true);
+      expect(ok, isTrue);
+
+      // Manual header refresh downloads all latest product images into Android local storage
+      expect(downloadedImagePaths, hasLength(3));
+      expect(downloadedImagePaths.any((p) => p.endsWith('/uploads/burger_v1.png')), isTrue);
+      expect(downloadedImagePaths.any((p) => p.endsWith('/uploads/fries_v2.png')), isTrue);
+      expect(downloadedImagePaths.any((p) => p.endsWith('/uploads/salad_new.png')), isTrue);
+
+      // Verify all 3 local image files are saved and valid on disk
+      final refreshedBurgerPath = ProductCatalog.instance.productById(1)!.localImagePath!;
+      expect(File(refreshedBurgerPath).existsSync(), isTrue);
+
+      // #2's old image was replaced with the new local file
+      expect(File(initialFriesPath).existsSync(), isFalse);
+      final updatedFriesPath = ProductCatalog.instance.productById(2)!.localImagePath!;
+      expect(File(updatedFriesPath).existsSync(), isTrue);
+
+      // #3's new image was saved locally
+      final newSaladPath = ProductCatalog.instance.productById(3)!.localImagePath!;
+      expect(File(newSaladPath).existsSync(), isTrue);
+      expect(_imageFilesIn(imagesDir), hasLength(3));
+
+      // Host-independent URL lookup (e.g. after ngrok domain change) resolves straight to local storage
+      expect(
+        ImageSyncService.getCachedLocalPathByUrl(
+          'https://different-tunnel.ngrok-free.dev/uploads/burger_v1.png',
+        ),
+        refreshedBurgerPath,
+      );
+
+      // Step 4: Single-product update with unchanged image URL makes ZERO downloads
+      downloadedImagePaths.clear();
+      await ProductCatalog.instance.saveProduct(
+        ProductModel(
+          id: 1,
+          name: 'Classic Burger Updated Again',
+          price: 12.0,
+          imageUrl: '/uploads/burger_v1.png',
+        ),
+      );
+      expect(downloadedImagePaths, isEmpty);
+      expect(ProductCatalog.instance.productById(1)!.localImagePath, refreshedBurgerPath);
+    });
   });
 }

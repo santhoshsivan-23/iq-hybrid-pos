@@ -116,9 +116,11 @@ class ProductRepository {
     final read = await _guard(() async {
       await ImageSyncService.instance.initialize();
       await cache.open();
-      final droppedOtherBusiness = await cache.retainOnly(businessId);
-      if (droppedOtherBusiness) {
-        await ImageSyncService.instance.clearAllImages();
+      if (businessId.trim().isNotEmpty) {
+        final droppedOtherBusiness = await cache.retainOnly(businessId);
+        if (droppedOtherBusiness) {
+          await ImageSyncService.instance.clearAllImages();
+        }
       }
       return cache.read(businessId);
     }, 'read');
@@ -162,6 +164,7 @@ class ProductRepository {
     String businessId,
     ProductModel product, {
     String? previousLocalPath,
+    String? previousImageUrl,
     bool syncImage = true,
   }) async {
     var enriched = product;
@@ -170,6 +173,7 @@ class ProductRepository {
         enriched = await ImageSyncService.instance.syncSingleProductImage(
           product,
           previousLocalPath: previousLocalPath,
+          previousImageUrl: previousImageUrl,
         );
       } catch (error) {
         debugPrint('Single product image sync failed: $error');

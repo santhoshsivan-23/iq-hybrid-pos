@@ -4,6 +4,7 @@ import '../constants/app_constants.dart';
 import '../models/dashboard_model.dart';
 import '../services/dashboard_service.dart';
 import '../widgets/category_donut_chart.dart';
+import '../widgets/product_image.dart';
 import '../widgets/sales_line_chart.dart';
 
 
@@ -904,6 +905,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  Widget _buildTopProductImage(String? imageUrl) {
+    return CachedUrlImage(
+      imageUrl: imageUrl,
+      fit: BoxFit.cover,
+      fallback: _productPlaceholder(),
+    );
+  }
+
   Widget _buildTopProductRow(TopProduct product) {
     final positive = product.growth >= 0;
 
@@ -916,14 +925,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             child: SizedBox(
               width: 42,
               height: 42,
-              child: AppConstants.resolveImageUrl(product.imageUrl) != null
-                  ? Image.network(
-                      AppConstants.resolveImageUrl(product.imageUrl)!,
-                      headers: AppConstants.apiHeaders,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => _productPlaceholder(),
-                    )
-                  : _productPlaceholder(),
+              child: _buildTopProductImage(product.imageUrl),
             ),
           ),
           const SizedBox(width: 12),

@@ -304,6 +304,7 @@ class SqliteProductCache implements ProductCache {
 
   @override
   Future<bool> retainOnly(String businessId) async {
+    if (businessId.trim().isEmpty) return false;
     await open();
     final db = _db;
     if (db == null) return _fallback.retainOnly(businessId);

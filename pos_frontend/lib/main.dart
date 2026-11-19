@@ -22,8 +22,9 @@ import 'state/product_catalog.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Initialize image storage directory in the background early for fast offline image access
-  unawaited(ImageSyncService.instance.initialize());
+  // Initialize local image storage directory before rendering the first frame
+  // so cached product images load directly from Android storage with zero network calls.
+  await ImageSyncService.instance.initialize();
 
   // Enable immersive sticky full-screen mode when the app launches:
   // Hides the Android status bar and navigation bar by default, while allowing

@@ -8,6 +8,7 @@ import '../data/product_repository.dart';
 import '../models/category_model.dart';
 import '../models/product_model.dart';
 import '../services/auth_service.dart';
+import '../services/image_sync_service.dart';
 import '../services/product_lookup_service.dart';
 import '../services/terminal_service.dart';
 
@@ -105,6 +106,7 @@ class ProductCatalog extends ChangeNotifier {
 
   /// The in-flight first load, so two screens mounting at once share one.
   Future<void>? _initialLoad;
+  bool _insideInitialLoad = false;
 
   /// A stored catalogue being erased in the background. See [clear].
   Future<void>? _pendingWipe;
@@ -184,6 +186,7 @@ class ProductCatalog extends ChangeNotifier {
   }
 
   Future<void> _load() async {
+    _insideInitialLoad = true;
     _status = ProductCatalogStatus.loading;
     notifyListeners();
 
@@ -202,11 +205,40 @@ class ProductCatalog extends ChangeNotifier {
       final cached = await repository.loadFromCache(_businessId);
 
       if (cached.isNotEmpty) {
+        // Reconcile existing cached products with Android local storage files
+        // so images are immediately available offline with zero API calls.
+        final products = cached.products;
+        final reconciled = <ProductModel>[];
+        final toUpdateInDb = <ProductModel>[];
+
+        for (final product in products) {
+          var effectivePath = product.localImagePath;
+          final remoteUrl = product.imageUrl ?? product.resolvedImageUrl;
+
+          if (effectivePath == null || effectivePath.isEmpty || !File(effectivePath).existsSync()) {
+            final diskPath = ImageSyncService.getCachedLocalPath(product.id, remoteUrl);
+            if (diskPath != null && diskPath.isNotEmpty && File(diskPath).existsSync()) {
+              effectivePath = diskPath;
+              final fixed = product.copyWith(localImagePath: effectivePath);
+              reconciled.add(fixed);
+              toUpdateInDb.add(fixed);
+              continue;
+            }
+          }
+          reconciled.add(effectivePath != product.localImagePath
+              ? product.copyWith(localImagePath: effectivePath)
+              : product);
+        }
+
+        if (toUpdateInDb.isNotEmpty) {
+          unawaited(repository.saveProducts(_businessId, toUpdateInDb));
+        }
+
         // The restart case: on screen from disk, with no request made and none
         // waited for. Refreshing from here is the cashier's decision, not a
         // cost the POS imposes on every launch.
         _publish(
-          products: cached.products,
+          products: reconciled,
           categories: cached.categories,
           syncedAt: cached.syncedAt,
         );
@@ -219,6 +251,7 @@ class ProductCatalog extends ChangeNotifier {
       // Nothing stored — first run on this device, or straight after a sign-out.
       await _sync();
     } finally {
+      _insideInitialLoad = false;
       _initialLoad = null;
     }
   }
@@ -249,6 +282,11 @@ class ProductCatalog extends ChangeNotifier {
     notifyListeners();
 
     try {
+      // Await initial SQLite cache load if currently running externally to avoid racing
+      if (_initialLoad != null && !_insideInitialLoad) {
+        await _initialLoad;
+      }
+
       // Resolved every time rather than trusted from the last load: Refresh can
       // be pressed on a device that has since been signed into by someone else,
       // and the catalogue it fetches must be stored under whoever is signed in
@@ -256,7 +294,12 @@ class ProductCatalog extends ChangeNotifier {
       _businessId = await resolveBusinessId();
 
       final hasTerminal = (TerminalService.instance.current?.id ?? 0) > 0;
-      final useIncremental = !forceFull && hasTerminal && _products.isNotEmpty;
+      final cached = _products.isNotEmpty
+          ? null
+          : await repository.loadFromCache(_businessId);
+      final hasStoredProducts =
+          _products.isNotEmpty || (cached?.isNotEmpty == true);
+      final useIncremental = !forceFull && hasTerminal && hasStoredProducts;
 
       final result = useIncremental
           ? await repository.syncDelta(businessId: _businessId)
@@ -325,23 +368,55 @@ class ProductCatalog extends ChangeNotifier {
   /// ones when the image is updated or cleared).
   Future<void> saveProduct(ProductModel product) async {
     final previous = _byId[product.id];
-    final prevUrl = previous?.resolvedImageUrl?.trim();
-    final nextUrl = product.resolvedImageUrl?.trim();
-    final urlUnchanged = prevUrl == nextUrl;
+    final prevUrl = previous?.imageUrl ?? previous?.resolvedImageUrl;
+    final nextUrl = product.imageUrl ?? product.resolvedImageUrl;
+    final prevKey = ImageSyncService.canonicalImageKey(prevUrl);
+    final nextKey = ImageSyncService.canonicalImageKey(nextUrl);
+    final urlUnchanged = prevKey == nextKey;
 
-    // If the image URL did not change and we already have a valid local file on
-    // disk, preserve it immediately without re-downloading.
+    // Resolve an already-cached local image file when the image URL has not
+    // changed (either from the previous in-memory product or on disk).
     final prevPath = previous?.localImagePath;
-    final hasValidExistingFile = urlUnchanged &&
-        prevPath != null &&
-        prevPath.isNotEmpty &&
-        File(prevPath).existsSync() &&
-        File(prevPath).lengthSync() > 0;
+    String? reusablePath;
+    if (urlUnchanged && nextKey != null) {
+      if (prevPath != null &&
+          prevPath.isNotEmpty &&
+          File(prevPath).existsSync() &&
+          File(prevPath).lengthSync() > 0) {
+        reusablePath = prevPath;
+      } else {
+        final diskPath = ImageSyncService.getCachedLocalPath(
+          product.id,
+          product.resolvedImageUrl ?? nextUrl,
+        );
+        if (diskPath != null &&
+            diskPath.isNotEmpty &&
+            File(diskPath).existsSync() &&
+            File(diskPath).lengthSync() > 0) {
+          reusablePath = diskPath;
+        }
+      }
+    }
 
-    final immediateProduct = hasValidExistingFile
+    final hasValidExistingFile = reusablePath != null;
+
+    // While an updated image is being downloaded into Android storage, keep
+    // showing the previous valid local file (if any) so ProductImage does not
+    // trigger a duplicate Image.network fetch or flash a broken image.
+    final tempDisplayPath = hasValidExistingFile
+        ? reusablePath
+        : (nextKey != null &&
+                prevPath != null &&
+                prevPath.isNotEmpty &&
+                File(prevPath).existsSync() &&
+                File(prevPath).lengthSync() > 0
+            ? prevPath
+            : null);
+
+    final immediateProduct = tempDisplayPath != null
         ? ProductModel.fromJson({
             ...product.toJson(),
-            'local_image_path': prevPath,
+            'local_image_path': tempDisplayPath,
           })
         : product;
 
@@ -353,6 +428,7 @@ class ProductCatalog extends ChangeNotifier {
       _businessId,
       immediateProduct,
       previousLocalPath: prevPath,
+      previousImageUrl: prevUrl,
       syncImage: !hasValidExistingFile,
     );
 
@@ -365,6 +441,26 @@ class ProductCatalog extends ChangeNotifier {
       refreshedById[persisted.id] = persisted;
       _republish(products: refreshedById.values.toList(growable: false));
     }
+  }
+
+  /// Associates a newly cached local image file with a product in-memory and
+  /// asynchronously persists it to SQLite so subsequent app launches load it offline.
+  Future<void> attachLocalImagePath(int productId, String localPath) async {
+    final existing = _byId[productId];
+    if (existing == null) return;
+    if (existing.localImagePath == localPath) return;
+
+    final updated = ProductModel.fromJson({
+      ...existing.toJson(),
+      'local_image_path': localPath,
+    });
+
+    final byId = {for (final p in _products) p.id: p};
+    byId[productId] = updated;
+    _republish(products: byId.values.toList(growable: false));
+
+    // Persist to SQLite in background
+    unawaited(repository.saveProducts(_businessId, [updated]));
   }
 
   /// Applies real-time stock updates received from WebSockets or order completion

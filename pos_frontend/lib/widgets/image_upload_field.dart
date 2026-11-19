@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/upload_service.dart';
+import 'product_image.dart';
 
 /// Product image control: pick a file from the device, upload it, preview it.
 ///
@@ -187,7 +188,6 @@ class _ImageUploadFieldState extends State<ImageUploadField> {
   }
 
   Widget _buildPreview(bool hasImage) {
-    final resolvedUrl = AppConstants.resolveImageUrl(widget.imageUrl);
     return Container(
       width: 78,
       height: 78,
@@ -197,12 +197,11 @@ class _ImageUploadFieldState extends State<ImageUploadField> {
         border: Border.all(color: AppConstants.posBorderMedium),
       ),
       clipBehavior: Clip.antiAlias,
-      child: (hasImage && resolvedUrl != null)
-          ? Image.network(
-              resolvedUrl,
-              headers: AppConstants.apiHeaders,
+      child: hasImage
+          ? CachedUrlImage(
+              imageUrl: widget.imageUrl,
               fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => _placeholder(Icons.broken_image_outlined),
+              fallback: _placeholder(Icons.broken_image_outlined),
             )
           : _placeholder(Icons.image_outlined),
     );
