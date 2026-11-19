@@ -285,7 +285,7 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
         ? AppConstants.parseDouble(order['customer_credits'])
         : null;
 
-    final selectedPaymentMethod = await showPaymentMethodSelectionDialog(
+    final selection = await showPaymentMethodSelectionDialog(
       context,
       orderNumber: orderNum,
       subtitle: 'Quick Sale · $statusLabel',
@@ -294,7 +294,9 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
       customerName: customerName,
       customerCredits: customerCredits,
     );
-    if (selectedPaymentMethod == null || !mounted) return;
+    if (selection == null || !mounted) return;
+    final selectedPaymentMethod = selection.paymentMethod;
+    final splitPayments = selection.splitPayments;
 
     if (!RegisterClosedDialog.checkCanTransact(
       context: context,
@@ -309,6 +311,7 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
       orderId,
       OrderService.statusCompleted,
       paymentMethod: selectedPaymentMethod,
+      splitPayments: splitPayments,
     );
 
     if (!mounted) return;
@@ -333,6 +336,9 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
     final completedOrder = Map<String, dynamic>.from(order)
       ..['payment_method'] = selectedPaymentMethod
       ..['order_status'] = OrderService.statusCompleted;
+    if (splitPayments != null && splitPayments.isNotEmpty) {
+      completedOrder['split_payments'] = splitPayments;
+    }
     await ReceiptService.printKitchenTicket(order: completedOrder);
     if (!mounted) return;
     await ReceiptService.printOrderReceipt(context: context, order: completedOrder);

@@ -1391,9 +1391,125 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
           else ...[
             _buildDailyKpiGrid(),
             const SizedBox(height: 24),
+            _buildDailyTotalRefundsCard(),
+            const SizedBox(height: 24),
             _buildDailyRevenueAndRoundOffSection(),
             const SizedBox(height: 24),
             _buildDailyShiftsTable(),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDailyTotalRefundsCard() {
+    if (_dailySummary == null) return const SizedBox.shrink();
+    final s = _dailySummary!;
+    final rawRefundBreakdown = s['refund_breakdown'];
+    final breakdown = (rawRefundBreakdown as List?)?.whereType<Map>().toList() ?? <Map>[];
+    final ordCnt = AppConstants.parseInt(s['total_refunded_orders']);
+    final totalRefunds = AppConstants.parseDouble(s['total_refunds']);
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Total Refunds — Daily Consolidated ($_dailyDateRangeLabel)',
+                style: GoogleFonts.inter(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                  color: AppConstants.posTextDark,
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEE2E2),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  'Total Refunded Orders: $ordCnt',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: const Color(0xFFDC2626),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (breakdown.isEmpty && totalRefunds <= 0)
+            Text(
+              'No completed refunds recorded for this period.',
+              style: GoogleFonts.inter(fontSize: 12.5, color: AppConstants.posTextLight),
+            )
+          else ...[
+            Wrap(
+              spacing: 12,
+              runSpacing: 10,
+              children: breakdown.map((pm) {
+                final pmName = pm['payment_method']?.toString() ?? 'Cash';
+                final cnt = AppConstants.parseInt(
+                  pm['refunded_order_count'] ?? pm['order_count'] ?? pm['refund_count'],
+                );
+                final amt = AppConstants.parseDouble(
+                  pm['total_amount'] ?? pm['refund_amount'],
+                );
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF2F2),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFFECACA)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        pmName,
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: const Color(0xFF991B1B),
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '${formatCurrency(amt)} ($cnt order${cnt == 1 ? '' : 's'})',
+                        style: GoogleFonts.inter(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: const Color(0xFFDC2626),
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Total Refund Amount: ${formatCurrency(totalRefunds)}',
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: AppConstants.posTextDark,
+              ),
+            ),
           ],
         ],
       ),
@@ -2807,6 +2923,10 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
         _buildSelectedTerminalPaymentBreakdownCard(tName, breakdown),
         const SizedBox(height: 20),
 
+        // Total Refunds Section (strictly below Payment Methods)
+        _buildSelectedTerminalRefundsCard(tName, sum),
+        const SizedBox(height: 20),
+
         // Terminal Revenue & Round-Off Breakdown
         _buildSelectedTerminalRevenueSection(tName, sum),
         const SizedBox(height: 20),
@@ -2966,6 +3086,123 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
                 );
               }).toList(),
             ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSelectedTerminalRefundsCard(
+    String terminalName,
+    Map sum,
+  ) {
+    final rawRefundBreakdown = sum['refund_breakdown'];
+    final breakdown = (rawRefundBreakdown as List?)?.whereType<Map>().toList() ?? <Map>[];
+    final ordCnt = AppConstants.parseInt(sum['total_refunded_orders']);
+    final totalRefunds = AppConstants.parseDouble(sum['total_refunds']);
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Total Refunds — $terminalName',
+                style: GoogleFonts.inter(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                  color: AppConstants.posTextDark,
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEE2E2),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  'Total Refunded Orders: $ordCnt',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: const Color(0xFFDC2626),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (breakdown.isEmpty && totalRefunds <= 0)
+            Text(
+              _isTerminalSingleDay
+                  ? 'No completed refunds recorded on $terminalName for this date.'
+                  : 'No completed refunds recorded on $terminalName in this date range.',
+              style: GoogleFonts.inter(fontSize: 12.5, color: AppConstants.posTextLight),
+            )
+          else ...[
+            Wrap(
+              spacing: 12,
+              runSpacing: 10,
+              children: breakdown.map((pm) {
+                final pmName = pm['payment_method']?.toString() ?? 'Cash';
+                final cnt = AppConstants.parseInt(
+                  pm['refunded_order_count'] ?? pm['order_count'] ?? pm['refund_count'],
+                );
+                final amt = AppConstants.parseDouble(
+                  pm['total_amount'] ?? pm['refund_amount'],
+                );
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF2F2),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFFECACA)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        pmName,
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: const Color(0xFF991B1B),
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '${formatCurrency(amt)} ($cnt order${cnt == 1 ? '' : 's'})',
+                        style: GoogleFonts.inter(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: const Color(0xFFDC2626),
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Total Refund Amount: ${formatCurrency(totalRefunds)}',
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: AppConstants.posTextDark,
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -4052,6 +4289,15 @@ class _ShiftBreakdownDialogState extends State<_ShiftBreakdownDialog> {
         ? rawBreakdown.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
         : <Map<String, dynamic>>[];
 
+    final rawRefundBreakdown = sum['refund_breakdown'] ??
+        (rawShift is Map ? rawShift['refund_breakdown'] : null);
+    final refundBreakdown = rawRefundBreakdown is List
+        ? rawRefundBreakdown.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        : s.refundBreakdown.map((e) => e.toJson()).toList();
+    final modalTotalRefundedOrders = AppConstants.parseInt(
+      sum['total_refunded_orders'] ?? (rawShift is Map ? rawShift['total_refunded_orders'] : null) ?? s.totalRefundedOrders,
+    );
+
     final refundsList = (_details?['refunds'] as List?)?.whereType<Map>().toList() ?? <Map>[];
 
     final summaryTiles = <_StatEntry>[
@@ -4200,6 +4446,8 @@ class _ShiftBreakdownDialogState extends State<_ShiftBreakdownDialog> {
                             ),
                             const SizedBox(height: 10),
                             _buildPaymentBreakdownSection(paymentBreakdown, s),
+                            const SizedBox(height: 16),
+                            _buildTotalRefundsSection(refundBreakdown, modalTotalRefundedOrders, totalRefunds),
                             if (rawZRev != null || sum.isNotEmpty) ...[
                               const SizedBox(height: 20),
                               _buildDiscountCouponRevenueSection(rawZRev ?? sum),
@@ -4357,6 +4605,118 @@ class _ShiftBreakdownDialogState extends State<_ShiftBreakdownDialog> {
                 ],
               );
             }),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTotalRefundsSection(
+    List<Map<String, dynamic>> breakdown,
+    int totalRefundedOrders,
+    double totalRefundAmt,
+  ) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(9),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              color: const Color(0xFFF9FAFB),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'TOTAL REFUNDS',
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posTextDark,
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFEE2E2),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      'Total Refunded Orders: $totalRefundedOrders',
+                      style: GoogleFonts.inter(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFFDC2626),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1, color: Color(0xFFE5E7EB)),
+            if (breakdown.isEmpty && totalRefundAmt <= 0)
+              Padding(
+                padding: const EdgeInsets.all(14),
+                child: Text(
+                  'No refunds recorded for this shift.',
+                  style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+                ),
+              )
+            else
+              Table(
+                defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+                columnWidths: const {
+                  0: FlexColumnWidth(2.0),
+                  1: FlexColumnWidth(1.0),
+                  2: FlexColumnWidth(1.2),
+                },
+                children: [
+                  TableRow(
+                    decoration: const BoxDecoration(color: Color(0xFFFAFAFA)),
+                    children: [
+                      _modalHead('PAYMENT TYPE'),
+                      _modalHead('REFUNDED ORDERS', alignRight: true),
+                      _modalHead('REFUND AMOUNT', alignRight: true),
+                    ],
+                  ),
+                  ...breakdown.map((item) {
+                    final method = item['payment_method']?.toString() ?? 'Cash';
+                    final cnt = AppConstants.parseInt(
+                      item['refunded_order_count'] ?? item['order_count'] ?? item['refund_count'],
+                    );
+                    final amt = AppConstants.parseDouble(
+                      item['total_amount'] ?? item['refund_amount'],
+                    );
+                    return TableRow(
+                      decoration: const BoxDecoration(
+                        border: Border(top: BorderSide(color: Color(0xFFF3F4F6))),
+                      ),
+                      children: [
+                        _modalCell(method, bold: true),
+                        _modalCell('$cnt', alignRight: true),
+                        _modalCell(formatCurrency(amt), bold: true, alignRight: true),
+                      ],
+                    );
+                  }),
+                  TableRow(
+                    decoration: const BoxDecoration(
+                      color: Color(0xFFFEF2F2),
+                      border: Border(top: BorderSide(color: Color(0xFFFECACA), width: 1.5)),
+                    ),
+                    children: [
+                      _modalCell('Total Refunded', bold: true),
+                      _modalCell('$totalRefundedOrders', bold: true, alignRight: true),
+                      _modalCell(formatCurrency(totalRefundAmt), bold: true, alignRight: true),
+                    ],
+                  ),
+                ],
+              ),
           ],
         ),
       ),

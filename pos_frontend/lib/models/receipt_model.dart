@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import '../constants/app_constants.dart';
@@ -181,6 +182,7 @@ class ReceiptOrder {
   final String? customerPhone;
   final String? terminalName;
   final String? paymentMethod;
+  final List<Map<String, dynamic>>? splitPayments;
 
   /// Coupon snapshot fields (populated from `sales_coupon_details` or active
   /// order checkout snapshot).
@@ -216,6 +218,7 @@ class ReceiptOrder {
     this.customerPhone,
     this.terminalName,
     this.paymentMethod,
+    this.splitPayments,
     this.couponName,
     this.couponCode,
     this.couponType,
@@ -223,6 +226,10 @@ class ReceiptOrder {
     this.couponDeductionMode,
     this.couponAppliedAt,
   });
+
+  bool get isSplitPayment =>
+      paymentMethod?.toLowerCase() == 'split' ||
+      (splitPayments != null && splitPayments!.isNotEmpty);
 
   bool get hasRefund => totalRefundedAmount > 0;
 
@@ -310,6 +317,28 @@ class ReceiptOrder {
     if (v == null) return null;
     final s = v.toString().trim();
     return s.isEmpty ? null : s;
+  }
+
+  static List<Map<String, dynamic>>? _parseSplitPayments(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is List) {
+      final list = <Map<String, dynamic>>[];
+      for (final item in raw) {
+        if (item is Map) {
+          list.add(Map<String, dynamic>.from(item));
+        }
+      }
+      return list.isNotEmpty ? list : null;
+    }
+    if (raw is String && raw.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          return _parseSplitPayments(decoded);
+        }
+      } catch (_) {}
+    }
+    return null;
   }
 
   /// Maps a backend order row (`/api/orders`) onto the receipt fields the
@@ -404,6 +433,8 @@ class ReceiptOrder {
       customerPhone: raw['customer_phone'] as String?,
       terminalName: raw['terminal_name'] as String?,
       paymentMethod: raw['payment_method'] as String?,
+      splitPayments: _parseSplitPayments(raw['split_payments']) ??
+          _parseSplitPayments(raw['order_payments']),
       couponName: cName,
       couponCode: cCode,
       couponType: cType,

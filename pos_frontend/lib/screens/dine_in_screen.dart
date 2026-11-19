@@ -2199,7 +2199,7 @@ class _DineInScreenState extends State<DineInScreen>
       if (cartState.items.isEmpty) return;
     }
 
-    final selectedPaymentMethod = await showPaymentMethodSelectionDialog(
+    final paymentSelection = await showPaymentMethodSelectionDialog(
       context,
       orderNumber: cartState.activeOrderNumber,
       subtitle: 'Dine-In · ${table.tableName}',
@@ -2208,7 +2208,9 @@ class _DineInScreenState extends State<DineInScreen>
       customerName: cartState.customerName,
       customerCredits: cartState.customerCredits,
     );
-    if (selectedPaymentMethod == null || !mounted) return;
+    if (paymentSelection == null || !mounted) return;
+    final selectedPaymentMethod = paymentSelection.paymentMethod;
+    final splitPayments = paymentSelection.splitPayments;
 
     // Subterminal cash gating check before checkout
     if (!RegisterClosedDialog.checkCanTransact(
@@ -2258,6 +2260,7 @@ class _DineInScreenState extends State<DineInScreen>
         finalOrderId,
         OrderService.statusCompleted,
         paymentMethod: selectedPaymentMethod,
+        splitPayments: splitPayments,
         discountType: cartState.discountType,
         discountValue: cartState.discountValue,
         couponId: cartState.appliedCoupon?.id,
@@ -2288,6 +2291,7 @@ class _DineInScreenState extends State<DineInScreen>
         customerName: cartState.customerName,
         customerPhone: cartState.customerPhone,
         paymentMethod: selectedPaymentMethod,
+        splitPayments: splitPayments,
         couponId: cartState.appliedCoupon?.id,
         couponCode: cartState.appliedCoupon?.couponCode,
       );
@@ -2362,6 +2366,7 @@ class _DineInScreenState extends State<DineInScreen>
         finalOrderId,
         OrderService.statusCompleted,
         paymentMethod: selectedPaymentMethod,
+        splitPayments: splitPayments,
         discountType: cartState.discountType,
         discountValue: cartState.discountValue,
         couponId: cartState.appliedCoupon?.id,
@@ -2463,6 +2468,7 @@ class _DineInScreenState extends State<DineInScreen>
         orderType: OrderService.typeDineIn,
         tableName: table.tableName,
         paymentMethod: selectedPaymentMethod,
+        splitPayments: splitPayments,
         couponName: couponName,
         couponCode: couponCode,
         couponType: couponType,

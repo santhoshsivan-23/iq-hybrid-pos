@@ -359,7 +359,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                   onTap: () async {
                     Navigator.pop(ctx);
                     if (!mounted) return;
-                    final chosenPayment = await showPaymentMethodSelectionDialog(
+                    final selection = await showPaymentMethodSelectionDialog(
                       context,
                       orderNumber: orderNum,
                       subtitle: orderType == OrderService.typeDineIn
@@ -370,7 +370,10 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                       customerName: customerName,
                       customerCredits: customerCredits,
                     );
-                    if (chosenPayment == null || !mounted) return;
+                    if (selection == null || !mounted) return;
+                    final chosenPayment = selection.paymentMethod;
+                    final splitPayments = selection.splitPayments;
+
                     if (!RegisterClosedDialog.checkCanTransact(
                       context: context,
                       paymentMethod: chosenPayment,
@@ -381,11 +384,15 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                       orderId,
                       OrderService.statusCompleted,
                       paymentMethod: chosenPayment,
+                      splitPayments: splitPayments,
                     );
                     if (res['success'] == true && mounted) {
                       final completedOrder = Map<String, dynamic>.from(order)
                         ..['payment_method'] = chosenPayment
                         ..['order_status'] = OrderService.statusCompleted;
+                      if (splitPayments != null && splitPayments.isNotEmpty) {
+                        completedOrder['split_payments'] = splitPayments;
+                      }
                       for (final key in [
                         'subtotal',
                         'discount_amount',
@@ -612,10 +619,18 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(Icons.payments_outlined, size: 13, color: AppConstants.posGreenDark),
+                            Icon(
+                              receiptInfo.isSplitPayment
+                                  ? Icons.call_split_rounded
+                                  : Icons.payments_outlined,
+                              size: 13,
+                              color: AppConstants.posGreenDark,
+                            ),
                             const SizedBox(width: 4),
                             Text(
-                              paymentMethod.trim(),
+                              receiptInfo.isSplitPayment
+                                  ? 'Split Payment'
+                                  : paymentMethod.trim(),
                               style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: AppConstants.posGreenDark),
                             ),
                           ],
@@ -798,6 +813,61 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                       ),
                     ),
                   ],
+                ],
+
+                if (receiptInfo.isSplitPayment &&
+                    receiptInfo.splitPayments != null &&
+                    receiptInfo.splitPayments!.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.call_split_rounded, size: 14, color: AppConstants.posGreenDark),
+                            const SizedBox(width: 6),
+                            Text(
+                              'SPLIT PAYMENT BREAKDOWN',
+                              style: GoogleFonts.inter(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: AppConstants.posGreenDark,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        for (final split in receiptInfo.splitPayments!)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  split['payment_method']?.toString().trim() ??
+                                      split['method']?.toString().trim() ??
+                                      'Other',
+                                  style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: const Color(0xFF475569)),
+                                ),
+                                Text(
+                                  '₹${AppConstants.parseDouble(split['amount']).toStringAsFixed(2)}',
+                                  style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ],
               ],
             ),

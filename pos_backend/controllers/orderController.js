@@ -175,6 +175,9 @@ async function resolvePaymentMethod(rawMethod, { channel = 'POS', strict = true,
   if (target === 'credits' || target === 'credit') {
     return { ok: true, name: 'Credits', code: 'credits' };
   }
+  if (target === 'split' || target === 'split payment' || target === 'split_payment') {
+    return { ok: true, name: 'Split', code: 'split' };
+  }
 
   const match = rows.find(
     (r) =>
@@ -247,6 +250,337 @@ async function findOpenCashShiftId(businessId, runner = db) {
     setActiveShiftInCache(bizId, shiftId);
   }
   return shiftId;
+}
+
+/**
+ * Safely parse a split_payments value (from DB or request) into an array of lines.
+ */
+function parseSplitPayments(val) {
+  if (!val) return [];
+  if (Array.isArray(val)) return val;
+  if (typeof val === 'string') {
+    try {
+      const parsed = JSON.parse(val);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      return [];
+    }
+  }
+  return [];
+}
+
+/**
+ * Validate payment method and split payment breakdown for an order.
+ * If status is Completed and Credits is used (either as single payment or a split portion),
+ * validates available credits and deducts from customers table inside the given transaction.
+ *
+ * @param {object} runner - Database connection (transaction)
+ * @param {object} opts
+ * @param {string} [opts.paymentMethod='Cash'] - Declared payment method (e.g. 'Cash', 'Split', etc.)
+ * @param {Array|string|null} [opts.rawSplitPayments=null] - Array or JSON string of split payment items
+ * @param {number} opts.payableAmount - Total payable amount for the order
+ * @param {number|null} opts.customerId - Resolved customer ID
+ * @param {string} opts.status - Order status (e.g. 'Completed', 'KitchenIn', 'Pending', 'Cancelled')
+ * @param {string} [opts.channel='POS'] - Payment channel
+ * @returns {Promise<{ ok: boolean, statusCode?: number, message?: string, paymentMethod?: string, splitLines?: Array, splitJson?: string|null, customerCredits?: number|null }>}
+ */
+async function validateOrderPayments(runner, {
+  paymentMethod = 'Cash',
+  rawSplitPayments = null,
+  payableAmount = 0,
+  customerId = null,
+  status = 'Pending',
+  channel = 'POS',
+} = {}) {
+  const isCompleted = status === 'Completed';
+  let parsedSplit = null;
+
+  if (rawSplitPayments !== undefined && rawSplitPayments !== null) {
+    if (Array.isArray(rawSplitPayments)) {
+      parsedSplit = rawSplitPayments;
+    } else if (typeof rawSplitPayments === 'string' && rawSplitPayments.trim() !== '') {
+      try {
+        parsedSplit = JSON.parse(rawSplitPayments);
+      } catch (_) {
+        return {
+          ok: false,
+          statusCode: 400,
+          message: 'Invalid split_payments JSON format.',
+        };
+      }
+    }
+  }
+
+  const methodStr = String(paymentMethod || '').trim();
+  const isSplitDeclared =
+    methodStr.toLowerCase() === 'split' ||
+    methodStr.toLowerCase() === 'split payment' ||
+    methodStr.toLowerCase() === 'split_payment' ||
+    (Array.isArray(parsedSplit) && parsedSplit.length > 0);
+
+  if (isSplitDeclared) {
+    if (!Array.isArray(parsedSplit) || parsedSplit.length === 0) {
+      if (isCompleted) {
+        return {
+          ok: false,
+          statusCode: 400,
+          message: 'split_payments array is required when payment method is Split.',
+        };
+      }
+      return {
+        ok: true,
+        paymentMethod: 'Split',
+        splitLines: [],
+        splitJson: null,
+        customerCredits: null,
+      };
+    }
+
+    const normalizedLines = [];
+    let splitSum = 0;
+    let totalCreditRequired = 0;
+
+    for (let i = 0; i < parsedSplit.length; i++) {
+      const line = parsedSplit[i];
+      if (!line || typeof line !== 'object') {
+        return {
+          ok: false,
+          statusCode: 400,
+          message: `Invalid split payment line item at index ${i}.`,
+        };
+      }
+
+      const lineMethodRaw = line.payment_method || line.paymentMethod || line.method;
+      if (!lineMethodRaw || typeof lineMethodRaw !== 'string' || !lineMethodRaw.trim()) {
+        return {
+          ok: false,
+          statusCode: 400,
+          message: `Each split payment item must specify a payment_method (index ${i}).`,
+        };
+      }
+
+      const lineAmt = parseFloat(line.amount);
+      if (!Number.isFinite(lineAmt) || lineAmt <= 0) {
+        return {
+          ok: false,
+          statusCode: 400,
+          message: `Split payment amount for "${lineMethodRaw}" must be greater than 0.`,
+        };
+      }
+
+      const resolvedLine = await resolvePaymentMethod(lineMethodRaw, {
+        channel,
+        strict: isCompleted,
+        runner,
+      });
+
+      if (!resolvedLine.ok) {
+        return {
+          ok: false,
+          statusCode: 400,
+          message: resolvedLine.message,
+        };
+      }
+
+      if (resolvedLine.name === 'Split') {
+        return {
+          ok: false,
+          statusCode: 400,
+          message: 'Split payment item cannot have payment method Split.',
+        };
+      }
+
+      const roundedAmt = round2(lineAmt);
+      splitSum = round2(splitSum + roundedAmt);
+
+      if (resolvedLine.name === 'Credits') {
+        totalCreditRequired = round2(totalCreditRequired + roundedAmt);
+      }
+
+      normalizedLines.push({
+        payment_method: resolvedLine.name,
+        amount: roundedAmt,
+        reference_number: (line.reference_number || line.referenceNumber || line.ref)
+          ? String(line.reference_number || line.referenceNumber || line.ref).trim().substring(0, 100)
+          : null,
+      });
+    }
+
+    const expectedPayable = round2(payableAmount);
+    if (isCompleted && Math.abs(splitSum - expectedPayable) > 0.01) {
+      return {
+        ok: false,
+        statusCode: 400,
+        message: `Split payment total (${splitSum.toFixed(2)}) must equal order payable amount (${expectedPayable.toFixed(2)}).`,
+      };
+    }
+
+    let customerCredits = null;
+    if (isCompleted && totalCreditRequired > 0) {
+      if (!customerId) {
+        return {
+          ok: false,
+          statusCode: 400,
+          message: 'A customer must be assigned to the order to pay using Credits.',
+        };
+      }
+      const [custRows] = await runner.execute(
+        'SELECT id, credits FROM customers WHERE id = ? FOR UPDATE',
+        [customerId]
+      );
+      if (custRows.length === 0) {
+        return {
+          ok: false,
+          statusCode: 400,
+          message: 'Assigned customer not found.',
+        };
+      }
+      const availableCredits = round2(parseFloat(custRows[0].credits || 0));
+      if (availableCredits < totalCreditRequired) {
+        return {
+          ok: false,
+          statusCode: 400,
+          message: `Insufficient customer credits (Available: ${availableCredits}, Required: ${totalCreditRequired}).`,
+        };
+      }
+      customerCredits = round2(availableCredits - totalCreditRequired);
+      await runner.execute(
+        'UPDATE customers SET credits = ? WHERE id = ?',
+        [customerCredits, customerId]
+      );
+    }
+
+    return {
+      ok: true,
+      paymentMethod: normalizedLines.length > 1 ? 'Split' : normalizedLines[0].payment_method,
+      splitLines: normalizedLines,
+      splitJson: JSON.stringify(normalizedLines),
+      customerCredits,
+    };
+  }
+
+  // Single payment method
+  const resolvedPayment = await resolvePaymentMethod(paymentMethod, {
+    channel,
+    strict: isCompleted,
+    runner,
+  });
+
+  if (!resolvedPayment.ok) {
+    return {
+      ok: false,
+      statusCode: 400,
+      message: resolvedPayment.message,
+    };
+  }
+
+  const finalMethod = resolvedPayment.name;
+  let customerCredits = null;
+
+  if (isCompleted && finalMethod === 'Credits') {
+    if (!customerId) {
+      return {
+        ok: false,
+        statusCode: 400,
+        message: 'A customer must be assigned to the order to pay using Credits.',
+      };
+    }
+    const [custRows] = await runner.execute(
+      'SELECT id, credits FROM customers WHERE id = ? FOR UPDATE',
+      [customerId]
+    );
+    if (custRows.length === 0) {
+      return {
+        ok: false,
+        statusCode: 400,
+        message: 'Assigned customer not found.',
+      };
+    }
+    const availableCredits = round2(parseFloat(custRows[0].credits || 0));
+    const requiredCredits = round2(payableAmount);
+    if (availableCredits < requiredCredits) {
+      return {
+        ok: false,
+        statusCode: 400,
+        message: `Insufficient customer credits (Available: ${availableCredits}, Required: ${requiredCredits}).`,
+      };
+    }
+    customerCredits = round2(availableCredits - requiredCredits);
+    await runner.execute(
+      'UPDATE customers SET credits = ? WHERE id = ?',
+      [customerCredits, customerId]
+    );
+  }
+
+  return {
+    ok: true,
+    paymentMethod: finalMethod,
+    splitLines: [],
+    splitJson: null,
+    customerCredits,
+  };
+}
+
+/**
+ * Record itemized payment records in `order_payments` table for an order.
+ * Called when an order is Completed. Idempotently cleans up prior records first.
+ */
+async function recordOrderPayments(runner, {
+  orderId,
+  orderNumber,
+  businessId = '100',
+  cashShiftId = null,
+  terminalId = null,
+  paymentMethod = 'Cash',
+  splitLines = [],
+  payableAmount = 0,
+}) {
+  if (!orderId) return;
+
+  // 1. Idempotently remove any prior payment records for this order
+  await runner.execute('DELETE FROM order_payments WHERE order_id = ?', [orderId]);
+
+  const bizId = String(businessId || '100').trim();
+  const shiftId = cashShiftId ? parseInt(cashShiftId, 10) : null;
+  const termId = terminalId ? parseInt(terminalId, 10) : null;
+
+  // 2. If split payment lines exist, insert each line
+  if (Array.isArray(splitLines) && splitLines.length > 0) {
+    for (const line of splitLines) {
+      await runner.execute(
+        `INSERT INTO order_payments
+          (order_id, order_number, business_id, cash_shift_id, terminal_id, payment_method, amount, reference_number)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          orderId,
+          orderNumber,
+          bizId,
+          shiftId,
+          termId,
+          line.payment_method,
+          round2(line.amount),
+          line.reference_number || null,
+        ]
+      );
+    }
+  } else {
+    // 3. Single payment line
+    await runner.execute(
+      `INSERT INTO order_payments
+        (order_id, order_number, business_id, cash_shift_id, terminal_id, payment_method, amount, reference_number)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        orderId,
+        orderNumber,
+        bizId,
+        shiftId,
+        termId,
+        paymentMethod,
+        round2(payableAmount),
+        null,
+      ]
+    );
+  }
 }
 
 /**
@@ -475,6 +809,7 @@ async function createOrder(req, res) {
       customer_name = null,
       customer_phone = null,
       payment_method = 'Cash',
+      split_payments = null,
       terminal_id = null,
       coupon_id = null,
       coupon_code = null,
@@ -569,7 +904,11 @@ async function createOrder(req, res) {
     // Payment method resolution
     const paymentChannel = req._paymentChannel || (req.body && req.body.channel === 'Smart Ordering' ? 'Smart Ordering' : 'POS');
     const strictPayment = statusVal === 'Completed' || paymentChannel === 'Smart Ordering';
-    const rawPaymentInput = req.body.payment_method !== undefined ? req.body.payment_method : (strictPayment ? null : payment_method);
+    const hasSplitInput = (Array.isArray(split_payments) && split_payments.length > 0) ||
+      (typeof split_payments === 'string' && split_payments.trim().startsWith('['));
+    const rawPaymentInput = hasSplitInput
+      ? 'Split'
+      : (req.body.payment_method !== undefined ? req.body.payment_method : (strictPayment ? null : payment_method));
     const resolvedPayment = await resolvePaymentMethod(rawPaymentInput, {
       channel: paymentChannel,
       strict: strictPayment,
@@ -721,34 +1060,29 @@ async function createOrder(req, res) {
       }
     }
 
-    let finalCustomerCredits = resolvedCustomer.customerCredits ?? 0.0;
-    if (statusVal === 'Completed' && (paymentVal === 'Credits' || String(req.body.payment_method).trim().toLowerCase() === 'credits')) {
-      if (!resolvedCustomerId) {
-        await conn.rollback();
-        return res.status(400).json({
-          success: false,
-          message: 'A customer must be assigned to the order to pay using Credits.',
-        });
-      }
-      const [custRows] = await conn.execute(
-        'SELECT id, credits FROM customers WHERE id = ? FOR UPDATE',
-        [resolvedCustomerId]
-      );
-      const availableCredits = parseFloat(custRows[0]?.credits || 0);
-      const requiredCredits = parseFloat(payableAmountVal.toFixed(2));
-      if (availableCredits < requiredCredits) {
-        await conn.rollback();
-        return res.status(400).json({
-          success: false,
-          message: `Insufficient customer credits (Available: ${availableCredits}, Required: ${requiredCredits}).`,
-        });
-      }
-      finalCustomerCredits = parseFloat((availableCredits - requiredCredits).toFixed(2));
-      await conn.execute(
-        'UPDATE customers SET credits = ? WHERE id = ?',
-        [finalCustomerCredits, resolvedCustomerId]
-      );
+    // Validate payments (both single method and split payments) & handle credit deductions
+    const paymentValidation = await validateOrderPayments(conn, {
+      paymentMethod: paymentVal,
+      rawSplitPayments: split_payments,
+      payableAmount: payableAmountVal,
+      customerId: resolvedCustomerId,
+      status: statusVal,
+      channel: paymentChannel,
+    });
+    if (!paymentValidation.ok) {
+      await conn.rollback();
+      return res.status(paymentValidation.statusCode || 400).json({
+        success: false,
+        message: paymentValidation.message,
+      });
     }
+
+    const finalPaymentMethod = paymentValidation.paymentMethod;
+    const splitLines = paymentValidation.splitLines;
+    const splitJson = paymentValidation.splitJson;
+    let finalCustomerCredits = paymentValidation.customerCredits != null
+      ? paymentValidation.customerCredits
+      : (resolvedCustomer.customerCredits ?? 0.0);
 
     // Check if an active KitchenIn order already exists for this DineIn table
     let orderId = null;
@@ -781,6 +1115,7 @@ async function createOrder(req, res) {
             coupon_discount_amount = ?, coupon_deduction_mode = ?,
             customer_id = COALESCE(?, customer_id),
             payment_method = ?,
+            split_payments = ?,
             terminal_id = COALESCE(terminal_id, ?), terminal_name = COALESCE(terminal_name, ?),
             terminal_type = COALESCE(terminal_type, ?),
             user_id = COALESCE(user_id, ?), username = COALESCE(username, ?),
@@ -791,7 +1126,7 @@ async function createOrder(req, res) {
             taxPct, taxAmt, finalGrandTotalVal,
             originalAmountVal, roundOffAmountVal, payableAmountVal,
             appliedCouponId, appliedCouponCode, couponDiscountAmt, couponDeductionMode,
-            resolvedCustomerId, paymentVal,
+            resolvedCustomerId, finalPaymentMethod, splitJson,
             termId, termName, termType, userId, userName,
             cashShiftId,
             orderId,
@@ -821,9 +1156,9 @@ async function createOrder(req, res) {
            applied_coupon_id, applied_coupon_code, coupon_discount_amount, coupon_deduction_mode,
            payment_status, order_status,
            floor_id, floor_name, table_id, table_name, order_type,
-           customer_id, payment_method,
+           customer_id, payment_method, split_payments,
            terminal_id, terminal_name, terminal_type, user_id, username, cash_shift_id)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           finalOrderNum,
           businessId,
@@ -848,7 +1183,8 @@ async function createOrder(req, res) {
           tName,
           typeVal,
           resolvedCustomerId,
-          paymentVal,
+          finalPaymentMethod,
+          splitJson,
           termId,
           termName,
           termType,
@@ -867,6 +1203,20 @@ async function createOrder(req, res) {
          VALUES (?, ?, ?, ?, ?, ?)`,
         [orderId, item.product_id, item.product_name, item.quantity, item.price, item.total]
       );
+    }
+
+    // Record itemized payment breakdown in order_payments if order is Completed
+    if (statusVal === 'Completed') {
+      await recordOrderPayments(conn, {
+        orderId,
+        orderNumber: finalOrderNum,
+        businessId,
+        cashShiftId,
+        terminalId: termId,
+        paymentMethod: finalPaymentMethod,
+        splitLines,
+        payableAmount: payableAmountVal,
+      });
     }
 
     // Consume coupon inventory and write immutable snapshot ONLY when Completed
@@ -1040,7 +1390,8 @@ async function createOrder(req, res) {
         username: userName,
         order_type: typeVal,
         order_status: statusVal,
-        payment_method: paymentVal,
+        payment_method: finalPaymentMethod,
+        split_payments: splitLines.length > 0 ? splitLines : null,
         table_id: tId,
         table_name: tName,
         customer_id: resolvedCustomerId,
@@ -1083,6 +1434,8 @@ async function createOrder(req, res) {
       payable_amount: payableAmountVal,
       order_status: statusVal,
       order_type: typeVal,
+      payment_method: finalPaymentMethod,
+      split_payments: splitLines.length > 0 ? splitLines : null,
       table_name: tName,
       terminal_id: termId,
       terminal_name: termName,
@@ -1117,7 +1470,8 @@ async function createOrder(req, res) {
         customer_id: resolvedCustomerId,
         customer_name: customerVal,
         customer_phone: customerPhoneVal,
-        payment_method: paymentVal,
+        payment_method: finalPaymentMethod,
+        split_payments: splitLines.length > 0 ? splitLines : null,
         items: normalizedItems,
       },
     });
@@ -1229,6 +1583,8 @@ async function getOrders(req, res) {
         [ord.id]
       );
       ord.items = items;
+      const parsedSplit = parseSplitPayments(ord.split_payments);
+      ord.split_payments = parsedSplit.length > 0 ? parsedSplit : null;
     }
 
     await attachKitchenSentItems(orders);
@@ -1401,7 +1757,7 @@ async function updateOrderStatus(req, res) {
       });
     }
 
-    let { order_status, payment_method } = req.body;
+    let { order_status, payment_method, split_payments } = req.body;
 
     if (!order_status || !VALID_STATUSES.includes(order_status)) {
       return res.status(400).json({
@@ -1446,8 +1802,6 @@ async function updateOrderStatus(req, res) {
       }
       nextPaymentMethod = resolvedPayment.name;
     }
-
-    const effectivePaymentMethod = nextPaymentMethod || orderRow.payment_method || 'Cash';
 
     const reqTermIdRaw = req.body?.terminal_id || req.headers['x-terminal-id'];
     const reqTermIdParsed = parseTerminalId(reqTermIdRaw);
@@ -1696,40 +2050,53 @@ async function updateOrderStatus(req, res) {
     }
 
     let finalUpdateCustomerCredits = null;
-    const effectivePayment = nextPaymentMethod || orderRow.payment_method;
-    if (order_status === 'Completed' && (effectivePayment === 'Credits' || String(effectivePayment).trim().toLowerCase() === 'credits')) {
-      const targetCustId = resolvedUpdateCustomerId || orderRow.customer_id;
-      if (!targetCustId) {
-        await conn.rollback();
-        return res.status(400).json({
-          success: false,
-          message: 'A customer must be assigned to the order to pay using Credits.',
-        });
-      }
-      const [custRows] = await conn.execute(
-        'SELECT id, credits FROM customers WHERE id = ? FOR UPDATE',
-        [targetCustId]
-      );
-      const availableCredits = parseFloat(custRows[0]?.credits || 0);
-      const requiredCredits = parseFloat(payableAmount.toFixed(2));
-      if (availableCredits < requiredCredits) {
-        await conn.rollback();
-        return res.status(400).json({
-          success: false,
-          message: `Insufficient customer credits (Available: ${availableCredits}, Required: ${requiredCredits}).`,
-        });
-      }
-      finalUpdateCustomerCredits = parseFloat((availableCredits - requiredCredits).toFixed(2));
-      await conn.execute(
-        'UPDATE customers SET credits = ? WHERE id = ?',
-        [finalUpdateCustomerCredits, targetCustId]
-      );
+    const targetCustId = resolvedUpdateCustomerId || orderRow.customer_id;
+
+    const hasExplicitSplitInBody = split_payments !== undefined;
+    const hasExplicitMethodInBody = payment_method !== undefined && String(payment_method).trim() !== '';
+
+    let rawSplitToValidate = null;
+    let paymentMethodToValidate = null;
+
+    if (hasExplicitSplitInBody) {
+      rawSplitToValidate = split_payments;
+      paymentMethodToValidate = nextPaymentMethod || 'Split';
+    } else if (hasExplicitMethodInBody) {
+      paymentMethodToValidate = nextPaymentMethod;
+      rawSplitToValidate = (nextPaymentMethod === 'Split') ? orderRow.split_payments : null;
+    } else {
+      rawSplitToValidate = orderRow.split_payments;
+      paymentMethodToValidate = rawSplitToValidate ? 'Split' : (orderRow.payment_method || 'Cash');
+    }
+
+    const paymentValidation = await validateOrderPayments(conn, {
+      paymentMethod: paymentMethodToValidate,
+      rawSplitPayments: rawSplitToValidate,
+      payableAmount,
+      customerId: targetCustId,
+      status: order_status,
+      channel: 'POS',
+    });
+    if (!paymentValidation.ok) {
+      await conn.rollback();
+      return res.status(paymentValidation.statusCode || 400).json({
+        success: false,
+        message: paymentValidation.message,
+      });
+    }
+
+    const effectivePaymentMethod = paymentValidation.paymentMethod;
+    const splitLines = paymentValidation.splitLines;
+    const splitJson = paymentValidation.splitJson;
+    if (paymentValidation.customerCredits != null) {
+      finalUpdateCustomerCredits = paymentValidation.customerCredits;
     }
 
     await conn.execute(
       `UPDATE orders
           SET order_status = ?,
-              payment_method = COALESCE(?, payment_method),
+              payment_method = ?,
+              split_payments = ?,
               customer_id = COALESCE(?, customer_id),
               cash_shift_id = COALESCE(?, cash_shift_id),
               subtotal = ?,
@@ -1751,7 +2118,8 @@ async function updateOrderStatus(req, res) {
         WHERE id = ?`,
       [
         order_status,
-        nextPaymentMethod,
+        effectivePaymentMethod,
+        splitJson,
         resolvedUpdateCustomerId,
         attachShiftId,
         nextSubtotal,
@@ -1773,6 +2141,22 @@ async function updateOrderStatus(req, res) {
         orderIdNum,
       ]
     );
+
+    // Record or clear itemized payment breakdown in order_payments
+    if (order_status === 'Completed') {
+      await recordOrderPayments(conn, {
+        orderId: orderIdNum,
+        orderNumber: orderRow.order_number,
+        businessId: orderBusinessId,
+        cashShiftId: attachShiftId,
+        terminalId: actingTermOnUpdate?.id ?? orderRow.terminal_id,
+        paymentMethod: effectivePaymentMethod,
+        splitLines,
+        payableAmount,
+      });
+    } else if (order_status === 'Cancelled') {
+      await conn.execute('DELETE FROM order_payments WHERE order_id = ?', [orderIdNum]);
+    }
 
     // Restore stock if transitioning to Cancelled
     const stockUpdatesOnStatusChange = [];
@@ -1931,6 +2315,7 @@ async function updateOrderStatus(req, res) {
           customer_credits: ord.customer_credits != null ? parseFloat(ord.customer_credits) : finalUpdateCustomerCredits,
           customer_points: ord.customer_points != null ? parseInt(ord.customer_points, 10) : 0,
           payment_method: ord.payment_method,
+          split_payments: parseSplitPayments(ord.split_payments),
           order_type: ord.order_type,
           order_status: order_status,
           terminal_id: broadcastTermId,
@@ -1960,6 +2345,7 @@ async function updateOrderStatus(req, res) {
               table_id: ord.table_id,
               order_status: order_status,
               payment_method: ord.payment_method,
+          split_payments: parseSplitPayments(ord.split_payments),
             });
           }
         }
@@ -1972,6 +2358,7 @@ async function updateOrderStatus(req, res) {
       success: true,
       message: `Order status updated to ${order_status}.`,
       payment_method: effectivePaymentMethod,
+      split_payments: splitLines.length > 0 ? splitLines : (splitJson ? parseSplitPayments(splitJson) : null),
       subtotal: nextSubtotal,
       discount_type: nextDiscountType,
       discount_value: nextDiscountValue,
@@ -2422,6 +2809,17 @@ async function getOrderById(req, res) {
       [id]
     );
     order.items = items;
+    const parsedSplit = parseSplitPayments(order.split_payments);
+    order.split_payments = parsedSplit.length > 0 ? parsedSplit : null;
+
+    // Attach itemized payment records from order_payments
+    const [paymentRows] = await db.execute(
+      'SELECT * FROM order_payments WHERE order_id = ? ORDER BY id ASC',
+      [order.id]
+    );
+    order.order_payments = paymentRows;
+    order.payments = paymentRows;
+
     await attachKitchenSentItems([order]);
     await attachCouponDetails([order]);
     attachRefundSummaries([order]);
@@ -2483,6 +2881,17 @@ async function getActiveOrderByTable(req, res) {
       [order.id]
     );
     order.items = items;
+    const parsedSplit = parseSplitPayments(order.split_payments);
+    order.split_payments = parsedSplit.length > 0 ? parsedSplit : null;
+
+    // Attach itemized payment records from order_payments
+    const [paymentRows] = await db.execute(
+      'SELECT * FROM order_payments WHERE order_id = ? ORDER BY id ASC',
+      [order.id]
+    );
+    order.order_payments = paymentRows;
+    order.payments = paymentRows;
+
     await attachKitchenSentItems([order]);
     await attachCouponDetails([order]);
 
@@ -2508,6 +2917,7 @@ async function appendItemsToTableOrder(req, res) {
 
     const {
       items = [],
+      customer_id = null,
       customer_name = null,
       customer_phone = null,
       payment_method = 'Cash',

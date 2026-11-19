@@ -29,6 +29,40 @@ class ShiftPaymentMethodTotal {
   };
 }
 
+/// Per-payment-method refund breakdown item for a cash register shift / report.
+class ShiftRefundBreakdownItem {
+  final String paymentMethod;
+  final int refundedOrderCount;
+  final int refundCount;
+  final double totalAmount;
+
+  const ShiftRefundBreakdownItem({
+    required this.paymentMethod,
+    this.refundedOrderCount = 0,
+    this.refundCount = 0,
+    required this.totalAmount,
+  });
+
+  factory ShiftRefundBreakdownItem.fromJson(Map<String, dynamic> json) {
+    final rawOrderCount = json['refunded_order_count'] ?? json['order_count'];
+    final rawCount = json['refund_count'];
+    final rawTotal = json['total_amount'] ?? json['refund_amount'];
+    return ShiftRefundBreakdownItem(
+      paymentMethod: json['payment_method']?.toString() ?? 'Cash',
+      refundedOrderCount: rawOrderCount is int ? rawOrderCount : int.tryParse('${rawOrderCount ?? 0}') ?? 0,
+      refundCount: rawCount is int ? rawCount : int.tryParse('${rawCount ?? 0}') ?? 0,
+      totalAmount: rawTotal is num ? rawTotal.toDouble() : double.tryParse('${rawTotal ?? 0}') ?? 0.0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'payment_method': paymentMethod,
+    'refunded_order_count': refundedOrderCount,
+    'refund_count': refundCount,
+    'total_amount': totalAmount,
+  };
+}
+
 /// Represents a cash register shift session for a physical cash drawer.
 class CashShiftModel {
   final int id;
@@ -67,7 +101,9 @@ class CashShiftModel {
   final int liveCashOrderCount;
   final int liveCashRefundCount;
   final int liveCreditsOrderCount;
+  final int totalRefundedOrders;
   final List<ShiftPaymentMethodTotal> paymentBreakdown;
+  final List<ShiftRefundBreakdownItem> refundBreakdown;
 
   // Round-Off and Revenue Metrics
   final double roundOff;
@@ -109,7 +145,9 @@ class CashShiftModel {
     this.liveCashOrderCount = 0,
     this.liveCashRefundCount = 0,
     this.liveCreditsOrderCount = 0,
+    this.totalRefundedOrders = 0,
     this.paymentBreakdown = const [],
+    this.refundBreakdown = const [],
     this.roundOff = 0.0,
     this.roundUp = 0.0,
     this.roundDown = 0.0,
@@ -227,10 +265,17 @@ class CashShiftModel {
       liveCashOrderCount: parseInt(json['live_cash_order_count']),
       liveCashRefundCount: parseInt(json['live_cash_refund_count']),
       liveCreditsOrderCount: parseInt(json['credits_order_count'] ?? json['live_credits_order_count']),
+      totalRefundedOrders: parseInt(json['total_refunded_orders'] ?? json['refunded_order_count']),
       paymentBreakdown: (json['payment_breakdown'] is List)
           ? (json['payment_breakdown'] as List)
               .whereType<Map>()
               .map((e) => ShiftPaymentMethodTotal.fromJson(Map<String, dynamic>.from(e)))
+              .toList()
+          : const [],
+      refundBreakdown: (json['refund_breakdown'] is List)
+          ? (json['refund_breakdown'] as List)
+              .whereType<Map>()
+              .map((e) => ShiftRefundBreakdownItem.fromJson(Map<String, dynamic>.from(e)))
               .toList()
           : const [],
       roundOff: rOff,
@@ -280,7 +325,9 @@ class CashShiftModel {
     'denominations': denominations,
     'opening_notes': openingNotes,
     'closing_notes': closingNotes,
+    'total_refunded_orders': totalRefundedOrders,
     'payment_breakdown': paymentBreakdown.map((e) => e.toJson()).toList(),
+    'refund_breakdown': refundBreakdown.map((e) => e.toJson()).toList(),
   };
 }
 

@@ -2720,6 +2720,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     final isComplete = mode == 'complete';
 
     String selectedPaymentMethod = 'Cash';
+    List<Map<String, dynamic>>? splitPayments;
     if (isComplete) {
       final chosen = await showPaymentMethodSelectionDialog(
         context,
@@ -2730,7 +2731,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         customerCredits: _customerCredits,
       );
       if (chosen == null || !mounted) return;
-      selectedPaymentMethod = chosen;
+      selectedPaymentMethod = chosen.paymentMethod;
+      splitPayments = chosen.splitPayments;
     }
 
     // Subterminal cash gating check before initiating transaction
@@ -2791,6 +2793,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       customerName: _customerName,
       customerPhone: _customerPhone,
       paymentMethod: selectedPaymentMethod,
+      splitPayments: splitPayments,
       couponId: _appliedCoupon?.id,
       couponCode: _appliedCoupon?.couponCode,
     );
@@ -2874,6 +2877,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         customerName: _customerName,
         customerPhone: _customerPhone,
         paymentMethod: isComplete ? selectedPaymentMethod : null,
+        splitPayments: isComplete ? splitPayments : null,
         couponName: couponName,
         couponCode: couponCode,
         couponType: couponType,

@@ -62,16 +62,44 @@ async function computeShiftMetrics(runner, shift, options = {}) {
   const filterTerminalId = hasTerminalFilter ? Number(options.terminalId) : null;
   const scope = buildShiftScope(shift, hasTerminalFilter ? { terminalId: filterTerminalId } : {});
 
-  // 1. Completed sales grouped by payment method
+  // 1. Completed sales grouped by payment method (itemized via order_payments with legacy fallback)
   const [orderRows] = await runner.execute(
-    `SELECT COALESCE(NULLIF(TRIM(payment_method), ''), 'Cash') AS pm,
-            COUNT(*) AS order_count,
-            COALESCE(SUM(grand_total), 0) AS total_amount
-       FROM orders
-      WHERE ${scope.clause}
-        AND order_status = 'Completed'
-      GROUP BY COALESCE(NULLIF(TRIM(payment_method), ''), 'Cash')`,
-    scope.params
+    `SELECT pm,
+            SUM(order_count) AS order_count,
+            COALESCE(SUM(total_amount), 0) AS total_amount
+       FROM (
+         -- Itemized payments recorded in order_payments (includes split tender and completed single payments)
+         SELECT COALESCE(NULLIF(TRIM(op.payment_method), ''), 'Cash') AS pm,
+                COUNT(DISTINCT o.id) AS order_count,
+                COALESCE(SUM(op.amount), 0) AS total_amount
+           FROM (
+             SELECT id
+               FROM orders
+              WHERE ${scope.clause}
+                AND order_status = 'Completed'
+           ) o
+           JOIN order_payments op ON op.order_id = o.id
+          GROUP BY COALESCE(NULLIF(TRIM(op.payment_method), ''), 'Cash')
+
+         UNION ALL
+
+         -- Legacy completed orders without order_payments records
+         SELECT COALESCE(NULLIF(TRIM(o.payment_method), ''), 'Cash') AS pm,
+                COUNT(*) AS order_count,
+                COALESCE(SUM(o.payable_amount), 0) AS total_amount
+           FROM (
+             SELECT id, payment_method, COALESCE(payable_amount, grand_total) AS payable_amount
+               FROM orders
+              WHERE ${scope.clause}
+                AND order_status = 'Completed'
+           ) o
+           LEFT JOIN order_payments op ON op.order_id = o.id
+          WHERE op.id IS NULL
+          GROUP BY COALESCE(NULLIF(TRIM(o.payment_method), ''), 'Cash')
+       ) combined
+      GROUP BY pm
+      ORDER BY total_amount DESC`,
+    [...scope.params, ...scope.params]
   );
 
   let cashSales = 0;
@@ -103,7 +131,7 @@ async function computeShiftMetrics(runner, shift, options = {}) {
     } else if (pm.includes('card')) {
       cardSales = round2(cardSales + amt);
       cardOrderCount += cnt;
-    } else if (pm.includes('upi') || pm.includes('qr')) {
+    } else if (pm.includes('upi') || pm.includes('qr') || pm.includes('pay') || pm.includes('gpay')) {
       upiSales = round2(upiSales + amt);
       upiOrderCount += cnt;
     } else if (pm === 'credits' || pm === 'credit' || pm.includes('credit balance')) {
@@ -117,25 +145,54 @@ async function computeShiftMetrics(runner, shift, options = {}) {
 
   // 2. Completed refunds grouped by refund payment method
   const [refundRows] = await runner.execute(
-    `SELECT LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash'))) AS pm,
+    `SELECT COALESCE(NULLIF(TRIM(MAX(refund_payment_method)), ''), 'Cash') AS raw_pm,
+            LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash'))) AS pm,
             COUNT(*) AS refund_count,
+            COUNT(DISTINCT order_id) AS refunded_order_count,
             COALESCE(SUM(refund_total_amount), 0) AS total_amount
        FROM order_refunds
       WHERE ${scope.clause}
         AND refund_status = 'Completed'
-      GROUP BY LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash')))`,
+      GROUP BY LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash')))
+      ORDER BY total_amount DESC`,
     scope.params
   );
+
+  const [totalRefundedOrdersRow] = await runner.execute(
+    `SELECT COUNT(DISTINCT order_id) AS total_refunded_orders
+       FROM order_refunds
+      WHERE ${scope.clause}
+        AND refund_status = 'Completed'`,
+    scope.params
+  );
+  const totalRefundedOrders = Number(totalRefundedOrdersRow[0]?.total_refunded_orders || 0);
 
   let cashRefunds = 0;
   let cashRefundCount = 0;
   let nonCashRefunds = 0;
   let nonCashRefundCount = 0;
+  const refundBreakdown = [];
 
   for (const row of refundRows) {
-    const pm = String(row.pm || 'cash').toLowerCase();
+    const rawName = String(row.raw_pm || 'Cash').trim();
+    const pm = String(row.pm || rawName).toLowerCase();
+    let displayName = rawName;
+    if (pm === 'cash') displayName = 'Cash';
+    else if (pm.includes('card')) displayName = rawName.toLowerCase().includes('credit') ? 'Card' : rawName;
+    else if (pm === 'upi' || pm === 'gpay' || pm === 'phonepe' || pm === 'paytm') displayName = 'UPI';
+    else if (pm === 'credits' || pm === 'credit') displayName = 'Credits';
+
     const amt = round2(row.total_amount);
     const cnt = Number(row.refund_count || 0);
+    const ordCnt = Number(row.refunded_order_count || cnt);
+
+    refundBreakdown.push({
+      payment_method: displayName,
+      refunded_order_count: ordCnt,
+      refund_count: cnt,
+      total_amount: amt,
+    });
+
     if (pm === 'cash') {
       cashRefunds = round2(cashRefunds + amt);
       cashRefundCount += cnt;
@@ -207,7 +264,14 @@ async function computeShiftMetrics(runner, shift, options = {}) {
       `SELECT COUNT(*) AS cnt FROM orders
         WHERE ${wholeScope.clause}
           AND order_status = 'Completed'
-          AND LOWER(TRIM(COALESCE(NULLIF(payment_method, ''), 'Cash'))) = 'cash'
+          AND (
+            LOWER(TRIM(COALESCE(NULLIF(payment_method, ''), 'Cash'))) = 'cash'
+            OR EXISTS (
+              SELECT 1 FROM order_payments op
+               WHERE op.order_id = orders.id
+                 AND LOWER(TRIM(op.payment_method)) = 'cash'
+            )
+          )
           AND (terminal_id IS NULL OR terminal_id <> ?)`,
       [...wholeScope.params, filterTerminalId]
     );
@@ -244,6 +308,7 @@ async function computeShiftMetrics(runner, shift, options = {}) {
   const [revenueRows] = await runner.execute(
     `SELECT ord.id,
             ord.payment_method,
+            ord.split_payments,
             ord.subtotal,
             ord.discount_amount,
             ord.coupon_discount_amount,
@@ -270,6 +335,7 @@ async function computeShiftMetrics(runner, shift, options = {}) {
        FROM (
          SELECT id,
                 payment_method,
+                split_payments,
                 subtotal,
                 discount_amount,
                 coupon_discount_amount,
@@ -318,6 +384,8 @@ async function computeShiftMetrics(runner, shift, options = {}) {
     non_cash_refund_count: nonCashRefundCount,
     total_refunds: totalRefunds,
     total_refund_count: totalRefundCount,
+    total_refunded_orders: totalRefundedOrders,
+    refund_breakdown: refundBreakdown,
     card_order_count: cardOrderCount,
     upi_order_count: upiOrderCount,
     other_order_count: otherOrderCount,
@@ -418,9 +486,30 @@ function computeZReportRevenueFromOrders(orderRows = []) {
 
     const pm = String(ord.payment_method || '').trim().toLowerCase();
     const isCredits = pm === 'credits' || pm === 'credit' || pm.includes('credit balance');
-    if (isCredits) {
-      const orderNet = isFullyRefunded ? 0 : round2(Math.max(0, remGross - remDiscount - remCoupon + remTax + ro));
-      revCredits = round2(revCredits + orderNet);
+
+    // Calculate customer credits portion (supporting both single payment and split lines)
+    let orderCreditsAmount = 0;
+    if (pm === 'split' || ord.split_payments) {
+      let splitList = [];
+      if (Array.isArray(ord.split_payments)) {
+        splitList = ord.split_payments;
+      } else if (typeof ord.split_payments === 'string' && ord.split_payments.trim()) {
+        try { splitList = JSON.parse(ord.split_payments); } catch (_) { splitList = []; }
+      }
+      if (Array.isArray(splitList) && splitList.length > 0) {
+        for (const line of splitList) {
+          const lineMethod = String(line.payment_method || line.paymentMethod || '').trim().toLowerCase();
+          if (lineMethod === 'credits' || lineMethod === 'credit' || lineMethod.includes('credit balance')) {
+            orderCreditsAmount = round2(orderCreditsAmount + (parseFloat(line.amount) || 0));
+          }
+        }
+      }
+    } else if (isCredits) {
+      orderCreditsAmount = isFullyRefunded ? 0 : round2(Math.max(0, remGross - remDiscount - remCoupon + remTax + ro));
+    }
+
+    if (orderCreditsAmount > 0 && !isFullyRefunded) {
+      revCredits = round2(revCredits + orderCreditsAmount);
     }
 
     if (remCoupon > 0) {
@@ -627,9 +716,11 @@ function formatEnrichedShiftRow(shift, m, selectedTerminal = null) {
     total_order_count: m.total_order_count,
     cash_refund_count: m.cash_refund_count,
     total_refund_count: m.total_refund_count,
+    total_refunded_orders: m.total_refunded_orders,
     total_refunds: m.total_refunds,
     movement_count: m.movement_count,
     payment_breakdown: m.payment_breakdown,
+    refund_breakdown: m.refund_breakdown,
     z_report_revenue: m.z_report_revenue,
   };
 }
@@ -676,6 +767,27 @@ function mergePaymentBreakdowns(breakdowns) {
         total_amount: 0,
       };
       existing.order_count += Number(item.order_count || 0);
+      existing.total_amount = round2(existing.total_amount + round2(item.total_amount));
+      map.set(key, existing);
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => b.total_amount - a.total_amount);
+}
+
+function mergeRefundBreakdowns(breakdowns) {
+  const map = new Map();
+  for (const list of breakdowns) {
+    for (const item of list || []) {
+      const name = String(item.payment_method || 'Cash').trim();
+      const key = name.toLowerCase();
+      const existing = map.get(key) || {
+        payment_method: name,
+        refunded_order_count: 0,
+        refund_count: 0,
+        total_amount: 0,
+      };
+      existing.refunded_order_count += Number(item.refunded_order_count ?? item.order_count ?? item.refund_count ?? 0);
+      existing.refund_count += Number(item.refund_count || 0);
       existing.total_amount = round2(existing.total_amount + round2(item.total_amount));
       map.set(key, existing);
     }
@@ -799,6 +911,8 @@ async function getCurrentShift(req, res) {
         gross_sales: m.gross_sales,
         net_sales: m.net_sales,
         total_refunds: m.total_refunds,
+        total_refunded_orders: m.total_refunded_orders,
+        refund_breakdown: m.refund_breakdown,
         expected_cash: m.expected_cash,
         cash_order_count: m.cash_order_count,
         card_order_count: m.card_order_count,
@@ -1624,7 +1738,7 @@ async function getShiftDetails(req, res) {
 
     // Orders linked or within unlinked shift window
     const [orders] = await db.execute(
-      `SELECT id, order_number, order_type, payment_method, grand_total, order_status,
+      `SELECT id, order_number, order_type, payment_method, split_payments, grand_total, order_status,
               original_amount, round_off_amount, payable_amount,
               terminal_id, terminal_name, terminal_type, created_at, username
          FROM orders
@@ -1632,6 +1746,12 @@ async function getShiftDetails(req, res) {
         ORDER BY id ASC`,
       scope.params
     );
+
+    for (const ord of orders) {
+      if (typeof ord.split_payments === 'string' && ord.split_payments.trim()) {
+        try { ord.split_payments = JSON.parse(ord.split_payments); } catch (_) { ord.split_payments = null; }
+      }
+    }
 
     // Refunds linked or within unlinked shift window
     const [refunds] = await db.execute(
@@ -1670,6 +1790,8 @@ async function getShiftDetails(req, res) {
         non_cash_refund_count: m.non_cash_refund_count,
         total_refunds: m.total_refunds,
         total_refund_count: m.total_refund_count,
+        total_refunded_orders: m.total_refunded_orders,
+        refund_breakdown: m.refund_breakdown,
         card_sales: m.total_card_sales,
         card_order_count: m.card_order_count,
         upi_sales: m.total_upi_sales,
@@ -1774,6 +1896,8 @@ async function getShiftSummary(req, res) {
         non_cash_refund_count: m.non_cash_refund_count,
         total_refunds: m.total_refunds,
         total_refund_count: m.total_refund_count,
+        total_refunded_orders: m.total_refunded_orders,
+        refund_breakdown: m.refund_breakdown,
         card_sales: m.total_card_sales,
         card_order_count: m.card_order_count,
         upi_sales: m.total_upi_sales,
@@ -1860,8 +1984,14 @@ async function getDailyConsolidated(req, res) {
     let totalActualCash = 0;
     let totalDiscrepancy = 0;
     let closedShiftsCount = 0;
+    let dailyTotalRefundedOrders = 0;
+    const shiftRefundBreakdowns = [];
+    const shiftBreakdowns = [];
 
     for (const s of shifts) {
+      dailyTotalRefundedOrders += Number(s.total_refunded_orders || 0);
+      if (s.refund_breakdown) shiftRefundBreakdowns.push(s.refund_breakdown);
+      if (s.payment_breakdown) shiftBreakdowns.push(s.payment_breakdown);
       totalOpeningFloat = round2(totalOpeningFloat + round2(s.opening_float));
       totalCashIn = round2(totalCashIn + round2(s.total_cash_in));
       totalCashOut = round2(totalCashOut + round2(s.total_cash_out));
@@ -1884,6 +2014,8 @@ async function getDailyConsolidated(req, res) {
 
     const shiftZRevenues = shifts.map((s) => s.z_report_revenue).filter(Boolean);
     const dailyZRevenue = mergeZReportRevenues(shiftZRevenues);
+    const mergedDailyBreakdown = mergePaymentBreakdowns(shiftBreakdowns);
+    const mergedDailyRefundBreakdown = mergeRefundBreakdowns(shiftRefundBreakdowns);
 
     return res.status(200).json({
       success: true,
@@ -1899,6 +2031,9 @@ async function getDailyConsolidated(req, res) {
         total_cash_sales: totalCashSales,
         total_cash_refunds: totalCashRefunds,
         total_refunds: totalRefunds,
+        total_refunded_orders: dailyTotalRefundedOrders,
+        refund_breakdown: mergedDailyRefundBreakdown,
+        payment_breakdown: mergedDailyBreakdown,
         total_card_sales: totalCardSales,
         total_upi_sales: totalUpiSales,
         total_credits_sales: totalCreditsSales,
@@ -1995,6 +2130,7 @@ async function getTerminalShiftReport(req, res) {
       let otherOrderCount = 0;
       let totalRefunds = 0;
       let refundCount = 0;
+      let totalRefundedOrders = 0;
       let grossSales = 0;
       let netSales = 0;
       let expectedCash = 0;
@@ -2002,6 +2138,7 @@ async function getTerminalShiftReport(req, res) {
       let movementCount = 0;
       let activeShiftCount = 0;
       const shiftBreakdowns = [];
+      const shiftRefundBreakdowns = [];
       const shiftZRevenues = [];
 
       for (const rawShift of rawShifts) {
@@ -2036,12 +2173,14 @@ async function getTerminalShiftReport(req, res) {
         otherOrderCount += m.other_order_count;
         totalRefunds = round2(totalRefunds + m.total_refunds);
         refundCount += m.total_refund_count;
+        totalRefundedOrders += Number(m.total_refunded_orders || 0);
         grossSales = round2(grossSales + m.gross_sales);
         netSales = round2(netSales + m.net_sales);
         expectedCash = round2(expectedCash + m.expected_cash);
         orderCount += m.total_order_count;
         movementCount += m.movement_count;
         shiftBreakdowns.push(m.payment_breakdown);
+        if (m.refund_breakdown) shiftRefundBreakdowns.push(m.refund_breakdown);
         if (m.z_report_revenue) shiftZRevenues.push(m.z_report_revenue);
 
         termShifts.push({
@@ -2058,6 +2197,7 @@ async function getTerminalShiftReport(req, res) {
       const nonCashSales = round2(cardSales + upiSales + creditsSales + otherSales);
       const nonCashOrderCount = cardOrderCount + upiOrderCount + creditsOrderCount + otherOrderCount;
       const mergedBreakdown = mergePaymentBreakdowns(shiftBreakdowns);
+      const mergedRefundBreakdown = mergeRefundBreakdowns(shiftRefundBreakdowns);
       const mergedZRevenue = mergeZReportRevenues(shiftZRevenues);
 
       terminalReports.push({
@@ -2094,6 +2234,7 @@ async function getTerminalShiftReport(req, res) {
           non_cash_sales: nonCashSales,
           non_cash_order_count: nonCashOrderCount,
           total_refunds: totalRefunds,
+          total_refunded_orders: totalRefundedOrders,
           gross_sales: grossSales,
           net_sales: netSales,
           round_off: mergedZRevenue.round_off,
@@ -2104,6 +2245,7 @@ async function getTerminalShiftReport(req, res) {
           z_report_revenue: mergedZRevenue,
           expected_cash: expectedCash,
           payment_breakdown: mergedBreakdown,
+          refund_breakdown: mergedRefundBreakdown,
         },
         shifts: termShifts,
       });
@@ -2141,7 +2283,7 @@ async function getTerminalShiftReport(req, res) {
 
         const scope = buildShiftScope(rawShift, { terminalId: selectedTerminal.id });
         const [ordRows] = await db.execute(
-          `SELECT id, order_number, order_type, payment_method, grand_total, order_status,
+          `SELECT id, order_number, order_type, payment_method, split_payments, grand_total, order_status,
                   original_amount, round_off_amount, payable_amount,
                   terminal_id, terminal_name, terminal_type, created_at, username
              FROM orders
@@ -2152,6 +2294,9 @@ async function getTerminalShiftReport(req, res) {
         for (const ord of ordRows) {
           if (!seenOrderIds.has(ord.id)) {
             seenOrderIds.add(ord.id);
+            if (typeof ord.split_payments === 'string' && ord.split_payments.trim()) {
+              try { ord.split_payments = JSON.parse(ord.split_payments); } catch (_) { ord.split_payments = null; }
+            }
             selectedOrders.push({
               ...ord,
               shift_id: rawShift.id,
@@ -2228,6 +2373,7 @@ module.exports = {
   computeShiftMetrics,
   computeZReportRevenueFromOrders,
   mergeZReportRevenues,
+  mergeRefundBreakdowns,
   buildShiftScope,
   getActiveShiftFromCache,
   setActiveShiftInCache,

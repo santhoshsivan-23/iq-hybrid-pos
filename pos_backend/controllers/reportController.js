@@ -73,17 +73,46 @@ async function getTodaysReport(req, res) {
 
       const { startDate, endDate, startDt, endDt, isRange, label } = range;
 
-      // 1. All Completed orders on targetDate across all terminals/shifts
+      // 1. All Completed orders on targetDate across all terminals/shifts (itemized via order_payments with legacy fallback)
       const [orderRows] = await db.execute(
-        `SELECT COALESCE(NULLIF(TRIM(payment_method), ''), 'Cash') AS pm,
-              COUNT(*) AS order_count,
-              COALESCE(SUM(grand_total), 0) AS total_amount
-         FROM orders
-        WHERE business_id = ?
-          AND order_status = 'Completed'
-          AND created_at >= ? AND created_at <= ?
-        GROUP BY COALESCE(NULLIF(TRIM(payment_method), ''), 'Cash')`,
-        [businessId, startDt, endDt]
+        `SELECT pm,
+                SUM(order_count) AS order_count,
+                COALESCE(SUM(total_amount), 0) AS total_amount
+           FROM (
+             -- Itemized payments recorded in order_payments (includes split tender and completed single payments)
+             SELECT COALESCE(NULLIF(TRIM(op.payment_method), ''), 'Cash') AS pm,
+                    COUNT(DISTINCT o.id) AS order_count,
+                    COALESCE(SUM(op.amount), 0) AS total_amount
+               FROM (
+                 SELECT id
+                   FROM orders
+                  WHERE business_id = ?
+                    AND order_status = 'Completed'
+                    AND created_at >= ? AND created_at <= ?
+               ) o
+               JOIN order_payments op ON op.order_id = o.id
+              GROUP BY COALESCE(NULLIF(TRIM(op.payment_method), ''), 'Cash')
+
+             UNION ALL
+
+             -- Legacy completed orders without order_payments records
+             SELECT COALESCE(NULLIF(TRIM(o.payment_method), ''), 'Cash') AS pm,
+                    COUNT(*) AS order_count,
+                    COALESCE(SUM(o.payable_amount), 0) AS total_amount
+               FROM (
+                 SELECT id, payment_method, COALESCE(payable_amount, grand_total) AS payable_amount
+                   FROM orders
+                  WHERE business_id = ?
+                    AND order_status = 'Completed'
+                    AND created_at >= ? AND created_at <= ?
+               ) o
+               LEFT JOIN order_payments op ON op.order_id = o.id
+              WHERE op.id IS NULL
+              GROUP BY COALESCE(NULLIF(TRIM(o.payment_method), ''), 'Cash')
+           ) combined
+          GROUP BY pm
+          ORDER BY total_amount DESC`,
+        [businessId, startDt, endDt, businessId, startDt, endDt]
       );
 
       let cashSales = 0;
@@ -116,7 +145,7 @@ async function getTodaysReport(req, res) {
         } else if (pm.includes('card')) {
           cardSales = round2(cardSales + amt);
           cardOrderCount += cnt;
-        } else if (pm.includes('upi') || pm.includes('qr')) {
+        } else if (pm.includes('upi') || pm.includes('qr') || pm.includes('pay') || pm.includes('gpay')) {
           upiSales = round2(upiSales + amt);
           upiOrderCount += cnt;
         } else if (pm === 'credits' || pm === 'credit' || pm.includes('credit balance')) {
@@ -130,26 +159,56 @@ async function getTodaysReport(req, res) {
 
       // 2. All Completed refunds on targetDate across all terminals/shifts
       const [refundRows] = await db.execute(
-        `SELECT LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash'))) AS pm,
-              COUNT(*) AS refund_count,
-              COALESCE(SUM(refund_total_amount), 0) AS total_amount
-         FROM order_refunds
-        WHERE business_id = ?
-          AND refund_status = 'Completed'
-          AND created_at >= ? AND created_at <= ?
-        GROUP BY LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash')))`,
+        `SELECT COALESCE(NULLIF(TRIM(MAX(refund_payment_method)), ''), 'Cash') AS raw_pm,
+                LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash'))) AS pm,
+                COUNT(*) AS refund_count,
+                COUNT(DISTINCT order_id) AS refunded_order_count,
+                COALESCE(SUM(refund_total_amount), 0) AS total_amount
+           FROM order_refunds
+          WHERE business_id = ?
+            AND refund_status = 'Completed'
+            AND created_at >= ? AND created_at <= ?
+          GROUP BY LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash')))
+          ORDER BY total_amount DESC`,
         [businessId, startDt, endDt]
       );
+
+      const [totalRefundedOrdersRow] = await db.execute(
+        `SELECT COUNT(DISTINCT order_id) AS total_refunded_orders
+           FROM order_refunds
+          WHERE business_id = ?
+            AND refund_status = 'Completed'
+            AND created_at >= ? AND created_at <= ?`,
+        [businessId, startDt, endDt]
+      );
+      const totalRefundedOrders = Number(totalRefundedOrdersRow[0]?.total_refunded_orders || 0);
 
       let cashRefunds = 0;
       let cashRefundCount = 0;
       let nonCashRefunds = 0;
       let nonCashRefundCount = 0;
+      const refundBreakdown = [];
 
       for (const row of refundRows) {
-        const pm = String(row.pm || 'cash').toLowerCase();
+        const rawName = String(row.raw_pm || 'Cash').trim();
+        const pm = String(row.pm || rawName).toLowerCase();
+        let displayName = rawName;
+        if (pm === 'cash') displayName = 'Cash';
+        else if (pm.includes('card')) displayName = rawName.toLowerCase().includes('credit') ? 'Card' : rawName;
+        else if (pm === 'upi' || pm === 'gpay' || pm === 'phonepe' || pm === 'paytm') displayName = 'UPI';
+        else if (pm === 'credits' || pm === 'credit') displayName = 'Credits';
+
         const amt = round2(row.total_amount);
         const cnt = Number(row.refund_count || 0);
+        const ordCnt = Number(row.refunded_order_count || cnt);
+
+        refundBreakdown.push({
+          payment_method: displayName,
+          refunded_order_count: ordCnt,
+          refund_count: cnt,
+          total_amount: amt,
+        });
+
         if (pm === 'cash') {
           cashRefunds = round2(cashRefunds + amt);
           cashRefundCount += cnt;
@@ -218,6 +277,7 @@ async function getTodaysReport(req, res) {
       const [revenueRows] = await db.execute(
         `SELECT ord.id,
               ord.payment_method,
+              ord.split_payments,
               ord.subtotal,
               ord.discount_amount,
               ord.coupon_discount_amount,
@@ -244,6 +304,7 @@ async function getTodaysReport(req, res) {
          FROM (
            SELECT id,
                   payment_method,
+                  split_payments,
                   subtotal,
                   discount_amount,
                   coupon_discount_amount,
@@ -301,6 +362,8 @@ async function getTodaysReport(req, res) {
           non_cash_refund_count: nonCashRefundCount,
           total_refunds: totalRefunds,
           total_refund_count: totalRefundCount,
+          total_refunded_orders: totalRefundedOrders,
+          refund_breakdown: refundBreakdown,
           card_sales: cardSales,
           card_order_count: cardOrderCount,
           upi_sales: upiSales,
@@ -564,6 +627,8 @@ async function getHourlyReport(req, res) {
          COALESCE(SUM(GREATEST(0, COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0))), 0) AS coupon,
          COALESCE(SUM(
            CASE
+             WHEN EXISTS (SELECT 1 FROM order_payments op WHERE op.order_id = orders.id)
+             THEN (SELECT COALESCE(SUM(op.amount), 0) FROM order_payments op WHERE op.order_id = orders.id AND LOWER(TRIM(op.payment_method)) IN ('credits', 'credit', 'credit balance'))
              WHEN LOWER(TRIM(COALESCE(payment_method, ''))) IN ('credits', 'credit', 'credit balance')
              THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0))
              ELSE 0

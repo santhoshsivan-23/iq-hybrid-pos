@@ -1463,6 +1463,75 @@ async function ensureProductSyncTrackingSchema() {
   }
 }
 
+/**
+ * Split Payments Architecture:
+ *
+ * 1. Ensures `orders.split_payments JSON NULL` exists for convenient JSON reads and API responses.
+ * 2. Ensures `order_payments` table exists for structured, itemized split payments
+ *    and exact SQL aggregation (e.g. cash drawer, shift summaries, and payment reports).
+ */
+async function ensureSplitPaymentsSchema() {
+  try {
+    if (await tableExists('orders')) {
+      await ensureColumn('orders', 'split_payments', 'JSON NULL');
+    }
+
+    if (!(await tableExists('order_payments'))) {
+      await db.query(`
+        CREATE TABLE order_payments (
+          id               INT AUTO_INCREMENT PRIMARY KEY,
+          order_id         INT NOT NULL,
+          order_number     VARCHAR(50) NOT NULL,
+          business_id      VARCHAR(50) NOT NULL DEFAULT '100',
+          cash_shift_id    INT NULL,
+          terminal_id      INT NULL,
+          payment_method   VARCHAR(100) NOT NULL,
+          amount           DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          reference_number VARCHAR(100) NULL,
+          created_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          KEY idx_order_payments_order (order_id),
+          KEY idx_order_payments_ord_num (order_number),
+          KEY idx_order_payments_shift (cash_shift_id),
+          KEY idx_order_payments_terminal (terminal_id),
+          KEY idx_order_payments_method (payment_method),
+          KEY idx_order_payments_business_created (business_id, created_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+      `);
+      console.log('🛠️  Created table order_payments');
+    } else {
+      await ensureColumn('order_payments', 'order_id', 'INT NOT NULL');
+      await ensureColumn('order_payments', 'order_number', 'VARCHAR(50) NOT NULL');
+      await ensureColumn('order_payments', 'business_id', "VARCHAR(50) NOT NULL DEFAULT '100'");
+      await ensureColumn('order_payments', 'cash_shift_id', 'INT NULL');
+      await ensureColumn('order_payments', 'terminal_id', 'INT NULL');
+      await ensureColumn('order_payments', 'payment_method', 'VARCHAR(100) NOT NULL');
+      await ensureColumn('order_payments', 'amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('order_payments', 'reference_number', 'VARCHAR(100) NULL');
+      await ensureColumn('order_payments', 'created_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP');
+
+      await ensureIndex('order_payments', 'idx_order_payments_order', 'order_id');
+      await ensureIndex('order_payments', 'idx_order_payments_ord_num', 'order_number');
+      await ensureIndex('order_payments', 'idx_order_payments_shift', 'cash_shift_id');
+      await ensureIndex('order_payments', 'idx_order_payments_terminal', 'terminal_id');
+      await ensureIndex('order_payments', 'idx_order_payments_method', 'payment_method');
+      await ensureIndex('order_payments', 'idx_order_payments_business_created', 'business_id, created_at');
+    }
+
+    // Ensure foreign key onto orders(id) with CASCADE delete
+    try {
+      await ensureForeignKey(
+        'order_payments',
+        'fk_order_payments_order',
+        '(order_id) REFERENCES orders(id) ON DELETE CASCADE'
+      );
+    } catch (fkErr) {
+      console.warn('⚠️  Could not add fk_order_payments_order:', fkErr.message);
+    }
+  } catch (error) {
+    console.error('⚠️  ensureSplitPaymentsSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -1486,6 +1555,7 @@ module.exports = {
   ensurePrintersSchema,
   ensurePrinterGroupsSchema,
   ensureProductSyncTrackingSchema,
+  ensureSplitPaymentsSchema,
 };
 
 

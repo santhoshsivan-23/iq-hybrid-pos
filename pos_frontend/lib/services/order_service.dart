@@ -107,6 +107,7 @@ class OrderService {
     String? customerName,
     String? customerPhone,
     String paymentMethod = 'Cash',
+    List<Map<String, dynamic>>? splitPayments,
     int? couponId,
     String? couponCode,
     int? shiftId,
@@ -149,6 +150,8 @@ class OrderService {
               if (customerPhone != null && customerPhone.trim().isNotEmpty)
                 'customer_phone': customerPhone.trim(),
               'payment_method': paymentMethod,
+              if (splitPayments != null && splitPayments.isNotEmpty)
+                'split_payments': splitPayments,
               if (couponId != null && couponId > 0) 'coupon_id': couponId,
               if (couponCode != null && couponCode.trim().isNotEmpty)
                 'coupon_code': couponCode.trim().toUpperCase(),
@@ -542,6 +545,7 @@ class OrderService {
     int orderId,
     String newStatus, {
     String? paymentMethod,
+    List<Map<String, dynamic>>? splitPayments,
     String? discountType,
     double? discountValue,
     int? couponId,
@@ -575,6 +579,8 @@ class OrderService {
                 'shift_id': activeShiftId,
               if (paymentMethod != null && paymentMethod.trim().isNotEmpty)
                 'payment_method': paymentMethod.trim(),
+              if (splitPayments != null && splitPayments.isNotEmpty)
+                'split_payments': splitPayments,
               if (currentTerminal != null) 'terminal_id': currentTerminal.id,
               'discount_type': ?discountType,
               'discount_value': ?discountValue,

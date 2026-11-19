@@ -282,10 +282,30 @@ class OrderPdfService {
             ),
           ),
           if (paymentMethod != null && paymentMethod.isNotEmpty)
-            pw.Row(
+            pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
               children: [
-                pw.Text('Payment: ', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10, color: textDark)),
-                pw.Text(paymentMethod.toUpperCase(), style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10, color: darkGreen)),
+                pw.Row(
+                  children: [
+                    pw.Text('Payment: ', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10, color: textDark)),
+                    pw.Text(
+                      (receiptOrder?.isSplitPayment == true ? 'SPLIT' : paymentMethod).toUpperCase(),
+                      style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10, color: darkGreen),
+                    ),
+                  ],
+                ),
+                if (receiptOrder?.isSplitPayment == true && receiptOrder?.splitPayments != null)
+                  ...receiptOrder!.splitPayments!.map((split) {
+                    final name = split['payment_method']?.toString().trim() ?? split['method']?.toString().trim() ?? 'Other';
+                    final amt = AppConstants.parseDouble(split['amount']);
+                    return pw.Padding(
+                      padding: const pw.EdgeInsets.only(left: 6, top: 2),
+                      child: pw.Text(
+                        '• $name: ₹${amt.toStringAsFixed(2)}',
+                        style: pw.TextStyle(fontSize: 8.5, color: textDark),
+                      ),
+                    );
+                  }),
               ],
             ),
         ],

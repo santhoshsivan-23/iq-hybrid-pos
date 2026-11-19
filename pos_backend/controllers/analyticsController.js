@@ -250,18 +250,41 @@ async function getAnalyticsData(req, res) {
         LIMIT 5`,
         [startDateTime, endDateTime]
       ),
-      // 6. Payment Method Breakdown — uses idx_orders_payment_created
+      // 6. Payment Method Breakdown — aggregates itemized tender from order_payments with legacy fallback
       db.execute(
-        `SELECT
-          COALESCE(payment_method, 'Cash') as payment_method,
-          COUNT(*) as transaction_count,
-          COALESCE(SUM(GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0))), 0) as total_amount
-        FROM orders
-        WHERE created_at >= ? AND created_at <= ?
-          AND order_status = 'Completed'
-        GROUP BY COALESCE(payment_method, 'Cash')
-        ORDER BY total_amount DESC`,
-        [startDateTime, endDateTime]
+        `SELECT pm AS payment_method,
+                SUM(transaction_count) AS transaction_count,
+                COALESCE(SUM(total_amount), 0) AS total_amount
+           FROM (
+             -- Itemized tender recorded in order_payments (includes split tender and completed single payments)
+             SELECT COALESCE(NULLIF(TRIM(op.payment_method), ''), 'Cash') AS pm,
+                    COUNT(DISTINCT o.id) AS transaction_count,
+                    COALESCE(SUM(op.amount), 0) AS total_amount
+               FROM (
+                 SELECT id
+                   FROM orders
+                  WHERE created_at >= ? AND created_at <= ?
+                    AND order_status = 'Completed'
+               ) o
+               JOIN order_payments op ON op.order_id = o.id
+              GROUP BY COALESCE(NULLIF(TRIM(op.payment_method), ''), 'Cash')
+
+             UNION ALL
+
+             -- Legacy completed orders without order_payments records
+             SELECT COALESCE(NULLIF(TRIM(o.payment_method), ''), 'Cash') AS pm,
+                    COUNT(*) AS transaction_count,
+                    COALESCE(SUM(GREATEST(0, o.grand_total - COALESCE(o.total_refunded_amount, 0))), 0) AS total_amount
+               FROM orders o
+               LEFT JOIN order_payments op ON op.order_id = o.id
+              WHERE o.created_at >= ? AND o.created_at <= ?
+                AND o.order_status = 'Completed'
+                AND op.id IS NULL
+              GROUP BY COALESCE(NULLIF(TRIM(o.payment_method), ''), 'Cash')
+           ) combined
+          GROUP BY pm
+          ORDER BY total_amount DESC`,
+        [startDateTime, endDateTime, startDateTime, endDateTime]
       ),
       // 7. Order Type Breakdown — uses idx_orders_type_created
       db.execute(

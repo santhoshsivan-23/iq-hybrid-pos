@@ -456,8 +456,19 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                       ],
 
                       if (order.paymentMethod != null &&
-                          order.paymentMethod!.trim().isNotEmpty)
-                        _totalRow('Payment', order.paymentMethod!.trim()),
+                          order.paymentMethod!.trim().isNotEmpty) ...[
+                        if (order.isSplitPayment &&
+                            order.splitPayments != null &&
+                            order.splitPayments!.isNotEmpty) ...[
+                          _totalRow('Payment', 'Split'),
+                          for (final split in order.splitPayments!)
+                            _totalRow(
+                              '  ${split['payment_method']?.toString().trim() ?? split['method']?.toString().trim() ?? 'Other'}',
+                              formatCurrency(AppConstants.parseDouble(split['amount'])),
+                            ),
+                        ] else
+                          _totalRow('Payment', order.paymentMethod!.trim()),
+                      ],
 
                       _sep(),
 

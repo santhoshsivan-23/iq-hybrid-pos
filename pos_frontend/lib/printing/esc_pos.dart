@@ -579,8 +579,21 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
     }
   }
   if (order.paymentMethod != null && order.paymentMethod!.trim().isNotEmpty) {
-    parts.add(
-        _bytes('${padLine('Payment', order.paymentMethod!.trim(), width)}\n'));
+    if (order.isSplitPayment &&
+        order.splitPayments != null &&
+        order.splitPayments!.isNotEmpty) {
+      parts.add(_bytes('${padLine('Payment', 'Split', width)}\n'));
+      for (final split in order.splitPayments!) {
+        final mName = split['payment_method']?.toString().trim() ??
+            split['method']?.toString().trim() ??
+            'Other';
+        final amt = double.tryParse(split['amount']?.toString() ?? '') ?? 0.0;
+        parts.add(_bytes('${padLine('  $mName', formatMoney(amt), width)}\n'));
+      }
+    } else {
+      parts.add(
+          _bytes('${padLine('Payment', order.paymentMethod!.trim(), width)}\n'));
+    }
   }
   parts.addAll([
     sep,
@@ -1245,6 +1258,41 @@ List<ThermalReceiptLine> buildShiftZReportLines({
       )));
     }
   }
+
+  // --- TOTAL REFUNDS ---
+  final rawRefundBreakdown = summary['refund_breakdown'];
+  final refundBreakdownList = rawRefundBreakdown is List
+      ? rawRefundBreakdown.whereType<Map>().toList()
+      : <Map>[];
+  final nonCashRefunds = parseNum(summary['non_cash_refunds']);
+  final nonCashRefundCnt = parseCount(summary['non_cash_refund_count']);
+  final totalRefundCnt = parseCount(summary['total_refund_count']);
+  final totalRefundedOrders = parseCount(summary['total_refunded_orders'] ??
+      summary['refunded_order_count'] ??
+      summary['total_refund_count'] ??
+      totalRefundCnt);
+
+  lines.add(ThermalReceiptLine(sep, isSeparator: true));
+  lines.add(const ThermalReceiptLine('--- TOTAL REFUNDS ---', bold: true));
+  lines.add(ThermalReceiptLine(padLine('Total Refunded Orders:', '$totalRefundedOrders', width)));
+  if (refundBreakdownList.isNotEmpty) {
+    for (final item in refundBreakdownList) {
+      final pm = item['payment_method']?.toString() ?? 'Cash';
+      final cnt = parseCount(item['refunded_order_count'] ?? item['order_count'] ?? item['refund_count']);
+      final amt = parseNum(item['total_amount'] ?? item['refund_amount']);
+      lines.add(ThermalReceiptLine(padLine('$pm ($cnt orders):', formatRs(amt), width)));
+    }
+  } else if (totalRefunds > 0) {
+    if (cashRefunds > 0) {
+      lines.add(ThermalReceiptLine(padLine('Cash ($cashRefundCnt orders):', formatRs(cashRefunds), width)));
+    }
+    if (nonCashRefunds > 0) {
+      lines.add(ThermalReceiptLine(padLine('Non-Cash ($nonCashRefundCnt orders):', formatRs(nonCashRefunds), width)));
+    }
+  } else {
+    lines.add(const ThermalReceiptLine('No refunds recorded'));
+  }
+  lines.add(ThermalReceiptLine(padLine('Total Refund Amount:', formatRs(totalRefunds), width), bold: true));
 
   if (includeDetailedRevenue) {
     final rawZRev = summary['z_report_revenue'];

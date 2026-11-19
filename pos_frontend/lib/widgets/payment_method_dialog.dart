@@ -1,18 +1,66 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/settings_service.dart';
 import '../utils/currency.dart';
 
+/// Result returned by [PaymentMethodSelectionDialog].
+///
+/// For standard single tender transactions, [paymentMethod] holds the chosen
+/// payment method name (e.g. 'Cash', 'Card', 'UPI') and [splitPayments] is `null`.
+/// For split payments across multiple tenders, [paymentMethod] is `'Split'` and
+/// [splitPayments] contains the breakdown of each tender line, e.g.:
+/// `[ {'payment_method': 'Google Pay', 'amount': 10.0}, {'payment_method': 'Cash', 'amount': 40.0} ]`.
+class PaymentSelectionResult {
+  final String paymentMethod;
+  final List<Map<String, dynamic>>? splitPayments;
+
+  const PaymentSelectionResult({
+    required this.paymentMethod,
+    this.splitPayments,
+  });
+
+  bool get isSplit =>
+      paymentMethod.toLowerCase() == 'split' &&
+      splitPayments != null &&
+      splitPayments!.isNotEmpty;
+
+  @override
+  String toString() => paymentMethod;
+}
+
+/// Helper model for an individual line in Split Payment mode.
+class _SplitPaymentLine {
+  String method;
+  final TextEditingController controller;
+  final FocusNode focusNode;
+
+  _SplitPaymentLine({
+    required this.method,
+    required double initialAmount,
+  })  : controller = TextEditingController(
+          text: initialAmount > 0 ? initialAmount.toStringAsFixed(2) : '',
+        ),
+        focusNode = FocusNode();
+
+  double get amount => double.tryParse(controller.text.trim()) ?? 0.0;
+
+  void dispose() {
+    controller.dispose();
+    focusNode.dispose();
+  }
+}
+
 /// Opens a modal dialog requiring the operator to select a POS payment type
-/// before completing an order.
+/// before completing an order, with full support for Split Payments.
 ///
 /// Payment options are read from local [SharedPreferences] populated by the
 /// Sync Settings API (no repeated `/api/payment-methods` API calls during order
 /// completion), fetching from the Admin Panel (`GET /api/payment-methods?enabled_only=true&channel=pos`)
 /// only when no synced payment types are present locally yet or when explicitly
-/// refreshed. Returns the canonical payment method name, or `null` if cancelled.
-Future<String?> showPaymentMethodSelectionDialog(
+/// refreshed. Returns a [PaymentSelectionResult], or `null` if cancelled.
+Future<PaymentSelectionResult?> showPaymentMethodSelectionDialog(
   BuildContext context, {
   String? orderNumber,
   String? subtitle,
@@ -21,7 +69,7 @@ Future<String?> showPaymentMethodSelectionDialog(
   String? customerName,
   double? customerCredits,
 }) {
-  return showDialog<String>(
+  return showDialog<PaymentSelectionResult>(
     context: context,
     barrierDismissible: false,
     builder: (ctx) => PaymentMethodSelectionDialog(
@@ -93,16 +141,33 @@ class _PaymentMethodSelectionDialogState
   List<Map<String, dynamic>> _methods = const [];
   String? _selectedName;
 
+  // Split payment state
+  bool _isSplitMode = false;
+  final List<_SplitPaymentLine> _splitLines = [];
+
   @override
   void initState() {
     super.initState();
     _loadPosPaymentMethods();
   }
 
+  @override
+  void dispose() {
+    for (final line in _splitLines) {
+      line.dispose();
+    }
+    super.dispose();
+  }
+
   static bool _isCreditsMethod(Map<String, dynamic> method) {
     final code = method['code']?.toString().toLowerCase().trim() ?? '';
     final name = method['name']?.toString().toLowerCase().trim() ?? '';
     return code == 'credits' || name == 'credits' || name == 'credit balance';
+  }
+
+  static bool _isCreditsLine(_SplitPaymentLine line) {
+    final name = line.method.trim().toLowerCase();
+    return name == 'credits' || name == 'credit balance';
   }
 
   void _applyMethods(List<Map<String, dynamic>> list) {
@@ -131,10 +196,9 @@ class _PaymentMethodSelectionDialogState
         defaultSelection = creditsItem['name']?.toString() ?? 'Credits';
       }
     }
-    if (defaultSelection == null ||
+    if (defaultSelection != null &&
         !processed.any((m) => m['name']?.toString() == defaultSelection)) {
-      defaultSelection =
-          processed.isNotEmpty ? processed.first['name']?.toString() : null;
+      defaultSelection = null;
     }
 
     setState(() {
@@ -194,20 +258,179 @@ class _PaymentMethodSelectionDialogState
     return match.isNotEmpty && _isCreditsMethod(match);
   }
 
-  bool get _hasInsufficientCredits {
+  bool get _hasInsufficientCreditsSingle {
     if (!_isCreditsSelected) return false;
     final avail = widget.customerCredits ?? 0.0;
     final needed = widget.grandTotal ?? 0.0;
     return avail < needed;
   }
 
+  // ── Split Payment Helpers ─────────────────────────────────────
+
+  void _onSplitLinesChanged() {
+    if (mounted) setState(() {});
+  }
+
+  double get _splitTotalAllocated {
+    return _splitLines.fold(0.0, (acc, line) => acc + line.amount);
+  }
+
+  double get _splitRemaining {
+    final total = widget.grandTotal ?? 0.0;
+    return (total * 100 - _splitTotalAllocated * 100).round() / 100;
+  }
+
+  bool get _isSplitSettled {
+    return _splitRemaining.abs() < 0.005;
+  }
+
+  bool get _hasDuplicateMethods {
+    final seen = <String>{};
+    for (final line in _splitLines) {
+      final m = line.method.trim().toLowerCase();
+      if (seen.contains(m)) return true;
+      seen.add(m);
+    }
+    return false;
+  }
+
+  bool _hasInvalidCreditLine() {
+    for (final line in _splitLines) {
+      if (_isCreditsLine(line)) {
+        final avail = widget.customerCredits ?? 0.0;
+        if (line.amount > avail + 0.005) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  bool get _canConfirmSplit {
+    if (_isLoading || _errorMessage != null || _methods.isEmpty) return false;
+    if (_splitLines.length < 2) return false;
+    if (_hasDuplicateMethods) return false;
+    if (_hasInvalidCreditLine()) return false;
+    for (final line in _splitLines) {
+      if (line.amount <= 0) return false;
+    }
+    return _isSplitSettled;
+  }
+
+  void _switchToSplitMode() {
+    if (_isSplitMode) return;
+    if (_splitLines.isEmpty && _methods.isNotEmpty) {
+      final firstMethod =
+          _selectedName ?? _methods.first['name']?.toString() ?? 'Cash';
+      final secondMethodItem = _methods.firstWhere(
+        (m) => m['name']?.toString() != firstMethod && !_isCreditsMethod(m),
+        orElse: () => _methods.length > 1 ? _methods[1] : _methods.first,
+      );
+      final secondMethod = secondMethodItem['name']?.toString() ?? 'Card';
+
+      final line1 = _SplitPaymentLine(
+        method: firstMethod,
+        initialAmount: 0.0,
+      );
+      line1.controller.addListener(_onSplitLinesChanged);
+
+      final line2 = _SplitPaymentLine(
+        method: secondMethod,
+        initialAmount: 0.0,
+      );
+      line2.controller.addListener(_onSplitLinesChanged);
+
+      _splitLines.addAll([line1, line2]);
+    }
+    setState(() => _isSplitMode = true);
+  }
+
+  void _addSplitLine() {
+    final usedMethods =
+        _splitLines.map((l) => l.method.trim().toLowerCase()).toSet();
+    final nextMethodItem = _methods.firstWhere(
+      (m) {
+        final name = m['name']?.toString().trim() ?? '';
+        if (_isCreditsMethod(m)) {
+          return widget.customerId != null &&
+              (widget.customerCredits ?? 0.0) > 0 &&
+              !usedMethods.contains(name.toLowerCase());
+        }
+        return !usedMethods.contains(name.toLowerCase());
+      },
+      orElse: () => _methods.first,
+    );
+
+    final nextMethod = nextMethodItem['name']?.toString() ?? 'Cash';
+    final remaining = _splitRemaining;
+    final initialAmt = remaining > 0 ? remaining : 0.0;
+
+    final line = _SplitPaymentLine(
+      method: nextMethod,
+      initialAmount: initialAmt,
+    );
+    line.controller.addListener(_onSplitLinesChanged);
+
+    setState(() {
+      _splitLines.add(line);
+    });
+  }
+
+  void _removeSplitLine(int index) {
+    if (_splitLines.length <= 2) return;
+    setState(() {
+      final line = _splitLines.removeAt(index);
+      line.dispose();
+    });
+  }
+
+  void _fillRemaining(_SplitPaymentLine line) {
+    final current = line.amount;
+    final remaining = _splitRemaining;
+    final newAmt = current + remaining;
+    if (newAmt > 0) {
+      line.controller.text = newAmt.toStringAsFixed(2);
+      line.controller.selection =
+          TextSelection.collapsed(offset: line.controller.text.length);
+      setState(() {});
+    }
+  }
+
+  void _confirmSingle() {
+    if (_selectedName == null || _hasInsufficientCreditsSingle) return;
+    Navigator.pop(
+      context,
+      PaymentSelectionResult(paymentMethod: _selectedName!),
+    );
+  }
+
+  void _confirmSplit() {
+    if (!_canConfirmSplit) return;
+    final splitList = _splitLines.map((l) {
+      return {
+        'payment_method': l.method,
+        'amount': double.parse(l.amount.toStringAsFixed(2)),
+      };
+    }).toList();
+
+    Navigator.pop(
+      context,
+      PaymentSelectionResult(
+        paymentMethod: 'Split',
+        splitPayments: splitList,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final canConfirm = !_isLoading &&
+    final canConfirmSingle = !_isLoading &&
         _errorMessage == null &&
         _methods.isNotEmpty &&
         _selectedName != null &&
-        !_hasInsufficientCredits;
+        !_hasInsufficientCreditsSingle;
+
+    final canConfirm = _isSplitMode ? _canConfirmSplit : canConfirmSingle;
 
     final metaParts = <String>[
       if (widget.orderNumber != null && widget.orderNumber!.trim().isNotEmpty)
@@ -218,11 +441,16 @@ class _PaymentMethodSelectionDialogState
         widget.customerName!.trim(),
     ];
 
+    final hasTotal = widget.grandTotal != null && widget.grandTotal! > 0;
+
     return Dialog(
       backgroundColor: Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 440, maxHeight: 580),
+        constraints: BoxConstraints(
+          maxWidth: _isSplitMode ? 520 : 440,
+          maxHeight: _isSplitMode ? 640 : 580,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -244,8 +472,10 @@ class _PaymentMethodSelectionDialogState
                       color: AppConstants.posGreenLight,
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: const Icon(
-                      Icons.payments_rounded,
+                    child: Icon(
+                      _isSplitMode
+                          ? Icons.call_split_rounded
+                          : Icons.payments_rounded,
                       color: AppConstants.posGreen,
                       size: 22,
                     ),
@@ -256,7 +486,7 @@ class _PaymentMethodSelectionDialogState
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Select Payment Type',
+                          _isSplitMode ? 'Split Payment' : 'Select Payment Type',
                           style: GoogleFonts.inter(
                             fontSize: 16,
                             fontWeight: FontWeight.w700,
@@ -303,6 +533,40 @@ class _PaymentMethodSelectionDialogState
               ),
             ),
 
+            // Mode Switcher (Single vs Split)
+            if (hasTotal && !_isLoading && _errorMessage == null && _methods.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+                child: Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _buildModeTab(
+                          title: 'Single Payment',
+                          icon: Icons.payment_rounded,
+                          isSelected: !_isSplitMode,
+                          onTap: () => setState(() => _isSplitMode = false),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: _buildModeTab(
+                          title: 'Split Payment',
+                          icon: Icons.call_split_rounded,
+                          isSelected: _isSplitMode,
+                          onTap: _switchToSplitMode,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
             // Body
             Flexible(
               child: SingleChildScrollView(
@@ -335,11 +599,20 @@ class _PaymentMethodSelectionDialogState
                   ),
                   ElevatedButton.icon(
                     onPressed: canConfirm
-                        ? () => Navigator.pop(context, _selectedName)
+                        ? (_isSplitMode ? _confirmSplit : _confirmSingle)
                         : null,
-                    icon: const Icon(Icons.check_circle_rounded, size: 18),
+                    icon: Icon(
+                      _isSplitMode
+                          ? Icons.check_circle_outline_rounded
+                          : Icons.check_circle_rounded,
+                      size: 18,
+                    ),
                     label: Text(
-                      'Confirm & Complete',
+                      _isSplitMode
+                          ? (widget.grandTotal != null
+                              ? 'Confirm Split Payment (${formatCurrency(widget.grandTotal!)})'
+                              : 'Confirm Split Payment')
+                          : 'Confirm & Complete',
                       style: GoogleFonts.inter(
                         fontWeight: FontWeight.w700,
                         fontSize: 13.5,
@@ -359,6 +632,63 @@ class _PaymentMethodSelectionDialogState
                     ),
                   ),
                 ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildModeTab({
+    required String title,
+    required IconData icon,
+    required bool isSelected,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        decoration: BoxDecoration(
+          color: isSelected ? Colors.white : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+          boxShadow: isSelected
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.06),
+                    blurRadius: 4,
+                    offset: const Offset(0, 2),
+                  ),
+                ]
+              : null,
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 15,
+              color: isSelected
+                  ? AppConstants.posGreenDark
+                  : const Color(0xFF64748B),
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.inter(
+                  fontSize: 12.5,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                  color: isSelected
+                      ? AppConstants.posTextDark
+                      : const Color(0xFF64748B),
+                ),
               ),
             ),
           ],
@@ -471,6 +801,16 @@ class _PaymentMethodSelectionDialogState
       );
     }
 
+    if (_isSplitMode) {
+      return _buildSplitPaymentBody();
+    }
+
+    return _buildSinglePaymentBody();
+  }
+
+  // ── Single Payment View ────────────────────────────────────────
+
+  Widget _buildSinglePaymentBody() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -487,7 +827,7 @@ class _PaymentMethodSelectionDialogState
           if (i > 0) const SizedBox(height: 8),
           _buildMethodTile(_methods[i]),
         ],
-        if (_hasInsufficientCredits) ...[
+        if (_hasInsufficientCreditsSingle) ...[
           const SizedBox(height: 14),
           Container(
             padding: const EdgeInsets.all(12),
@@ -519,7 +859,7 @@ class _PaymentMethodSelectionDialogState
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'Customer has ${formatCurrency(widget.customerCredits ?? 0.0)}, but order payable total is ${formatCurrency(widget.grandTotal ?? 0.0)}. Payment with credits cannot proceed until credits are topped up.',
+                        'Customer has ${formatCurrency(widget.customerCredits ?? 0.0)}, but order payable total is ${formatCurrency(widget.grandTotal ?? 0.0)}. Payment with credits cannot proceed until credits are topped up, or use Split Payment to pay the rest with Cash/Card.',
                         style: GoogleFonts.inter(
                           fontSize: 12,
                           color: const Color(0xFFB91C1C),
@@ -662,6 +1002,395 @@ class _PaymentMethodSelectionDialogState
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  // ── Split Payment View ────────────────────────────────────────
+
+  Widget _buildSplitPaymentBody() {
+    final grandTotal = widget.grandTotal ?? 0.0;
+    final totalAllocated = _splitTotalAllocated;
+    final remaining = _splitRemaining;
+    final isSettled = _isSplitSettled;
+    final isOverpaid = remaining < -0.005;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Balance Summary Card
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: isSettled
+                ? const Color(0xFFF0FDF4)
+                : (isOverpaid
+                    ? const Color(0xFFFEF2F2)
+                    : const Color(0xFFFFFBEB)),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: isSettled
+                  ? const Color(0xFFBBF7D0)
+                  : (isOverpaid
+                      ? const Color(0xFFFECACA)
+                      : const Color(0xFFFDE68A)),
+            ),
+          ),
+          child: Column(
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  _buildSummaryCol(
+                    label: 'Total Payable',
+                    value: formatCurrency(grandTotal),
+                    color: AppConstants.posTextDark,
+                  ),
+                  _buildSummaryCol(
+                    label: 'Total Allocated',
+                    value: formatCurrency(totalAllocated),
+                    color: isOverpaid
+                        ? const Color(0xFFDC2626)
+                        : (isSettled
+                            ? AppConstants.posGreenDark
+                            : const Color(0xFF2563EB)),
+                  ),
+                  _buildSummaryCol(
+                    label: isSettled
+                        ? 'Status'
+                        : (isOverpaid ? 'Overpaid' : 'Remaining'),
+                    value: isSettled
+                        ? 'Settled ✓'
+                        : (isOverpaid
+                            ? formatCurrency(-remaining)
+                            : formatCurrency(remaining)),
+                    color: isSettled
+                        ? AppConstants.posGreenDark
+                        : (isOverpaid
+                            ? const Color(0xFFDC2626)
+                            : const Color(0xFFD97706)),
+                    isBold: true,
+                  ),
+                ],
+              ),
+              if (!isSettled) ...[
+                const SizedBox(height: 8),
+                Text(
+                  isOverpaid
+                      ? 'Total payments exceed bill by ${formatCurrency(-remaining)}. Please reduce amount.'
+                      : 'Allocate remaining ${formatCurrency(remaining)} to complete this split order.',
+                  style: GoogleFonts.inter(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: isOverpaid
+                        ? const Color(0xFFB91C1C)
+                        : const Color(0xFF92400E),
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ],
+          ),
+        ),
+
+        const SizedBox(height: 16),
+
+        if (_hasDuplicateMethods) ...[
+          Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFEF2F2),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xFFFECACA)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.warning_amber_rounded,
+                    color: Color(0xFFDC2626), size: 18),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Duplicate payment method selected. Please use distinct methods for each split tender.',
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: const Color(0xFFB91C1C),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+
+        // Split Tender Lines
+        for (var i = 0; i < _splitLines.length; i++) ...[
+          if (i > 0) const SizedBox(height: 10),
+          _buildSplitLineCard(i, _splitLines[i]),
+        ],
+
+        const SizedBox(height: 14),
+
+        // Add Tender Line Button
+        OutlinedButton.icon(
+          onPressed: _addSplitLine,
+          icon: const Icon(Icons.add_circle_outline_rounded, size: 18),
+          label: Text(
+            remaining > 0.005
+                ? 'Add Payment Method (${formatCurrency(remaining)} remaining)'
+                : 'Add Another Payment Method',
+            style: GoogleFonts.inter(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: AppConstants.posGreen,
+            side: const BorderSide(color: AppConstants.posGreen, width: 1.2),
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSummaryCol({
+    required String label,
+    required String value,
+    required Color color,
+    bool isBold = false,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: GoogleFonts.inter(
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            color: const Color(0xFF64748B),
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          value,
+          style: GoogleFonts.inter(
+            fontSize: 14,
+            fontWeight: isBold ? FontWeight.w800 : FontWeight.w700,
+            color: color,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSplitLineCard(int index, _SplitPaymentLine line) {
+    final isCredits = _isCreditsLine(line);
+    final availableCredits = widget.customerCredits ?? 0.0;
+    final isCreditsExceeded = isCredits && line.amount > availableCredits + 0.005;
+    final remaining = _splitRemaining;
+    final canFillRemaining = remaining > 0.005;
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: isCreditsExceeded
+              ? const Color(0xFFFECACA)
+              : const Color(0xFFE2E8F0),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              // Tender index pill
+              Container(
+                width: 26,
+                height: 26,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: AppConstants.posGreen.withValues(alpha: 0.14),
+                  shape: BoxShape.circle,
+                ),
+                child: Text(
+                  '${index + 1}',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: AppConstants.posGreenDark,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+
+              // Method Dropdown
+              Expanded(
+                flex: 3,
+                child: DropdownButtonFormField<String>(
+                  initialValue: _methods.any((m) => m['name']?.toString() == line.method)
+                      ? line.method
+                      : (_methods.isNotEmpty
+                          ? _methods.first['name']?.toString()
+                          : null),
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    contentPadding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                    ),
+                    filled: true,
+                    fillColor: Colors.white,
+                  ),
+                  items: _methods.map((m) {
+                    final name = m['name']?.toString().trim() ?? '';
+                    final code = m['code']?.toString().trim() ?? '';
+                    final isCred = _isCreditsMethod(m);
+                    return DropdownMenuItem<String>(
+                      value: name,
+                      child: Row(
+                        children: [
+                          Icon(
+                            iconForPaymentMethod(code: code, name: name),
+                            size: 16,
+                            color: const Color(0xFF475569),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              isCred
+                                  ? '$name (${formatCurrency(availableCredits)})'
+                                  : name,
+                              style: GoogleFonts.inter(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+                  onChanged: (val) {
+                    if (val != null && val != line.method) {
+                      setState(() {
+                        line.method = val;
+                      });
+                    }
+                  },
+                ),
+              ),
+
+              const SizedBox(width: 10),
+
+              // Amount Input
+              SizedBox(
+                width: 130,
+                child: TextFormField(
+                  controller: line.controller,
+                  focusNode: line.focusNode,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  inputFormatters: [
+                    FilteringTextInputFormatter.allow(RegExp(r'^\d+\.?\d{0,2}')),
+                  ],
+                  textAlign: TextAlign.end,
+                  style: GoogleFonts.inter(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                  decoration: InputDecoration(
+                    prefixText: '₹ ',
+                    prefixStyle: GoogleFonts.inter(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: const Color(0xFF64748B),
+                    ),
+                    hintText: '0.00',
+                    contentPadding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: const BorderSide(
+                          color: AppConstants.posGreen, width: 1.6),
+                    ),
+                    filled: true,
+                    fillColor: Colors.white,
+                  ),
+                ),
+              ),
+
+              const SizedBox(width: 4),
+
+              // Delete button (enabled only when > 2 lines)
+              if (_splitLines.length > 2)
+                IconButton(
+                  icon: const Icon(Icons.delete_outline_rounded,
+                      color: Color(0xFFEF4444), size: 20),
+                  tooltip: 'Remove tender',
+                  onPressed: () => _removeSplitLine(index),
+                )
+              else
+                const SizedBox(width: 40),
+            ],
+          ),
+
+          // Line Helpers & Validation Messages
+          if (isCreditsExceeded || (canFillRemaining && line.amount == 0)) ...[
+            const SizedBox(height: 6),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (isCreditsExceeded)
+                  Text(
+                    'Exceeds credit balance (${formatCurrency(availableCredits)})',
+                    style: GoogleFonts.inter(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: const Color(0xFFDC2626),
+                    ),
+                  ),
+                if (canFillRemaining && line.amount == 0)
+                  InkWell(
+                    onTap: () => _fillRemaining(line),
+                    borderRadius: BorderRadius.circular(6),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: AppConstants.posGreenLight,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: AppConstants.posGreenBorder),
+                      ),
+                      child: Text(
+                        '+ Fill Remaining (${formatCurrency(remaining)})',
+                        style: GoogleFonts.inter(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: AppConstants.posGreenDark,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ],
       ),
     );
   }

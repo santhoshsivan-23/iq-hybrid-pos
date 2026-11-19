@@ -120,12 +120,12 @@ void main() {
             body: Builder(
               builder: (context) => ElevatedButton(
                 onPressed: () async {
-                  result = await showPaymentMethodSelectionDialog(
+                  result = (await showPaymentMethodSelectionDialog(
                     context,
                     orderNumber: 'ORD-707',
                     subtitle: 'Quick Sale',
                     grandTotal: 250.0,
-                  );
+                  ))?.paymentMethod;
                 },
                 child: const Text('Open Popup'),
               ),
@@ -158,12 +158,12 @@ void main() {
             body: Builder(
               builder: (context) => ElevatedButton(
                 onPressed: () async {
-                  captured = await showPaymentMethodSelectionDialog(
+                  captured = (await showPaymentMethodSelectionDialog(
                     context,
                     orderNumber: 'ORD-707',
                     subtitle: 'Quick Sale',
                     grandTotal: 250.0,
-                  );
+                  ))?.paymentMethod;
                 },
                 child: const Text('Open Popup'),
               ),
@@ -259,12 +259,12 @@ void main() {
             body: Builder(
               builder: (context) => ElevatedButton(
                 onPressed: () async {
-                  captured = await showPaymentMethodSelectionDialog(
+                  captured = (await showPaymentMethodSelectionDialog(
                     context,
                     orderNumber: 'ORD-707',
                     subtitle: 'Quick Sale',
                     grandTotal: 250.0,
-                  );
+                  ))?.paymentMethod;
                 },
                 child: const Text('Open Popup'),
               ),

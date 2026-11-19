@@ -1239,6 +1239,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   IconData _paymentIcon(String method) {
     final lower = method.trim().toLowerCase();
+    if (lower.contains('split')) return Icons.call_split_rounded;
     if (lower.contains('cash')) return Icons.payments_rounded;
     if (lower.contains('card') ||
         lower.contains('credit') ||

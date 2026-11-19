@@ -332,12 +332,12 @@ void main() {
           body: Builder(
             builder: (context) => ElevatedButton(
               onPressed: () async {
-                chosenPayment = await showPaymentMethodSelectionDialog(
+                chosenPayment = (await showPaymentMethodSelectionDialog(
                   context,
                   orderNumber: 'ORD-101',
                   subtitle: 'Dine-In',
                   grandTotal: 550.0,
-                );
+                ))?.paymentMethod;
               },
               child: const Text('Complete Order'),
             ),
