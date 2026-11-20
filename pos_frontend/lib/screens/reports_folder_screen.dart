@@ -24,6 +24,7 @@ class ReportsFolderScreen extends StatefulWidget {
 class _ReportsFolderScreenState extends State<ReportsFolderScreen>
     with WidgetsBindingObserver {
   bool _isLoading = true;
+  bool _isEmailEnabled = false;
   List<ReportFileItem> _allReports = [];
   String _searchQuery = '';
   String _folderDisplayPath = 'Downloads/IQPOS/Reports';
@@ -57,10 +58,12 @@ class _ReportsFolderScreenState extends State<ReportsFolderScreen>
       _folderDisplayPath = dir.path;
 
       final files = await ReportStorageService.instance.listReports();
+      final emailEnabled = await ReportEmailService.instance.isSendEmailEnabled();
       if (!mounted) return;
 
       setState(() {
         _allReports = files;
+        _isEmailEnabled = emailEnabled;
         _isLoading = false;
       });
     } catch (_) {
@@ -92,6 +95,7 @@ class _ReportsFolderScreenState extends State<ReportsFolderScreen>
             filePath: item.path,
             title: item.name,
             onBackToPos: widget.onBackToPos,
+            onSendEmail: _isEmailEnabled ? () => _handleSendReport(item) : null,
           ),
         ),
       );
@@ -932,7 +936,7 @@ class _ReportsFolderScreenState extends State<ReportsFolderScreen>
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (item.isPdf) ...[
+                  if (item.isPdf && _isEmailEnabled) ...[
                     InkWell(
                       onTap: () => _handleSendReport(item),
                       borderRadius: BorderRadius.circular(6),
@@ -949,7 +953,7 @@ class _ReportsFolderScreenState extends State<ReportsFolderScreen>
                             Icon(Icons.send_rounded, size: 12, color: Color(0xFF059669)),
                             SizedBox(width: 5),
                             Text(
-                              'Send Report',
+                              'Send Email',
                               style: TextStyle(
                                 fontSize: 11,
                                 fontWeight: FontWeight.w700,

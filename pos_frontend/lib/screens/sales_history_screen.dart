@@ -560,6 +560,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     final paymentMethod = order['payment_method'] as String?;
 
     final bool canRefund = (status == OrderService.statusCompleted) && (refundStatus != 'Fully Refunded');
+    final bool isEmailEnabled = await ReportEmailService.instance.isSendEmailEnabled();
 
     if (!mounted) return;
     showDialog(
@@ -879,24 +880,26 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
             width: double.infinity,
             child: Row(
               children: [
-                ElevatedButton.icon(
-                  onPressed: () {
-                    _showSendOrderPdfDialog(order);
-                  },
-                  icon: const Icon(Icons.send_rounded, size: 16, color: Colors.white),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppConstants.posGreen,
-                    elevation: 0,
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                if (isEmailEnabled) ...[
+                  ElevatedButton.icon(
+                    onPressed: () {
+                      _showSendOrderPdfDialog(order);
+                    },
+                    icon: const Icon(Icons.send_rounded, size: 16, color: Colors.white),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppConstants.posGreen,
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    label: Text(
+                      'Send Email',
+                      style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13),
+                    ),
                   ),
-                  label: Text(
-                    'Send PDF',
-                    style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13),
-                  ),
-                ),
-                if (canRefund) ...[
                   const SizedBox(width: 8),
+                ],
+                if (canRefund) ...[
                   ElevatedButton.icon(
                     onPressed: () async {
                       Navigator.pop(ctx);

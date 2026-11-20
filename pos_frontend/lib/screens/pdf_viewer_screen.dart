@@ -8,12 +8,14 @@ class PdfViewerScreen extends StatefulWidget {
   final String filePath;
   final String title;
   final VoidCallback? onBackToPos;
+  final VoidCallback? onSendEmail;
 
   const PdfViewerScreen({
     super.key,
     required this.filePath,
     required this.title,
     this.onBackToPos,
+    this.onSendEmail,
   });
 
   @override
@@ -209,6 +211,30 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
                     onPressed: _currentPage < _pageCount
                         ? () => _goToPage(_currentPage + 1)
                         : null,
+                  ),
+                ],
+                // ── Send Email Button (when enabled) ──
+                if (widget.onSendEmail != null) ...[
+                  const SizedBox(width: 8),
+                  ElevatedButton.icon(
+                    onPressed: widget.onSendEmail,
+                    icon: const Icon(Icons.send_rounded, size: 14),
+                    label: const Text(
+                      'Send Email',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF10B981),
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
                   ),
                 ],
               ],

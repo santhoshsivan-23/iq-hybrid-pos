@@ -470,14 +470,14 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
           ],
         ),
         const SizedBox(width: 8),
-        // ── Reports Folder Button (Always Available) ──
+        // ── Browse PDF Button (Always Available) ──
         SizedBox(
           height: 46,
           child: OutlinedButton.icon(
             onPressed: _openReportsFolder,
             icon: const Icon(Icons.folder_open_rounded, size: 18, color: Color(0xFF059669)),
             label: Text(
-              'Reports Folder',
+              'Browse PDF',
               style: GoogleFonts.inter(
                 fontSize: 13,
                 fontWeight: FontWeight.w700,

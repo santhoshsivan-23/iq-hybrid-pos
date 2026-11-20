@@ -171,5 +171,149 @@ void main() {
       expect(popped, isTrue);
       expect(find.text('Open'), findsOneWidget);
     });
+
+    testWidgets('long-pressing a table marks it movable and allows dragging to reposition', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1600, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: FloorPlanEditorScreen(initialFloorId: 1),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Table T-01 is initially Available, not Movable
+      expect(find.text('✋ Movable'), findsNothing);
+
+      final table01Card = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-01'));
+
+      // Long press table T-01 on canvas
+      await tester.longPress(table01Card);
+      await tester.pumpAndSettle();
+
+      // T-01 is now marked Movable
+      expect(find.text('✋ Movable'), findsOneWidget);
+
+      // Dragging table T-01 repositions it (50 + delta snapped to 20px grid)
+      await tester.timedDrag(table01Card, const Offset(60, 60), const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+
+      // Coordinates in inspector are updated with grid snap (80)
+      expect(find.text('80'), findsWidgets);
+    });
+
+    testWidgets('clicking the green arrow expands the table smoothly showing details and quick actions, and collapses on second click', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1600, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: FloorPlanEditorScreen(initialFloorId: 1),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Initially no expanded quick actions
+      expect(find.byTooltip('Next shape'), findsNothing);
+
+      // Click green arrow for table T-01
+      final greenArrow = find.byTooltip('Expand table').first;
+      await tester.tap(greenArrow);
+      await tester.pumpAndSettle();
+
+      // Table is now expanded with quick actions and dimensions
+      expect(find.byTooltip('Next shape'), findsOneWidget);
+      expect(find.byTooltip('Smaller (-20px)'), findsOneWidget);
+      expect(find.byTooltip('Larger (+20px)'), findsOneWidget);
+      expect(find.byTooltip('Make Movable'), findsOneWidget);
+      expect(find.textContaining('Square • 100×100px'), findsOneWidget);
+
+      // Click green arrow again to collapse
+      final collapseArrow = find.byTooltip('Collapse table').first;
+      await tester.tap(collapseArrow);
+      await tester.pumpAndSettle();
+
+      // Quick actions are collapsed
+      expect(find.byTooltip('Next shape'), findsNothing);
+    });
+
+    testWidgets('swiping a table expands it smoothly, and swiping back collapses it', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1600, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: FloorPlanEditorScreen(initialFloorId: 1),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('Next shape'), findsNothing);
+
+      final table02Card = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-02'));
+
+      // Swipe right on table T-02 (Offset(80, 0))
+      await tester.drag(table02Card, const Offset(80, 0));
+      await tester.pumpAndSettle();
+
+      // Table T-02 is expanded
+      expect(find.byTooltip('Next shape'), findsOneWidget);
+      expect(find.textContaining('Rectangle • 140×90px'), findsOneWidget);
+
+      // Swipe left on table T-02 (Offset(-80, 0)) to collapse
+      await tester.drag(table02Card, const Offset(-80, 0));
+      await tester.pumpAndSettle();
+
+      // Table is collapsed
+      expect(find.byTooltip('Next shape'), findsNothing);
+    });
+
+    testWidgets('toolbar buttons (Zoom, Auto Arrange, Align) respond properly to clicks', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1600, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: FloorPlanEditorScreen(initialFloorId: 1),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Tap Zoom buttons
+      await tester.tap(find.text('+ Zoom'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('- Zoom'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Reset View'));
+      await tester.pumpAndSettle();
+
+      // Select table T-01 on canvas
+      final table01Card = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-01'));
+      await tester.tap(table01Card);
+      await tester.pumpAndSettle();
+
+      // Tap alignment buttons
+      await tester.tap(find.text('⫷ Left'));
+      await tester.pumpAndSettle();
+      expect(find.text('20'), findsWidgets); // Left aligned to 20px
+
+      await tester.tap(find.text('⤒ Top'));
+      await tester.pumpAndSettle();
+      expect(find.text('20'), findsWidgets); // Top aligned to 20px
+
+      // Tap Auto Arrange
+      await tester.tap(find.text('Auto Arrange'));
+      await tester.pumpAndSettle();
+      expect(find.text('Tables auto-arranged in a neat grid.'), findsOneWidget);
+    });
   });
 }

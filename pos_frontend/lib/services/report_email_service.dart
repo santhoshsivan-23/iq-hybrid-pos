@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import 'package:path/path.dart' as path;
@@ -24,6 +25,27 @@ class ReportEmailResult {
 class ReportEmailService {
   ReportEmailService._();
   static final ReportEmailService instance = ReportEmailService._();
+
+  /// ValueNotifier exposing the current Enable Send Email state to listeners.
+  final ValueNotifier<bool> isEmailEnabledNotifier = ValueNotifier<bool>(false);
+
+  /// Check whether the Send Email functionality is enabled. Defaults to false.
+  Future<bool> isSendEmailEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    final enabled = prefs.getBool(AppConstants.prefEnableSendEmail) ?? false;
+    isEmailEnabledNotifier.value = enabled;
+    return enabled;
+  }
+
+  /// Store whether the Send Email feature is enabled.
+  Future<bool> setSendEmailEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    final ok = await prefs.setBool(AppConstants.prefEnableSendEmail, enabled);
+    if (ok) {
+      isEmailEnabledNotifier.value = enabled;
+    }
+    return ok;
+  }
 
   /// Retrieve the saved destination report recipient email address.
   Future<String?> getRecipientEmail() async {

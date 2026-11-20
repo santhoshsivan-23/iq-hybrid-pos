@@ -52,6 +52,9 @@ class AppConstants {
   /// The destination recipient email address configured in POS Settings.
   static const String prefReportRecipientEmail = 'report_recipient_email';
 
+  /// Whether the Send Email feature is enabled across the app (default: false).
+  static const String prefEnableSendEmail = 'enable_send_email';
+
   /// The terminal this device is acting as. Stored per device, not per user:
   /// the same login on the counter till and on a tablet is two terminals.
   static const String prefTerminal = 'selected_terminal';

@@ -12,6 +12,29 @@ void main() {
   });
 
   group('ReportEmailService Tests', () {
+    test('isSendEmailEnabled returns false by default', () async {
+      final enabled = await ReportEmailService.instance.isSendEmailEnabled();
+      expect(enabled, isFalse);
+      expect(ReportEmailService.instance.isEmailEnabledNotifier.value, isFalse);
+    });
+
+    test('setSendEmailEnabled persists setting and updates notifier', () async {
+      expect(await ReportEmailService.instance.isSendEmailEnabled(), isFalse);
+
+      final ok = await ReportEmailService.instance.setSendEmailEnabled(true);
+      expect(ok, isTrue);
+      expect(await ReportEmailService.instance.isSendEmailEnabled(), isTrue);
+      expect(ReportEmailService.instance.isEmailEnabledNotifier.value, isTrue);
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool(AppConstants.prefEnableSendEmail), isTrue);
+
+      // Disable again
+      await ReportEmailService.instance.setSendEmailEnabled(false);
+      expect(await ReportEmailService.instance.isSendEmailEnabled(), isFalse);
+      expect(ReportEmailService.instance.isEmailEnabledNotifier.value, isFalse);
+    });
+
     test('getRecipientEmail returns null when no email is stored', () async {
       final email = await ReportEmailService.instance.getRecipientEmail();
       expect(email, isNull);

@@ -86,7 +86,7 @@ const List<_SettingsNavOption> _kSettingsCategories = [
   _SettingsNavOption(
     category: SettingsCategory.emailSettings,
     index: 5,
-    title: 'Email Settings',
+    title: 'Email Configuration',
     subtitle: 'Report recipient email & automated notifications',
     icon: Icons.mark_email_read_outlined,
   ),
@@ -165,9 +165,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _smartOrderingUrlCtrl = TextEditingController();
   _CardFeedback? _smartOrderingFeedback;
 
-  // ── Card 5: Email Settings (Report Recipient Email) ──────
+  // ── Card 5: Email Configuration ──────
   bool _isSavingEmailSettings = false;
   String _savedReportRecipientEmail = '';
+  bool _savedEnableSendEmail = false;
+  bool _draftEnableSendEmail = false;
   final TextEditingController _reportEmailCtrl = TextEditingController();
   _CardFeedback? _emailFeedback;
 
@@ -3732,15 +3734,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   // ══════════════════════════════════════════════════
-  //  CARD 5 — EMAIL SETTINGS (REPORT RECIPIENT)
+  //  CARD 5 — EMAIL CONFIGURATION
   // ══════════════════════════════════════════════════
 
   Future<void> _loadEmailSettings() async {
     final email = await ReportEmailService.instance.getRecipientEmail() ?? '';
+    final enabled = await ReportEmailService.instance.isSendEmailEnabled();
     if (!mounted) return;
     setState(() {
       _savedReportRecipientEmail = email;
       _reportEmailCtrl.text = email;
+      _savedEnableSendEmail = enabled;
+      _draftEnableSendEmail = enabled;
     });
   }
 
@@ -3761,27 +3766,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _emailFeedback = null;
     });
 
-    final ok = await ReportEmailService.instance.saveRecipientEmail(input);
+    final okEmail = await ReportEmailService.instance.saveRecipientEmail(input);
+    final okToggle = await ReportEmailService.instance.setSendEmailEnabled(_draftEnableSendEmail);
 
     if (!mounted) return;
     setState(() {
       _isSavingEmailSettings = false;
-      if (ok) {
+      if (okEmail && okToggle) {
         _savedReportRecipientEmail = input;
-        _emailFeedback = const _CardFeedback('Report recipient email saved successfully.');
+        _savedEnableSendEmail = _draftEnableSendEmail;
+        _emailFeedback = const _CardFeedback('Email configuration saved successfully.');
       } else {
-        _emailFeedback = const _CardFeedback('Could not save recipient email.', isError: true);
+        _emailFeedback = const _CardFeedback('Could not save email configuration.', isError: true);
       }
     });
   }
 
   Widget _buildEmailSettingsCard() {
-    final isDirty = _reportEmailCtrl.text.trim() != _savedReportRecipientEmail;
+    final isDirty = _draftEnableSendEmail != _savedEnableSendEmail ||
+        _reportEmailCtrl.text.trim() != _savedReportRecipientEmail;
 
     return _configCard(
       icon: Icons.mark_email_read_outlined,
-      title: 'Email Settings',
-      subtitle: 'Configure destination recipient email for sending PDF analytics reports.',
+      title: 'Email Configuration',
+      subtitle: 'Configure automated email sending and destination recipient email for PDF reports.',
       footer: _cardFooter(
         isDirty: isDirty,
         isSaving: _isSavingEmailSettings,
@@ -3792,6 +3800,79 @@ class _SettingsScreenState extends State<SettingsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // ── Enable/Disable Send Email Toggle ──
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            decoration: BoxDecoration(
+              color: _draftEnableSendEmail
+                  ? AppConstants.posGreen.withValues(alpha: 0.06)
+                  : const Color(0xFFF9FAFB),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: _draftEnableSendEmail
+                    ? AppConstants.posGreen.withValues(alpha: 0.3)
+                    : AppConstants.posBorderMedium,
+              ),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Row(
+                    children: [
+                      Icon(
+                        _draftEnableSendEmail
+                            ? Icons.check_circle_rounded
+                            : Icons.remove_circle_outline_rounded,
+                        size: 20,
+                        color: _draftEnableSendEmail
+                            ? AppConstants.posGreenDark
+                            : AppConstants.posTextLight,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Enable Send Email',
+                              style: GoogleFonts.inter(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                                color: AppConstants.posTextDark,
+                              ),
+                            ),
+                            Text(
+                              _draftEnableSendEmail
+                                  ? 'Active · Send Email buttons are enabled in Order Receipts and Analytics'
+                                  : 'Disabled · Send Email buttons and options are hidden across the app',
+                              style: GoogleFonts.inter(
+                                fontSize: 12,
+                                color: AppConstants.posTextMedium,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Switch.adaptive(
+                  value: _draftEnableSendEmail,
+                  activeTrackColor: AppConstants.posGreen,
+                  activeThumbColor: Colors.white,
+                  onChanged: (val) {
+                    setState(() {
+                      _draftEnableSendEmail = val;
+                      _emailFeedback = null;
+                    });
+                  },
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
+
           Text(
             'Report Email',
             style: GoogleFonts.inter(
