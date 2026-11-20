@@ -3122,11 +3122,6 @@ class _DineInScreenState extends State<DineInScreen>
         ),
         child: Stack(
           children: [
-            Positioned.fill(
-              child: CustomPaint(
-                painter: _DineInGridPainter(),
-              ),
-            ),
             for (var i = 0; i < _tables.length; i++)
               () {
                 final table = _tables[i];
@@ -5179,26 +5174,6 @@ class _FloorRefreshButtonState extends State<_FloorRefreshButton>
       },
     );
   }
-}
-
-class _DineInGridPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = const Color(0xFFF1F5F9)
-      ..strokeWidth = 1.0;
-
-    const double step = 20.0;
-    for (double x = 0; x <= size.width; x += step) {
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
-    }
-    for (double y = 0; y <= size.height; y += step) {
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 

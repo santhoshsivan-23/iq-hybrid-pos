@@ -230,8 +230,64 @@ async function getSmartOrderQR(req, res) {
   }
 }
 
+/**
+ * GET /api/smart-order/cart-config
+ * Dedicated lightweight endpoint bringing ONLY:
+ * 1. Round off configuration (round_off_enabled, round_off_type, round_off_value)
+ * 2. Available payment methods (filtered for smart ordering / both)
+ * 3. Tax configuration (tax_percentage)
+ */
+async function getSmartOrderCartConfig(req, res) {
+  try {
+    const [
+      [settingRows],
+      [paymentMethodRows],
+    ] = await Promise.all([
+      db.execute(
+        "SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('tax_percentage', 'round_off_enabled', 'round_off_type', 'round_off_value')"
+      ),
+      db.execute(
+        "SELECT id, name, code, is_enabled, available_in, display_order FROM payment_methods WHERE (is_enabled = 1 OR is_enabled = '1' OR is_enabled = true) AND (LOWER(available_in) IN ('smart ordering', 'smart_ordering', 'both') OR available_in IS NULL) ORDER BY display_order ASC, id ASC"
+      ),
+    ]);
+
+    const settingsObj = {};
+    settingRows.forEach((row) => {
+      settingsObj[row.setting_key] = row.setting_value;
+    });
+
+    const parsedTax = parseFloat(settingsObj.tax_percentage);
+    const taxPercentage = Number.isFinite(parsedTax) ? parsedTax : 5.0;
+
+    const roundOffEnabled = settingsObj.round_off_enabled === 'true' || settingsObj.round_off_enabled === '1';
+    const roundOffType = settingsObj.round_off_type || 'Round Up';
+    const roundOffVal = parseFloat(settingsObj.round_off_value) || 0.05;
+
+    return res.status(200).json({
+      success: true,
+      tax_percentage: taxPercentage,
+      round_off_enabled: roundOffEnabled,
+      round_off_type: roundOffType,
+      round_off_value: roundOffVal,
+      round_off: {
+        enabled: roundOffEnabled,
+        type: roundOffType,
+        value: roundOffVal,
+      },
+      payment_methods: paymentMethodRows,
+    });
+  } catch (error) {
+    console.error('getSmartOrderCartConfig error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load cart checkout settings: ' + (error.message || 'Server error'),
+    });
+  }
+}
+
 module.exports = {
   getSmartOrderProducts,
   searchSmartOrderProducts,
   getSmartOrderQR,
+  getSmartOrderCartConfig,
 };

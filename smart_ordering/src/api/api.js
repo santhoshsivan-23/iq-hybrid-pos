@@ -1,7 +1,4 @@
-// export const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000';
-
-// export const API_BASE = import.meta.env.VITE_API_URL || 'https://eleni-unjoyous-nonprovocatively.ngrok-free.dev';
-export const API_BASE = import.meta.env.VITE_API_URL || 'https://unissued-facecloth-stole.ngrok-free.dev';
+export const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 export function resolveImageUrl(imageUrl) {
   if (!imageUrl || typeof imageUrl !== 'string') return null;
   const trimmed = imageUrl.trim();
@@ -96,7 +93,29 @@ async function apiRequest(endpoint, options = {}) {
     headers,
   });
 
-  return res.json();
+  const contentType = res.headers.get('content-type') || '';
+  if (contentType.includes('application/json')) {
+    const data = await res.json();
+    if (!res.ok && data && data.success === undefined) {
+      data.success = false;
+    }
+    return data;
+  }
+
+  const text = await res.text();
+  if (!res.ok) {
+    return {
+      success: false,
+      message: text ? text.slice(0, 150) : `HTTP ${res.status} (${res.statusText || 'Server Error'})`,
+      status: res.status,
+    };
+  }
+
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { success: true, raw: text };
+  }
 }
 
 export async function fetchCustomerSettings() {
@@ -105,6 +124,10 @@ export async function fetchCustomerSettings() {
 
 export async function fetchSyncSettings() {
   return apiRequest('/api/settings/sync');
+}
+
+export async function fetchCartConfig() {
+  return apiRequest('/api/smart-order/cart-config');
 }
 
 export async function fetchTaxSettings() {
@@ -121,6 +144,14 @@ export async function fetchActiveTableOrder(tableId) {
 
 export async function fetchCategories() {
   return apiRequest('/api/categories?status=Active');
+}
+
+export async function fetchDisplayAssets() {
+  return apiRequest('/api/smart-order/display-assets');
+}
+
+export async function fetchHeadlineConfig() {
+  return apiRequest('/api/smart-order/config');
 }
 
 export async function fetchPaymentMethods() {
@@ -176,4 +207,16 @@ export async function customerLogin(payload) {
     body: JSON.stringify(payload),
   });
 }
+
+export async function updateCustomerProfile(payload, token = '') {
+  return apiRequest('/api/customer/profile', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
 

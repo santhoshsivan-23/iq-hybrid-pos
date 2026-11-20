@@ -171,36 +171,38 @@ export default function CartDrawer({
                 </div>
               </div>
 
-              {/* PAYMENT METHOD SELECTION */}
-              <div style={{ marginTop: '20px' }}>
-                <div style={{ fontWeight: 700, fontSize: '14px', color: 'var(--text-main)', marginBottom: '8px' }}>
-                  Select Payment Method:
+              {/* PAYMENT METHOD SELECTION (Only for Takeaway) */}
+              {isTakeaway && (
+                <div style={{ marginTop: '20px' }}>
+                  <div style={{ fontWeight: 700, fontSize: '14px', color: 'var(--text-main)', marginBottom: '8px' }}>
+                    Select Payment Method:
+                  </div>
+                  {paymentMethods.length === 0 ? (
+                    <div className="auth-alert error" style={{ marginTop: '8px' }}>
+                      ⚠️ No payment methods are currently enabled for Smart Ordering. Please contact restaurant staff.
+                    </div>
+                  ) : (
+                    <div className="payment-methods-grid">
+                      {paymentMethods.map((pm) => {
+                        const isSelected = selectedPaymentMethod === pm.name;
+                        return (
+                          <div
+                            key={pm.id}
+                            className={`payment-method-chip ${isSelected ? 'selected' : ''}`}
+                            onClick={() => onSelectPaymentMethod(pm.name)}
+                            style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}
+                          >
+                            <span style={{ display: 'flex', alignItems: 'center', color: isSelected ? 'var(--primary)' : 'var(--text-muted)' }}>
+                              {renderPaymentIcon(pm.code || pm.name)}
+                            </span>
+                            <span>{pm.name}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-                {paymentMethods.length === 0 ? (
-                  <div className="auth-alert error" style={{ marginTop: '8px' }}>
-                    ⚠️ No payment methods are currently enabled for Smart Ordering. Please contact restaurant staff.
-                  </div>
-                ) : (
-                  <div className="payment-methods-grid">
-                    {paymentMethods.map((pm) => {
-                      const isSelected = selectedPaymentMethod === pm.name;
-                      return (
-                        <div
-                          key={pm.id}
-                          className={`payment-method-chip ${isSelected ? 'selected' : ''}`}
-                          onClick={() => onSelectPaymentMethod(pm.name)}
-                          style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}
-                        >
-                          <span style={{ display: 'flex', alignItems: 'center', color: isSelected ? 'var(--primary)' : 'var(--text-muted)' }}>
-                            {renderPaymentIcon(pm.code || pm.name)}
-                          </span>
-                          <span>{pm.name}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              )}
             </div>
           )}
         </div>
@@ -208,7 +210,7 @@ export default function CartDrawer({
         <div className="modal-sheet-footer">
           <button
             className="submit-btn"
-            disabled={cart.length === 0 || isPlacingOrder || paymentMethods.length === 0 || !selectedPaymentMethod}
+            disabled={cart.length === 0 || isPlacingOrder || (isTakeaway && (paymentMethods.length === 0 || !selectedPaymentMethod))}
             onClick={onPlaceOrder}
             style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
           >

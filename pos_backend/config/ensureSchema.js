@@ -1532,6 +1532,63 @@ async function ensureSplitPaymentsSchema() {
   }
 }
 
+/**
+ * Smart Ordering Assets & Configuration Schema.
+ *
+ * Ensures table `smart_order_images` exists for managing landing, banner, and logo assets,
+ * and seeds default headline & color settings in `settings` table.
+ */
+async function ensureSmartOrderAssetsSchema() {
+  try {
+    if (!(await tableExists('smart_order_images'))) {
+      await db.query(`
+        CREATE TABLE smart_order_images (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          image_type ENUM('landing', 'banner', 'logo') NOT NULL,
+          image_url VARCHAR(500) NOT NULL,
+          title VARCHAR(255) NULL,
+          is_active BOOLEAN DEFAULT TRUE,
+          display_order INT DEFAULT 0,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          KEY idx_soi_type_active (image_type, is_active),
+          KEY idx_soi_order (display_order)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table smart_order_images');
+    } else {
+      await ensureColumn('smart_order_images', 'image_type', "ENUM('landing', 'banner', 'logo') NOT NULL");
+      await ensureColumn('smart_order_images', 'image_url', 'VARCHAR(500) NOT NULL');
+      await ensureColumn('smart_order_images', 'title', 'VARCHAR(255) NULL');
+      await ensureColumn('smart_order_images', 'is_active', 'BOOLEAN DEFAULT TRUE');
+      await ensureColumn('smart_order_images', 'display_order', 'INT DEFAULT 0');
+      await ensureColumn('smart_order_images', 'created_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP');
+      await ensureColumn('smart_order_images', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
+      await ensureIndex('smart_order_images', 'idx_soi_type_active', 'image_type, is_active');
+      await ensureIndex('smart_order_images', 'idx_soi_order', 'display_order');
+    }
+
+    // Default Smart Ordering Headline settings in `settings` table
+    const defaultSmartOrderSettings = [
+      { key: 'smart_order_heading_1', value: 'Good Food,' },
+      { key: 'smart_order_color_1', value: '#111827' },
+      { key: 'smart_order_heading_2', value: 'Great Mood' },
+      { key: 'smart_order_color_2', value: '#16a34a' },
+    ];
+
+    for (const s of defaultSmartOrderSettings) {
+      await db.execute(
+        `INSERT INTO settings (setting_key, setting_value)
+         VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE setting_key = setting_key`,
+        [s.key, s.value]
+      );
+    }
+  } catch (error) {
+    console.error('⚠️  ensureSmartOrderAssetsSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -1556,6 +1613,7 @@ module.exports = {
   ensurePrinterGroupsSchema,
   ensureProductSyncTrackingSchema,
   ensureSplitPaymentsSchema,
+  ensureSmartOrderAssetsSchema,
 };
 
 

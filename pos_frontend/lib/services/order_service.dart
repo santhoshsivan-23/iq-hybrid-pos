@@ -185,11 +185,14 @@ class OrderService {
     String startDate = '',
     String endDate   = '',
     String terminalType = '',
+    String? businessId,
   }) async {
     try {
+      final resolvedBusinessId = businessId ?? await _resolveBusinessId();
       final qParams = <String>[
         'page=$page',
         'limit=$limit',
+        if (resolvedBusinessId.isNotEmpty) 'business_id=$resolvedBusinessId',
         if (status.isNotEmpty)    'status=$status',
         if (floorId != null)      'floor_id=$floorId',
         if (tableId != null)      'table_id=$tableId',
@@ -199,7 +202,7 @@ class OrderService {
         if (terminalType.isNotEmpty) 'terminal_type=$terminalType',
       ];
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders?${qParams.join("&")}');
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final response = await client.get(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
       final body     = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
     } catch (e) {
@@ -312,10 +315,11 @@ class OrderService {
   }
 
   /// Get summary order counts (All, Completed, Pending, Canceled).
-  Future<Map<String, dynamic>> getOrderStats() async {
+  Future<Map<String, dynamic>> getOrderStats({String? businessId}) async {
     try {
-      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/stats');
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final resolvedBusinessId = businessId ?? await _resolveBusinessId();
+      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/stats?business_id=$resolvedBusinessId');
+      final response = await client.get(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
       final body     = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
     } catch (e) {
@@ -328,10 +332,11 @@ class OrderService {
   }
 
   /// Permanently delete all canceled orders from database.
-  Future<Map<String, dynamic>> deleteCancelledOrders() async {
+  Future<Map<String, dynamic>> deleteCancelledOrders({String? businessId}) async {
     try {
-      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/cancelled');
-      final response = await client.delete(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final resolvedBusinessId = businessId ?? await _resolveBusinessId();
+      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/cancelled?business_id=$resolvedBusinessId');
+      final response = await client.delete(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
       final body     = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
     } catch (e) {

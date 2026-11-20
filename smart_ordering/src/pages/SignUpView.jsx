@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { resetPageScroll } from '../utils/scroll';
 import {
   HiOutlineUserPlus,
   HiOutlineUser,
@@ -22,6 +23,10 @@ export default function SignUpView({
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
+
+  useEffect(() => {
+    resetPageScroll();
+  }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();

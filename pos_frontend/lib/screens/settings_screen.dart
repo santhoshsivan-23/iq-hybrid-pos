@@ -13,6 +13,7 @@ import '../services/table_qr_pdf_service.dart';
 import '../services/report_email_service.dart';
 import '../state/floor_plan_state.dart';
 import '../utils/order_pricing.dart';
+import 'floor_plan_editor_screen.dart';
 
 // ══════════════════════════════════════════════════════
 //  SETTINGS & POS CONFIGURATION
@@ -2894,6 +2895,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _openFloorPlanEditor() async {
+    final floorId = _selectedFpFloor?.id ?? (_floors.isNotEmpty ? _floors.first.id : null);
+    final result = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (ctx) => FloorPlanEditorScreen(initialFloorId: floorId),
+      ),
+    );
+
+    if (result == true && mounted) {
+      await _updateFloorPlan();
+    }
+  }
+
   Widget _buildFloorPlanSettingsCard() {
     final currentFloor = _selectedFpFloor ?? (_floors.isNotEmpty ? _floors.first : null);
     final inMemoryTables = currentFloor != null
@@ -2916,66 +2930,97 @@ class _SettingsScreenState extends State<SettingsScreen> {
       icon: Icons.architecture_rounded,
       title: 'Floor Plan Management',
       subtitle:
-          'Synchronize the restaurant visual floor plan layout from Admin Panel into application memory.',
-      headerAction: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: const Color(0xFFF1F5F9),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppConstants.posBorderMedium),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.memory_rounded, size: 14, color: Color(0xFF64748B)),
-                const SizedBox(width: 6),
-                Text(
-                  lastUpdatedText(),
-                  style: GoogleFonts.inter(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: const Color(0xFF475569),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          ElevatedButton.icon(
-            onPressed: _isUpdatingFloorPlan ? null : _updateFloorPlan,
-            icon: _isUpdatingFloorPlan
-                ? const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                    ),
-                  )
-                : const Icon(Icons.sync_rounded, size: 16, color: Colors.white),
-            label: Text(
-              _isUpdatingFloorPlan ? 'Updating...' : 'Update Floor Plan',
-              style: GoogleFonts.inter(
-                color: Colors.white,
-                fontWeight: FontWeight.w700,
-                fontSize: 13,
-              ),
-            ),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppConstants.posGreen,
-              elevation: 0,
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            ),
-          ),
-        ],
-      ),
+          'Synchronize and manage the restaurant visual floor plan layout in application memory.',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Options: 1. Stored in Memory (text), 2. Edit Floor Plan (button), 3. Update Floor Plan (button)
+          Wrap(
+            spacing: 12,
+            runSpacing: 10,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              // 1. Stored in Memory -> text
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF1F5F9),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFCBD5E1)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.memory_rounded, size: 16, color: Color(0xFF475569)),
+                    const SizedBox(width: 8),
+                    Text(
+                      _floorPlanLastUpdatedAt == null
+                          ? 'Stored in Memory'
+                          : 'Stored in Memory • ${lastUpdatedText()}',
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: const Color(0xFF334155),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              // 2. Edit Floor Plan -> Button
+              ElevatedButton.icon(
+                onPressed: _openFloorPlanEditor,
+                icon: const Icon(Icons.architecture_rounded, size: 16, color: Colors.white),
+                label: Text(
+                  'Edit Floor Plan',
+                  style: GoogleFonts.inter(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF0284C7),
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+
+              // 3. Update Floor Plan -> Button
+              ElevatedButton.icon(
+                onPressed: _isUpdatingFloorPlan ? null : _updateFloorPlan,
+                icon: _isUpdatingFloorPlan
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                        ),
+                      )
+                    : const Icon(Icons.sync_rounded, size: 16, color: Colors.white),
+                label: Text(
+                  _isUpdatingFloorPlan ? 'Updating...' : 'Update Floor Plan',
+                  style: GoogleFonts.inter(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.posGreen,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+
           // Guidance banner
           Container(
             padding: const EdgeInsets.all(12),

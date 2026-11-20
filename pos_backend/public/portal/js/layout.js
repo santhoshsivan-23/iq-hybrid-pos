@@ -27,7 +27,15 @@
     { key: 'analytics', label: 'Analytics Dashboard', href: 'analytics.html' },
     { key: 'business-settings', label: 'Business Settings', href: 'business-settings.html' },
     { key: 'tables', label: 'Tables & QR Codes', href: 'tables.html' },
-    { key: 'smart-ordering', label: 'Smart Ordering', href: 'smart-ordering.html' },
+    {
+      key: 'smart-ordering',
+      label: 'Smart Ordering',
+      children: [
+        { key: 'smart-ordering-qr', label: 'Generate QR', href: 'smart-ordering.html' },
+        { key: 'smart-ordering-banners', label: 'Banner Image', href: 'smart-ordering-banners.html' },
+        { key: 'smart-ordering-config', label: 'Smart Ordering', href: 'smart-ordering-config.html' },
+      ],
+    },
     { key: 'customers', label: 'Customers', href: 'customers.html' },
     { key: 'customer-credits', label: 'View Credits', href: 'customer-credits.html', isSubItem: true },
     { key: 'coupons', label: 'Coupon Management', href: 'coupons.html' },
@@ -69,12 +77,52 @@
     var root = document.getElementById('sidebar-root');
     if (!root) return;
 
+    // Normalize legacy smart-ordering key to sub-option smart-ordering-qr
+    var currentKey = (activeKey === 'smart-ordering') ? 'smart-ordering-qr' : activeKey;
+
     var links = NAV.map(function (item) {
+      // 1. Expandable menu item with sub-sidebar children
+      if (item.children && item.children.length > 0) {
+        var isChildActive = item.children.some(function (c) {
+          return c.key === currentKey;
+        });
+
+        var savedExpand = null;
+        try {
+          savedExpand = sessionStorage.getItem('nav_expanded_' + item.key);
+        } catch (e) {}
+
+        var isExpanded = (savedExpand === '1') || (savedExpand === null && isChildActive);
+
+        var childLinks = item.children.map(function (c) {
+          var isSubActive = (c.key === currentKey);
+          return (
+            '<a class="nav-sub-item' + (isSubActive ? ' active' : '') + '" href="' + c.href + '">' +
+              '<span class="sub-indicator">↳</span>' +
+              '<span>' + escapeHtml(c.label) + '</span>' +
+            '</a>'
+          );
+        }).join('');
+
+        return (
+          '<div class="nav-parent-wrapper">' +
+            '<div class="nav-item nav-parent-item' + (isChildActive ? ' has-active-child' : '') + (isExpanded ? ' expanded' : '') + '" data-nav-group="' + item.key + '" role="button" tabindex="0">' +
+              '<span>' + escapeHtml(item.label) + '</span>' +
+              '<span class="nav-chevron">▼</span>' +
+            '</div>' +
+            '<div class="nav-sub-group ' + (isExpanded ? 'expanded' : 'collapsed') + '" id="sub-group-' + item.key + '">' +
+              childLinks +
+            '</div>' +
+          '</div>'
+        );
+      }
+
+      // 2. Standard single menu item
       var isSub = item.isSubItem;
       var styleAttr = isSub ? ' style="padding-left: 28px; font-size: 13px;"' : '';
       var subPrefix = isSub ? '<span style="margin-right: 6px; opacity: 0.65;">↳</span>' : '';
       return (
-        '<a class="nav-item' + (item.key === activeKey ? ' active' : '') + (isSub ? ' nav-sub-item' : '') +
+        '<a class="nav-item' + (item.key === currentKey ? ' active' : '') + (isSub ? ' nav-sub-item' : '') +
         '" href="' + item.href + '"' + styleAttr + '>' +
         '<span>' + subPrefix + escapeHtml(item.label) + '</span>' +
         '</a>'
@@ -101,6 +149,35 @@
         '</div>' +
         '<button class="logout-btn" id="logout-btn">Logout</button>' +
       '</div>';
+
+    // Wire expandable sub-sidebar toggle interactions
+    var parentItems = root.querySelectorAll('.nav-parent-item');
+    for (var i = 0; i < parentItems.length; i++) {
+      (function (el) {
+        function toggle(e) {
+          if (e) e.preventDefault();
+          var groupKey = el.getAttribute('data-nav-group');
+          var subGroup = document.getElementById('sub-group-' + groupKey);
+          var willExpand = !el.classList.contains('expanded');
+
+          el.classList.toggle('expanded', willExpand);
+          if (subGroup) {
+            subGroup.classList.toggle('expanded', willExpand);
+            subGroup.classList.toggle('collapsed', !willExpand);
+          }
+          try {
+            sessionStorage.setItem('nav_expanded_' + groupKey, willExpand ? '1' : '0');
+          } catch (err) {}
+        }
+
+        el.addEventListener('click', toggle);
+        el.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter' || e.key === ' ') {
+            toggle(e);
+          }
+        });
+      })(parentItems[i]);
+    }
 
     document.getElementById('logout-btn').addEventListener('click', function () {
       Session.clear();

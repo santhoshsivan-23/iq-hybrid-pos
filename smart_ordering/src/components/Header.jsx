@@ -2,6 +2,8 @@ import React from 'react';
 import { HiOutlineUser, HiUser } from 'react-icons/hi2';
 
 export default function Header({
+  logoUrl = '',
+  config = null,
   isTakeaway = false,
   tableId,
   tableNameDisplay,
@@ -14,15 +16,34 @@ export default function Header({
 
   return (
     <header className="app-header">
-      {/* ── LEFT: Brand Logo ── */}
-      <div className="header-left" onClick={onOpenMenu} title="IQ Smart Ordering">
-        <div className="header-brand-badge">IQ</div>
-        <div className="header-brand-title">
-          <span className="header-brand-name">Smart Ordering</span>
-        </div>
+      {/* ── LEFT: Brand Logo with Rounded Corners ── */}
+      <div className="header-left" onClick={onOpenMenu} title="Smart Ordering" style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }}>
+        {logoUrl ? (
+          <img
+            src={logoUrl}
+            alt="Logo"
+            style={{
+              maxHeight: '36px',
+              maxWidth: '120px',
+              borderRadius: '10px',
+              objectFit: 'contain',
+              background: '#ffffff',
+              padding: '2px 6px',
+              border: '1px solid #e2e8f0',
+              boxShadow: '0 2px 6px rgba(0, 0, 0, 0.05)',
+            }}
+          />
+        ) : (
+          <>
+            <div className="header-brand-badge">IQ</div>
+            <div className="header-brand-title">
+              <span className="header-brand-name">Smart Ordering</span>
+            </div>
+          </>
+        )}
       </div>
 
-      {/* ── CENTER: Prominent Current Table Name or Takeaway Pill ── */}
+      {/* ── CENTER: Takeaway or Dine-In / Table Pill ── */}
       <div className="header-center">
         {isTakeaway ? (
           <div
@@ -50,15 +71,20 @@ export default function Header({
         )}
       </div>
 
-      {/* ── RIGHT: User Name & Profile Icon ── */}
+      {/* ── RIGHT: Logged-in Customer Name & Below Headline Texts ── */}
       <div className="header-right">
         {customer ? (
           <button
             className="header-profile-btn"
             onClick={onOpenAccount}
             title={`Account: ${customer.name}`}
+            style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
           >
-            <span className="header-user-name">{userName}</span>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', lineHeight: 1.15 }}>
+              <span className="header-user-name" style={{ fontWeight: 800, fontSize: '13.5px' }}>
+                {customer.name}
+              </span>
+            </div>
             <div className="header-avatar-badge">
               <HiUser size={15} />
             </div>

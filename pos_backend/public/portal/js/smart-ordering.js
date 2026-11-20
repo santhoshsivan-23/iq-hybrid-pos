@@ -4,7 +4,7 @@
 (function () {
   'use strict';
 
-  var user = Portal.initPage('smart-ordering');
+  var user = Portal.initPage('smart-ordering-qr');
   if (!user) return;
 
   var toast = Portal.toast;

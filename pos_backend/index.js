@@ -50,6 +50,7 @@ const {
   ensurePrinterGroupsSchema,
   ensureProductSyncTrackingSchema,
   ensureSplitPaymentsSchema,
+  ensureSmartOrderAssetsSchema,
 } = require('./config/ensureSchema');
 const cryptoUtil = require('./utils/cryptoUtil');
 const { requireAuth } = require('./middleware/requireAuth');
@@ -225,6 +226,8 @@ server.listen(PORT, async () => {
   await ensureProductSyncTrackingSchema();
   // Split payments schema and itemized ledger
   await ensureSplitPaymentsSchema();
+  // Smart ordering images & headline asset schema
+  await ensureSmartOrderAssetsSchema();
 });
 
 

@@ -62,8 +62,8 @@ void main() {
       expect(textDump, contains('--- TOTAL SHIFT REVENUE ---'));
       expect(textDump, contains('CREDITS:'));
 
-      // 3. Other Payment Methods Credits row
-      expect(textDump, contains('Credits (2 orders):'));
+      // 3. Other Payment Methods strictly excludes predefined/default methods (Credits, Credit Card, UPI)
+      expect(textDump, isNot(contains('Credits (2 orders):')));
     });
 
     test("buildShiftZReportLines for Today's Report includes Credits in Detailed Revenue", () {

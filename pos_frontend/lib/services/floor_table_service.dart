@@ -381,4 +381,34 @@ class FloorTableService {
       return {'success': false, 'message': 'Error connecting to server: $e'};
     }
   }
+
+  /// Save visual floor plan layout (table positions, shapes, sizes)
+  Future<Map<String, dynamic>> saveFloorPlanLayout({
+    required int floorId,
+    required double canvasWidth,
+    required double canvasHeight,
+    required List<Map<String, dynamic>> tables,
+  }) async {
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/$floorId/floor-plan');
+      final response = await client
+          .put(
+            uri,
+            headers: AppConstants.jsonHeaders,
+            body: jsonEncode({
+              'canvas_width': canvasWidth.toInt(),
+              'canvas_height': canvasHeight.toInt(),
+              'tables': tables,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] == true) {
+        await FloorPlanState.instance.refresh();
+      }
+      return body;
+    } catch (e) {
+      return {'success': false, 'message': 'Error connecting to server: $e'};
+    }
+  }
 }

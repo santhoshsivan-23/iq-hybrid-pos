@@ -903,14 +903,15 @@ async function createOrder(req, res) {
 
     // Payment method resolution
     const paymentChannel = req._paymentChannel || (req.body && req.body.channel === 'Smart Ordering' ? 'Smart Ordering' : 'POS');
-    const strictPayment = statusVal === 'Completed' || paymentChannel === 'Smart Ordering';
+    const isDineIn = typeVal === 'DineIn';
+    const strictPayment = statusVal === 'Completed' || (paymentChannel === 'Smart Ordering' && !isDineIn);
     const hasSplitInput = (Array.isArray(split_payments) && split_payments.length > 0) ||
       (typeof split_payments === 'string' && split_payments.trim().startsWith('['));
     const rawPaymentInput = hasSplitInput
       ? 'Split'
-      : (req.body.payment_method !== undefined ? req.body.payment_method : (strictPayment ? null : payment_method));
+      : (req.body.payment_method !== undefined ? req.body.payment_method : (strictPayment ? null : (payment_method || 'Cash')));
     const resolvedPayment = await resolvePaymentMethod(rawPaymentInput, {
-      channel: paymentChannel,
+      channel: isDineIn ? 'POS' : paymentChannel,
       strict: strictPayment,
     });
     if (!resolvedPayment.ok) {
@@ -1503,6 +1504,7 @@ async function getOrders(req, res) {
       start_date = '',
       end_date = '',
       terminal_type = '',
+      business_id = '',
     } = req.query;
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
@@ -1515,6 +1517,15 @@ async function getOrders(req, res) {
     let countSql = 'SELECT COUNT(*) as total FROM orders o LEFT JOIN customers c ON o.customer_id = c.id';
     const whereClauses = [];
     const params = [];
+
+    const resolvedBizId = (req.user && req.user.business_id)
+      ? String(req.user.business_id).trim()
+      : (business_id ? String(business_id).trim() : (req.headers && req.headers['x-business-id'] ? String(req.headers['x-business-id']).trim() : null));
+
+    if (resolvedBizId && resolvedBizId !== 'all') {
+      whereClauses.push('o.business_id = ?');
+      params.push(resolvedBizId);
+    }
 
     if (status && VALID_STATUSES.includes(status)) {
       const matchStatus = (status === 'Canceled') ? 'Cancelled' : status;
@@ -1613,11 +1624,20 @@ async function getOrders(req, res) {
 // GET /api/orders/stats - Summary Counts for Cards
 async function getOrderStats(req, res) {
   try {
-    const [allRes] = await db.execute('SELECT COUNT(*) as cnt FROM orders');
-    const [compRes] = await db.execute('SELECT COUNT(*) as cnt FROM orders WHERE order_status = "Completed"');
-    const [pendRes] = await db.execute('SELECT COUNT(*) as cnt FROM orders WHERE order_status = "Pending"');
-    const [cancRes] = await db.execute('SELECT COUNT(*) as cnt FROM orders WHERE order_status IN ("Cancelled", "Canceled")');
-    const [kitRes] = await db.execute('SELECT COUNT(*) as cnt FROM orders WHERE order_status = "KitchenIn"');
+    const resolvedBizId = (req.user && req.user.business_id)
+      ? String(req.user.business_id).trim()
+      : (req.query?.business_id ? String(req.query.business_id).trim() : (req.headers && req.headers['x-business-id'] ? String(req.headers['x-business-id']).trim() : null));
+
+    const hasBiz = Boolean(resolvedBizId && resolvedBizId !== 'all');
+    const where = hasBiz ? ' WHERE business_id = ?' : '';
+    const params = hasBiz ? [resolvedBizId] : [];
+    const andWhere = (extra) => hasBiz ? ` WHERE business_id = ? AND (${extra})` : ` WHERE ${extra}`;
+
+    const [allRes] = await db.execute(`SELECT COUNT(*) as cnt FROM orders${where}`, params);
+    const [compRes] = await db.execute(`SELECT COUNT(*) as cnt FROM orders${andWhere('order_status = "Completed"')}`, params);
+    const [pendRes] = await db.execute(`SELECT COUNT(*) as cnt FROM orders${andWhere('order_status = "Pending"')}`, params);
+    const [cancRes] = await db.execute(`SELECT COUNT(*) as cnt FROM orders${andWhere('order_status IN ("Cancelled", "Canceled")')}`, params);
+    const [kitRes] = await db.execute(`SELECT COUNT(*) as cnt FROM orders${andWhere('order_status = "KitchenIn"')}`, params);
 
     return res.status(200).json({
       success: true,
@@ -1641,7 +1661,18 @@ async function getOrderStats(req, res) {
 // DELETE /api/orders/cancelled - Delete all cancelled orders permanently
 async function deleteCancelledOrders(req, res) {
   try {
-    const [cancOrders] = await db.execute('SELECT id FROM orders WHERE order_status IN ("Cancelled", "Canceled")');
+    const resolvedBizId = (req.user && req.user.business_id)
+      ? String(req.user.business_id).trim()
+      : (req.query?.business_id ? String(req.query.business_id).trim() : (req.headers && req.headers['x-business-id'] ? String(req.headers['x-business-id']).trim() : null));
+
+    let sql = 'SELECT id FROM orders WHERE order_status IN ("Cancelled", "Canceled")';
+    const params = [];
+    if (resolvedBizId && resolvedBizId !== 'all') {
+      sql += ' AND business_id = ?';
+      params.push(resolvedBizId);
+    }
+
+    const [cancOrders] = await db.execute(sql, params);
     if (cancOrders.length === 0) {
       return res.status(200).json({
         success: true,
@@ -2968,12 +2999,12 @@ async function appendItemsToTableOrder(req, res) {
     const order = existingOrders[0];
     const orderId = order.id;
 
-    // Validate selected payment method against Smart Ordering channel configuration
+    // For Dine-In table orders, payment is settled at POS/counter upon completion (non-strict)
     const resolvedAppendPayment = await resolvePaymentMethod(
-      req.body.payment_method !== undefined ? req.body.payment_method : payment_method,
+      req.body.payment_method !== undefined ? req.body.payment_method : (order.payment_method || 'Cash'),
       {
-        channel: 'Smart Ordering',
-        strict: true,
+        channel: 'POS',
+        strict: false,
       }
     );
     if (!resolvedAppendPayment.ok) {

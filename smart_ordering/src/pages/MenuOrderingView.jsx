@@ -1,11 +1,16 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { HiMagnifyingGlass, HiXMark } from 'react-icons/hi2';
+import { resetPageScroll } from '../utils/scroll';
 import CategoryBar from '../components/CategoryBar';
 import ProductGrid from '../components/ProductGrid';
 import ProductCard from '../components/ProductCard';
+import BannerCarousel from '../components/BannerCarousel';
 
 export default function MenuOrderingView({
   activeOrder,
+  config = null,
+  banners = [],
   categories = [],
   selectedCategory = 'all',
   onSelectCategory,
@@ -23,19 +28,61 @@ export default function MenuOrderingView({
   onOpenModifierModal,
   onOpenComboModal,
   onViewActiveOrder,
+  cartCount = 0,
+  cartTotal = 0,
+  onViewCart,
   observerTargetRef,
 }) {
   const isSearchActive = searchQuery.trim().length > 0;
 
+  // ── Scroll Animation (Section 6.5) ────────────────────────
+  // Smoothly hides headline texts and banner carousel when scrolling down
+  const [isScrolled, setIsScrolled] = useState(false);
+
+  // Enforce independent page navigation: always open from top with expanded hero
+  useEffect(() => {
+    resetPageScroll();
+    setIsScrolled(false);
+  }, []);
+
+  useEffect(() => {
+    let ticking = false;
+
+    const handleScroll = () => {
+      if (!ticking) {
+        window.requestAnimationFrame(() => {
+          const scrollY = window.scrollY || document.documentElement.scrollTop || 0;
+          if (scrollY > 45) {
+            setIsScrolled(true);
+          } else if (scrollY < 15) {
+            setIsScrolled(false);
+          }
+          ticking = false;
+        });
+        ticking = true;
+      }
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
+
   return (
-    <div className="animate-fade-in">
+    <div
+      className="animate-fade-in menu-ordering-view"
+      style={{
+        paddingBottom: cartCount > 0 ? '70px' : '0px',
+        transition: 'padding-bottom 0.2s ease',
+      }}
+    >
       {/* Active Table Order Banner when adding more items */}
       {activeOrder && (
-        <div className="continue-banner">
+        <div className="continue-banner" style={{ marginBottom: '14px' }}>
           <div className="continue-banner-info">
             Active Table Order <strong>#{activeOrder.order_number}</strong> (₹{activeOrder.grand_total})
           </div>
           <button
+            type="button"
             className="btn-view-active-order"
             onClick={onViewActiveOrder}
           >
@@ -44,8 +91,72 @@ export default function MenuOrderingView({
         </div>
       )}
 
-      {/* Product Search Bar */}
-        <div style={{ position: 'relative', marginBottom: '16px', display: 'flex', alignItems: 'center' }}>
+      {/* ── COLLAPSIBLE TOP SECTION: HEADLINE & BANNER CAROUSEL ── */}
+      {/* Section 6.5: When customer scrolls down, smoothly hides using animation */}
+      <div
+        className={`collapsible-hero-section ${isScrolled ? 'collapsed' : 'expanded'}`}
+        style={{
+          overflow: 'hidden',
+          transition: 'max-height 0.4s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease, transform 0.35s ease, margin 0.35s ease',
+          maxHeight: isScrolled ? '0px' : '550px',
+          opacity: isScrolled ? 0 : 1,
+          transform: isScrolled ? 'translateY(-18px)' : 'translateY(0)',
+          marginBottom: isScrolled ? '0px' : '16px',
+          pointerEvents: isScrolled ? 'none' : 'auto',
+        }}
+      >
+        {/* 6.1 Configured Text Display (Good Food, Great Mood) */}
+        <div className="menu-headline-wrapper" style={{ marginBottom: '14px', lineHeight: 1.15 }}>
+          <span
+            className="menu-headline-1"
+            style={{
+              display: 'block',
+              fontSize: '30px',
+              fontWeight: 900,
+              letterSpacing: '-0.6px',
+              color: config?.color_1 || '#111827',
+              transition: 'color 0.2s ease',
+            }}
+          >
+            {config?.heading_1 || 'Good Food,'}
+          </span>
+          <span
+            className="menu-headline-2"
+            style={{
+              display: 'block',
+              fontSize: '30px',
+              fontWeight: 900,
+              letterSpacing: '-0.6px',
+              color: config?.color_2 || '#16a34a',
+              transition: 'color 0.2s ease',
+            }}
+          >
+            {config?.heading_2 || 'Great Mood'}
+          </span>
+        </div>
+
+        {/* 6.2 Banner Image Carousel */}
+        <div style={{ marginBottom: '14px' }}>
+          <BannerCarousel banners={banners} />
+        </div>
+      </div>
+
+      {/* ── STICKY SEARCH & CATEGORY BAR ── */}
+      <div
+        className="sticky-menu-controls"
+        style={{
+          position: 'sticky',
+          top: '56px',
+          zIndex: 15,
+          background: 'var(--bg-glass, rgba(248, 250, 252, 0.95))',
+          backdropFilter: 'blur(10px)',
+          paddingTop: '6px',
+          paddingBottom: '6px',
+          marginBottom: '14px',
+        }}
+      >
+        {/* Product Search Bar */}
+        <div style={{ position: 'relative', display: 'flex', alignItems: 'center', marginBottom: '10px' }}>
           <HiMagnifyingGlass
             size={19}
             style={{
@@ -57,15 +168,17 @@ export default function MenuOrderingView({
           />
           <input
             type="text"
-            placeholder="Search dishes, drinks, combos, or SKU…"
+            placeholder="Search for food, cuisine…"
             className="form-input"
             style={{
               padding: '12px 42px 12px 44px',
               fontSize: '14.5px',
-              borderRadius: 'var(--radius-full)',
-              background: 'white',
-              boxShadow: 'var(--shadow-xs)',
+              borderRadius: '999px',
+              background: '#ffffff',
+              boxShadow: '0 2px 8px rgba(0, 0, 0, 0.04)',
+              border: '1.5px solid #e2e8f0',
               width: '100%',
+              outline: 'none',
             }}
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
@@ -98,76 +211,136 @@ export default function MenuOrderingView({
           )}
         </div>
 
-        {isSearchActive ? (
-          /* Search Results View */
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px', padding: '0 4px' }}>
-              <h3 style={{ fontSize: '16px', fontWeight: 800, color: 'var(--text-main)' }}>
-                Search Results for "{searchQuery}"
-              </h3>
-              <span style={{ fontSize: '12.5px', color: 'var(--text-muted)', fontWeight: 600 }}>
-                {searchResults.length} item{searchResults.length === 1 ? '' : 's'} found
-              </span>
-            </div>
-
-            {isSearching ? (
-              <div style={{ textAlign: 'center', padding: '50px 0' }}>
-                <div className="spinner-primary"></div>
-                <p style={{ marginTop: '10px', fontSize: '13.5px', color: 'var(--text-muted)' }}>Searching menu…</p>
-              </div>
-            ) : searchResults.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: '50px 20px', background: 'white', borderRadius: '16px', border: '1px solid var(--border)' }}>
-                <span style={{ fontSize: '36px' }}>🔍</span>
-                <h4 style={{ fontSize: '16px', fontWeight: 800, color: 'var(--text-main)', marginTop: '8px' }}>No dishes matched your search</h4>
-                <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginTop: '4px' }}>Try searching by item name or category.</p>
+        {/* 6.3 Category Section (Shows only category names without images) */}
+        {!isSearchActive && (
+          <div style={{ marginTop: '4px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px', padding: '0 2px' }}>
+              <span style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a' }}>Categories</span>
+              {selectedCategory !== 'all' && (
                 <button
-                  className="category-pill active"
-                  style={{ marginTop: '16px' }}
-                  onClick={() => onSearchChange('')}
+                  type="button"
+                  onClick={() => onSelectCategory('all')}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: '#059669',
+                    fontSize: '12.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
                 >
-                  Clear Search
+                  See All
                 </button>
-              </div>
-            ) : (
-              <div className="product-grid">
-                {searchResults.map((prod) => (
-                  <ProductCard
-                    key={prod.id}
-                    product={prod}
-                    qtyInCart={getProductCartQty(prod.id)}
-                    onAddToCart={onAddToCart}
-                    onUpdateCartQty={onUpdateCartQty}
-                    onOpenModifierModal={onOpenModifierModal}
-                    onOpenComboModal={onOpenComboModal}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-        ) : (
-          /* Standard Categories & 20-Product Infinite Scroll Grid */
-          <>
+              )}
+            </div>
             <CategoryBar
               categories={categories}
               selectedCategory={selectedCategory}
               onSelectCategory={onSelectCategory}
             />
-
-            <ProductGrid
-              groupedProducts={groupedProducts}
-              selectedCategory={selectedCategory}
-              isLoadingProducts={isLoadingProducts}
-              isLoadingMore={isLoadingMore}
-              hasMore={hasMore}
-              getProductCartQty={getProductCartQty}
-              onAddToCart={onAddToCart}
-              onUpdateCartQty={onUpdateCartQty}
-              onOpenModifierModal={onOpenModifierModal}
-              onOpenComboModal={onOpenComboModal}
-              observerTargetRef={observerTargetRef}
-            />
-          </>
+          </div>
         )}
       </div>
-      );
+
+      {/* ── 6.4 PRODUCT DISPLAY / SEARCH RESULTS ── */}
+      {isSearchActive ? (
+        /* Search Results View */
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px', padding: '0 4px' }}>
+            <h3 style={{ fontSize: '16px', fontWeight: 800, color: 'var(--text-main)' }}>
+              Search Results for "{searchQuery}"
+            </h3>
+            <span style={{ fontSize: '12.5px', color: 'var(--text-muted)', fontWeight: 600 }}>
+              {searchResults.length} item{searchResults.length === 1 ? '' : 's'} found
+            </span>
+          </div>
+
+          {isSearching ? (
+            <div style={{ textAlign: 'center', padding: '50px 0' }}>
+              <div className="spinner-primary"></div>
+              <p style={{ marginTop: '10px', fontSize: '13.5px', color: 'var(--text-muted)' }}>Searching menu…</p>
+            </div>
+          ) : searchResults.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: '50px 20px', background: 'white', borderRadius: '16px', border: '1px solid var(--border)' }}>
+              <span style={{ fontSize: '36px' }}>🔍</span>
+              <h4 style={{ fontSize: '16px', fontWeight: 800, color: 'var(--text-main)', marginTop: '8px' }}>No dishes matched your search</h4>
+              <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginTop: '4px' }}>Try searching by item name or category.</p>
+              <button
+                className="category-pill active"
+                style={{ marginTop: '16px' }}
+                onClick={() => onSearchChange('')}
+              >
+                Clear Search
+              </button>
+            </div>
+          ) : (
+            <div className="product-grid">
+              {searchResults.map((prod) => (
+                <ProductCard
+                  key={prod.id}
+                  product={prod}
+                  qtyInCart={getProductCartQty(prod.id)}
+                  onAddToCart={onAddToCart}
+                  onUpdateCartQty={onUpdateCartQty}
+                  onOpenModifierModal={onOpenModifierModal}
+                  onOpenComboModal={onOpenComboModal}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        /* Standard Categories & 20-Product Infinite Scroll Grid */
+        <ProductGrid
+          groupedProducts={groupedProducts}
+          selectedCategory={selectedCategory}
+          isLoadingProducts={isLoadingProducts}
+          isLoadingMore={isLoadingMore}
+          hasMore={hasMore}
+          getProductCartQty={getProductCartQty}
+          onAddToCart={onAddToCart}
+          onUpdateCartQty={onUpdateCartQty}
+          onOpenModifierModal={onOpenModifierModal}
+          onOpenComboModal={onOpenComboModal}
+          observerTargetRef={observerTargetRef}
+        />
+      )}
+
+      {/* Floating View Cart bar fixed above bottom nav (Portaled directly to document.body to stay fixed to viewport even when scrolling) */}
+      {cartCount > 0 && onViewCart && typeof document !== 'undefined' && createPortal(
+        <div className="floating-cart-wrapper">
+          <button
+            type="button"
+            className="floating-cart-btn animate-floating-bar"
+            onClick={onViewCart}
+            title="View Cart & Checkout"
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <span
+                style={{
+                  background: 'rgba(255, 255, 255, 0.25)',
+                  borderRadius: '8px',
+                  padding: '3px 9px',
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  letterSpacing: '0.3px',
+                }}
+              >
+                {cartCount} {cartCount === 1 ? 'item' : 'items'}
+              </span>
+              <span style={{ fontSize: '15.5px', fontWeight: 800 }}>
+                ₹{Number(cartTotal).toFixed(2)}
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '14px', fontWeight: 800 }}>
+              <span>View Cart</span>
+              <span style={{ fontSize: '16px' }}>→</span>
+            </div>
+          </button>
+        </div>,
+        document.body
+      )}
+    </div>
+  );
 }

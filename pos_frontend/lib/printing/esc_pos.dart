@@ -1119,7 +1119,6 @@ List<ThermalReceiptLine> buildShiftZReportLines({
   final upiSales = parseNum(summary['upi_sales']);
   final upiOrders = parseCount(summary['upi_order_count']);
   final creditsSales = parseNum(summary['credits_sales'] ?? summary['total_credits_sales'] ?? summary['credits']);
-  final creditsOrders = parseCount(summary['credits_order_count']);
   final otherSales = parseNum(summary['other_sales']);
   final otherOrders = parseCount(summary['other_order_count']);
 
@@ -1233,15 +1232,15 @@ List<ThermalReceiptLine> buildShiftZReportLines({
   } else {
     final customMethods = breakdownList.where((item) {
       final pm = (item['payment_method']?.toString() ?? '').trim().toLowerCase();
-      return pm != 'cash' && !pm.contains('card') && !pm.contains('upi') && !pm.contains('qr') && !pm.contains('credit');
+      return pm.isNotEmpty &&
+          pm != 'cash' &&
+          !pm.contains('card') &&
+          !pm.contains('upi') &&
+          !pm.contains('qr') &&
+          !pm.contains('credit');
     }).toList();
 
     lines.add(const ThermalReceiptLine('--- OTHER PAYMENT METHODS ---', bold: true));
-    lines.add(ThermalReceiptLine(padLine('Credit Card ($cardOrders orders):', formatRs(cardSales), width)));
-    lines.add(ThermalReceiptLine(padLine('UPI / QR Pay ($upiOrders orders):', formatRs(upiSales), width)));
-    if (creditsSales > 0 || creditsOrders > 0) {
-      lines.add(ThermalReceiptLine(padLine('Credits ($creditsOrders orders):', formatRs(creditsSales), width)));
-    }
     if (customMethods.isNotEmpty) {
       for (final item in customMethods) {
         lines.add(ThermalReceiptLine(padLine(
@@ -1256,6 +1255,8 @@ List<ThermalReceiptLine> buildShiftZReportLines({
         formatRs(otherSales),
         width,
       )));
+    } else {
+      lines.add(const ThermalReceiptLine('None'));
     }
   }
 

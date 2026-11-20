@@ -747,3 +747,113 @@ module.exports = {
   getCustomerCreditTransactions,
   getAllCreditTransactions,
 };
+
+/**
+ * PUT /api/customer/profile
+ * Update customer profile details (name, phone)
+ */
+async function updateCustomerProfile(req, res) {
+  try {
+    let customerId = null;
+
+    // 1. Check Bearer Token
+    const authHeader = req.headers.authorization || '';
+    const [scheme, token] = authHeader.split(' ');
+    if (scheme === 'Bearer' && token) {
+      try {
+        const payload = jwt.verify(token, JWT_SECRET);
+        if (payload && payload.id) {
+          customerId = payload.id;
+        }
+      } catch (err) {
+        // token invalid or expired
+      }
+    }
+
+    // 2. Check params or body
+    if (!customerId && req.params.id) {
+      customerId = req.params.id;
+    }
+    if (!customerId && req.body.customer_id) {
+      customerId = req.body.customer_id;
+    }
+
+    if (!customerId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Authentication required to update profile.',
+      });
+    }
+
+    const { name, phone } = req.body;
+
+    if (!name || !name.trim()) {
+      return res.status(400).json({
+        success: false,
+        message: 'Name is required.',
+      });
+    }
+
+    if (!phone || !phone.trim()) {
+      return res.status(400).json({
+        success: false,
+        message: 'Phone number is required.',
+      });
+    }
+
+    const trimmedName = name.trim();
+    const trimmedPhone = phone.trim();
+
+    // Check if phone number is already registered to another customer
+    const [existing] = await db.execute(
+      'SELECT id FROM customers WHERE phone = ? AND id != ? LIMIT 1',
+      [trimmedPhone, customerId]
+    );
+
+    if (existing.length > 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'This phone number is already registered to another customer.',
+      });
+    }
+
+    // Update customer in database
+    await db.execute(
+      'UPDATE customers SET name = ?, phone = ?, updated_at = NOW() WHERE id = ?',
+      [trimmedName, trimmedPhone, customerId]
+    );
+
+    // Fetch updated record
+    const [rows] = await db.execute(
+      'SELECT id, name, phone, credits, points, status, created_at, updated_at FROM customers WHERE id = ? LIMIT 1',
+      [customerId]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Customer not found.',
+      });
+    }
+
+    const updatedCustomer = {
+      ...rows[0],
+      credits: parseFloat(rows[0].credits || 0),
+      points: parseInt(rows[0].points || 0, 10),
+    };
+
+    return res.status(200).json({
+      success: true,
+      message: 'Profile updated successfully.',
+      customer: updatedCustomer,
+    });
+  } catch (error) {
+    console.error('updateCustomerProfile error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update profile.',
+    });
+  }
+}
+
+module.exports.updateCustomerProfile = updateCustomerProfile;
