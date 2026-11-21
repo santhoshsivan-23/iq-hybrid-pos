@@ -368,6 +368,15 @@ class _CloseShiftDialogState extends State<CloseShiftDialog> {
                     pendingCount: summary.takeawayPending,
                     icon: Icons.shopping_bag_rounded,
                   ),
+                  const SizedBox(height: 10),
+                  _uncompletedOrderTypeCard(
+                    title: 'Smart Ordering',
+                    headline: headline('Smart Ordering', summary.smartOrderingTotal),
+                    totalCount: summary.smartOrderingTotal,
+                    kitchenInCount: summary.smartOrderingKitchenIn,
+                    pendingCount: summary.smartOrderingPending,
+                    icon: Icons.phone_android_rounded,
+                  ),
                   if (summary.otherTotal > 0) ...[
                     const SizedBox(height: 10),
                     _uncompletedOrderTypeCard(
@@ -398,7 +407,7 @@ class _CloseShiftDialogState extends State<CloseShiftDialog> {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            'Shift closing is blocked while ${summary.total} uncompleted ${summary.total == 1 ? 'order remains' : 'orders remain'}. Complete or cancel all Kitchen In and Pending orders in Dine-In or Quick Sale, then close the shift.',
+                            'Shift closing is blocked while ${summary.total} uncompleted ${summary.total == 1 ? 'order remains' : 'orders remain'}. Complete or cancel all uncompleted orders in Dine-In, Quick Sale, or Smart Ordering, then close the shift.',
                             style: GoogleFonts.inter(
                               fontSize: 12,
                               height: 1.4,

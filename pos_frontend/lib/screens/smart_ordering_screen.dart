@@ -14,6 +14,7 @@ import '../services/socket_service.dart';
 import '../utils/currency.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
 import '../widgets/payment_method_dialog.dart';
+import '../widgets/smooth_sliding_toggle.dart';
 
 /// Available tabs on the Smart Ordering screen.
 enum SmartOrderTab { ongoing, completed }
@@ -618,33 +619,43 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
           final isNarrow = constraints.maxWidth < 680;
           return Row(
             children: [
-              Container(
+              SmoothSlidingToggle<SmartOrderTab>(
+                items: [
+                  SmoothToggleItem(
+                    value: SmartOrderTab.ongoing,
+                    label: 'Ongoing Orders',
+                    count: _ongoingOrders.length,
+                    icon: Icons.timer_outlined,
+                    key: const ValueKey('tab_ongoing_orders'),
+                  ),
+                  SmoothToggleItem(
+                    value: SmartOrderTab.completed,
+                    label: 'Completed Orders',
+                    count: _completedOrders.length,
+                    icon: Icons.check_circle_outline_rounded,
+                    key: const ValueKey('tab_completed_orders'),
+                  ),
+                ],
+                selectedValue: _selectedTab,
+                itemWidth: 200,
                 height: 44,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF1F5F9),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFFE2E8F0)),
-                ),
-                padding: const EdgeInsets.all(3),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _buildTabButton(
-                      tab: SmartOrderTab.ongoing,
-                      label: 'Ongoing Orders',
-                      count: _ongoingOrders.length,
-                      icon: Icons.timer_outlined,
-                      keyString: 'tab_ongoing_orders',
-                    ),
-                    _buildTabButton(
-                      tab: SmartOrderTab.completed,
-                      label: 'Completed Orders',
-                      count: _completedOrders.length,
-                      icon: Icons.check_circle_outline_rounded,
-                      keyString: 'tab_completed_orders',
-                    ),
-                  ],
-                ),
+                backgroundColor: const Color(0xFFF1F5F9),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+                borderRadius: BorderRadius.circular(12),
+                indicatorBorderRadius: BorderRadius.circular(9),
+                activeTextColor: AppConstants.posGreenDark,
+                inactiveTextColor: AppConstants.posTextMedium,
+                activeIconColor: AppConstants.posGreenDark,
+                inactiveIconColor: AppConstants.posTextMedium,
+                onValueChanged: (tab) {
+                  if (_selectedTab == tab) return;
+                  setState(() => _selectedTab = tab);
+                  if (tab == SmartOrderTab.ongoing) {
+                    _fetchOngoingOrders(showSpinner: _ongoingOrders.isEmpty);
+                  } else {
+                    _fetchCompletedOrders(showSpinner: true);
+                  }
+                },
               ),
               if (_selectedTab == SmartOrderTab.completed && !isNarrow) ...[
                 const Spacer(),
@@ -680,85 +691,6 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
             ],
           );
         },
-      ),
-    );
-  }
-
-  Widget _buildTabButton({
-    required SmartOrderTab tab,
-    required String label,
-    required int count,
-    required IconData icon,
-    required String keyString,
-  }) {
-    final isSelected = _selectedTab == tab;
-
-    return GestureDetector(
-      key: ValueKey(keyString),
-      onTap: () {
-        if (_selectedTab == tab) return;
-        setState(() => _selectedTab = tab);
-        if (tab == SmartOrderTab.ongoing) {
-          _fetchOngoingOrders(showSpinner: _ongoingOrders.isEmpty);
-        } else {
-          _fetchCompletedOrders(showSpinner: true);
-        }
-      },
-      behavior: HitTestBehavior.opaque,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        curve: Curves.easeInOut,
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-        decoration: BoxDecoration(
-          color: isSelected ? Colors.white : Colors.transparent,
-          borderRadius: BorderRadius.circular(9),
-          boxShadow: isSelected
-              ? [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.06),
-                    blurRadius: 4,
-                    offset: const Offset(0, 1),
-                  ),
-                ]
-              : null,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 16,
-              color: isSelected ? AppConstants.posGreenDark : AppConstants.posTextMedium,
-            ),
-            const SizedBox(width: 8),
-            Text(
-              label,
-              style: GoogleFonts.inter(
-                fontSize: 13,
-                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                color: isSelected ? AppConstants.posGreenDark : AppConstants.posTextMedium,
-              ),
-            ),
-            if (count > 0) ...[
-              const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                decoration: BoxDecoration(
-                  color: isSelected ? AppConstants.posGreenLight : const Color(0xFFE2E8F0),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  '$count',
-                  style: GoogleFonts.inter(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: isSelected ? AppConstants.posGreenDark : AppConstants.posTextDark,
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
       ),
     );
   }

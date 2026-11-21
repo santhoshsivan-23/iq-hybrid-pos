@@ -31,13 +31,18 @@ class TableQrPdfService {
     required List<TableModel> tables,
     String restaurantName = 'IQ Restaurant POS',
     String baseUrl = 'http://localhost:5173',
+    String? businessId,
   }) async {
     final doc = pw.Document();
 
     for (final table in tables) {
+      final effectiveBiz = (table.businessId != null && table.businessId!.trim().isNotEmpty)
+          ? table.businessId!.trim()
+          : (businessId != null && businessId.trim().isNotEmpty ? businessId.trim() : '');
+      final bizParam = effectiveBiz.isNotEmpty ? '&businessId=$effectiveBiz' : '';
       final qrUrl = (table.qrUrl != null && table.qrUrl!.isNotEmpty)
           ? table.qrUrl!
-          : '$baseUrl/?tableId=${table.id}';
+          : '$baseUrl/?tableId=${table.id}$bizParam';
       final title = table.tableName.isNotEmpty ? table.tableName : 'TABLE #${table.id}';
       final subtitle = (table.floorName != null && table.floorName!.isNotEmpty)
           ? 'Floor: ${table.floorName}'

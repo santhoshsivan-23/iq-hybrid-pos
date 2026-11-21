@@ -28,10 +28,16 @@ void main() {
 
   late bool syncSettingsCalled;
   late bool posModulesCalled;
+  late bool productApiCalled;
+  late bool imageDownloadCalled;
+  late List<String> apiCallOrder;
 
   setUp(() async {
     syncSettingsCalled = false;
     posModulesCalled = false;
+    productApiCalled = false;
+    imageDownloadCalled = false;
+    apiCallOrder = [];
 
     BusinessModuleService.instance.setMockConfig(
       BusinessModuleConfig(
@@ -77,6 +83,7 @@ void main() {
     final mockHttpClient = MockClient((request) async {
       if (request.url.path.contains('/api/settings/sync')) {
         syncSettingsCalled = true;
+        apiCallOrder.add('settings_sync');
         return http.Response(
           jsonEncode({
             'success': true,
@@ -97,6 +104,7 @@ void main() {
       }
       if (request.url.path.contains('/api/account/modules')) {
         posModulesCalled = true;
+        apiCallOrder.add('pos_modules');
         return http.Response(
           jsonEncode({
             'success': true,
@@ -140,6 +148,14 @@ void main() {
           }),
           200,
         );
+      }
+      if (request.url.path.contains('/api/products')) {
+        productApiCalled = true;
+        return http.Response('{"success": true, "products": []}', 200);
+      }
+      if (request.url.path.contains('/uploads/')) {
+        imageDownloadCalled = true;
+        return http.Response('fake_image_bytes', 200);
       }
       return http.Response('{"success": true}', 200);
     });
@@ -220,7 +236,7 @@ void main() {
         expect(find.text('Restart Application'), findsOneWidget);
         expect(
           find.text(
-            'Are you sure you want to restart the application? The app will completely reinitialize all components, synchronize settings & modules, and return to the Login screen.',
+            'Are you sure you want to restart the application? The app will completely reinitialize all components, synchronize settings & modules, and return to the Quick Sale screen.',
           ),
           findsOneWidget,
         );
@@ -282,7 +298,56 @@ void main() {
     );
 
     testWidgets(
-      'Requirement 3 & Expected Behaviour: Calls Sync Settings API and POS Modules API, tears down session, and navigates to Login',
+      'Requirement 3 & Expected Behaviour: Calls POS Modules API then Settings API immediately after, does NOT call Product API or images, preserves session, and navigates to Quick Sale (/main)',
+      (tester) async {
+        bool navigatedToMain = false;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            initialRoute: '/restart',
+            routes: {
+              '/restart': (_) => AppRestartLoadingScreen(
+                    minDisplayDuration: Duration.zero,
+                    onComplete: () {
+                      navigatedToMain = true;
+                    },
+                  ),
+              '/main': (_) => const Scaffold(
+                    body: Text('Quick Sale Screen Landmark'),
+                  ),
+            },
+          ),
+        );
+
+        // Let the asynchronous restart sequence run
+        await settle(tester, ticks: 25);
+
+        // 1. Both POS Modules API and Sync Settings API were called
+        expect(posModulesCalled, isTrue, reason: 'POS Modules API must be called');
+        expect(syncSettingsCalled, isTrue, reason: 'Sync Settings API must be called');
+
+        // Verify sequence: POS Modules API first, immediately followed by Settings API
+        expect(
+          apiCallOrder,
+          equals(['pos_modules', 'settings_sync']),
+          reason: 'Settings API must be called immediately after existing POS Modules API call',
+        );
+
+        // 2. Product API and image downloads are NOT triggered during settings restart
+        expect(productApiCalled, isFalse, reason: 'Product API must not be called during Settings restart');
+        expect(imageDownloadCalled, isFalse, reason: 'Product images must not be re-downloaded during Settings restart');
+
+        // 3. Auth token and stored session were preserved for Quick Sale
+        final isLoggedIn = await AuthService.instance.isLoggedIn();
+        expect(isLoggedIn, isTrue, reason: 'Session must be retained to return to Quick Sale screen');
+
+        // 4. Completed restart callback / navigation reached
+        expect(navigatedToMain, isTrue);
+      },
+    );
+
+    testWidgets(
+      'AppRestartLoadingScreen with targetRoute: /login logs out and navigates to Login',
       (tester) async {
         bool navigatedToLogin = false;
 
@@ -291,6 +356,7 @@ void main() {
             initialRoute: '/restart',
             routes: {
               '/restart': (_) => AppRestartLoadingScreen(
+                    targetRoute: '/login',
                     minDisplayDuration: Duration.zero,
                     onComplete: () {
                       navigatedToLogin = true;
@@ -306,16 +372,93 @@ void main() {
         // Let the asynchronous restart sequence run
         await settle(tester, ticks: 25);
 
-        // 1. Both Sync Settings API and POS Modules API were called as part of startup
-        expect(syncSettingsCalled, isTrue, reason: 'Sync Settings API must be called');
-        expect(posModulesCalled, isTrue, reason: 'POS Modules API must be called');
-
-        // 2. Auth token and stored session were cleared
+        // Session was logged out
         final isLoggedIn = await AuthService.instance.isLoggedIn();
-        expect(isLoggedIn, isFalse, reason: 'Session must be logged out for clean login start');
-
-        // 3. Completed restart callback / navigation reached
+        expect(isLoggedIn, isFalse);
         expect(navigatedToLogin, isTrue);
+      },
+    );
+
+    testWidgets(
+      'Settings restart: if business license has expired, redirects to /login, logs out session, and resets startup popup',
+      (tester) async {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(AppConstants.prefToken, 'valid_token_123');
+
+        // Setup mock client where POS modules returns an expired license
+        final mockClient = MockClient((request) async {
+          if (request.url.path.contains('/api/account/modules')) {
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'expiration_date': '2020-01-01',
+                'business_expiration_date': '2020-01-01',
+                'is_license_expired': true,
+                'business': {
+                  'id': 1,
+                  'business_id': '001',
+                  'company_name': 'Expired Diner',
+                  'expiration_date': '2020-01-01',
+                  'business_expiration_date': '2020-01-01',
+                  'is_license_expired': true,
+                },
+                'super_admin_permissions': {'module_quick_sale': true},
+                'customer_selections': {'module_quick_sale': true},
+                'effective_modules': {'module_quick_sale': true},
+              }),
+              200,
+            );
+          }
+          if (request.url.path.contains('/api/settings/sync')) {
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'settings': {'tax_percentage': '5.0'},
+                'floors': [],
+                'tables': [],
+                'payment_methods': [],
+                'lan_printers': [],
+              }),
+              200,
+            );
+          }
+          return http.Response('{"success": true}', 200);
+        });
+
+        BusinessModuleService.instance.client = mockClient;
+        SettingsService.instance.client = mockClient;
+        SettingsService.instance.resetSyncInFlight();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            initialRoute: '/restart',
+            routes: {
+              '/restart': (_) => const AppRestartLoadingScreen(
+                    targetRoute: '/main',
+                    minDisplayDuration: Duration.zero,
+                  ),
+              '/main': (_) => const Scaffold(body: Text('Main Screen')),
+              '/login': (_) => const Scaffold(body: Text('Login Screen Landmark')),
+            },
+          ),
+        );
+
+        // Run the restart lifecycle
+        await settle(tester, ticks: 30);
+
+        // Session must be logged out due to expired license
+        final isLoggedIn = await AuthService.instance.isLoggedIn();
+        expect(isLoggedIn, isFalse);
+
+        // Verify locally stored expiration date was updated in SharedPreferences & SQLite
+        final storedUser = await AuthService.instance.getStoredUser();
+        expect(storedUser?.expirationDate, '2020-01-01');
+        final localBiz = await BusinessDetailsSqlite.instance.getBusinessDetails('001');
+        expect(localBiz?.expirationDate, '2020-01-01');
+
+        // Verify redirected to Login Screen Landmark
+        expect(find.text('Login Screen Landmark'), findsOneWidget);
+        expect(find.text('Main Screen'), findsNothing);
       },
     );
 

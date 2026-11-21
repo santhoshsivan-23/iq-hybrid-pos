@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
+import '../data/business_details_sqlite.dart';
 import '../models/user_model.dart';
 import '../services/auth_service.dart';
 import '../services/business_module_service.dart';
@@ -12,19 +13,25 @@ import 'registration_pending_screen.dart';
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
+  /// Resets the static startup popup flag for testing.
+  @visibleForTesting
+  static void resetStartupPopup() {
+    _LoginScreenState.hasShownStartupPopup = false;
+  }
+
   @override
   State<LoginScreen> createState() => _LoginScreenState();
 }
 
 class _LoginScreenState extends State<LoginScreen>
     with SingleTickerProviderStateMixin {
+  static bool hasShownStartupPopup = false;
   final _formKey = GlobalKey<FormState>();
   final _identifierCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
 
   bool _isLoading = false;
   String? _errorMessage;
-  bool _isLicenseExpired = false;
   String? _expirationDate;
   UserModel? _storedUser;
 
@@ -52,29 +59,45 @@ class _LoginScreenState extends State<LoginScreen>
   }
 
   Future<void> _checkLicenseState() async {
+    if (hasShownStartupPopup) return;
     final user = await AuthService.instance.getStoredUser();
-    final expDate = user?.expirationDate;
+    var expDate = user?.expirationDate;
+    if (expDate == null || expDate.isEmpty) {
+      try {
+        final latestBiz = await BusinessDetailsSqlite.instance.getLatestBusinessDetails();
+        expDate = latestBiz?.expirationDate;
+      } catch (_) {}
+    }
     final expired = AuthService.instance.isLicenseExpired(expDate);
 
     if (expired && mounted) {
-      setState(() {
-        _isLicenseExpired = true;
-        _expirationDate = expDate;
-        _storedUser = user;
-      });
+      hasShownStartupPopup = true;
+      _expirationDate = expDate;
+      _storedUser = user;
       await _showLicenseExpiredDialog();
     }
   }
 
   Future<void> _showLicenseExpiredDialog() async {
     if (!mounted) return;
+    final user = _storedUser ?? await AuthService.instance.getStoredUser();
+    var expDate = _expirationDate ?? user?.expirationDate;
+    var bizName = user?.companyName;
+    if (expDate == null || expDate.isEmpty || bizName == null || bizName.isEmpty) {
+      try {
+        final latestBiz = await BusinessDetailsSqlite.instance.getLatestBusinessDetails();
+        expDate ??= latestBiz?.expirationDate;
+        bizName ??= latestBiz?.companyName;
+      } catch (_) {}
+    }
+
     await LicenseExpiredDialog.show(
       context,
       response: {
-        'expiration_date': _expirationDate,
-        'business_name': _storedUser?.companyName,
-        'customer_id': _storedUser?.customerId,
-        'can_renew': _storedUser?.isAdmin == true,
+        'expiration_date': expDate,
+        'business_name': bizName,
+        'customer_id': user?.customerId,
+        'can_renew': false,
         'renewal_token': null,
         'renewal_status': 'None',
       },
@@ -90,11 +113,8 @@ class _LoginScreenState extends State<LoginScreen>
   }
 
   Future<void> _handleLogin() async {
-    if (_isLicenseExpired) {
-      await _showLicenseExpiredDialog();
-      return;
-    }
     if (!_formKey.currentState!.validate()) return;
+
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -263,10 +283,6 @@ class _LoginScreenState extends State<LoginScreen>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (_isLicenseExpired) ...[
-              _buildLicenseExpiredCardBanner(),
-              const SizedBox(height: 20),
-            ],
             if (_errorMessage != null) ...[
               _buildErrorBanner(_errorMessage!),
               const SizedBox(height: 20),
@@ -298,57 +314,13 @@ class _LoginScreenState extends State<LoginScreen>
             ),
             const SizedBox(height: 28),
             PrimaryButton(
-              text: _isLicenseExpired ? 'License Expired' : 'Sign In',
-              icon: _isLicenseExpired ? Icons.lock_clock_rounded : Icons.login_rounded,
+              text: 'Sign In',
+              icon: Icons.login_rounded,
               isLoading: _isLoading,
-              onPressed: _isLicenseExpired ? _showLicenseExpiredDialog : _handleLogin,
+              onPressed: _handleLogin,
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _buildLicenseExpiredCardBanner() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: const Color(0xFFFEF2F2),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFFEF4444).withValues(alpha: 0.5)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Icon(Icons.warning_amber_rounded,
-              color: Color(0xFFDC2626), size: 20),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'License Expired',
-                  style: GoogleFonts.inter(
-                    color: const Color(0xFF991B1B),
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  'Your POS license expired on ${_expirationDate ?? 'N/A'}. '
-                  'Login is prevented until the license is renewed by an administrator.',
-                  style: GoogleFonts.inter(
-                    color: const Color(0xFFB91C1C),
-                    fontSize: 12,
-                    height: 1.4,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
       ),
     );
   }

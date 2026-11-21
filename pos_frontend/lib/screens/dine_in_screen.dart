@@ -773,20 +773,38 @@ class _DineInScreenState extends State<DineInScreen>
   /// Handles user tapping on a Dine-In table.
   /// If the table already has an active order (occupied), opens it directly.
   /// If Available, shows the TablePaxSelectionDialog to configure pax count before opening.
+  /// Retrieves the table's Pax value directly from locally stored table data with zero API requests.
   Future<void> _handleTableTap(TableModel table) async {
     if (table.isInKitchen) {
       await _openTableCart(table);
       return;
     }
 
-    final currentPax = _tableCartMap[table.id]?.pax ?? (table.pax > 0 ? table.pax : 1);
+    // Retrieve table's Pax value directly from locally stored table data (zero network calls)
+    int resolvedPax = table.pax;
+    if (resolvedPax <= 0) {
+      final cachedTable = FloorPlanState.instance.tableById(table.id);
+      if (cachedTable != null && cachedTable.pax > 0) {
+        resolvedPax = cachedTable.pax;
+      } else {
+        try {
+          final localTables = await SettingsService.instance.getLocalTables();
+          final match = localTables.where((t) => t.id == table.id).firstOrNull;
+          if (match != null && match.pax > 0) {
+            resolvedPax = match.pax;
+          }
+        } catch (_) {}
+      }
+    }
+
+    final currentPax = _tableCartMap[table.id]?.pax ?? (resolvedPax > 0 ? resolvedPax : 1);
     final selectedPax = await showDialog<int>(
       context: context,
       barrierDismissible: false,
       builder: (_) => TablePaxSelectionDialog(
         tableName: table.tableName,
         floorName: table.floorName ?? _selectedFloor?.name,
-        tablePax: table.pax,
+        tablePax: resolvedPax,
         initialPax: currentPax,
         isEditing: false,
       ),
@@ -849,12 +867,16 @@ class _DineInScreenState extends State<DineInScreen>
   }
 
   void _showTableQrDialog(TableModel table) {
+    final bizId = (table.businessId != null && table.businessId!.isNotEmpty)
+        ? table.businessId!
+        : FloorPlanState.instance.currentBusinessId;
+    final bizParam = bizId.isNotEmpty ? '&businessId=$bizId' : '';
     SmartOrderQrDialog.show(
       context: context,
       title: '${table.tableName} · Smart Ordering QR',
       subtitle: 'Scan to order from ${table.tableName} (${table.floorName ?? "Dine-In Area"})',
       fetchQr: () => SettingsService.instance.getTableQR(table.id),
-      defaultUrl: 'http://localhost:5173/?tableId=${table.id}',
+      defaultUrl: 'http://localhost:5173/?tableId=${table.id}$bizParam',
       placardTitle: table.tableName,
       placardSubtitle: (table.floorName != null && table.floorName!.isNotEmpty)
           ? 'Floor: ${table.floorName}'

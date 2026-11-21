@@ -16,6 +16,26 @@ async function getBaseSmartOrderingUrl() {
   return 'http://localhost:5173';
 }
 
+/** Get default Business ID dynamically from registered admin */
+async function getDefaultBusinessId() {
+  try {
+    const [rows] = await db.execute(
+      "SELECT business_id FROM users WHERE role = 'Admin' AND business_id IS NOT NULL AND business_id != '' ORDER BY id ASC LIMIT 1"
+    );
+    if (rows.length > 0 && rows[0].business_id) {
+      return String(rows[0].business_id).trim();
+    }
+  } catch (_) {}
+  return '';
+}
+
+/** Helper to construct Table QR URL with tableId and businessId */
+function buildTableQrUrl(baseUrl, tableId, businessId) {
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const bizParam = businessId ? `&businessId=${encodeURIComponent(businessId)}` : '';
+  return `${cleanBase}/?tableId=${tableId}${bizParam}`;
+}
+
 // POST /api/tables - Add Table
 async function addTable(req, res) {
   try {
@@ -90,10 +110,14 @@ async function addTable(req, res) {
       });
     }
 
+    const bizId = (req.user && req.user.business_id)
+      ? String(req.user.business_id).trim()
+      : (req.body?.business_id || req.body?.businessId || req.headers['x-business-id'] || (await getDefaultBusinessId()));
+
     const [result] = await db.execute(
-      `INSERT INTO tables (floor_id, table_name, status, shape, position_x, position_y, width, height, pax) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [fid, name, tableStatus, tableShape, posX, posY, tWidth, tHeight, paxCount]
+      `INSERT INTO tables (floor_id, table_name, status, shape, position_x, position_y, width, height, pax, business_id) 
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [fid, name, tableStatus, tableShape, posX, posY, tWidth, tHeight, paxCount, bizId]
     );
 
     const [newTable] = await db.execute(
@@ -105,7 +129,7 @@ async function addTable(req, res) {
     );
 
     const baseUrl = await getBaseSmartOrderingUrl();
-    const qrTargetUrl = `${baseUrl}/?tableId=${result.insertId}`;
+    const qrTargetUrl = buildTableQrUrl(baseUrl, result.insertId, bizId);
     let qrDataUrl = null;
     try {
       qrDataUrl = await QRCode.toDataURL(qrTargetUrl, {
@@ -161,13 +185,18 @@ async function getTables(req, res) {
 
     const [tables] = await db.execute(sql, params);
     const baseUrl = await getBaseSmartOrderingUrl();
+    const defaultBiz = await getDefaultBusinessId();
 
-    const formatted = tables.map((t) => ({
-      ...t,
-      pax: parseInt(t.pax || 0, 10),
-      has_active_order: Boolean(t.has_active_order),
-      qr_url: `${baseUrl}/?tableId=${t.id}`,
-    }));
+    const formatted = tables.map((t) => {
+      const bizId = t.business_id || req.user?.business_id || req.headers['x-business-id'] || req.query?.businessId || req.query?.business_id || defaultBiz;
+      return {
+        ...t,
+        business_id: bizId,
+        pax: parseInt(t.pax || 0, 10),
+        has_active_order: Boolean(t.has_active_order),
+        qr_url: buildTableQrUrl(baseUrl, t.id, bizId),
+      };
+    });
 
     return res.status(200).json({
       success: true,
@@ -191,6 +220,8 @@ async function getTableById(req, res) {
       return res.status(400).json({ success: false, message: 'Invalid table ID.' });
     }
 
+    const suppliedBizId = req.query.businessId || req.query.business_id || req.headers['x-business-id'] || null;
+
     const [rows] = await db.execute(
       `SELECT t.*, f.name AS floor_name,
               (SELECT COUNT(*) FROM orders o WHERE o.table_id = t.id AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn')) > 0 AS has_active_order,
@@ -209,15 +240,27 @@ async function getTableById(req, res) {
       });
     }
 
+    const table = rows[0];
+
+    // Validate that the table belongs to the supplied business ID
+    if (suppliedBizId && table.business_id && String(table.business_id).trim() !== String(suppliedBizId).trim()) {
+      return res.status(403).json({
+        success: false,
+        message: `Table #${tableId} does not belong to business ${suppliedBizId}.`,
+      });
+    }
+
+    const effectiveBizId = table.business_id || suppliedBizId || req.user?.business_id || (await getDefaultBusinessId());
     const baseUrl = await getBaseSmartOrderingUrl();
-    const qrTargetUrl = `${baseUrl}/?tableId=${tableId}`;
+    const qrTargetUrl = buildTableQrUrl(baseUrl, tableId, effectiveBizId);
 
     return res.status(200).json({
       success: true,
       table: {
-        ...rows[0],
-        pax: parseInt(rows[0].pax || 0, 10),
-        has_active_order: Boolean(rows[0].has_active_order),
+        ...table,
+        business_id: effectiveBizId,
+        pax: parseInt(table.pax || 0, 10),
+        has_active_order: Boolean(table.has_active_order),
         qr_url: qrTargetUrl,
       },
     });
@@ -239,6 +282,8 @@ async function getTableQR(req, res) {
       return res.status(400).json({ success: false, message: 'Invalid table ID.' });
     }
 
+    const suppliedBizId = req.query.businessId || req.query.business_id || req.headers['x-business-id'] || req.user?.business_id || null;
+
     const [rows] = await db.execute(
       `SELECT t.*, f.name AS floor_name 
        FROM tables t 
@@ -255,8 +300,18 @@ async function getTableQR(req, res) {
     }
 
     const table = rows[0];
+
+    // Validate that the table belongs to the supplied business ID
+    if (suppliedBizId && table.business_id && String(table.business_id).trim() !== String(suppliedBizId).trim()) {
+      return res.status(403).json({
+        success: false,
+        message: `Table #${tableId} does not belong to business ${suppliedBizId}.`,
+      });
+    }
+
+    const effectiveBizId = table.business_id || suppliedBizId || req.user?.business_id || (await getDefaultBusinessId());
     const baseUrl = await getBaseSmartOrderingUrl();
-    const qrTargetUrl = `${baseUrl}/?tableId=${table.id}`;
+    const qrTargetUrl = buildTableQrUrl(baseUrl, table.id, effectiveBizId);
 
     const qrDataUrl = await QRCode.toDataURL(qrTargetUrl, {
       width: 400,
@@ -275,6 +330,7 @@ async function getTableQR(req, res) {
       table_id: table.id,
       table_name: table.table_name,
       floor_name: table.floor_name,
+      business_id: effectiveBizId,
       qr_url: qrTargetUrl,
       qr_data_url: qrDataUrl,
       qr_svg: qrSvg,
@@ -383,13 +439,15 @@ async function updateTable(req, res) {
     );
 
     const baseUrl = await getBaseSmartOrderingUrl();
-    const qrTargetUrl = `${baseUrl}/?tableId=${id}`;
+    const effectiveBizId = updated[0].business_id || req.user?.business_id || (await getDefaultBusinessId());
+    const qrTargetUrl = buildTableQrUrl(baseUrl, id, effectiveBizId);
 
     return res.status(200).json({
       success: true,
       message: 'Table updated successfully.',
       table: {
         ...updated[0],
+        business_id: effectiveBizId,
         pax: parseInt(updated[0].pax || 0, 10),
         qr_url: qrTargetUrl,
       },

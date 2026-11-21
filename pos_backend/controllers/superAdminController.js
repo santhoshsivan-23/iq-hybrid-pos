@@ -2,7 +2,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const db = require('../config/db');
 const { JWT_SECRET } = require('../middleware/superAdminMiddleware');
-const { toDateString } = require('../utils/license');
+const { toDateString, isExpired } = require('../utils/license');
 
 const SECRET_REGISTRATION_KEY = '9025420000';
 
@@ -665,92 +665,99 @@ async function updateBusinessModules(req, res) {
 async function updateBusinessRenewal(req, res) {
   try {
     const { id } = req.params;
-    const { renewal_date } = req.body;
+    const { renewal_date, expiration_date } = req.body;
+    const dateInput = expiration_date || renewal_date;
 
-    if (!renewal_date) {
-      return res.status(400).json({
-        success: false,
-        message: 'Renewal date is required.',
-      });
-    }
-
-    const formattedDate = toDateString(renewal_date);
-    if (!formattedDate) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid renewal date format. Expected YYYY-MM-DD.',
-      });
-    }
-
-    // Look up business by id or business_id
-    const [rows] = await db.query(
-      'SELECT id, business_id FROM users WHERE id = ? OR business_id = ? LIMIT 1',
-      [id, id]
-    );
-
-    if (rows.length === 0) {
-      return res.status(404).json({
-        success: false,
-        message: 'Business not found.',
-      });
-    }
-
-    const businessId = rows[0].business_id;
-
-    // Save renewal date and update corresponding business expiration date using Business ID
-    try {
-      await db.execute(
-        `UPDATE users
-         SET renewal_date = ?, expiration_date = ?, renewal_status = 'Approved'
-         WHERE business_id = ?`,
-        [formattedDate, formattedDate, businessId]
-      );
-    } catch (upErr) {
-      if (upErr && upErr.code === 'ER_BAD_FIELD_ERROR') {
-        await ensureRequiredColumns();
-        try {
-          await db.execute(
-            `UPDATE users
-             SET renewal_date = ?, expiration_date = ?, renewal_status = 'Approved'
-             WHERE business_id = ?`,
-            [formattedDate, formattedDate, businessId]
-          );
-        } catch (_) {
-          await db.execute(
-            `UPDATE users
-             SET expiration_date = ?, renewal_status = 'Approved'
-             WHERE business_id = ?`,
-            [formattedDate, businessId]
-          );
-        }
-      } else {
-        throw upErr;
+      if (!dateInput) {
+        return res.status(400).json({
+          success: false,
+          message: 'Expiration date or renewal date is required.',
+        });
       }
-    }
 
-    return res.status(200).json({
-      success: true,
-      message: 'License renewal date updated successfully.',
-      business_id: businessId,
-      renewal_date: formattedDate,
-      expiration_date: formattedDate,
-    });
-  } catch (error) {
-    console.error('Super Admin updateBusinessRenewal error:', error);
-    return res.status(500).json({
-      success: false,
-      message: 'Failed to update license renewal date.',
-    });
+      const formattedDate = toDateString(dateInput);
+      if (!formattedDate) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid date format. Expected YYYY-MM-DD.',
+        });
+      }
+
+      const formattedExp = expiration_date ? toDateString(expiration_date) : formattedDate;
+      const formattedRenewal = renewal_date ? toDateString(renewal_date) : formattedDate;
+
+      // Look up business by id or business_id
+      const [rows] = await db.query(
+        'SELECT id, business_id FROM users WHERE id = ? OR business_id = ? LIMIT 1',
+        [id, id]
+      );
+
+      if (rows.length === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Business not found.',
+        });
+      }
+
+      const businessId = rows[0].business_id;
+
+      const renewalStatus = isExpired(formattedExp) ? 'None' : 'Approved';
+
+      // Save renewal date and update corresponding business expiration date using Business ID
+      try {
+        await db.execute(
+          `UPDATE users
+         SET renewal_date = ?, expiration_date = ?, renewal_status = ?
+         WHERE business_id = ?`,
+          [formattedRenewal, formattedExp, renewalStatus, businessId]
+        );
+      } catch (upErr) {
+        if (upErr && upErr.code === 'ER_BAD_FIELD_ERROR') {
+          await ensureRequiredColumns();
+          try {
+            await db.execute(
+              `UPDATE users
+             SET renewal_date = ?, expiration_date = ?, renewal_status = ?
+             WHERE business_id = ?`,
+              [formattedRenewal, formattedExp, renewalStatus, businessId]
+            );
+          } catch (_) {
+            await db.execute(
+              `UPDATE users
+             SET expiration_date = ?, renewal_status = ?
+             WHERE business_id = ?`,
+              [formattedExp, renewalStatus, businessId]
+            );
+          }
+        } else {
+          throw upErr;
+        }
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: 'License dates updated successfully.',
+        business_id: businessId,
+        renewal_date: formattedRenewal,
+        expiration_date: formattedExp,
+        renewal_status: renewalStatus,
+      });
+    } catch (error) {
+      console.error('Super Admin updateBusinessRenewal error:', error);
+      return res.status(500).json({
+        success: false,
+        message: 'Failed to update license renewal date.',
+      });
+    }
   }
-}
 
 module.exports = {
-  registerSuperAdmin,
-  loginSuperAdmin,
-  getDashboardOverview,
-  getBusinesses,
-  getBusinessById,
-  updateBusinessStatus,
-  updateBusinessModules,
-  updateBusinessRenewal,
-};
+    registerSuperAdmin,
+    loginSuperAdmin,
+    getDashboardOverview,
+    getBusinesses,
+    getBusinessById,
+    updateBusinessStatus,
+    updateBusinessModules,
+    updateBusinessRenewal,
+  };

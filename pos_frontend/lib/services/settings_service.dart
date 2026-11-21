@@ -752,26 +752,34 @@ class SettingsService {
     return true;
   }
 
-  /// Get register with password setting (default false)
+  /// Get register with password setting (default false) from local data (SQLite/SharedPreferences)
   Future<bool> getRegisterWithPassword() async {
-    try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
+    // 1. Try SQLite first
+    final sqliteVal = await _getSqliteValue('register_with_password');
+    if (sqliteVal != null) {
+      return sqliteVal == 'true' || sqliteVal == '1';
+    }
 
-      if (response.statusCode == 200) {
-        final body = jsonDecode(response.body) as Map<String, dynamic>;
-        if (body['success'] == true) {
-          final settings = body['settings'] as Map<String, dynamic>? ?? {};
-          final val = settings['register_with_password']?.toString() ?? 'false';
-          return val == 'true' || val == '1';
-        }
+    // 2. Try SharedPreferences
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.containsKey('register_with_password')) {
+        return prefs.getBool('register_with_password') ?? false;
       }
     } catch (_) {}
+
     return false;
   }
 
   /// Save register with password setting
   Future<bool> setRegisterWithPassword(bool enabled) async {
+    final valStr = enabled ? 'true' : 'false';
+    await _setSqliteValue('register_with_password', valStr);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('register_with_password', enabled);
+    } catch (_) {}
+
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
       final response = await client.post(
@@ -779,7 +787,7 @@ class SettingsService {
         headers: AppConstants.jsonHeaders,
         body: jsonEncode({
           'setting_key': 'register_with_password',
-          'setting_value': enabled ? 'true' : 'false',
+          'setting_value': valStr,
         }),
       ).timeout(const Duration(seconds: 10));
 
@@ -790,87 +798,52 @@ class SettingsService {
     }
   }
 
-  /// Get Smart Ordering base web URL
+  /// Get Smart Ordering base web URL from local data (SQLite/SharedPreferences)
   Future<String> getSmartOrderingBaseUrl() async {
-    try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
+    // 1. Try SQLite first
+    final sqliteVal = await _getSqliteValue('smart_ordering_base_url');
+    if (sqliteVal != null && sqliteVal.isNotEmpty) {
+      return sqliteVal;
+    }
 
-      if (response.statusCode == 200) {
-        final body = jsonDecode(response.body) as Map<String, dynamic>;
-        if (body['success'] == true) {
-          final settings = body['settings'] as Map<String, dynamic>? ?? {};
-          return settings['smart_ordering_base_url']?.toString() ?? 'http://localhost:5173';
-        }
+    // 2. Try SharedPreferences
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final val = prefs.getString('smart_ordering_base_url');
+      if (val != null && val.isNotEmpty) {
+        return val;
       }
     } catch (_) {}
+
     return 'http://localhost:5173';
   }
 
-  // ── Combined single-round-trip fetch for Card 4 ───────────────────────────
-  /// Fetches register_with_password, smart_ordering_base_url, and show_print_qr_cart.
+  // ── Combined fetch from local data for Card 4 ───────────────────────────
+  /// Fetches register_with_password, smart_ordering_base_url, and show_print_qr_cart directly from local storage.
   Future<({bool registerWithPassword, String smartOrderingUrl, bool showPrintQrInCart})> getSmartOrderingSettings() async {
-    bool showPrintQr = true;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      if (prefs.containsKey(prefShowPrintQrCartKey)) {
-        showPrintQr = prefs.getBool(prefShowPrintQrCartKey) ?? true;
-      }
-    } catch (_) {}
-
-    try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
-          .timeout(const Duration(seconds: 5));
-
-      if (response.statusCode == 200) {
-        final body = jsonDecode(response.body) as Map<String, dynamic>;
-        if (body['success'] == true) {
-          final settings = body['settings'] as Map<String, dynamic>? ?? {};
-          final passStr = settings['register_with_password']?.toString() ?? 'false';
-          final passReq = passStr == 'true' || passStr == '1';
-          final url = settings['smart_ordering_base_url']?.toString() ?? 'http://localhost:5173';
-          if (settings.containsKey('show_print_qr_cart')) {
-            final qrStr = settings['show_print_qr_cart']?.toString() ?? 'true';
-            showPrintQr = qrStr == 'true' || qrStr == '1';
-            try {
-              final prefs = await SharedPreferences.getInstance();
-              await prefs.setBool(prefShowPrintQrCartKey, showPrintQr);
-            } catch (_) {}
-          }
-          return (registerWithPassword: passReq, smartOrderingUrl: url, showPrintQrInCart: showPrintQr);
-        }
-      }
-    } catch (_) {}
-    // Defaults when the backend is unreachable
-    return (registerWithPassword: false, smartOrderingUrl: 'http://localhost:5173', showPrintQrInCart: showPrintQr);
+    final reg = await getRegisterWithPassword();
+    final url = await getSmartOrderingBaseUrl();
+    final qr = await getShowPrintQrInCart();
+    return (
+      registerWithPassword: reg,
+      smartOrderingUrl: url,
+      showPrintQrInCart: qr,
+    );
   }
 
-  /// Get show print QR icon in cart setting (defaults to true)
+  /// Get show print QR icon in cart setting (defaults to true) from local data (SQLite/SharedPreferences)
   Future<bool> getShowPrintQrInCart() async {
+    // 1. Try SQLite first
+    final sqliteVal = await _getSqliteValue('show_print_qr_cart');
+    if (sqliteVal != null) {
+      return sqliteVal == 'true' || sqliteVal == '1';
+    }
+
+    // 2. Try SharedPreferences
     try {
       final prefs = await SharedPreferences.getInstance();
       if (prefs.containsKey(prefShowPrintQrCartKey)) {
         return prefs.getBool(prefShowPrintQrCartKey) ?? true;
-      }
-    } catch (_) {}
-
-    try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 4));
-      if (response.statusCode == 200) {
-        final body = jsonDecode(response.body) as Map<String, dynamic>;
-        if (body['success'] == true) {
-          final settings = body['settings'] as Map<String, dynamic>? ?? {};
-          if (settings.containsKey('show_print_qr_cart')) {
-            final val = settings['show_print_qr_cart']?.toString();
-            final boolVal = val == 'true' || val == '1';
-            final prefs = await SharedPreferences.getInstance();
-            await prefs.setBool(prefShowPrintQrCartKey, boolVal);
-            return boolVal;
-          }
-        }
       }
     } catch (_) {}
 
@@ -1496,6 +1469,31 @@ class SettingsService {
           } catch (_) {}
         }
       }
+      if (settingsObj.containsKey('show_print_qr_cart')) {
+        final val = settingsObj['show_print_qr_cart']?.toString();
+        final boolVal = val == 'true' || val == '1';
+        await _setSqliteValue('show_print_qr_cart', boolVal ? 'true' : 'false');
+        try {
+          await prefs?.setBool(prefShowPrintQrCartKey, boolVal);
+        } catch (_) {}
+      }
+      if (settingsObj.containsKey('register_with_password')) {
+        final val = settingsObj['register_with_password']?.toString();
+        final boolVal = val == 'true' || val == '1';
+        await _setSqliteValue('register_with_password', boolVal ? 'true' : 'false');
+        try {
+          await prefs?.setBool('register_with_password', boolVal);
+        } catch (_) {}
+      }
+      if (settingsObj.containsKey('smart_ordering_base_url')) {
+        final val = settingsObj['smart_ordering_base_url']?.toString();
+        if (val != null && val.isNotEmpty) {
+          await _setSqliteValue('smart_ordering_base_url', val);
+          try {
+            await prefs?.setString('smart_ordering_base_url', val);
+          } catch (_) {}
+        }
+      }
     }
 
     if (tax != null) {
@@ -1514,6 +1512,16 @@ class SettingsService {
 
     if (tables != null) {
       await saveLocalTables(tables);
+    }
+
+    if (floors != null && tables != null) {
+      try {
+        await FloorPlanState.instance.applySyncedFloorPlan(
+          floors: floors,
+          tables: tables,
+          syncedAt: DateTime.tryParse(nowIso) ?? DateTime.now(),
+        );
+      } catch (_) {}
     }
 
     if (paymentMethods != null) {

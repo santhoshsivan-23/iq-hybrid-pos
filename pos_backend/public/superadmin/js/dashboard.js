@@ -337,7 +337,7 @@ document.addEventListener('DOMContentLoaded', () => {
           const modalBizExpirationDate = document.getElementById('modalBizExpirationDate');
           const modalBizRenewalDate = document.getElementById('modalBizRenewalDate');
           if (modalBizExpirationDate) {
-            modalBizExpirationDate.textContent = biz.expiration_date || 'No Expiry Set';
+            modalBizExpirationDate.value = biz.expiration_date || '';
           }
           if (modalBizRenewalDate) {
             modalBizRenewalDate.value = biz.renewal_date || biz.expiration_date || '';
@@ -486,6 +486,55 @@ document.addEventListener('DOMContentLoaded', () => {
             } finally {
               saveBizModulesBtn.disabled = false;
               saveBizModulesBtn.innerHTML = originalContent;
+            }
+          });
+        }
+
+        // Update Expiration Date from Business Details View
+        const btnUpdateExpirationDate = document.getElementById('btnUpdateExpirationDate');
+        if (btnUpdateExpirationDate) {
+          btnUpdateExpirationDate.addEventListener('click', async () => {
+            if (!currentModalBusiness) return;
+            const id = currentModalBusiness.id;
+            const modalBizExpirationDate = document.getElementById('modalBizExpirationDate');
+            const expVal = modalBizExpirationDate?.value;
+
+            if (!expVal) {
+              showToast('Please select a valid expiration date.', 'error');
+              return;
+            }
+
+            btnUpdateExpirationDate.disabled = true;
+            const origHtml = btnUpdateExpirationDate.innerHTML;
+            btnUpdateExpirationDate.innerHTML = `<span class="spinner" style="width: 12px; height: 12px; border-width: 1.5px;"></span>`;
+
+            try {
+              const res = await Auth.fetchWithAuth(`/api/superadmin/businesses/${id}/renewal`, {
+                method: 'PATCH',
+                body: JSON.stringify({ expiration_date: expVal }),
+              });
+
+              const data = await res.json();
+              if (res.ok && data.success) {
+                if (modalBizExpirationDate) {
+                  modalBizExpirationDate.value = data.expiration_date;
+                }
+                if (currentModalBusiness) {
+                  currentModalBusiness.expiration_date = data.expiration_date;
+                }
+                const biz = allBusinesses.find((item) => String(item.id) === String(id));
+                if (biz) {
+                  biz.expiration_date = data.expiration_date;
+                }
+                showToast('License expiration date updated successfully!');
+              } else {
+                showToast(data.message || 'Failed to update expiration date.', 'error');
+              }
+            } catch (err) {
+              showToast('Network error while updating expiration date.', 'error');
+            } finally {
+              btnUpdateExpirationDate.disabled = false;
+              btnUpdateExpirationDate.innerHTML = origHtml;
             }
           });
         }

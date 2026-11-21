@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -920,7 +922,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         future: SettingsService.instance.getTableQR(table.id),
         builder: (context, snapshot) {
           final data = snapshot.data;
-          final qrUrl = data?['qr_url'] ?? '${AppConstants.baseUrl}/?tableId=${table.id}';
+          final bizId = (table.businessId != null && table.businessId!.isNotEmpty)
+              ? table.businessId!
+              : FloorPlanState.instance.currentBusinessId;
+          final bizParam = bizId.isNotEmpty ? '&businessId=$bizId' : '';
+          final qrUrl = data?['qr_url'] ?? '${AppConstants.baseUrl}/?tableId=${table.id}$bizParam';
           final qrDataUrl = data?['qr_data_url'] as String?;
 
           return AlertDialog(
@@ -1623,7 +1629,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 14),
                 const Text(
-                  'Are you sure you want to restart the application? The app will completely reinitialize all components, synchronize settings & modules, and return to the Login screen.',
+                  'Are you sure you want to restart the application? The app will completely reinitialize all components, synchronize settings & modules, and return to the Quick Sale screen.',
                   style: TextStyle(
                     fontFamily: 'Inter',
                     fontSize: 13.5,
@@ -1681,7 +1687,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (confirmed == true && mounted) {
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(
-          builder: (_) => const AppRestartLoadingScreen(),
+          builder: (_) => const AppRestartLoadingScreen(targetRoute: '/main'),
         ),
         (route) => false,
       );
@@ -3213,9 +3219,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               GestureDetector(
                 onTap: () {
+                  final bizId = (table.businessId != null && table.businessId!.isNotEmpty)
+                      ? table.businessId!
+                      : FloorPlanState.instance.currentBusinessId;
+                  final bizParam = bizId.isNotEmpty ? '&businessId=$bizId' : '';
                   final link = (table.qrUrl != null && table.qrUrl!.isNotEmpty)
                       ? table.qrUrl!
-                      : '${AppConstants.baseUrl}/?tableId=${table.id}';
+                      : '${AppConstants.baseUrl}/?tableId=${table.id}$bizParam';
                   Clipboard.setData(ClipboardData(text: link));
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
@@ -3251,21 +3261,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const Spacer(),
           Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: table.isAvailable ? AppConstants.posGreen : const Color(0xFFF97316),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  table.status,
-                  style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.white),
+              Flexible(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: table.isAvailable ? AppConstants.posGreen : const Color(0xFFF97316),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    table.status,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.white),
+                  ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 4),
               Text(
-                'ID: #${table.id}',
+                '#${table.id}',
                 style: GoogleFonts.robotoMono(fontSize: 10, fontWeight: FontWeight.w600, color: AppConstants.posTextMedium),
               ),
             ],
@@ -3660,7 +3675,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           children: [
             modeOption(
               label: 'Fixed Mode',
-              description: 'Grid fills available width. Vertical scroll only. Canvas is not draggable.',
+              description: 'Scroll up, down, left, and right to view the entire floor plan. Canvas is not draggable.',
               icon: Icons.lock_outline_rounded,
               selected: isFixed,
               onTap: () async {
@@ -3832,7 +3847,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(width: 4),
                 Text(
                   isFixedMode
-                      ? 'Fixed Canvas: Full width · Vertical scroll only'
+                      ? 'Fixed Canvas: Scroll vertically and horizontally to view full floor plan'
                       : 'Interactive Canvas: Scroll or drag to pan · Pinch to zoom',
                   style: GoogleFonts.inter(fontSize: 11.5, color: const Color(0xFF64748B)),
                 ),
@@ -3848,16 +3863,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: isFixedMode
                   ? LayoutBuilder(
                       builder: (context, constraints) {
-                        final availableWidth = constraints.maxWidth;
-                        // Scale tables proportionally if needed, or use canvas height
+                        final maxRight = tables.fold<double>(0.0, (prev, t) {
+                          final tRight = t.positionX + t.width;
+                          return tRight > prev ? tRight : prev;
+                        });
                         final maxBottom = tables.fold<double>(0.0, (prev, t) {
                           final tBottom = t.positionY + t.height;
                           return tBottom > prev ? tBottom : prev;
                         });
-                        final effectiveHeight = (maxBottom + 60.0).clamp(constraints.maxHeight, canvasHeight + 200.0);
-                        return SingleChildScrollView(
-                          scrollDirection: Axis.vertical,
-                          child: buildTableStack(availableWidth, effectiveHeight),
+                        final double effectiveWidth = math.max(canvasWidth, maxRight + 80.0);
+                        final double effectiveHeight = math.max(canvasHeight, maxBottom + 80.0);
+                        return _FixedModeFloorPlanViewport(
+                          child: buildTableStack(effectiveWidth, effectiveHeight),
                         );
                       },
                     )
@@ -4776,6 +4793,68 @@ class _GridBackgroundPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// Bidirectional scrollable viewport for Fixed Mode in Floor Plan Settings.
+/// Allows vertical and horizontal scrolling across the entire floor plan.
+class _FixedModeFloorPlanViewport extends StatefulWidget {
+  final Widget child;
+
+  const _FixedModeFloorPlanViewport({
+    required this.child,
+  });
+
+  @override
+  State<_FixedModeFloorPlanViewport> createState() => _FixedModeFloorPlanViewportState();
+}
+
+class _FixedModeFloorPlanViewportState extends State<_FixedModeFloorPlanViewport> {
+  final ScrollController _verticalController = ScrollController();
+  final ScrollController _horizontalController = ScrollController();
+
+  @override
+  void dispose() {
+    _verticalController.dispose();
+    _horizontalController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ScrollConfiguration(
+      behavior: const MaterialScrollBehavior().copyWith(
+        dragDevices: {
+          PointerDeviceKind.touch,
+          PointerDeviceKind.mouse,
+          PointerDeviceKind.trackpad,
+          PointerDeviceKind.stylus,
+        },
+      ),
+      child: Scrollbar(
+        controller: _verticalController,
+        thumbVisibility: true,
+        trackVisibility: true,
+        notificationPredicate: (notif) => notif.metrics.axis == Axis.vertical,
+        child: Scrollbar(
+          controller: _horizontalController,
+          thumbVisibility: true,
+          trackVisibility: true,
+          notificationPredicate: (notif) => notif.metrics.axis == Axis.horizontal,
+          child: SingleChildScrollView(
+            controller: _verticalController,
+            scrollDirection: Axis.vertical,
+            physics: const AlwaysScrollableScrollPhysics(),
+            child: SingleChildScrollView(
+              controller: _horizontalController,
+              scrollDirection: Axis.horizontal,
+              physics: const AlwaysScrollableScrollPhysics(),
+              child: widget.child,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 

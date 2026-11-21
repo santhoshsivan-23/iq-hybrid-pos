@@ -137,11 +137,17 @@ class BusinessModuleService {
           final businessData = body['business'] as Map<String, dynamic>? ?? {};
           final eff = body['effective_modules'] as Map<String, dynamic>? ?? {};
 
-          // Update existing locally stored expiration date in SharedPreferences
+          // Update existing locally stored expiration date in SharedPreferences and SQLite
           final expDate = body['expiration_date']?.toString() ??
-              businessData['expiration_date']?.toString();
+              body['business_expiration_date']?.toString() ??
+              businessData['expiration_date']?.toString() ??
+              businessData['business_expiration_date']?.toString();
           final daysRem = (body['license_days_remaining'] ??
               businessData['license_days_remaining']) as num?;
+          final expired = body['is_license_expired'] == true ||
+              businessData['is_license_expired'] == true ||
+              (expDate != null && AuthService.instance.isLicenseExpired(expDate));
+
           if (expDate != null) {
             await AuthService.instance.updateStoredExpirationDate(
               expDate,
@@ -149,8 +155,15 @@ class BusinessModuleService {
             );
           }
 
+          final mergedBiz = <String, dynamic>{
+            ...businessData,
+            if (expDate != null) 'expiration_date': expDate,
+            if (daysRem != null) 'license_days_remaining': daysRem,
+            'is_license_expired': expired,
+          };
+
           final config = BusinessModuleConfig.fromApi(
-            businessData: businessData,
+            businessData: mergedBiz,
             effectiveModules: eff,
           );
 

@@ -227,7 +227,13 @@
             </div>
             <div class="biz-info-item">
               <span class="biz-info-label">License Expiration Date</span>
-              <span class="biz-info-value" id="modalBizExpirationDate" style="color: #f59e0b; font-weight: 600;">—</span>
+              <div style="display: flex; gap: 8px; align-items: center; margin-top: 4px;">
+                <input type="date" id="modalBizExpirationDate" class="renewal-date-input" style="padding: 5px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(15,23,42,0.6); color: #f8fafc; font-size: 13px; outline: none;" />
+                <button type="button" id="btnUpdateExpirationDate" class="btn-action btn-edit" style="padding: 5px 12px; font-size: 12px; font-weight: 600; background: #f59e0b; color: white; border: none; border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;">
+                  <i class="fa-solid fa-calendar-check"></i>
+                  <span>Update</span>
+                </button>
+              </div>
             </div>
             <div class="biz-info-item">
               <span class="biz-info-label">License Renewal Date</span>

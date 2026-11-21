@@ -58,6 +58,7 @@ class TableModel {
   final String? qrUrl;
   final String? qrDataUrl;
   final String? createdAt;
+  final String? businessId;
 
   TableModel({
     required this.id,
@@ -77,6 +78,7 @@ class TableModel {
     this.qrUrl,
     this.qrDataUrl,
     this.createdAt,
+    this.businessId,
   });
 
   factory TableModel.fromJson(Map<String, dynamic> json) {
@@ -119,6 +121,7 @@ class TableModel {
       qrUrl: json['qr_url'] as String?,
       qrDataUrl: json['qr_data_url'] as String?,
       createdAt: json['created_at'] as String?,
+      businessId: json['business_id']?.toString(),
     );
   }
 
@@ -141,6 +144,7 @@ class TableModel {
       'qr_url': qrUrl,
       'qr_data_url': qrDataUrl,
       'created_at': createdAt,
+      'business_id': businessId,
     };
   }
 
@@ -163,6 +167,7 @@ class TableModel {
     String? qrUrl,
     String? qrDataUrl,
     String? createdAt,
+    String? businessId,
   }) {
     return TableModel(
       id: id ?? this.id,
@@ -183,6 +188,7 @@ class TableModel {
       qrUrl: qrUrl ?? this.qrUrl,
       qrDataUrl: qrDataUrl ?? this.qrDataUrl,
       createdAt: createdAt ?? this.createdAt,
+      businessId: businessId ?? this.businessId,
     );
   }
 

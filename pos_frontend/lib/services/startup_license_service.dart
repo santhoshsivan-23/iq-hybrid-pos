@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
+import '../data/business_details_sqlite.dart';
 import '../models/user_model.dart';
+import '../screens/login_screen.dart';
 import 'auth_service.dart';
 import 'business_module_service.dart';
+import 'settings_service.dart';
 
 /// Result snapshot of the startup license validation check.
 class StartupLicenseResult {
@@ -68,6 +71,12 @@ class StartupLicenseService {
     if (businessId.isEmpty) {
       businessId = BusinessModuleService.instance.currentConfig.businessId;
     }
+    if (businessId.isEmpty) {
+      try {
+        final latest = await BusinessDetailsSqlite.instance.getLatestBusinessDetails();
+        businessId = latest?.businessId ?? '';
+      } catch (_) {}
+    }
 
     // 1 & 2: Call existing POS Modules API to retrieve and update local expiration date
     if (businessId.isNotEmpty) {
@@ -82,11 +91,28 @@ class StartupLicenseService {
         debugPrint('[StartupLicenseService] POS Modules API check error / offline: $e');
         // Network failed or device offline: proceed gracefully using existing locally stored date
       }
+
+      // Immediately after existing POS Modules API call: add ONE Settings API call and store in local database
+      try {
+        await SettingsService.instance
+            .syncSettings()
+            .timeout(networkTimeout);
+      } catch (e) {
+        debugPrint('[StartupLicenseService] Settings API sync error / offline: $e');
+      }
     }
 
-    final expirationDate = storedUser?.expirationDate;
-    final daysRemaining = storedUser?.licenseDaysRemaining;
+    // Retrieve the locally updated Business Expiration Date from SQLite and stored user
+    final localDetails = businessId.isNotEmpty
+        ? await BusinessDetailsSqlite.instance.getBusinessDetails(businessId)
+        : null;
+    final expirationDate = localDetails?.expirationDate ?? storedUser?.expirationDate;
+    final daysRemaining = localDetails?.licenseDaysRemaining ?? storedUser?.licenseDaysRemaining;
     final isExpired = AuthService.instance.isLicenseExpired(expirationDate);
+
+    if (isExpired) {
+      LoginScreen.resetStartupPopup();
+    }
 
     final result = StartupLicenseResult(
       isExpired: isExpired,
@@ -94,7 +120,7 @@ class StartupLicenseService {
       licenseDaysRemaining: daysRemaining,
       businessId: businessId,
       customerId: storedUser?.customerId,
-      businessName: storedUser?.companyName,
+      businessName: localDetails?.companyName ?? storedUser?.companyName,
       canRenew: storedUser?.isAdmin == true,
     );
 

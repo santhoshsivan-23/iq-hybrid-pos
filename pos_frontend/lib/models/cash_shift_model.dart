@@ -422,6 +422,9 @@ class UncompletedOrdersSummary {
   final int takeawayTotal;
   final int takeawayPending;
   final int takeawayKitchenIn;
+  final int smartOrderingTotal;
+  final int smartOrderingPending;
+  final int smartOrderingKitchenIn;
   final int otherTotal;
   final int otherPending;
   final int otherKitchenIn;
@@ -434,6 +437,9 @@ class UncompletedOrdersSummary {
     required this.takeawayTotal,
     required this.takeawayPending,
     required this.takeawayKitchenIn,
+    this.smartOrderingTotal = 0,
+    this.smartOrderingPending = 0,
+    this.smartOrderingKitchenIn = 0,
     this.otherTotal = 0,
     this.otherPending = 0,
     this.otherKitchenIn = 0,
@@ -461,6 +467,12 @@ class UncompletedOrdersSummary {
         ? parseInt(json['takeaway_total'])
         : (tPending + tKitchen);
 
+    final sPending = parseInt(json['smart_ordering_pending']);
+    final sKitchen = parseInt(json['smart_ordering_kitchen_in']);
+    final sTotal = json.containsKey('smart_ordering_total')
+        ? parseInt(json['smart_ordering_total'])
+        : (sPending + sKitchen);
+
     final oPending = parseInt(json['other_pending']);
     final oKitchen = parseInt(json['other_kitchen_in']);
     final oTotal = json.containsKey('other_total')
@@ -469,7 +481,7 @@ class UncompletedOrdersSummary {
 
     final total = json.containsKey('total')
         ? parseInt(json['total'])
-        : (dTotal + tTotal + oTotal);
+        : (dTotal + tTotal + sTotal + oTotal);
 
     return UncompletedOrdersSummary(
       dineInTotal: dTotal,
@@ -478,6 +490,9 @@ class UncompletedOrdersSummary {
       takeawayTotal: tTotal,
       takeawayPending: tPending,
       takeawayKitchenIn: tKitchen,
+      smartOrderingTotal: sTotal,
+      smartOrderingPending: sPending,
+      smartOrderingKitchenIn: sKitchen,
       otherTotal: oTotal,
       otherPending: oPending,
       otherKitchenIn: oKitchen,

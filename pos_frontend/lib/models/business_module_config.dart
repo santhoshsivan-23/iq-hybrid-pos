@@ -27,6 +27,9 @@ class BusinessModuleConfig {
   final bool moduleEmailConfiguration;
   final bool moduleStockManagement;
   final bool moduleSmartOrdering;
+  final String? expirationDate;
+  final int? licenseDaysRemaining;
+  final bool isLicenseExpired;
   final DateTime? updatedAt;
 
   const BusinessModuleConfig({
@@ -50,6 +53,9 @@ class BusinessModuleConfig {
     this.moduleEmailConfiguration = false,
     this.moduleStockManagement = false,
     this.moduleSmartOrdering = false,
+    this.expirationDate,
+    this.licenseDaysRemaining,
+    this.isLicenseExpired = false,
     this.updatedAt,
   });
 
@@ -96,6 +102,9 @@ class BusinessModuleConfig {
       moduleEmailConfiguration: (map['module_email_configuration'] as int? ?? 0) == 1,
       moduleStockManagement: (map['module_stock_management'] as int? ?? 0) == 1,
       moduleSmartOrdering: (map['module_smart_ordering'] as int? ?? 0) == 1,
+      expirationDate: map['expiration_date']?.toString(),
+      licenseDaysRemaining: (map['license_days_remaining'] as num?)?.toInt(),
+      isLicenseExpired: (map['is_license_expired'] as int? ?? 0) == 1,
       updatedAt: DateTime.tryParse(map['updated_at']?.toString() ?? '') ?? DateTime.now(),
     );
   }
@@ -122,6 +131,9 @@ class BusinessModuleConfig {
     'module_email_configuration': moduleEmailConfiguration ? 1 : 0,
     'module_stock_management': moduleStockManagement ? 1 : 0,
     'module_smart_ordering': moduleSmartOrdering ? 1 : 0,
+    'expiration_date': expirationDate,
+    'license_days_remaining': licenseDaysRemaining,
+    'is_license_expired': isLicenseExpired ? 1 : 0,
     'updated_at': (updatedAt ?? DateTime.now()).toIso8601String(),
   };
 
@@ -141,6 +153,9 @@ class BusinessModuleConfig {
     }
 
     final bizId = businessData['business_id']?.toString() ?? '';
+    final expDate = (businessData['expiration_date'] ?? businessData['business_expiration_date'])?.toString();
+    final daysRem = (businessData['license_days_remaining'] ?? businessData['days_remaining']) as num?;
+    final expired = businessData['is_license_expired'] == true;
 
     return BusinessModuleConfig(
       businessId: bizId,
@@ -163,6 +178,9 @@ class BusinessModuleConfig {
       moduleEmailConfiguration: toBool(eff?['module_email_configuration'] ?? businessData['module_email_configuration']),
       moduleStockManagement: toBool(eff?['module_stock_management'] ?? businessData['module_stock_management']),
       moduleSmartOrdering: toBool(eff?['module_smart_ordering'] ?? businessData['module_smart_ordering']),
+      expirationDate: expDate,
+      licenseDaysRemaining: daysRem?.toInt(),
+      isLicenseExpired: expired,
       updatedAt: DateTime.now(),
     );
   }
@@ -188,6 +206,9 @@ class BusinessModuleConfig {
     bool? moduleEmailConfiguration,
     bool? moduleStockManagement,
     bool? moduleSmartOrdering,
+    String? expirationDate,
+    int? licenseDaysRemaining,
+    bool? isLicenseExpired,
     DateTime? updatedAt,
   }) {
     return BusinessModuleConfig(
@@ -211,6 +232,9 @@ class BusinessModuleConfig {
       moduleEmailConfiguration: moduleEmailConfiguration ?? this.moduleEmailConfiguration,
       moduleStockManagement: moduleStockManagement ?? this.moduleStockManagement,
       moduleSmartOrdering: moduleSmartOrdering ?? this.moduleSmartOrdering,
+      expirationDate: expirationDate ?? this.expirationDate,
+      licenseDaysRemaining: licenseDaysRemaining ?? this.licenseDaysRemaining,
+      isLicenseExpired: isLicenseExpired ?? this.isLicenseExpired,
       updatedAt: updatedAt ?? this.updatedAt,
     );
   }

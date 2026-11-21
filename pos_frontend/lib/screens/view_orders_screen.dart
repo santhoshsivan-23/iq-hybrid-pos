@@ -4,6 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/business_module_config.dart';
 import '../services/business_module_service.dart';
+import '../widgets/smooth_sliding_toggle.dart';
 import 'kitchen_in_screen.dart';
 import 'kitchen_in_t_screen.dart';
 import 'kitchen_mode_screen.dart';
@@ -115,6 +116,7 @@ class _ViewOrdersScreenState extends State<ViewOrdersScreen> {
         return Scaffold(
           backgroundColor: AppConstants.posBackground,
           body: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _buildCommonHeader(
                 isDineIn: isDineIn,
@@ -154,6 +156,7 @@ class _ViewOrdersScreenState extends State<ViewOrdersScreen> {
     required bool isSmartOrdering,
   }) {
     return Container(
+      width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: const BoxDecoration(
         color: Colors.white,
@@ -165,109 +168,123 @@ class _ViewOrdersScreenState extends State<ViewOrdersScreen> {
         builder: (context, constraints) {
           final isCompact = constraints.maxWidth < 840;
 
-          return Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 10,
+          final leftContent = Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              // Left side: Hamburger toggle + Order screen tabs
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (widget.onMenuToggle != null) ...[
-                    IconButton(
-                      icon: const Icon(Icons.menu_rounded, color: AppConstants.posTextDark),
-                      onPressed: widget.onMenuToggle,
-                      tooltip: 'Toggle sidebar',
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
-                    ),
-                    const SizedBox(width: 8),
-                  ],
-                  _buildTabsSegment(
-                    isDineIn: isDineIn,
-                    isSmartOrdering: isSmartOrdering,
-                  ),
-                ],
-              ),
-
-              // Right side: ODS Mode, KDS Mode & Refresh buttons
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // ODS Mode button
-                  ElevatedButton.icon(
-                    onPressed: _openOdsMode,
-                    icon: const Icon(Icons.display_settings_rounded, size: 18, color: Colors.white),
-                    label: Text(
-                      'ODS Mode',
-                      style: GoogleFonts.inter(
-                        fontSize: isCompact ? 12 : 13,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white,
-                      ),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF6366F1),
-                      padding: EdgeInsets.symmetric(
-                        horizontal: isCompact ? 10 : 14,
-                        vertical: isCompact ? 10 : 12,
-                      ),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      elevation: 0,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-
-                  // KDS Mode button
-                  ElevatedButton.icon(
-                    onPressed: _openKdsMode,
-                    icon: const Icon(Icons.fullscreen_rounded, size: 18, color: Colors.white),
-                    label: Text(
-                      'KDS Mode',
-                      style: GoogleFonts.inter(
-                        fontSize: isCompact ? 12 : 13,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white,
-                      ),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppConstants.posGreen,
-                      padding: EdgeInsets.symmetric(
-                        horizontal: isCompact ? 10 : 14,
-                        vertical: isCompact ? 10 : 12,
-                      ),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      elevation: 0,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-
-                  // Refresh button
-                  OutlinedButton.icon(
-                    onPressed: _refreshCurrentTab,
-                    icon: const Icon(Icons.refresh_rounded, size: 18, color: AppConstants.posGreen),
-                    label: Text(
-                      'Refresh',
-                      style: GoogleFonts.inter(
-                        fontSize: isCompact ? 12 : 13,
-                        fontWeight: FontWeight.w600,
-                        color: AppConstants.posTextDark,
-                      ),
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: isCompact ? 10 : 14,
-                        vertical: isCompact ? 10 : 12,
-                      ),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      side: const BorderSide(color: Color(0xFFE5E7EB)),
-                    ),
-                  ),
-                ],
+              if (widget.onMenuToggle != null) ...[
+                IconButton(
+                  icon: const Icon(Icons.menu_rounded, color: AppConstants.posTextDark),
+                  onPressed: widget.onMenuToggle,
+                  tooltip: 'Toggle sidebar',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
+                ),
+                const SizedBox(width: 8),
+              ],
+              _buildTabsSegment(
+                isDineIn: isDineIn,
+                isSmartOrdering: isSmartOrdering,
               ),
             ],
+          );
+
+          final rightContent = Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // ODS Mode button
+              ElevatedButton.icon(
+                onPressed: _openOdsMode,
+                icon: const Icon(Icons.display_settings_rounded, size: 18, color: Colors.white),
+                label: Text(
+                  'ODS Mode',
+                  style: GoogleFonts.inter(
+                    fontSize: isCompact ? 12 : 13,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF6366F1),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: isCompact ? 10 : 14,
+                    vertical: isCompact ? 10 : 12,
+                  ),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  elevation: 0,
+                ),
+              ),
+              const SizedBox(width: 8),
+
+              // KDS Mode button
+              ElevatedButton.icon(
+                onPressed: _openKdsMode,
+                icon: const Icon(Icons.fullscreen_rounded, size: 18, color: Colors.white),
+                label: Text(
+                  'KDS Mode',
+                  style: GoogleFonts.inter(
+                    fontSize: isCompact ? 12 : 13,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.posGreen,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: isCompact ? 10 : 14,
+                    vertical: isCompact ? 10 : 12,
+                  ),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  elevation: 0,
+                ),
+              ),
+              const SizedBox(width: 8),
+
+              // Refresh button
+              OutlinedButton.icon(
+                onPressed: _refreshCurrentTab,
+                icon: const Icon(Icons.refresh_rounded, size: 18, color: AppConstants.posGreen),
+                label: Text(
+                  'Refresh',
+                  style: GoogleFonts.inter(
+                    fontSize: isCompact ? 12 : 13,
+                    fontWeight: FontWeight.w600,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: isCompact ? 10 : 14,
+                    vertical: isCompact ? 10 : 12,
+                  ),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  side: const BorderSide(color: Color(0xFFE5E7EB)),
+                ),
+              ),
+            ],
+          );
+
+          if (!isCompact) {
+            return Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                leftContent,
+                rightContent,
+              ],
+            );
+          }
+
+          return SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 10,
+              children: [
+                leftContent,
+                rightContent,
+              ],
+            ),
           );
         },
       ),
@@ -278,87 +295,46 @@ class _ViewOrdersScreenState extends State<ViewOrdersScreen> {
     required bool isDineIn,
     required bool isSmartOrdering,
   }) {
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF3F4F6),
-        borderRadius: BorderRadius.circular(10),
+    final items = <SmoothToggleItem<ViewOrdersTab>>[
+      if (isDineIn)
+        const SmoothToggleItem(
+          value: ViewOrdersTab.kitchenIn,
+          label: 'Kitchen In',
+          icon: Icons.restaurant_rounded,
+          key: ValueKey('tab_kitchen_in'),
+        ),
+      const SmoothToggleItem(
+        value: ViewOrdersTab.kitchenInT,
+        label: 'Kitchen In (T)',
+        icon: Icons.takeout_dining_rounded,
+        key: ValueKey('tab_kitchen_in_t'),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (isDineIn)
-            _buildTabPill(
-              tab: ViewOrdersTab.kitchenIn,
-              title: 'Kitchen In',
-              icon: Icons.restaurant_rounded,
-            ),
-          _buildTabPill(
-            tab: ViewOrdersTab.kitchenInT,
-            title: 'Kitchen In (T)',
-            icon: Icons.takeout_dining_rounded,
-          ),
-          if (isSmartOrdering)
-            _buildTabPill(
-              tab: ViewOrdersTab.smartOrdering,
-              title: 'Smart Ordering',
-              icon: Icons.phone_android_rounded,
-            ),
-        ],
-      ),
-    );
-  }
+      if (isSmartOrdering)
+        const SmoothToggleItem(
+          value: ViewOrdersTab.smartOrdering,
+          label: 'Smart Ordering',
+          icon: Icons.phone_android_rounded,
+          key: ValueKey('tab_smart_ordering'),
+        ),
+    ];
 
-  Widget _buildTabPill({
-    required ViewOrdersTab tab,
-    required String title,
-    required IconData icon,
-  }) {
-    final isSelected = _selectedTab == tab;
-
-    return GestureDetector(
-      onTap: () {
+    return SmoothSlidingToggle<ViewOrdersTab>(
+      items: items,
+      selectedValue: _selectedTab,
+      itemWidth: 155,
+      height: 42,
+      backgroundColor: const Color(0xFFF3F4F6),
+      activeTextColor: AppConstants.posTextDark,
+      inactiveTextColor: AppConstants.posTextMedium,
+      activeIconColor: AppConstants.posGreen,
+      inactiveIconColor: AppConstants.posTextMedium,
+      borderRadius: BorderRadius.circular(10),
+      indicatorBorderRadius: BorderRadius.circular(8),
+      onValueChanged: (tab) {
         if (_selectedTab != tab) {
           setState(() => _selectedTab = tab);
         }
       },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        curve: Curves.easeInOutCubic,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: isSelected ? Colors.white : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
-          boxShadow: isSelected
-              ? [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.06),
-                    blurRadius: 4,
-                    offset: const Offset(0, 1),
-                  ),
-                ]
-              : null,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 16,
-              color: isSelected ? AppConstants.posGreen : AppConstants.posTextMedium,
-            ),
-            const SizedBox(width: 6),
-            Text(
-              title,
-              style: GoogleFonts.inter(
-                fontSize: 13,
-                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                color: isSelected ? AppConstants.posTextDark : AppConstants.posTextMedium,
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

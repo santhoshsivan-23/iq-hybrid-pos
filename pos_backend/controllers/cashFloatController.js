@@ -1291,15 +1291,15 @@ async function addTransaction(req, res) {
 
 /**
  * Count uncompleted ('Pending' and 'KitchenIn') orders for a business, grouped
- * separately by Dine-In ('DineIn') and Takeaway / Quick Sale ('QuickSale').
+ * separately by Dine-In ('DineIn'), Takeaway / Quick Sale ('QuickSale'), and Smart Ordering.
  */
 async function queryUncompletedOrdersSummary(runner, businessId) {
   const [rows] = await runner.execute(
-    `SELECT order_type, order_status, COUNT(*) AS cnt
+    `SELECT order_type, order_status, order_source, terminal_name, terminal_type, COUNT(*) AS cnt
        FROM orders
       WHERE business_id = ?
         AND order_status IN ('Pending', 'KitchenIn')
-      GROUP BY order_type, order_status`,
+      GROUP BY order_type, order_status, order_source, terminal_name, terminal_type`,
     [businessId]
   );
 
@@ -1307,16 +1307,30 @@ async function queryUncompletedOrdersSummary(runner, businessId) {
   let dineInKitchenIn = 0;
   let takeawayPending = 0;
   let takeawayKitchenIn = 0;
+  let smartOrderingPending = 0;
+  let smartOrderingKitchenIn = 0;
   let otherPending = 0;
   let otherKitchenIn = 0;
 
   for (const row of rows) {
     const type = String(row.order_type || '').trim().toLowerCase();
     const status = String(row.order_status || '').trim().toLowerCase();
+    const source = String(row.order_source || '').trim().toLowerCase();
+    const termName = String(row.terminal_name || '').trim().toLowerCase();
+    const termType = String(row.terminal_type || '').trim().toLowerCase();
     const count = Number(row.cnt || 0);
     const isKitchenIn = status === 'kitchenin';
 
-    if (type === 'dinein' || type === 'dine-in' || type === 'dine_in') {
+    const isSmartOrder =
+      source === 'smart ordering' ||
+      source === 'smart_ordering' ||
+      termName === 'smart ordering' ||
+      termType === 'smartordering';
+
+    if (isSmartOrder) {
+      if (isKitchenIn) smartOrderingKitchenIn += count;
+      else smartOrderingPending += count;
+    } else if (type === 'dinein' || type === 'dine-in' || type === 'dine_in') {
       if (isKitchenIn) dineInKitchenIn += count;
       else dineInPending += count;
     } else if (type === 'quicksale' || type === 'quick_sale' || type === 'takeaway') {
@@ -1330,8 +1344,9 @@ async function queryUncompletedOrdersSummary(runner, businessId) {
 
   const dineInTotal = dineInPending + dineInKitchenIn;
   const takeawayTotal = takeawayPending + takeawayKitchenIn;
+  const smartOrderingTotal = smartOrderingPending + smartOrderingKitchenIn;
   const otherTotal = otherPending + otherKitchenIn;
-  const total = dineInTotal + takeawayTotal + otherTotal;
+  const total = dineInTotal + takeawayTotal + smartOrderingTotal + otherTotal;
 
   return {
     dine_in_total: dineInTotal,
@@ -1340,6 +1355,9 @@ async function queryUncompletedOrdersSummary(runner, businessId) {
     takeaway_total: takeawayTotal,
     takeaway_pending: takeawayPending,
     takeaway_kitchen_in: takeawayKitchenIn,
+    smart_ordering_total: smartOrderingTotal,
+    smart_ordering_pending: smartOrderingPending,
+    smart_ordering_kitchen_in: smartOrderingKitchenIn,
     other_total: otherTotal,
     other_pending: otherPending,
     other_kitchen_in: otherKitchenIn,
@@ -1355,6 +1373,9 @@ function formatUncompletedOrdersMessage(summary) {
   }
   if (summary.takeaway_total > 0) {
     parts.push(`Takeaway: ${summary.takeaway_total} ${plural(summary.takeaway_total)} not yet completed`);
+  }
+  if (summary.smart_ordering_total > 0) {
+    parts.push(`Smart Ordering: ${summary.smart_ordering_total} ${plural(summary.smart_ordering_total)} not yet completed`);
   }
   if (summary.other_total > 0) {
     parts.push(`Other: ${summary.other_total} ${plural(summary.other_total)} not yet completed`);

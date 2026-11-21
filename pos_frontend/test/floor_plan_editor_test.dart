@@ -205,7 +205,7 @@ void main() {
       expect(find.text('80'), findsWidgets);
     });
 
-    testWidgets('clicking the green arrow expands the table smoothly showing details and quick actions, and collapses on second click', (tester) async {
+    testWidgets('tapping table displays + and - buttons; clicking + increases size, clicking - decreases size without altering position', (tester) async {
       tester.view.devicePixelRatio = 1.0;
       tester.view.physicalSize = const Size(1600, 900);
       addTearDown(tester.view.resetPhysicalSize);
@@ -218,31 +218,45 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Initially no expanded quick actions
-      expect(find.byTooltip('Next shape'), findsNothing);
+      // Initially no resize buttons visible
+      expect(find.byKey(const Key('table_resize_plus_101')), findsNothing);
+      expect(find.byKey(const Key('table_resize_minus_101')), findsNothing);
 
-      // Click green arrow for table T-01
-      final greenArrow = find.byTooltip('Expand table').first;
-      await tester.tap(greenArrow);
+      // Tap table T-01 on canvas
+      final table01Card = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-01'));
+      await tester.tap(table01Card);
       await tester.pumpAndSettle();
 
-      // Table is now expanded with quick actions and dimensions
-      expect(find.byTooltip('Next shape'), findsOneWidget);
-      expect(find.byTooltip('Smaller (-20px)'), findsOneWidget);
-      expect(find.byTooltip('Larger (+20px)'), findsOneWidget);
-      expect(find.byTooltip('Make Movable'), findsOneWidget);
-      expect(find.textContaining('Square • 100×100px'), findsOneWidget);
+      // + and - buttons are displayed!
+      final plusBtn = find.byKey(const Key('table_resize_plus_101'));
+      final minusBtn = find.byKey(const Key('table_resize_minus_101'));
+      expect(plusBtn, findsOneWidget);
+      expect(minusBtn, findsOneWidget);
 
-      // Click green arrow again to collapse
-      final collapseArrow = find.byTooltip('Collapse table').first;
-      await tester.tap(collapseArrow);
+      // Initial dimensions in inspector are 100x100 at position (50, 50)
+      expect(find.widgetWithText(TextField, '100'), findsWidgets);
+      expect(find.widgetWithText(TextField, '50'), findsWidgets);
+
+      // Click + button to increase size (+20px)
+      await tester.tap(plusBtn);
       await tester.pumpAndSettle();
 
-      // Quick actions are collapsed
-      expect(find.byTooltip('Next shape'), findsNothing);
+      // Size increased to 120x120! Position remains strictly 50, 50!
+      expect(find.widgetWithText(TextField, '120'), findsWidgets);
+      expect(find.widgetWithText(TextField, '50'), findsWidgets);
+
+      // Click - button twice to decrease size (-20px each -> 120 -> 100 -> 80)
+      await tester.tap(minusBtn);
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextField, '100'), findsWidgets);
+
+      await tester.tap(minusBtn);
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextField, '80'), findsWidgets);
+      expect(find.widgetWithText(TextField, '50'), findsWidgets); // Position untouched!
     });
 
-    testWidgets('swiping a table expands it smoothly, and swiping back collapses it', (tester) async {
+    testWidgets('green swipe controls are completely removed and swiping does not trigger expand', (tester) async {
       tester.view.devicePixelRatio = 1.0;
       tester.view.physicalSize = const Size(1600, 900);
       addTearDown(tester.view.resetPhysicalSize);
@@ -255,24 +269,18 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byTooltip('Next shape'), findsNothing);
+      // No green arrow button or green resize handle exists
+      expect(find.byKey(const Key('green_expand_btn_101')), findsNothing);
+      expect(find.byKey(const Key('green_resize_handle_101')), findsNothing);
+      expect(find.byTooltip('Expand table'), findsNothing);
 
       final table02Card = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-02'));
 
-      // Swipe right on table T-02 (Offset(80, 0))
+      // Swiping table does not expand or mutate table
       await tester.drag(table02Card, const Offset(80, 0));
       await tester.pumpAndSettle();
 
-      // Table T-02 is expanded
-      expect(find.byTooltip('Next shape'), findsOneWidget);
-      expect(find.textContaining('Rectangle • 140×90px'), findsOneWidget);
-
-      // Swipe left on table T-02 (Offset(-80, 0)) to collapse
-      await tester.drag(table02Card, const Offset(-80, 0));
-      await tester.pumpAndSettle();
-
-      // Table is collapsed
-      expect(find.byTooltip('Next shape'), findsNothing);
+      expect(find.byKey(const Key('green_expand_btn_102')), findsNothing);
     });
 
     testWidgets('toolbar buttons (Zoom, Auto Arrange, Align) respond properly to clicks', (tester) async {

@@ -101,6 +101,9 @@ async function runTests() {
         takeaway_total: 5,
         takeaway_pending: 3,
         takeaway_kitchen_in: 2,
+        smart_ordering_total: 0,
+        smart_ordering_pending: 0,
+        smart_ordering_kitchen_in: 0,
         other_total: 0,
         other_pending: 0,
         other_kitchen_in: 0,
@@ -155,6 +158,39 @@ async function runTests() {
       assert.strictEqual(res.data.uncompleted_orders.takeaway_total, 1);
       console.log('✓ Case 4 passed: closeShift blocks when only Takeaway orders are uncompleted.');
     }
+
+    // 5b. Smart Ordering ongoing order blocks closeShift!
+    await db.execute(`UPDATE orders SET order_status = 'Completed' WHERE business_id = 'T99' AND order_number = 'T99-ORD-3'`);
+    await db.execute(
+      `INSERT INTO orders (
+         order_number, business_id, subtotal, grand_total,
+         order_status, order_type, order_source, terminal_name, terminal_type,
+         payment_method, terminal_id, cash_shift_id
+       ) VALUES ('T99-SMART-1', 'T99', 150.00, 150.00, 'KitchenIn', 'DineIn', 'Smart Ordering', 'Smart Ordering', 'SmartOrdering', 'Cash', ?, ?)`,
+      [terminalId, shiftId]
+    );
+    {
+      const { req: sReq, res: sRes } = mockReqRes();
+      await getUncompletedOrders(sReq, sRes);
+      assert.strictEqual(sRes.statusCode, 200);
+      assert.strictEqual(sRes.data.has_uncompleted_orders, true);
+      assert.strictEqual(sRes.data.uncompleted_orders.smart_ordering_total, 1);
+      assert.strictEqual(sRes.data.uncompleted_orders.smart_ordering_kitchen_in, 1);
+      assert.strictEqual(sRes.data.uncompleted_orders.dine_in_total, 0);
+      assert.strictEqual(sRes.data.uncompleted_orders.takeaway_total, 0);
+
+      const { req, res } = mockReqRes({
+        body: { shift_id: shiftId, terminal_id: terminalId, actual_cash: 1700 },
+      });
+      await closeShift(req, res);
+      assert.strictEqual(res.statusCode, 400);
+      assert.strictEqual(res.data.has_uncompleted_orders, true);
+      assert.strictEqual(res.data.uncompleted_orders.smart_ordering_total, 1);
+      console.log('✓ Case 4b passed: closeShift blocks when Smart Ordering ongoing orders exist.');
+    }
+
+    // Complete the Smart Ordering order
+    await db.execute(`UPDATE orders SET order_status = 'Completed' WHERE business_id = 'T99' AND order_number = 'T99-SMART-1'`);
 
     // 6. Complete remaining QuickSale order -> getUncompletedOrders shows 0 & closeShift succeeds!
     await db.execute(`UPDATE orders SET order_status = 'Completed' WHERE business_id = 'T99' AND order_number = 'T99-ORD-3'`);

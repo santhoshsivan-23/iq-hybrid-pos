@@ -8,7 +8,7 @@ import 'package:flutter_frontend/state/floor_plan_state.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('Floor Plan – Smooth Table Expansion on Swipe Tests', () {
+  group('Floor Plan – + / - Resize Controls & Long Press Repositioning Tests', () {
     final testFloors = [
       FloorModel(id: 1, name: 'Ground Floor', canvasWidth: 1200, canvasHeight: 800),
       FloorModel(id: 2, name: 'Roof Top', canvasWidth: 1200, canvasHeight: 800),
@@ -27,7 +27,7 @@ void main() {
         width: 100,
         height: 100,
       ),
-      // Table 2: At (260, 100), size 100x100 -> Leaves 60px (3 blocks of 20px) between T-01 and T-02 horizontally!
+      // Table 2: At (260, 100), size 140x90
       TableModel(
         id: 2,
         floorId: 1,
@@ -37,43 +37,20 @@ void main() {
         shape: 'Rectangle',
         positionX: 260,
         positionY: 100,
-        width: 100,
-        height: 100,
+        width: 140,
+        height: 90,
       ),
-      // Table 3: At (100, 260), size 100x100 -> Leaves 60px (3 blocks of 20px) between T-01 and T-03 vertically!
+      // Table 3: At (100, 260), size 120x120
       TableModel(
         id: 3,
         floorId: 1,
         tableName: 'T-03',
         status: 'Reserved',
-        shape: 'Square',
+        shape: 'Circle',
         positionX: 100,
         positionY: 260,
-        width: 100,
-        height: 100,
-      ),
-      // Table 4: Directly adjacent obstacle at (400, 400), with Table 5 at (500, 400) -> 0 blocks available to right!
-      TableModel(
-        id: 4,
-        floorId: 1,
-        tableName: 'T-04',
-        status: 'Available',
-        shape: 'Square',
-        positionX: 400,
-        positionY: 400,
-        width: 100,
-        height: 100,
-      ),
-      TableModel(
-        id: 5,
-        floorId: 1,
-        tableName: 'T-05',
-        status: 'Available',
-        shape: 'Square',
-        positionX: 500,
-        positionY: 400,
-        width: 100,
-        height: 100,
+        width: 120,
+        height: 120,
       ),
     ];
 
@@ -85,79 +62,7 @@ void main() {
       );
     });
 
-    testWidgets('computeAvailableBlocks correctly detects available blocks and obstacle collision to the right', (tester) async {
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: FloorPlanEditorScreen(initialFloorId: 1),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      final state = tester.state(find.byType(FloorPlanEditorScreen)) as dynamic;
-      final t1 = testTables.firstWhere((t) => t.id == 1);
-
-      // Between T-01 (100..200) and T-02 (260..360), there is exactly 60px = 3 blocks (20px each)
-      final res = state.computeAvailableBlocks(table: t1, direction: 'right');
-      final available = res['available'] as List<Rect>;
-      final blocked = res['blocked'] as List<Rect>;
-
-      expect(available.length, equals(3));
-      expect(available[0], equals(const Rect.fromLTWH(200, 100, 20, 100)));
-      expect(available[1], equals(const Rect.fromLTWH(220, 100, 20, 100)));
-      expect(available[2], equals(const Rect.fromLTWH(240, 100, 20, 100)));
-
-      // Obstacle starts at x = 260
-      expect(blocked.length, equals(1));
-      expect(blocked[0], equals(const Rect.fromLTWH(260, 100, 20, 100)));
-    });
-
-    testWidgets('computeAvailableBlocks correctly detects available blocks downwards', (tester) async {
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: FloorPlanEditorScreen(initialFloorId: 1),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      final state = tester.state(find.byType(FloorPlanEditorScreen)) as dynamic;
-      final t1 = testTables.firstWhere((t) => t.id == 1);
-
-      // Between T-01 (y: 100..200) and T-03 (y: 260..360), there is exactly 60px = 3 blocks downwards
-      final res = state.computeAvailableBlocks(table: t1, direction: 'down');
-      final available = res['available'] as List<Rect>;
-      final blocked = res['blocked'] as List<Rect>;
-
-      expect(available.length, equals(3));
-      expect(available[0], equals(const Rect.fromLTWH(100, 200, 100, 20)));
-      expect(available[1], equals(const Rect.fromLTWH(100, 220, 100, 20)));
-      expect(available[2], equals(const Rect.fromLTWH(100, 240, 100, 20)));
-
-      expect(blocked.length, equals(1));
-      expect(blocked[0], equals(const Rect.fromLTWH(100, 260, 100, 20)));
-    });
-
-    testWidgets('computeAvailableBlocks reports 0 available blocks when adjacent obstacle exists', (tester) async {
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: FloorPlanEditorScreen(initialFloorId: 1),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      final state = tester.state(find.byType(FloorPlanEditorScreen)) as dynamic;
-      final t4 = testTables.firstWhere((t) => t.id == 4);
-
-      // T-04 is at (400, 400) width 100. T-05 is directly at (500, 400) -> 0 blocks available!
-      final res = state.computeAvailableBlocks(table: t4, direction: 'right');
-      final available = res['available'] as List<Rect>;
-      final blocked = res['blocked'] as List<Rect>;
-
-      expect(available.isEmpty, isTrue);
-      expect(blocked.length, equals(1));
-      expect(blocked[0], equals(const Rect.fromLTWH(500, 400, 20, 100)));
-    });
-
-    testWidgets('Swiping right on green button shows dynamic live preview without mutating table dimensions during drag', (tester) async {
+    testWidgets('Clicking a table displays + and - buttons on the table card', (tester) async {
       tester.view.devicePixelRatio = 1.0;
       tester.view.physicalSize = const Size(1600, 900);
       addTearDown(tester.view.resetPhysicalSize);
@@ -170,37 +75,25 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Find the green expand button for T-01
-      final greenBtn = find.byKey(const Key('green_expand_btn_1'));
-      expect(greenBtn, findsOneWidget);
+      // Initially no resize buttons are displayed
+      expect(find.byKey(const Key('table_resize_plus_1')), findsNothing);
+      expect(find.byKey(const Key('table_resize_minus_1')), findsNothing);
 
-      final gesture = await tester.startGesture(tester.getCenter(greenBtn));
-      await tester.pump();
-
-      // Move finger right by 40px (2 blocks of 20px)
-      await gesture.moveBy(const Offset(40, 0));
-      await tester.pump();
-
-      // During drag:
-      // 1. Live preview footprint is rendered with dimension badge
-      expect(find.textContaining('+2 Blocks (40px) • 140×100px'), findsOneWidget);
-
-      // 2. The property inspector text inputs STILL show the uncommitted original width (100), NOT 140!
-      // This confirms table dimensions are NOT committed during drag.
-      final inspectorW = find.widgetWithText(TextField, '100');
-      expect(inspectorW, findsWidgets);
-
-      // Finish drag
-      await gesture.up();
+      // Click table T-01 on canvas
+      final table01 = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-01'));
+      await tester.tap(table01);
       await tester.pumpAndSettle();
 
-      // 3. Only on release is expansion applied!
-      // Now width is committed to 140 and inspector shows 140
-      expect(find.widgetWithText(TextField, '140'), findsOneWidget);
-      expect(find.textContaining('Expanded T-01 (right): 140×100px (+2 blocks)'), findsOneWidget);
+      // + and - buttons are now visible on T-01!
+      expect(find.byKey(const Key('table_resize_plus_1')), findsOneWidget);
+      expect(find.byKey(const Key('table_resize_minus_1')), findsOneWidget);
+
+      // Table 2 resize buttons are NOT shown
+      expect(find.byKey(const Key('table_resize_plus_2')), findsNothing);
+      expect(find.byKey(const Key('table_resize_minus_2')), findsNothing);
     });
 
-    testWidgets('Swiping down on green button expands table downwards towards available blocks below on release', (tester) async {
+    testWidgets('Clicking + increases table size without modifying its position', (tester) async {
       tester.view.devicePixelRatio = 1.0;
       tester.view.physicalSize = const Size(1600, 900);
       addTearDown(tester.view.resetPhysicalSize);
@@ -213,128 +106,113 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final greenBtn = find.byKey(const Key('green_expand_btn_1'));
-      final gesture = await tester.startGesture(tester.getCenter(greenBtn));
-      await tester.pump();
-
-      // Move finger down by 40px (2 blocks of 20px)
-      await gesture.moveBy(const Offset(0, 40));
-      await tester.pump();
-
-      // Preview shows vertical expansion badge
-      expect(find.textContaining('+2 Blocks (40px) • 100×140px'), findsOneWidget);
-
-      // Release finger to commit
-      await gesture.up();
-      await tester.pumpAndSettle();
-
-      // Now committed height is 140
-      expect(find.widgetWithText(TextField, '140'), findsOneWidget);
-      expect(find.textContaining('Expanded T-01 (down): 100×140px (+2 blocks)'), findsOneWidget);
-    });
-
-    testWidgets('Dragging into blocked territory limits expansion to available blocks without penetrating obstacles', (tester) async {
-      tester.view.devicePixelRatio = 1.0;
-      tester.view.physicalSize = const Size(1600, 900);
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: FloorPlanEditorScreen(initialFloorId: 1),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // T-01 has only 3 blocks available to the right (up to x=260).
-      // We drag right by 100px (5 blocks).
-      final greenBtn = find.byKey(const Key('green_expand_btn_1'));
-      final gesture = await tester.startGesture(tester.getCenter(greenBtn));
-      await tester.pump();
-
-      await gesture.moveBy(const Offset(100, 0));
-      await tester.pump();
-
-      // Preview displays capped fitting: fits 3 of 5 blocks
-      expect(find.textContaining('Fits 3 of 5 blocks • 160×100px'), findsOneWidget);
-
-      await gesture.up();
-      await tester.pumpAndSettle();
-
-      // Automatically fits only into the 3 available blocks (width = 160, exactly at obstacle edge 260)
-      expect(find.widgetWithText(TextField, '160'), findsOneWidget);
-      expect(find.textContaining('Expanded T-01 (right): 160×100px (+3 blocks)'), findsOneWidget);
-    });
-
-    testWidgets('When 0 blocks are available (adjacent obstacle), expansion is blocked and not applied on release', (tester) async {
-      tester.view.devicePixelRatio = 1.0;
-      tester.view.physicalSize = const Size(1600, 900);
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: FloorPlanEditorScreen(initialFloorId: 1),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // T-04 has 0 blocks available to the right (T-05 is directly at x=500)
-      final greenBtn = find.byKey(const Key('green_expand_btn_4'));
-      final gesture = await tester.startGesture(tester.getCenter(greenBtn));
-      await tester.pump();
-
-      await gesture.moveBy(const Offset(40, 0));
-      await tester.pump();
-
-      // Preview shows blocked indicator
-      expect(find.textContaining('Blocked • 0 blocks available'), findsOneWidget);
-
-      await gesture.up();
-      await tester.pumpAndSettle();
-
-      // Table width remains 100 (not expanded)
-      expect(find.widgetWithText(TextField, '100'), findsWidgets);
-      expect(find.textContaining('Cannot expand T-04: required blocks are unavailable'), findsOneWidget);
-    });
-
-    testWidgets('Corner green handle also supports smooth swipe expansion with release commit', (tester) async {
-      tester.view.devicePixelRatio = 1.0;
-      tester.view.physicalSize = const Size(1600, 900);
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: FloorPlanEditorScreen(initialFloorId: 1),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // Tap T-01 to select it so corner handle appears
+      // Click table T-01
       await tester.tap(find.text('T-01'));
       await tester.pumpAndSettle();
 
-      final resizeHandle = find.byKey(const Key('green_resize_handle_1'));
-      expect(resizeHandle, findsOneWidget);
+      // Verify initial dimensions (100x100) and position (100, 100)
+      expect(find.widgetWithText(TextField, '100'), findsWidgets);
 
-      final gesture = await tester.startGesture(tester.getCenter(resizeHandle));
-      await tester.pump();
-
-      // Drag right by 20px (1 block)
-      await gesture.moveBy(const Offset(20, 0));
-      await tester.pump();
-
-      expect(find.textContaining('+1 Block (20px) • 120×100px'), findsOneWidget);
-
-      await gesture.up();
+      // Tap + button
+      final plusBtn = find.byKey(const Key('table_resize_plus_1'));
+      await tester.tap(plusBtn);
       await tester.pumpAndSettle();
 
-      // Width committed to 120
-      expect(find.widgetWithText(TextField, '120'), findsOneWidget);
+      // Width and Height increased to 120 (by 20px)
+      expect(find.widgetWithText(TextField, '120'), findsWidgets);
+
+      // Position (X: 100, Y: 100) remains strictly unchanged!
+      expect(find.widgetWithText(TextField, '100'), findsWidgets);
     });
 
-    testWidgets('Long-press on table body still initiates drag-and-move without triggering expansion', (tester) async {
+    testWidgets('Clicking - decreases table size without modifying its position', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1600, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: FloorPlanEditorScreen(initialFloorId: 1),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Click table T-01 (100x100 at 100, 100)
+      await tester.tap(find.text('T-01'));
+      await tester.pumpAndSettle();
+
+      // Tap - button
+      final minusBtn = find.byKey(const Key('table_resize_minus_1'));
+      await tester.tap(minusBtn);
+      await tester.pumpAndSettle();
+
+      // Width and Height decreased to 80 (-20px)
+      expect(find.widgetWithText(TextField, '80'), findsWidgets);
+
+      // Position (X: 100, Y: 100) remains strictly unchanged!
+      expect(find.widgetWithText(TextField, '100'), findsWidgets);
+    });
+
+    testWidgets('Table size clamps at minimum 60px when repeatedly clicking -', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1600, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: FloorPlanEditorScreen(initialFloorId: 1),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('T-01'));
+      await tester.pumpAndSettle();
+
+      final minusBtn = find.byKey(const Key('table_resize_minus_1'));
+
+      // Click - multiple times: 100 -> 80 -> 60 -> clamps at 60
+      await tester.tap(minusBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(minusBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(minusBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.widgetWithText(TextField, '60'), findsWidgets);
+    });
+
+    testWidgets('Existing green swipe functionality is completely removed', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1600, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: FloorPlanEditorScreen(initialFloorId: 1),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Green expand button must not exist
+      expect(find.byKey(const Key('green_expand_btn_1')), findsNothing);
+      expect(find.byKey(const Key('green_expand_btn_2')), findsNothing);
+      expect(find.byTooltip('Expand table'), findsNothing);
+
+      // Tap table to select it
+      await tester.tap(find.text('T-01'));
+      await tester.pumpAndSettle();
+
+      // Green corner resize handle must not exist
+      expect(find.byKey(const Key('green_resize_handle_1')), findsNothing);
+
+      // Footer information text references + / - buttons instead of green swipe
+      expect(find.textContaining('Use + and - buttons to resize'), findsOneWidget);
+    });
+
+    testWidgets('Long-press and move functionality remains completely intact', (tester) async {
       tester.view.devicePixelRatio = 1.0;
       tester.view.physicalSize = const Size(1600, 900);
       addTearDown(tester.view.resetPhysicalSize);
@@ -349,23 +227,53 @@ void main() {
 
       final table01Card = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-01'));
 
-      // Long press on table body
+      // Table is initially Available (not Movable)
+      expect(find.text('✋ Movable'), findsNothing);
+
+      // Long press on table body activates Movable mode
       await tester.longPress(table01Card);
       await tester.pumpAndSettle();
 
-      // Movable mode activated
       expect(find.text('✋ Movable'), findsOneWidget);
 
-      // Reposition table
+      // Reposition table by dragging 60px
       await tester.timedDrag(table01Card, const Offset(60, 60), const Duration(milliseconds: 200));
       await tester.pumpAndSettle();
 
-      // Still in movable mode and inputs are populated
-      expect(find.text('✋ Movable'), findsOneWidget);
-      expect(find.byType(TextField), findsWidgets);
+      // Position updated to (160, 160)
+      expect(find.widgetWithText(TextField, '160'), findsWidgets);
     });
 
-    testWidgets('Floor switching preserves floor plan state and clears active expansion state', (tester) async {
+    testWidgets('Toolbar inspector + and - buttons also resize the selected table', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1600, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: FloorPlanEditorScreen(initialFloorId: 1),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Select table T-02 (140x90)
+      await tester.tap(find.text('T-02'));
+      await tester.pumpAndSettle();
+
+      // Toolbar has + and - buttons
+      final toolbarPlus = find.byKey(const Key('toolbar_resize_plus_btn'));
+      expect(toolbarPlus, findsOneWidget);
+
+      await tester.tap(toolbarPlus);
+      await tester.pumpAndSettle();
+
+      // Width increased from 140 to 160, Height from 90 to 110
+      expect(find.widgetWithText(TextField, '160'), findsOneWidget);
+      expect(find.widgetWithText(TextField, '110'), findsOneWidget);
+    });
+
+    testWidgets('Floor switching preserves floor plan state', (tester) async {
       tester.view.devicePixelRatio = 1.0;
       tester.view.physicalSize = const Size(1600, 900);
       addTearDown(tester.view.resetPhysicalSize);
@@ -380,7 +288,7 @@ void main() {
 
       expect(find.text('Ground Floor'), findsOneWidget);
 
-      // Tap floor dropdown and select Roof Top
+      // Switch floor to Roof Top
       await tester.tap(find.text('Ground Floor'));
       await tester.pumpAndSettle();
 

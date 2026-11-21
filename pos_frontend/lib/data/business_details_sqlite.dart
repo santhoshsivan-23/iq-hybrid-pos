@@ -100,6 +100,7 @@ class BusinessDetailsSqlite {
         module_email_configuration INTEGER NOT NULL DEFAULT 0,
         module_stock_management INTEGER NOT NULL DEFAULT 0,
         module_smart_ordering INTEGER NOT NULL DEFAULT 0,
+        expiration_date TEXT,
         updated_at TEXT NOT NULL
       )
     ''');
@@ -124,9 +125,37 @@ class BusinessDetailsSqlite {
       if (!columns.contains('module_smart_ordering')) {
         await db.execute('ALTER TABLE business_details ADD COLUMN module_smart_ordering INTEGER NOT NULL DEFAULT 0');
       }
+      if (!columns.contains('expiration_date')) {
+        await db.execute('ALTER TABLE business_details ADD COLUMN expiration_date TEXT');
+      }
     } catch (e) {
       debugPrint('BusinessDetailsSqlite migration warning: $e');
     }
+  }
+
+  /// Retrieves the most recently updated business details from SQLite.
+  Future<BusinessModuleConfig?> getLatestBusinessDetails() async {
+    await open();
+    if (_db != null) {
+      try {
+        final rows = await _db!.query(
+          'business_details',
+          orderBy: 'updated_at DESC',
+          limit: 1,
+        );
+        if (rows.isNotEmpty) {
+          final config = BusinessModuleConfig.fromMap(rows.first);
+          _memoryFallback[config.businessId] = config;
+          return config;
+        }
+      } catch (e) {
+        debugPrint('Error querying latest business_details from SQLite: $e');
+      }
+    }
+    if (_memoryFallback.isNotEmpty) {
+      return _memoryFallback.values.last;
+    }
+    return null;
   }
 
   /// Retrieves saved business details and module configuration from SQLite.

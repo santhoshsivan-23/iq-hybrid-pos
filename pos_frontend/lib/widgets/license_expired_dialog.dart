@@ -68,8 +68,7 @@ class _LicenseExpiredDialogState extends State<LicenseExpiredDialog> {
     final token = widget.renewalToken;
     if (token == null || token.isEmpty) {
       setState(() {
-        _error = 'This session can no longer request a renewal. '
-            'Please sign in again.';
+        _error = 'Please sign in with your Admin account credentials to request a renewal.';
       });
       return;
     }
@@ -201,8 +200,8 @@ class _LicenseExpiredDialogState extends State<LicenseExpiredDialog> {
           widget.canRenew
               ? 'Your POS license has expired. Send a renewal request to the '
                   'administrator to continue.'
-              : 'This business\'s POS license has expired. Please ask the Admin '
-                  'account holder to request a renewal.',
+              : 'This business\'s POS license has expired. Please sign in with your '
+                  'Admin account to request a renewal.',
           textAlign: TextAlign.center,
           style: GoogleFonts.inter(
             fontSize: 13.5,

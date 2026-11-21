@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
@@ -9,6 +10,10 @@ import 'business_module_service.dart';
 class AuthService {
   AuthService._();
   static final AuthService instance = AuthService._();
+
+  /// HTTP client used for requests; can be swapped in tests.
+  @visibleForTesting
+  http.Client client = http.Client();
 
   // ── Register ──────────────────────────────────────
   /// Sends a registration request to the backend.
@@ -32,7 +37,7 @@ class AuthService {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}${AppConstants.registerEndpoint}');
 
-      final response = await http
+      final response = await client
           .post(
             uri,
             headers: AppConstants.jsonHeaders,
@@ -72,7 +77,7 @@ class AuthService {
       final uri =
           Uri.parse('${AppConstants.baseUrl}${AppConstants.renewLicenseEndpoint}');
 
-      final response = await http
+      final response = await client
           .post(
             uri,
             headers: AppConstants.jsonHeaders,
@@ -96,7 +101,7 @@ class AuthService {
         '${AppConstants.baseUrl}${AppConstants.registrationEndpoint}/$customerId',
       );
 
-      final response = await http
+      final response = await client
           .get(uri, headers: AppConstants.apiHeaders)
           .timeout(const Duration(seconds: 20));
 
@@ -119,7 +124,7 @@ class AuthService {
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}${AppConstants.loginEndpoint}');
 
-      final response = await http
+      final response = await client
           .post(
             uri,
             headers: AppConstants.jsonHeaders,

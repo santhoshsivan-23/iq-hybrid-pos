@@ -141,12 +141,27 @@ async function syncSettings(req, res) {
       ? String(rawBaseUrl).trim().replace(/\/+$/, '')
       : 'http://localhost:5173';
 
-    const formattedTables = tables.map((t) => ({
-      ...t,
-      pax: parseInt(t.pax || 0, 10),
-      has_active_order: Boolean(t.has_active_order),
-      qr_url: `${baseUrl}/?tableId=${t.id}`,
-    }));
+    let defaultBiz = '';
+    try {
+      const [uRows] = await db.execute(
+        "SELECT business_id FROM users WHERE role = 'Admin' AND business_id IS NOT NULL AND business_id != '' ORDER BY id ASC LIMIT 1"
+      );
+      if (uRows.length > 0 && uRows[0].business_id) {
+        defaultBiz = String(uRows[0].business_id).trim();
+      }
+    } catch (_) {}
+
+    const formattedTables = tables.map((t) => {
+      const bizId = t.business_id || req.user?.business_id || req.headers['x-business-id'] || req.query?.business_id || defaultBiz;
+      const bizParam = bizId ? `&businessId=${encodeURIComponent(bizId)}` : '';
+      return {
+        ...t,
+        business_id: bizId,
+        pax: parseInt(t.pax || 0, 10),
+        has_active_order: Boolean(t.has_active_order),
+        qr_url: `${baseUrl}/?tableId=${t.id}${bizParam}`,
+      };
+    });
 
     return res.status(200).json({
       success: true,

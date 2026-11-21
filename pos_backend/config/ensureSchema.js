@@ -445,6 +445,7 @@ async function ensureKitchenTicketsSchema() {
       `);
       console.log('🛠️  Created table kitchen_tickets');
     } else {
+      await ensureColumnLength('kitchen_tickets', 'business_id', 'VARCHAR(50) NOT NULL', 50);
       await ensureColumn('kitchen_tickets', 'items', 'LONGTEXT NULL');
     }
   } catch (error) {
@@ -813,11 +814,26 @@ async function ensureFloorTableSchema() {
       await ensureColumn('tables', 'table_name', 'VARCHAR(100) NOT NULL');
       await ensureColumn('tables', 'status', "ENUM('Available', 'Reserved') NOT NULL DEFAULT 'Available'");
       await ensureColumn('tables', 'pax', 'INT NOT NULL DEFAULT 0');
+      await ensureColumn('tables', 'business_id', 'VARCHAR(50) NULL');
       await ensureIndex('tables', 'idx_tables_floor', 'floor_id');
+      await ensureIndex('tables', 'idx_tables_business', 'business_id');
+
+      // Populate business_id for existing tables if not set
+      try {
+        await db.execute(`
+          UPDATE tables t
+          SET t.business_id = COALESCE(
+            (SELECT o.business_id FROM orders o WHERE o.table_id = t.id AND o.business_id IS NOT NULL AND o.business_id != '' ORDER BY o.id DESC LIMIT 1),
+            (SELECT u.business_id FROM users u WHERE u.role = 'Admin' AND u.business_id IS NOT NULL AND u.business_id != '' ORDER BY u.id ASC LIMIT 1)
+          )
+          WHERE t.business_id IS NULL OR t.business_id = ''
+        `);
+      } catch (_) { }
     }
 
     // Ensure floor & table attributes on orders table
     if (await tableExists('orders')) {
+      await ensureColumnLength('orders', 'business_id', 'VARCHAR(50) NULL', 50);
       await ensureColumn('orders', 'floor_id', 'INT NULL');
       await ensureColumn('orders', 'floor_name', 'VARCHAR(100) NULL');
       await ensureColumn('orders', 'table_id', 'INT NULL');
@@ -1370,7 +1386,13 @@ async function ensurePrintersSchema() {
       await ensureColumn('printers', 'printer_group_id', 'INT NULL');
       await ensureIndex('printers', 'idx_printers_business', 'business_id');
       try {
-        await db.execute('ALTER TABLE printers ADD UNIQUE KEY uq_business_lan_ip_port (business_id, ip_address, port)');
+        const [idxRows] = await db.execute(
+          `SELECT COUNT(*) AS cnt FROM information_schema.STATISTICS
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'printers' AND INDEX_NAME = 'uq_business_lan_ip_port'`
+        );
+        if (!(idxRows[0] && idxRows[0].cnt > 0)) {
+          await db.execute('ALTER TABLE printers ADD UNIQUE KEY uq_business_lan_ip_port (business_id, ip_address, port)');
+        }
       } catch (_) { }
     }
   } catch (error) {
@@ -1628,6 +1650,7 @@ async function ensureBusinessModulesSchema() {
     await ensureColumn('users', 'module_email_configuration', 'TINYINT(1) NOT NULL DEFAULT 0');
     await ensureColumn('users', 'module_stock_management', 'TINYINT(1) NOT NULL DEFAULT 0');
     await ensureColumn('users', 'module_smart_ordering', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('users', 'renewal_date', 'DATE NULL');
 
     // Ensure Quick Sale is enabled (1) by default on existing businesses
     await db.query(`UPDATE users SET module_quick_sale = 1 WHERE module_quick_sale IS NULL OR module_quick_sale = 0`);

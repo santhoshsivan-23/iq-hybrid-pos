@@ -81,10 +81,18 @@ export async function fetchImageBlobUrl(imageUrl) {
 
 async function apiRequest(endpoint, options = {}) {
   const url = endpoint.startsWith('http') ? endpoint : `${API_BASE}${endpoint}`;
+  let storedBizId = null;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      storedBizId = sessionStorage.getItem('smart_ordering_business_id');
+    }
+  } catch { }
+
   const headers = {
     'Accept': 'application/json',
     'ngrok-skip-browser-warning': 'true',
     'bypass-tunnel-reminder': 'true',
+    ...(storedBizId ? { 'x-business-id': storedBizId } : {}),
     ...(options.headers || {}),
   };
 
@@ -134,8 +142,17 @@ export async function fetchTaxSettings() {
   return apiRequest('/api/settings/tax');
 }
 
-export async function fetchTableDetails(tableId) {
-  return apiRequest(`/api/tables/${tableId}`);
+export async function fetchTableDetails(tableId, businessId = null) {
+  let biz = businessId;
+  if (!biz) {
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        biz = sessionStorage.getItem('smart_ordering_business_id');
+      }
+    } catch { }
+  }
+  const query = biz ? `?businessId=${encodeURIComponent(biz)}` : '';
+  return apiRequest(`/api/tables/${tableId}${query}`);
 }
 
 export async function fetchActiveTableOrder(tableId) {
@@ -171,24 +188,50 @@ export async function searchProducts(query) {
 }
 
 export async function submitTableOrder(tableId, payload, token = '') {
+  let storedBiz = null;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      storedBiz = sessionStorage.getItem('smart_ordering_business_id');
+    }
+  } catch { }
+  const effectiveBiz = payload.business_id || payload.businessId || storedBiz;
+  const mergedPayload = {
+    ...payload,
+    ...(effectiveBiz ? { business_id: effectiveBiz } : {}),
+  };
+
   return apiRequest(`/api/orders/append-table/${tableId}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      ...(effectiveBiz ? { 'x-business-id': effectiveBiz } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(mergedPayload),
   });
 }
 
 export async function submitTakeawayOrder(payload, token = '') {
+  let storedBiz = null;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      storedBiz = sessionStorage.getItem('smart_ordering_business_id');
+    }
+  } catch { }
+  const effectiveBiz = payload.business_id || payload.businessId || storedBiz;
+  const mergedPayload = {
+    ...payload,
+    ...(effectiveBiz ? { business_id: effectiveBiz } : {}),
+  };
+
   return apiRequest('/api/orders/takeaway', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      ...(effectiveBiz ? { 'x-business-id': effectiveBiz } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(mergedPayload),
   });
 }
 

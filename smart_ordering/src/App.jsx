@@ -120,6 +120,24 @@ function App() {
     return null;
   });
 
+  // ── 1b. Business ID Detection ──────────────────────────
+  const [businessId, setBusinessId] = useState(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const paramBiz = params.get('businessId') || params.get('business_id') || params.get('bizId');
+    if (paramBiz && paramBiz.trim()) {
+      try {
+        sessionStorage.setItem('smart_ordering_business_id', paramBiz.trim());
+      } catch { }
+      return paramBiz.trim();
+    }
+    try {
+      const saved = sessionStorage.getItem('smart_ordering_business_id');
+      if (saved && saved.trim()) return saved.trim();
+    } catch { }
+    return null;
+  });
+
   const [tableInfo, setTableInfo] = useState(() => {
     if (typeof window === 'undefined') return null;
     const params = new URLSearchParams(window.location.search);
@@ -589,12 +607,20 @@ function App() {
 
     async function loadTable() {
       try {
-        const data = await fetchTableDetails(tableId);
+        const data = await fetchTableDetails(tableId, businessId);
         if (data.success && data.table) {
           setTableInfo(data.table);
+          if (data.table.business_id) {
+            const tableBiz = String(data.table.business_id).trim();
+            setBusinessId(tableBiz);
+            try { sessionStorage.setItem('smart_ordering_business_id', tableBiz); } catch { }
+          }
           if (data.table.status === 'Reserved' && viewModeRef.current !== 'landing' && viewModeRef.current !== 'menu') {
             setViewMode('table_reserved');
           }
+        } else if (data.status === 403 || (data.message && data.message.includes('business'))) {
+          setTableInfo(null);
+          setViewMode('no_table');
         } else {
           setTableInfo({ id: tableId, table_name: `Table ${tableId}`, floor_name: 'Dine-In Area' });
         }
@@ -603,7 +629,7 @@ function App() {
       }
     }
     loadTable();
-  }, [tableId, isTakeaway]);
+  }, [tableId, businessId, isTakeaway]);
 
   // Active Table Order Check
   const checkActiveOrder = useCallback(async () => {
@@ -1060,6 +1086,7 @@ function App() {
       if (isTakeaway) {
         const chosenPayment = validPayment ? validPayment.name : (selectedPaymentMethod || 'Card');
         const takeawayPayload = {
+          business_id: businessId || null,
           channel: 'Smart Ordering',
           customer_id: customer?.id || null,
           customer_name: customer?.name || null,
@@ -1096,6 +1123,7 @@ function App() {
 
       // ── Dine-In Table Flow: Kitchen In ──
       const payload = {
+        business_id: businessId || tableInfo?.business_id || null,
         table_id: tableId,
         table_name: tableInfo?.table_name || `Table ${tableId}`,
         floor_id: tableInfo?.floor_id || null,
