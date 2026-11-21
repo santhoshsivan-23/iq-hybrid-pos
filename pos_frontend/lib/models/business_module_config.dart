@@ -1,0 +1,227 @@
+import 'dart:convert';
+
+/// Represents the active module configuration and profile details of a business.
+///
+/// Quick Sale must always remain enabled and locked (returns true).
+/// The other 6 modules (Dine-In, Analytics Dashboard, Printers, Barcode,
+/// Email Configuration, Stock Management) reflect the combined permissions
+/// of Super Admin and Customer Admin.
+class BusinessModuleConfig {
+  final String businessId;
+  final String companyName;
+  final String industry;
+  final String ownerName;
+  final String email;
+  final String phone;
+  final String status;
+  final String address;
+  final String addrLine1;
+  final String addrLine2;
+  final String logoPath;
+  final String logoUrl;
+  final bool moduleDineIn;
+  final bool moduleQuickSale; // strictly always true
+  final bool moduleAnalyticsDashboard;
+  final bool modulePrinters;
+  final bool moduleBarcode;
+  final bool moduleEmailConfiguration;
+  final bool moduleStockManagement;
+  final bool moduleSmartOrdering;
+  final DateTime? updatedAt;
+
+  const BusinessModuleConfig({
+    required this.businessId,
+    this.companyName = '',
+    this.industry = '',
+    this.ownerName = '',
+    this.email = '',
+    this.phone = '',
+    this.status = 'Active',
+    this.address = '',
+    this.addrLine1 = '',
+    this.addrLine2 = '',
+    this.logoPath = '',
+    this.logoUrl = '',
+    this.moduleDineIn = false,
+    this.moduleQuickSale = true,
+    this.moduleAnalyticsDashboard = false,
+    this.modulePrinters = false,
+    this.moduleBarcode = false,
+    this.moduleEmailConfiguration = false,
+    this.moduleStockManagement = false,
+    this.moduleSmartOrdering = false,
+    this.updatedAt,
+  });
+
+  // ── Helper getters ────────────────────────────────
+  bool get isDineInEnabled => moduleDineIn;
+  bool get isQuickSaleEnabled => true; // Always enabled and locked
+  bool get isAnalyticsEnabled => moduleAnalyticsDashboard;
+  bool get isPrintersEnabled => modulePrinters;
+  bool get isBarcodeEnabled => moduleBarcode;
+  bool get isEmailConfigEnabled => moduleEmailConfiguration;
+  bool get isStockManagementEnabled => moduleStockManagement;
+  bool get isSmartOrderingEnabled => moduleSmartOrdering;
+
+  /// Default configuration for a business when no settings are yet cached.
+  /// Quick Sale is enabled; all other 6 modules default to disabled.
+  factory BusinessModuleConfig.defaultForBusiness(String businessId) {
+    return BusinessModuleConfig(
+      businessId: businessId,
+      moduleQuickSale: true,
+      updatedAt: DateTime.now(),
+    );
+  }
+
+  /// Construct from SQLite database row.
+  factory BusinessModuleConfig.fromMap(Map<String, dynamic> map) {
+    return BusinessModuleConfig(
+      businessId: map['business_id']?.toString() ?? '',
+      companyName: map['company_name']?.toString() ?? '',
+      industry: map['industry']?.toString() ?? '',
+      ownerName: map['owner_name']?.toString() ?? '',
+      email: map['email']?.toString() ?? '',
+      phone: map['phone']?.toString() ?? '',
+      status: map['status']?.toString() ?? 'Active',
+      address: map['address']?.toString() ?? '',
+      addrLine1: map['addr_line1']?.toString() ?? '',
+      addrLine2: map['addr_line2']?.toString() ?? '',
+      logoPath: map['logo_path']?.toString() ?? '',
+      logoUrl: map['logo_url']?.toString() ?? '',
+      moduleDineIn: (map['module_dine_in'] as int? ?? 0) == 1,
+      moduleQuickSale: true,
+      moduleAnalyticsDashboard: (map['module_analytics_dashboard'] as int? ?? 0) == 1,
+      modulePrinters: (map['module_printers'] as int? ?? 0) == 1,
+      moduleBarcode: (map['module_barcode'] as int? ?? 0) == 1,
+      moduleEmailConfiguration: (map['module_email_configuration'] as int? ?? 0) == 1,
+      moduleStockManagement: (map['module_stock_management'] as int? ?? 0) == 1,
+      moduleSmartOrdering: (map['module_smart_ordering'] as int? ?? 0) == 1,
+      updatedAt: DateTime.tryParse(map['updated_at']?.toString() ?? '') ?? DateTime.now(),
+    );
+  }
+
+  /// Convert to SQLite map representation.
+  Map<String, dynamic> toMap() => {
+    'business_id': businessId,
+    'company_name': companyName,
+    'industry': industry,
+    'owner_name': ownerName,
+    'email': email,
+    'phone': phone,
+    'status': status,
+    'address': address,
+    'addr_line1': addrLine1,
+    'addr_line2': addrLine2,
+    'logo_path': logoPath,
+    'logo_url': logoUrl,
+    'module_dine_in': moduleDineIn ? 1 : 0,
+    'module_quick_sale': 1,
+    'module_analytics_dashboard': moduleAnalyticsDashboard ? 1 : 0,
+    'module_printers': modulePrinters ? 1 : 0,
+    'module_barcode': moduleBarcode ? 1 : 0,
+    'module_email_configuration': moduleEmailConfiguration ? 1 : 0,
+    'module_stock_management': moduleStockManagement ? 1 : 0,
+    'module_smart_ordering': moduleSmartOrdering ? 1 : 0,
+    'updated_at': (updatedAt ?? DateTime.now()).toIso8601String(),
+  };
+
+  /// Parses from backend API responses (`/api/account/modules` or `/api/account`).
+  factory BusinessModuleConfig.fromApi({
+    required Map<String, dynamic> businessData,
+    Map<String, dynamic>? effectiveModules,
+  }) {
+    final eff = effectiveModules ?? (businessData['effective_modules'] as Map<String, dynamic>?);
+
+    bool toBool(dynamic val) {
+      if (val == null) return false;
+      if (val is bool) return val;
+      if (val is num) return val != 0;
+      final s = val.toString().toLowerCase();
+      return s == '1' || s == 'true';
+    }
+
+    final bizId = businessData['business_id']?.toString() ?? '';
+
+    return BusinessModuleConfig(
+      businessId: bizId,
+      companyName: businessData['company_name']?.toString() ?? '',
+      industry: businessData['industry']?.toString() ?? '',
+      ownerName: businessData['username']?.toString() ?? businessData['owner_name']?.toString() ?? '',
+      email: businessData['email']?.toString() ?? '',
+      phone: businessData['phone']?.toString() ?? '',
+      status: businessData['status']?.toString() ?? 'Active',
+      address: businessData['address']?.toString() ?? '',
+      addrLine1: businessData['addr_line1']?.toString() ?? '',
+      addrLine2: businessData['addr_line2']?.toString() ?? '',
+      logoPath: businessData['logo_path']?.toString() ?? '',
+      logoUrl: businessData['logo_url']?.toString() ?? businessData['store_logo_path']?.toString() ?? '',
+      moduleDineIn: toBool(eff?['module_dine_in'] ?? businessData['module_dine_in']),
+      moduleQuickSale: true,
+      moduleAnalyticsDashboard: toBool(eff?['module_analytics_dashboard'] ?? businessData['module_analytics_dashboard']),
+      modulePrinters: toBool(eff?['module_printers'] ?? businessData['module_printers']),
+      moduleBarcode: toBool(eff?['module_barcode'] ?? businessData['module_barcode']),
+      moduleEmailConfiguration: toBool(eff?['module_email_configuration'] ?? businessData['module_email_configuration']),
+      moduleStockManagement: toBool(eff?['module_stock_management'] ?? businessData['module_stock_management']),
+      moduleSmartOrdering: toBool(eff?['module_smart_ordering'] ?? businessData['module_smart_ordering']),
+      updatedAt: DateTime.now(),
+    );
+  }
+
+  BusinessModuleConfig copyWith({
+    String? businessId,
+    String? companyName,
+    String? industry,
+    String? ownerName,
+    String? email,
+    String? phone,
+    String? status,
+    String? address,
+    String? addrLine1,
+    String? addrLine2,
+    String? logoPath,
+    String? logoUrl,
+    bool? moduleDineIn,
+    bool? moduleQuickSale,
+    bool? moduleAnalyticsDashboard,
+    bool? modulePrinters,
+    bool? moduleBarcode,
+    bool? moduleEmailConfiguration,
+    bool? moduleStockManagement,
+    bool? moduleSmartOrdering,
+    DateTime? updatedAt,
+  }) {
+    return BusinessModuleConfig(
+      businessId: businessId ?? this.businessId,
+      companyName: companyName ?? this.companyName,
+      industry: industry ?? this.industry,
+      ownerName: ownerName ?? this.ownerName,
+      email: email ?? this.email,
+      phone: phone ?? this.phone,
+      status: status ?? this.status,
+      address: address ?? this.address,
+      addrLine1: addrLine1 ?? this.addrLine1,
+      addrLine2: addrLine2 ?? this.addrLine2,
+      logoPath: logoPath ?? this.logoPath,
+      logoUrl: logoUrl ?? this.logoUrl,
+      moduleDineIn: moduleDineIn ?? this.moduleDineIn,
+      moduleQuickSale: true, // Always true
+      moduleAnalyticsDashboard: moduleAnalyticsDashboard ?? this.moduleAnalyticsDashboard,
+      modulePrinters: modulePrinters ?? this.modulePrinters,
+      moduleBarcode: moduleBarcode ?? this.moduleBarcode,
+      moduleEmailConfiguration: moduleEmailConfiguration ?? this.moduleEmailConfiguration,
+      moduleStockManagement: moduleStockManagement ?? this.moduleStockManagement,
+      moduleSmartOrdering: moduleSmartOrdering ?? this.moduleSmartOrdering,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+
+  String toJsonString() => jsonEncode(toMap());
+
+  factory BusinessModuleConfig.fromJsonString(String source) =>
+      BusinessModuleConfig.fromMap(jsonDecode(source) as Map<String, dynamic>);
+
+  @override
+  String toString() {
+    return 'BusinessModuleConfig(biz: $businessId, dineIn: $moduleDineIn, quickSale: $moduleQuickSale, analytics: $moduleAnalyticsDashboard, printers: $modulePrinters, barcode: $moduleBarcode, email: $moduleEmailConfiguration, stock: $moduleStockManagement, smartOrdering: $moduleSmartOrdering)';
+  }
+}

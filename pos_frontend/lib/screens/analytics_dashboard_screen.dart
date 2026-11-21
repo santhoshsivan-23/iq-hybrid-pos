@@ -280,7 +280,10 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
       if (!mounted) return;
 
       if (result.success) {
-        _showSnack('✅ Report printed to ${result.printerName ?? 'printer'}', isSuccess: true);
+        final successMsg = result.error != null
+            ? '✅ Report printed to ${result.printerName ?? 'printers'} (Partial failure: ${result.error})'
+            : '✅ Report printed to ${result.printerName ?? 'printers'}';
+        _showSnack(successMsg, isSuccess: true);
       } else {
         _showSnack('Print failed: ${result.error ?? 'Unknown error'}');
       }

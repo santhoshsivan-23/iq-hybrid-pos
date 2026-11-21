@@ -5,7 +5,9 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../constants/pos_sections.dart';
 import '../models/user_model.dart';
+import '../models/business_module_config.dart';
 import '../services/auth_service.dart';
+import '../services/business_module_service.dart';
 import '../services/notification_center.dart';
 import '../services/session.dart';
 import '../services/socket_service.dart';
@@ -507,48 +509,57 @@ class _AppHeaderState extends State<AppHeader> {
   // ── Settings dropdown ─────────────────────────────────────
 
   Widget _buildSettingsMenu({required bool showLabel}) {
-    final isActive = kHeaderSettingsSections.contains(widget.activeSection);
+    return ValueListenableBuilder<BusinessModuleConfig>(
+      valueListenable: BusinessModuleService.instance.configNotifier,
+      builder: (context, moduleConfig, _) {
+        final isPrimaryTerminal =
+            TerminalService.instance.current?.isPrimary ?? false;
+        final isAnalytics = moduleConfig.isAnalyticsEnabled;
+        final isStock = moduleConfig.isStockManagementEnabled;
 
-    // Terminals is only accessible from the Primary Terminal. Reading the
-    // current terminal synchronously is safe here — it has been set by the
-    // time this widget first builds, and TerminalService caches it in memory.
-    final isPrimaryTerminal =
-        TerminalService.instance.current?.isPrimary ?? false;
+        final visibleSections = kHeaderSettingsSections.where((section) {
+          if (section == PosSection.terminals && !isPrimaryTerminal) return false;
+          if (section == PosSection.analysis && !isAnalytics) return false;
+          if (section == PosSection.stockManagement && !isStock) return false;
+          return true;
+        }).toList();
 
-    return PopupMenuButton<PosSection>(
-      tooltip: 'Settings menu',
-      offset: const Offset(0, 54),
-      color: Colors.white,
-      elevation: 8,
-      shadowColor: Colors.black.withValues(alpha: 0.16),
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 268, maxWidth: 308),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: const BorderSide(color: AppConstants.posBorderMedium),
-      ),
-      onSelected: widget.onSectionSelected,
-      itemBuilder: (context) => [
-        for (final section in kHeaderSettingsSections)
-          // Hide Terminals from Sub terminals.
-          if (section != PosSection.terminals || isPrimaryTerminal)
-            PopupMenuItem<PosSection>(
-              value: section,
-              padding: EdgeInsets.zero,
-              height: 46,
-              child: _buildMenuRow(section),
-            ),
-      ],
-      child: _headerPill(
-        icon: Icons.settings_outlined,
-        label: 'Settings',
-        showLabel: showLabel,
-        background: isActive ? AppConstants.posGreen : AppConstants.posGreenLight,
-        border: isActive ? AppConstants.posGreen : AppConstants.posGreenBorder,
-        iconColor: isActive ? Colors.white : AppConstants.posGreenDark,
-        textColor: isActive ? Colors.white : AppConstants.posTextDark,
-        trailing: Icons.keyboard_arrow_down_rounded,
-      ),
+        final isActive = visibleSections.contains(widget.activeSection);
+
+        return PopupMenuButton<PosSection>(
+          tooltip: 'Settings menu',
+          offset: const Offset(0, 54),
+          color: Colors.white,
+          elevation: 8,
+          shadowColor: Colors.black.withValues(alpha: 0.16),
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 268, maxWidth: 308),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: const BorderSide(color: AppConstants.posBorderMedium),
+          ),
+          onSelected: widget.onSectionSelected,
+          itemBuilder: (context) => [
+            for (final section in visibleSections)
+              PopupMenuItem<PosSection>(
+                value: section,
+                padding: EdgeInsets.zero,
+                height: 46,
+                child: _buildMenuRow(section),
+              ),
+          ],
+          child: _headerPill(
+            icon: Icons.settings_outlined,
+            label: 'Settings',
+            showLabel: showLabel,
+            background: isActive ? AppConstants.posGreen : AppConstants.posGreenLight,
+            border: isActive ? AppConstants.posGreen : AppConstants.posGreenBorder,
+            iconColor: isActive ? Colors.white : AppConstants.posGreenDark,
+            textColor: isActive ? Colors.white : AppConstants.posTextDark,
+            trailing: Icons.keyboard_arrow_down_rounded,
+          ),
+        );
+      },
     );
   }
 

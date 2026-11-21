@@ -6,7 +6,9 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:flutter_frontend/models/business_module_config.dart';
 import 'package:flutter_frontend/screens/settings_screen.dart';
+import 'package:flutter_frontend/services/business_module_service.dart';
 import 'package:flutter_frontend/services/floor_table_service.dart';
 import 'package:flutter_frontend/services/settings_service.dart';
 
@@ -15,6 +17,19 @@ void main() {
   GoogleFonts.config.allowRuntimeFetching = false;
 
   setUp(() {
+    BusinessModuleService.instance.setMockConfig(
+      BusinessModuleConfig(
+        businessId: '001',
+        moduleDineIn: true,
+        moduleQuickSale: true,
+        moduleAnalyticsDashboard: true,
+        modulePrinters: true,
+        moduleBarcode: true,
+        moduleEmailConfiguration: true,
+        moduleStockManagement: true,
+        moduleSmartOrdering: true,
+      ),
+    );
     SettingsService.setMockSqliteDb(null);
     SharedPreferences.setMockInitialValues({
       SettingsService.prefGridColumnsKey: 4,
@@ -54,6 +69,10 @@ void main() {
 
     SettingsService.instance.client = client;
     FloorTableService.instance.client = client;
+  });
+
+  tearDown(() {
+    BusinessModuleService.instance.resetToDefault();
   });
 
   Future<void> settle(WidgetTester tester, {int ticks = 15}) async {

@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../constants/app_constants.dart';
+import '../data/printer_sqlite.dart';
 import '../models/printer_group_model.dart';
 import '../models/printer_settings_model.dart';
 import '../models/receipt_model.dart';
@@ -433,20 +434,34 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     return result.imageUrl;
   }
 
-  // ── PERSISTENCE (replaces the SQLite table) ───────────────────
+  // ── PERSISTENCE (SQLite for LAN printers, SharedPreferences for USB) ──────
 
   Future<List<PrinterSettings>> _readAll() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_prefsKey);
-    if (raw == null || raw.isEmpty) return [];
-    try {
-      final decoded = jsonDecode(raw) as List<dynamic>;
-      return decoded
-          .map((e) => PrinterSettings.fromJson(e as Map<String, dynamic>))
-          .toList();
-    } catch (_) {
-      return [];
+    List<PrinterSettings> printers = [];
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw) as List<dynamic>;
+        printers = decoded
+            .map((e) => PrinterSettings.fromJson(e as Map<String, dynamic>))
+            .toList();
+      } catch (_) {
+        printers = [];
+      }
     }
+
+    // For LAN printers: retrieve report-printing configuration independently from SQLite
+    for (var i = 0; i < printers.length; i++) {
+      if (printers[i].connectionType == 'lan') {
+        final sqliteReports = await PrinterSqlite.instance.getLanPrintReports(printers[i].id);
+        if (sqliteReports != null) {
+          printers[i] = printers[i].copyWith(printReports: sqliteReports == 1);
+        }
+      }
+    }
+
+    return printers;
   }
 
   Future<void> _writeAll(List<PrinterSettings> printers) async {
@@ -455,6 +470,13 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       _prefsKey,
       jsonEncode(printers.map((p) => p.toJson()).toList()),
     );
+
+    // Save LAN printers into SQLite printers table (LAN only; USB is never stored in DB)
+    for (final p in printers) {
+      if (p.connectionType == 'lan') {
+        await PrinterSqlite.instance.saveLanPrinter(p);
+      }
+    }
   }
 
   Future<int> _nextId() async {
@@ -651,6 +673,10 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
             : (map['kitchen_receipt_enabled'] == 1 ||
                 map['kitchen_receipt_enabled'] == true ||
                 map['kitchen_receipt_enabled'] == '1'),
+        printReports: (await PrinterSqlite.instance.getLanPrintReports(id)) == 1 ||
+            (map['print_reports'] == 1 ||
+                map['print_reports'] == true ||
+                map['print_reports'] == '1'),
         printerGroupId: printerGroupId != null && printerGroupId > 0 ? printerGroupId : null,
         printerGroupName: printerGroupName,
         assignmentType: assignmentType,
@@ -781,6 +807,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     String? addrLine3,
     String? addrLine4,
     String? phoneNumber,
+    bool? printReports,
     int? printerGroupId,
     String? printerGroupName,
     String? assignmentType,
@@ -823,6 +850,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         phoneNumber: phoneNumber,
         isDefault: false,
         isEnabled: true,
+        printReports: printReports ?? false,
         printerGroupId: printerGroupId,
         printerGroupName: printerGroupName,
         assignmentType: assignmentType,
@@ -859,6 +887,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     String? addrLine3,
     String? addrLine4,
     String? phoneNumber,
+    bool? printReports,
     int? printerGroupId,
     String? printerGroupName,
     String? assignmentType,
@@ -921,6 +950,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       // row, not in this form, so an edit here must not silently undo them.
       orderReceiptEnabled: printers[idx].orderReceiptEnabled,
       kitchenReceiptEnabled: printers[idx].kitchenReceiptEnabled,
+      printReports: printReports ?? printers[idx].printReports,
       printerGroupId: printerGroupId,
       printerGroupName: printerGroupName,
       assignmentType: assignmentType,
@@ -946,6 +976,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       printers.removeAt(idx);
       await _writeAll(printers);
       if (target.connectionType == 'lan') {
+        await PrinterSqlite.instance.deleteLanPrinter(id);
         _deleteLanPrinterOnServer(id);
       }
     }
@@ -1017,6 +1048,27 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     if (target.connectionType == 'lan') {
       _updateLanPrinterOnServer(target);
     }
+    return const PrintResult(success: true);
+  }
+
+  /// Turns report printing on or off for one printer.
+  ///
+  /// For LAN printers: saves the setting in the local SQLite printers table.
+  /// For USB printers: saves the setting in SharedPreferences only (never touches SQLite).
+  Future<PrintResult> togglePrintReports(int id, bool printReports) async {
+    final printers = await _readAll();
+    final idx = printers.indexWhere((p) => p.id == id);
+    if (idx < 0) {
+      return const PrintResult(success: false, error: 'Printer not found.');
+    }
+
+    printers[idx] = printers[idx].copyWith(printReports: printReports);
+    final target = printers[idx];
+    if (target.connectionType == 'lan') {
+      await PrinterSqlite.instance.updateLanPrintReports(id, printReports ? 1 : 0);
+      _updateLanPrinterOnServer(target);
+    }
+    await _writeAll(printers);
     return const PrintResult(success: true);
   }
 
@@ -1604,6 +1656,72 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       return PrintResult(
         success: false,
         error: 'Printing failed on ${failures.join('; ')}',
+      );
+    }
+
+    return PrintResult(
+      success: true,
+      printerName: printed.join(', '),
+      error: failures.isEmpty ? null : 'Failed on: ${failures.join('; ')}',
+    );
+  }
+
+  /// Optional test hook to intercept dispatched report print buffers.
+  @visibleForTesting
+  static Future<void> Function(PrinterSettings printer, Uint8List buffer)?
+      reportPrintDispatcherOverride;
+
+  /// Sends raw ESC/POS report bytes to all active printers configured for report printing.
+  ///
+  /// Evaluates each printer's independent [printReports] toggle:
+  /// - If [printReports] is enabled (1) and [isEnabled] is true, dispatches to that printer.
+  /// - If [printReports] is disabled (0), skips that printer.
+  /// - Multiple eligible LAN and USB printers will all receive the report.
+  Future<PrintResult> sendReportRawBytes(
+    Uint8List rawBytes, {
+    String reportName = 'Report',
+  }) async {
+    final allPrinters = await list();
+    final eligiblePrinters = allPrinters.where((p) {
+      if (!p.isEnabled || !p.printReports) return false;
+      if (p.connectionType == 'lan') {
+        return p.ipAddress != null && p.ipAddress!.trim().isNotEmpty;
+      }
+      return true; // USB printer with printReports == true
+    }).toList();
+
+    if (eligiblePrinters.isEmpty) {
+      return PrintResult(
+        success: false,
+        error: 'No printer has report printing enabled. Please enable "Print Reports" in Printer Settings.',
+      );
+    }
+
+    final printed = <String>[];
+    final failures = <String>[];
+
+    for (final printer in eligiblePrinters) {
+      try {
+        if (reportPrintDispatcherOverride != null) {
+          await reportPrintDispatcherOverride!(printer, rawBytes);
+        } else if (printer.connectionType == 'lan') {
+          await sendToLanPrinter(printer.ipAddress, printer.port, rawBytes);
+        } else {
+          await sendRawToUsb(
+            deviceName: printer.usbDeviceKey ?? printer.printerName,
+            bytes: rawBytes,
+          );
+        }
+        printed.add(printer.printerName);
+      } catch (err) {
+        failures.add('${printer.printerName}: ${_message(err)}');
+      }
+    }
+
+    if (printed.isEmpty) {
+      return PrintResult(
+        success: false,
+        error: '$reportName printing failed on ${failures.join('; ')}',
       );
     }
 

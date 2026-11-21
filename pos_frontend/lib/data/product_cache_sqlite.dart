@@ -38,7 +38,12 @@ import 'product_cache.dart';
 /// `product_repository.dart` — web takes `product_cache_unsupported.dart`
 /// instead, so nothing here (`dart:io`, `dart:ffi` under sqflite) ever reaches
 /// a browser build.
-ProductCache createProductCache() => SqliteProductCache();
+ProductCache createProductCache() {
+  if (Platform.environment.containsKey('FLUTTER_TEST')) {
+    return InMemoryProductCache();
+  }
+  return SqliteProductCache();
+}
 
 class SqliteProductCache implements ProductCache {
   Database? _db;
@@ -91,8 +96,14 @@ class SqliteProductCache implements ProductCache {
       final factory = _databaseFactory();
       if (factory == null) return;
 
-      final directory =
-          directoryOverride ?? (await getApplicationSupportDirectory()).path;
+      final String directory;
+      if (directoryOverride != null) {
+        directory = directoryOverride!;
+      } else if (Platform.environment.containsKey('FLUTTER_TEST')) {
+        directory = Directory.systemTemp.path;
+      } else {
+        directory = (await getApplicationSupportDirectory()).path;
+      }
       final path = p.join(directory, _fileName);
 
       _db = await factory.openDatabase(
@@ -299,6 +310,56 @@ class SqliteProductCache implements ProductCache {
     } catch (error) {
       debugPrint('Product cache scan lookup failed: $error');
       return null;
+    }
+  }
+
+  @override
+  Future<List<ProductModel>> searchProducts(
+    String businessId,
+    String query, {
+    int limit = 50,
+  }) async {
+    final wanted = query.trim();
+    if (wanted.isEmpty) return const [];
+
+    await open();
+    final db = _db;
+    if (db == null) {
+      return _fallback.searchProducts(businessId, wanted, limit: limit);
+    }
+
+    try {
+      final likePattern = '%$wanted%';
+      final hasBizId = businessId.trim().isNotEmpty;
+      final whereClause = hasBizId
+          ? 'business_id = ? AND (name LIKE ? OR sku LIKE ? OR barcode LIKE ? OR search_text LIKE ?)'
+          : '(name LIKE ? OR sku LIKE ? OR barcode LIKE ? OR search_text LIKE ?)';
+      final whereArgs = hasBizId
+          ? [businessId, likePattern, likePattern, likePattern, likePattern, wanted, wanted, wanted, limit]
+          : [likePattern, likePattern, likePattern, likePattern, wanted, wanted, wanted, limit];
+
+      final rows = await db.rawQuery(
+        'SELECT payload, local_image_path FROM products '
+        ' WHERE $whereClause '
+        ' ORDER BY '
+        '   (sku = ? COLLATE NOCASE) DESC, '
+        '   (barcode = ? COLLATE NOCASE) DESC, '
+        '   (name = ? COLLATE NOCASE) DESC, '
+        '   id ASC '
+        ' LIMIT ?',
+        whereArgs,
+      );
+
+      return rows
+          .map((row) => _decodeProduct(
+                row['payload'],
+                localImagePath: row['local_image_path'] as String?,
+              ))
+          .whereType<ProductModel>()
+          .toList(growable: false);
+    } catch (error) {
+      debugPrint('Product cache search failed: $error');
+      return const [];
     }
   }
 

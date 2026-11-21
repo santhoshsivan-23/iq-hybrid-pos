@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
@@ -10,12 +12,14 @@ class ThermalReceiptPreview extends StatelessWidget {
   final List<ThermalReceiptLine> lines;
   final String paperSize;
   final ScrollController? scrollController;
+  final Uint8List? logoBytes;
 
   const ThermalReceiptPreview({
     super.key,
     required this.lines,
     this.paperSize = PaperSize.mm80,
     this.scrollController,
+    this.logoBytes,
   });
 
   @override
@@ -60,6 +64,18 @@ class ThermalReceiptPreview extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    if (logoBytes != null && logoBytes!.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Center(
+                          child: Image.memory(
+                            logoBytes!,
+                            width: 120,
+                            height: 60,
+                            fit: BoxFit.contain,
+                          ),
+                        ),
+                      ),
                     for (final line in lines)
                       _buildLine(
                         line,

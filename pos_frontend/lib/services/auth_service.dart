@@ -3,6 +3,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
 import '../models/user_model.dart';
+import 'business_module_service.dart';
 
 /// Service layer for all authentication-related API calls.
 class AuthService {
@@ -162,11 +163,71 @@ class AuthService {
     return UserModel.fromJsonString(json);
   }
 
-  /// Clears all stored session data (logout).
+  /// Clears active session credentials while retaining business identity and
+  /// locally stored license expiration date for offline and startup checks.
   Future<void> logout() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(AppConstants.prefToken);
-    await prefs.remove(AppConstants.prefUser);
+    final userJson = prefs.getString(AppConstants.prefUser);
+    if (userJson != null) {
+      try {
+        final map = jsonDecode(userJson) as Map<String, dynamic>;
+        map['token'] = null;
+        await prefs.setString(AppConstants.prefUser, jsonEncode(map));
+      } catch (_) {}
+    }
+    BusinessModuleService.instance.resetToDefault();
+  }
+
+  /// Updates the existing locally stored license expiration date inside [AppConstants.prefUser]
+  /// in SharedPreferences without adding any SQLite column or duplicate storage.
+  Future<void> updateStoredExpirationDate(String? expirationDate, {int? daysRemaining}) async {
+    final prefs = await SharedPreferences.getInstance();
+    final json = prefs.getString(AppConstants.prefUser);
+    Map<String, dynamic> map;
+    if (json != null && json.isNotEmpty) {
+      try {
+        map = jsonDecode(json) as Map<String, dynamic>;
+      } catch (_) {
+        map = <String, dynamic>{};
+      }
+    } else {
+      map = <String, dynamic>{
+        'id': 0,
+        'business_id': '',
+        'username': '',
+        'email': '',
+        'role': 'Staff',
+        'status': 'Active',
+      };
+    }
+    map['expiration_date'] = expirationDate;
+    if (daysRemaining != null) {
+      map['license_days_remaining'] = daysRemaining;
+    }
+    await prefs.setString(AppConstants.prefUser, jsonEncode(map));
+  }
+
+  /// Validates whether a license expiration date is reached or passed.
+  /// A license that expires on a day runs out ON that day.
+  /// Null, empty, or unparseable dates are considered NOT expired.
+  bool isLicenseExpired(String? dateStr) {
+    if (dateStr == null || dateStr.trim().isEmpty) return false;
+    final text = dateStr.trim();
+    DateTime? expDate;
+    try {
+      expDate = DateTime.parse(text);
+    } catch (_) {
+      final dmy = RegExp(r'^(\d{2})[-/](\d{2})[-/](\d{4})$').firstMatch(text);
+      if (dmy != null) {
+        expDate = DateTime.tryParse('${dmy.group(3)}-${dmy.group(2)}-${dmy.group(1)}');
+      }
+    }
+    if (expDate == null) return false;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final expiry = DateTime(expDate.year, expDate.month, expDate.day);
+    return !expiry.isAfter(today);
   }
 
   /// Returns true if a session token exists in storage.

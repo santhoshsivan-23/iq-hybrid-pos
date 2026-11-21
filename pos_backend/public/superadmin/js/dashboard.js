@@ -1,12 +1,12 @@
 /**
- * Super Admin Dashboard Logic
+ * Super Admin Dashboard Logic — Platform Business Directory & Module Configuration
  */
 
 document.addEventListener('DOMContentLoaded', () => {
   // 1. Enforce authentication
   if (!Auth.requireAuth()) return;
 
-  // 2. Set Admin profile in top navbar
+  // 2. Set Admin profile in sidebar
   const admin = Auth.getAdmin();
   if (admin && admin.username) {
     const userDisplay = document.getElementById('usernameDisplay');
@@ -17,21 +17,16 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  // 3. Setup Navbar Dropdown for Business Settings
-  const businessSettingsBtn = document.getElementById('businessSettingsBtn');
-  const businessSettingsDropdown = document.getElementById('businessSettingsDropdown');
-  if (businessSettingsBtn && businessSettingsDropdown) {
-    businessSettingsBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      businessSettingsDropdown.classList.toggle('active');
-    });
-    document.addEventListener('click', (e) => {
-      if (!businessSettingsDropdown.contains(e.target)) {
-        businessSettingsDropdown.classList.remove('active');
-      }
-    });
+  // 3. Sidebar Collapsible Group Toggle
+  const navGroupBusinessSettings = document.getElementById('navGroupBusinessSettings');
+  if (navGroupBusinessSettings) {
+    const groupHeader = navGroupBusinessSettings.querySelector('.sa-nav-group-header');
+    if (groupHeader) {
+      groupHeader.addEventListener('click', () => {
+        navGroupBusinessSettings.classList.toggle('open');
+      });
+    }
   }
-
 
   const logoutBtn = document.getElementById('logoutBtn');
   if (logoutBtn) {
@@ -43,7 +38,6 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // 4. State
-
   let allBusinesses = [];
 
   // DOM elements
@@ -57,6 +51,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const refreshBtn = document.getElementById('refreshBtn');
   const refreshIcon = document.getElementById('refreshIcon');
   const businessCountBadge = document.getElementById('businessCountBadge');
+  const toastContainer = document.getElementById('toastContainer');
 
   function escapeHtml(str) {
     if (!str) return '';
@@ -68,6 +63,26 @@ document.addEventListener('DOMContentLoaded', () => {
       .replace(/'/g, '&#039;');
   }
 
+  function showToast(message, type = 'success') {
+    if (!toastContainer) {
+      alert(message);
+      return;
+    }
+    const toast = document.createElement('div');
+    toast.className = `sa-toast ${type === 'error' ? 'sa-toast-error' : 'sa-toast-success'}`;
+    toast.innerHTML = `
+      <i class="fa-solid ${type === 'error' ? 'fa-triangle-exclamation' : 'fa-circle-check'}"></i>
+      <span>${escapeHtml(message)}</span>
+    `;
+    toastContainer.appendChild(toast);
+    setTimeout(() => {
+      toast.style.transition = 'opacity 0.3s, transform 0.3s';
+      toast.style.opacity = '0';
+      toast.style.transform = 'translateX(30px)';
+      setTimeout(() => toast.remove(), 300);
+    }, 4000);
+  }
+
   // 5. Fetch Overview Metrics
   async function loadOverview() {
     try {
@@ -75,10 +90,10 @@ document.addEventListener('DOMContentLoaded', () => {
       const data = await response.json();
       if (data.success && data.overview) {
         const { total_businesses, active_businesses, inactive_businesses, recent_businesses } = data.overview;
-        metricTotal.textContent = Number(total_businesses || 0).toLocaleString();
-        metricActive.textContent = Number(active_businesses || 0).toLocaleString();
-        metricInactive.textContent = Number(inactive_businesses || 0).toLocaleString();
-        metricRecent.textContent = Number(recent_businesses || 0).toLocaleString();
+        if (metricTotal) metricTotal.textContent = Number(total_businesses || 0).toLocaleString();
+        if (metricActive) metricActive.textContent = Number(active_businesses || 0).toLocaleString();
+        if (metricInactive) metricInactive.textContent = Number(inactive_businesses || 0).toLocaleString();
+        if (metricRecent) metricRecent.textContent = Number(recent_businesses || 0).toLocaleString();
       }
     } catch (err) {
       console.error('Failed to load metrics:', err);
@@ -105,7 +120,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderEmptyState(message = 'No businesses found matching criteria.') {
     tableBody.innerHTML = `
       <tr>
-        <td colspan="9" class="empty-state">
+        <td colspan="8" class="empty-state">
           <i class="fa-regular fa-folder-open" style="font-size: 32px; color: #475569; margin-bottom: 10px; display: block;"></i>
           <span>${escapeHtml(message)}</span>
         </td>
@@ -114,7 +129,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (businessCountBadge) businessCountBadge.textContent = '0 businesses';
   }
 
-  // 7. Render Table with Filters
+  // 7. Render Table with Basic Business Details & Actions
   function renderTable() {
     const query = (searchInput.value || '').trim().toLowerCase();
     const filter = (statusFilter.value || 'all');
@@ -157,22 +172,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const toggleIcon = (b.status === 'Active') ? 'fa-pause' : 'fa-play';
       const nextStatus = (b.status === 'Active') ? 'Inactive' : 'Active';
 
-      let formattedDate = 'N/A';
-      if (b.created_at) {
-        try {
-          const d = new Date(b.created_at);
-          formattedDate = d.toLocaleDateString('en-US', {
-            year: 'numeric',
-            month: 'short',
-            day: 'numeric',
-          });
-        } catch (_) {
-          formattedDate = b.created_at;
-        }
-      }
-
       return `
-        <tr>
+        <tr data-row-id="${b.id}" data-business-id="${escapeHtml(b.business_id || '')}">
           <td>
             <span class="biz-id-tag">${escapeHtml(b.business_id || 'N/A')}</span>
           </td>
@@ -208,18 +209,29 @@ document.addEventListener('DOMContentLoaded', () => {
               <i class="fa-solid ${statusIcon}"></i> ${escapeHtml(b.status || 'Unknown')}
             </span>
           </td>
-          <td style="font-size: 12px; color: #94a3b8;">
-            ${formattedDate}
-          </td>
+
+          <!-- Action Buttons Group: View Details & Status Toggle -->
           <td style="text-align: center;">
-            <button
-              class="btn-action ${toggleClass}"
-              data-id="${b.id}"
-              data-next="${nextStatus}"
-              data-name="${escapeHtml(b.company_name || b.business_id)}"
-            >
-              <i class="fa-solid ${toggleIcon}"></i> ${toggleLabel}
-            </button>
+            <div class="action-buttons-group">
+              <button
+                class="btn-action btn-view-details"
+                data-id="${b.id}"
+                data-name="${escapeHtml(b.company_name || b.business_id)}"
+                title="View complete business profile and configure modules"
+              >
+                <i class="fa-solid fa-eye"></i> View Details
+              </button>
+
+              <button
+                class="btn-action ${toggleClass}"
+                data-id="${b.id}"
+                data-next="${nextStatus}"
+                data-name="${escapeHtml(b.company_name || b.business_id)}"
+                title="Change business account status"
+              >
+                <i class="fa-solid ${toggleIcon}"></i> ${toggleLabel}
+              </button>
+            </div>
           </td>
         </tr>
       `;
@@ -227,66 +239,333 @@ document.addEventListener('DOMContentLoaded', () => {
 
     tableBody.innerHTML = rowsHtml;
 
-    // Attach click events for status toggling
-    tableBody.querySelectorAll('.btn-action').forEach((btn) => {
-      btn.addEventListener('click', async (e) => {
-        const id = btn.getAttribute('data-id');
-        const next = btn.getAttribute('data-next');
-        const name = btn.getAttribute('data-name');
+        // Attach click events for View Details button
+        tableBody.querySelectorAll('.btn-view-details').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const id = btn.getAttribute('data-id');
+              const biz = allBusinesses.find((item) => String(item.id) === String(id));
+              if (biz) {
+                openBusinessDetailsModal(biz);
+              }
+            });
+        });
 
-        if (!confirm(`Are you sure you want to set status of "${name}" to ${next}?`)) {
-          return;
-        }
+        // Attach click events for status toggling
+          tableBody.querySelectorAll('.btn-action[data-next]').forEach((btn) => {
+            btn.addEventListener('click', async (e) => {
+              const id = btn.getAttribute('data-id');
+              const next = btn.getAttribute('data-next');
+              const name = btn.getAttribute('data-name');
 
-        btn.disabled = true;
-        btn.innerHTML = `<span class="spinner" style="width: 12px; height: 12px; border-width: 1.5px;"></span> Updating...`;
+              if (!confirm(`Are you sure you want to set status of "${name}" to ${next}?`)) {
+                return;
+              }
 
-        try {
-          const res = await Auth.fetchWithAuth(`/api/superadmin/businesses/${id}/status`, {
-            method: 'PATCH',
-            body: JSON.stringify({ status: next }),
+              btn.disabled = true;
+              btn.innerHTML = `<span class="spinner" style="width: 12px; height: 12px; border-width: 1.5px;"></span> Updating...`;
+
+              try {
+                const res = await Auth.fetchWithAuth(`/api/superadmin/businesses/${id}/status`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({ status: next }),
+                });
+
+                const data = await res.json();
+                if (res.ok && data.success) {
+                  await Promise.all([loadOverview(), loadBusinesses()]);
+                  showToast(`Status of "${name}" updated to ${next}.`);
+                } else {
+                  showToast(data.message || 'Failed to update business status.', 'error');
+                  renderTable();
+                }
+              } catch (err) {
+                showToast('Network error while updating status.', 'error');
+                renderTable();
+              }
+            });
           });
-
-          const data = await res.json();
-          if (res.ok && data.success) {
-            // Refresh table and metrics
-            await Promise.all([loadOverview(), loadBusinesses()]);
-          } else {
-            alert(data.message || 'Failed to update business status.');
-            renderTable();
-          }
-        } catch (err) {
-          alert('Network error while updating status.');
-          renderTable();
         }
+
+  // 8. Business Details Modal Logic
+  let currentModalBusiness = null;
+        const businessDetailsModal = document.getElementById('businessDetailsModal');
+        const closeBizModalBtn = document.getElementById('closeBizModalBtn');
+        const cancelBizModalBtn = document.getElementById('cancelBizModalBtn');
+        const saveBizModulesBtn = document.getElementById('saveBizModulesBtn');
+
+        function populateBusinessModalFields(biz) {
+          const modalBizHeaderTitle = document.getElementById('modalBizHeaderTitle');
+          const modalBizName = document.getElementById('modalBizName');
+          const modalBizId = document.getElementById('modalBizId');
+          const modalBizOwner = document.getElementById('modalBizOwner');
+          const modalBizEmail = document.getElementById('modalBizEmail');
+          const modalBizPhone = document.getElementById('modalBizPhone');
+          const modalBizStatus = document.getElementById('modalBizStatus');
+          const modalBizIndustry = document.getElementById('modalBizIndustry');
+          const modalBizCounts = document.getElementById('modalBizCounts');
+
+          if (modalBizHeaderTitle) {
+            modalBizHeaderTitle.textContent = `${biz.company_name || biz.business_name || biz.business_id || 'Business'} — Details`;
+          }
+          if (modalBizName) modalBizName.textContent = biz.company_name || biz.business_name || 'N/A';
+          if (modalBizId) modalBizId.textContent = biz.business_id || 'N/A';
+          if (modalBizOwner) modalBizOwner.textContent = biz.owner_name || biz.username || 'N/A';
+          if (modalBizEmail) modalBizEmail.textContent = biz.email || 'N/A';
+          if (modalBizPhone) modalBizPhone.textContent = biz.phone || 'N/A';
+
+          if (modalBizStatus) {
+            const isActive = (biz.status === 'Active');
+            modalBizStatus.innerHTML = `
+        <span class="badge-pill ${isActive ? 'badge-active' : 'badge-inactive'}">
+          <i class="fa-solid ${isActive ? 'fa-circle-check' : 'fa-circle-xmark'}"></i>
+          ${escapeHtml(biz.status || 'Unknown')}
+        </span>
+      `;
+          }
+
+          if (modalBizIndustry) modalBizIndustry.textContent = biz.industry || biz.business_type || 'General POS';
+          if (modalBizCounts) {
+            const terminals = biz.terminal_count || biz.total_terminals || 0;
+            const orders = biz.order_count || biz.total_orders || 0;
+            modalBizCounts.innerHTML = `
+        <span style="color: #38bdf8; font-weight: 700;"><i class="fa-solid fa-desktop"></i> ${terminals} Terminals</span>
+        &bull;
+        <span style="color: #a78bfa; font-weight: 700;"><i class="fa-solid fa-receipt"></i> ${orders} Orders</span>
+      `;
+          }
+
+          const modalBizExpirationDate = document.getElementById('modalBizExpirationDate');
+          const modalBizRenewalDate = document.getElementById('modalBizRenewalDate');
+          if (modalBizExpirationDate) {
+            modalBizExpirationDate.textContent = biz.expiration_date || 'No Expiry Set';
+          }
+          if (modalBizRenewalDate) {
+            modalBizRenewalDate.value = biz.renewal_date || biz.expiration_date || '';
+          }
+
+          // Populate the 7 module toggles (Quick Sale is always enabled and locked)
+          const dineInToggle = document.getElementById('modToggleDineIn');
+          const quickSaleToggle = document.getElementById('modToggleQuickSale');
+          const analyticsToggle = document.getElementById('modToggleAnalytics');
+          const printersToggle = document.getElementById('modTogglePrinters');
+          const barcodeToggle = document.getElementById('modToggleBarcode');
+          const emailToggle = document.getElementById('modToggleEmail');
+          const stockToggle = document.getElementById('modToggleStock');
+          const smartOrderingToggle = document.getElementById('modToggleSmartOrdering');
+
+          if (dineInToggle) dineInToggle.checked = Boolean(biz.module_dine_in);
+          if (quickSaleToggle) {
+            quickSaleToggle.checked = true;
+            quickSaleToggle.disabled = true; // Always locked
+          }
+          if (analyticsToggle) analyticsToggle.checked = Boolean(biz.module_analytics_dashboard);
+          if (printersToggle) printersToggle.checked = Boolean(biz.module_printers);
+          if (barcodeToggle) barcodeToggle.checked = Boolean(biz.module_barcode);
+          if (emailToggle) emailToggle.checked = Boolean(biz.module_email_configuration);
+          if (stockToggle) stockToggle.checked = Boolean(biz.module_stock_management);
+          if (smartOrderingToggle) smartOrderingToggle.checked = Boolean(biz.module_smart_ordering);
+        }
+
+        async function openBusinessDetailsModal(biz) {
+          currentModalBusiness = biz;
+
+          // 1. Populate immediately from local object
+          populateBusinessModalFields(biz);
+
+          // 2. Open modal
+          if (businessDetailsModal) {
+            businessDetailsModal.style.display = 'flex';
+          }
+
+          // 3. Fetch latest configuration from server to load previously saved configurations
+          try {
+            const res = await Auth.fetchWithAuth(`/api/superadmin/businesses/${biz.id}`);
+            const data = await res.json();
+            if (res.ok && data.success && data.business) {
+              currentModalBusiness = data.business;
+              const idx = allBusinesses.findIndex((b) => String(b.id) === String(biz.id));
+              if (idx !== -1) {
+                allBusinesses[idx] = { ...allBusinesses[idx], ...data.business };
+              }
+              populateBusinessModalFields(data.business);
+            }
+          } catch (err) {
+            console.warn('Could not re-fetch latest business details:', err);
+          }
+        }
+
+        function closeBusinessDetailsModal() {
+          if (businessDetailsModal) {
+            businessDetailsModal.style.display = 'none';
+          }
+          currentModalBusiness = null;
+        }
+
+        if (closeBizModalBtn) {
+          closeBizModalBtn.addEventListener('click', closeBusinessDetailsModal);
+        }
+
+        if (cancelBizModalBtn) {
+          cancelBizModalBtn.addEventListener('click', closeBusinessDetailsModal);
+        }
+
+        if (businessDetailsModal) {
+          businessDetailsModal.addEventListener('click', (e) => {
+            if (e.target === businessDetailsModal) {
+              closeBusinessDetailsModal();
+            }
+          });
+        }
+
+        document.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape' && businessDetailsModal && businessDetailsModal.style.display !== 'none') {
+            closeBusinessDetailsModal();
+          }
+        });
+
+        // Save Module Configuration from Business Details View
+        if (saveBizModulesBtn) {
+          saveBizModulesBtn.addEventListener('click', async () => {
+            if (!currentModalBusiness) return;
+            const id = currentModalBusiness.id;
+            const name = currentModalBusiness.company_name || currentModalBusiness.business_name || currentModalBusiness.business_id;
+
+            const payload = {
+              module_dine_in: Boolean(document.getElementById('modToggleDineIn')?.checked),
+              module_quick_sale: true, // Always enabled and locked
+              module_analytics_dashboard: Boolean(document.getElementById('modToggleAnalytics')?.checked),
+              module_printers: Boolean(document.getElementById('modTogglePrinters')?.checked),
+              module_barcode: Boolean(document.getElementById('modToggleBarcode')?.checked),
+              module_email_configuration: Boolean(document.getElementById('modToggleEmail')?.checked),
+              module_stock_management: Boolean(document.getElementById('modToggleStock')?.checked),
+              module_smart_ordering: Boolean(document.getElementById('modToggleSmartOrdering')?.checked),
+            };
+
+            saveBizModulesBtn.disabled = true;
+            const originalContent = saveBizModulesBtn.innerHTML;
+            saveBizModulesBtn.innerHTML = `<span class="spinner" style="width: 12px; height: 12px; border-width: 1.5px;"></span> Saving...`;
+
+            try {
+              const res = await Auth.fetchWithAuth(`/api/superadmin/businesses/${id}/modules`, {
+                method: 'PATCH',
+                body: JSON.stringify(payload),
+              });
+
+              const data = await res.json();
+              if (res.ok && data.success) {
+                // Update in-memory state so subsequent opens and operations preserve selections
+                const biz = allBusinesses.find((item) => String(item.id) === String(id));
+                if (biz) {
+                  biz.module_dine_in = payload.module_dine_in;
+                  biz.module_quick_sale = true;
+                  biz.module_analytics_dashboard = payload.module_analytics_dashboard;
+                  biz.module_printers = payload.module_printers;
+                  biz.module_barcode = payload.module_barcode;
+                  biz.module_email_configuration = payload.module_email_configuration;
+                  biz.module_stock_management = payload.module_stock_management;
+                  biz.module_smart_ordering = payload.module_smart_ordering;
+                }
+                if (currentModalBusiness) {
+                  currentModalBusiness.module_dine_in = payload.module_dine_in;
+                  currentModalBusiness.module_quick_sale = true;
+                  currentModalBusiness.module_analytics_dashboard = payload.module_analytics_dashboard;
+                  currentModalBusiness.module_printers = payload.module_printers;
+                  currentModalBusiness.module_barcode = payload.module_barcode;
+                  currentModalBusiness.module_email_configuration = payload.module_email_configuration;
+                  currentModalBusiness.module_stock_management = payload.module_stock_management;
+                  currentModalBusiness.module_smart_ordering = payload.module_smart_ordering;
+                }
+
+                showToast(`Module configuration for "${name}" saved successfully!`);
+                // Main overview is intentionally not re-rendered/reloaded unnecessarily
+              } else {
+                showToast(data.message || 'Failed to save module configuration.', 'error');
+              }
+            } catch (err) {
+              showToast('Network error while saving module configuration.', 'error');
+            } finally {
+              saveBizModulesBtn.disabled = false;
+              saveBizModulesBtn.innerHTML = originalContent;
+            }
+          });
+        }
+
+        // Update Renewal Date from Business Details View
+        const btnUpdateRenewalDate = document.getElementById('btnUpdateRenewalDate');
+        if (btnUpdateRenewalDate) {
+          btnUpdateRenewalDate.addEventListener('click', async () => {
+            if (!currentModalBusiness) return;
+            const id = currentModalBusiness.id;
+            const modalBizRenewalDate = document.getElementById('modalBizRenewalDate');
+            const modalBizExpirationDate = document.getElementById('modalBizExpirationDate');
+            const renewalVal = modalBizRenewalDate?.value;
+
+            if (!renewalVal) {
+              showToast('Please select a valid renewal date.', 'error');
+              return;
+            }
+
+            btnUpdateRenewalDate.disabled = true;
+            const origHtml = btnUpdateRenewalDate.innerHTML;
+            btnUpdateRenewalDate.innerHTML = `<span class="spinner" style="width: 12px; height: 12px; border-width: 1.5px;"></span>`;
+
+            try {
+              const res = await Auth.fetchWithAuth(`/api/superadmin/businesses/${id}/renewal`, {
+                method: 'PATCH',
+                body: JSON.stringify({ renewal_date: renewalVal }),
+              });
+
+              const data = await res.json();
+              if (res.ok && data.success) {
+                if (modalBizExpirationDate) {
+                  modalBizExpirationDate.textContent = data.expiration_date;
+                }
+                if (currentModalBusiness) {
+                  currentModalBusiness.renewal_date = data.renewal_date;
+                  currentModalBusiness.expiration_date = data.expiration_date;
+                }
+                const biz = allBusinesses.find((item) => String(item.id) === String(id));
+                if (biz) {
+                  biz.renewal_date = data.renewal_date;
+                  biz.expiration_date = data.expiration_date;
+                }
+                showToast('License renewal date updated successfully!');
+              } else {
+                showToast(data.message || 'Failed to update renewal date.', 'error');
+              }
+            } catch (err) {
+              showToast('Network error while updating renewal date.', 'error');
+            } finally {
+              btnUpdateRenewalDate.disabled = false;
+              btnUpdateRenewalDate.innerHTML = origHtml;
+            }
+          });
+        }
+
+        // 8. Event Listeners for Filters & Refresh
+        if (searchInput) {
+          searchInput.addEventListener('input', () => {
+            renderTable();
+          });
+        }
+
+        if (statusFilter) {
+          statusFilter.addEventListener('change', () => {
+            renderTable();
+          });
+        }
+
+        if (refreshBtn) {
+          refreshBtn.addEventListener('click', async () => {
+            if (refreshIcon) refreshIcon.classList.add('fa-spin');
+            await Promise.all([loadOverview(), loadBusinesses()]);
+            setTimeout(() => {
+              if (refreshIcon) refreshIcon.classList.remove('fa-spin');
+            }, 500);
+          });
+        }
+
+        // Initial Data Load
+        loadOverview();
+        loadBusinesses();
       });
-    });
-  }
-
-  // 8. Event Listeners for Filters
-  if (searchInput) {
-    searchInput.addEventListener('input', () => {
-      renderTable();
-    });
-  }
-
-  if (statusFilter) {
-    statusFilter.addEventListener('change', () => {
-      renderTable();
-    });
-  }
-
-  if (refreshBtn) {
-    refreshBtn.addEventListener('click', async () => {
-      if (refreshIcon) refreshIcon.classList.add('fa-spin');
-      await Promise.all([loadOverview(), loadBusinesses()]);
-      setTimeout(() => {
-        if (refreshIcon) refreshIcon.classList.remove('fa-spin');
-      }, 500);
-    });
-  }
-
-  // Initial Data Load
-  loadOverview();
-  loadBusinesses();
-});

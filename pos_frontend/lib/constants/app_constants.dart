@@ -19,6 +19,7 @@ class AppConstants {
   /// got to, so the waiting screen can answer "am I approved yet?".
   static const String registrationEndpoint = '/api/auth/registration';
   static const String accountEndpoint = '/api/account';
+  static const String accountModulesEndpoint = '/api/account/modules';
   static const String changePasswordEndpoint = '/api/account/password';
 
   /// Headers that must accompany every request to [baseUrl].

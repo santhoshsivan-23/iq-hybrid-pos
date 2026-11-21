@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
+import '../models/business_module_config.dart';
+import '../services/business_module_service.dart';
 import '../services/order_service.dart';
 import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
@@ -47,15 +49,23 @@ const Color _kKitchenDeep   = Color(0xFF92400E);
 
 class KitchenInTScreen extends StatefulWidget {
   final VoidCallback? onMenuToggle;
+  final bool showTopBar;
 
-  const KitchenInTScreen({super.key, this.onMenuToggle});
+  const KitchenInTScreen({
+    super.key,
+    this.onMenuToggle,
+    this.showTopBar = true,
+  });
 
   @override
-  State<KitchenInTScreen> createState() => _KitchenInTScreenState();
+  State<KitchenInTScreen> createState() => KitchenInTScreenState();
 }
 
-class _KitchenInTScreenState extends State<KitchenInTScreen> {
+class KitchenInTScreenState extends State<KitchenInTScreen> {
   bool _isLoading = true;
+
+  /// Public method to refresh Kitchen In (T) orders
+  void refreshOrders() => _fetchOrders();
   List<dynamic> _orders = [];
 
   /// Tracks order IDs that have their item details expanded.
@@ -427,7 +437,7 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildTopBar(),
+        if (widget.showTopBar) _buildTopBar(),
         Expanded(
           child: _isLoading
               ? const Center(
@@ -525,86 +535,94 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
             ],
           ),
 
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // ODS Mode button
-              ElevatedButton.icon(
-                onPressed: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => const OdsScreen(
-                        initialTab: OdsModeTab.quickSale,
+          ValueListenableBuilder<BusinessModuleConfig>(
+            valueListenable: BusinessModuleService.instance.configNotifier,
+            builder: (context, moduleConfig, _) {
+              final isDineIn = moduleConfig.isDineInEnabled;
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isDineIn) ...[
+                    // ODS Mode button
+                    ElevatedButton.icon(
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const OdsScreen(
+                              initialTab: OdsModeTab.quickSale,
+                            ),
+                          ),
+                        ).then((_) => _fetchOrders(showSpinner: false));
+                      },
+                      icon:  const Icon(Icons.display_settings_rounded, size: 18, color: Colors.white),
+                      label: Text(
+                        'ODS Mode',
+                        style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF6366F1),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        elevation: 0,
                       ),
                     ),
-                  ).then((_) => _fetchOrders(showSpinner: false));
-                },
-                icon:  const Icon(Icons.display_settings_rounded, size: 18, color: Colors.white),
-                label: Text(
-                  'ODS Mode',
-                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF6366F1),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  elevation: 0,
-                ),
-              ),
-              const SizedBox(width: 10),
+                    const SizedBox(width: 10),
 
-              ElevatedButton.icon(
-                onPressed: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => const KitchenModeScreen(
-                        initialTab: KitchenModeTab.quickSale,
+                    ElevatedButton.icon(
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const KitchenModeScreen(
+                              initialTab: KitchenModeTab.quickSale,
+                            ),
+                          ),
+                        ).then((_) => _fetchOrders(showSpinner: false));
+                      },
+                      icon: const Icon(Icons.fullscreen_rounded, size: 18, color: Colors.white),
+                      label: Text(
+                        'Kitchen Mode',
+                        style: GoogleFonts.inter(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppConstants.posGreen,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        elevation: 0,
                       ),
                     ),
-                  ).then((_) => _fetchOrders(showSpinner: false));
-                },
-                icon: const Icon(Icons.fullscreen_rounded, size: 18, color: Colors.white),
-                label: Text(
-                  'Kitchen Mode',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
-                  ),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppConstants.posGreen,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  elevation: 0,
-                ),
-              ),
-              const SizedBox(width: 10),
+                    const SizedBox(width: 10),
+                  ],
 
-              OutlinedButton.icon(
-                onPressed: _fetchOrders,
-                icon: const Icon(
-                  Icons.refresh_rounded,
-                  size: 18,
-                  color: AppConstants.posGreen,
-                ),
-                label: Text(
-                  'Refresh',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: AppConstants.posTextDark,
+                  OutlinedButton.icon(
+                    onPressed: _fetchOrders,
+                    icon: const Icon(
+                      Icons.refresh_rounded,
+                      size: 18,
+                      color: AppConstants.posGreen,
+                    ),
+                    label: Text(
+                      'Refresh',
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: AppConstants.posTextDark,
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      side: const BorderSide(color: Color(0xFFE5E7EB)),
+                    ),
                   ),
-                ),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  side: const BorderSide(color: Color(0xFFE5E7EB)),
-                ),
-              ),
-            ],
+                ],
+              );
+            },
           ),
         ],
       ),

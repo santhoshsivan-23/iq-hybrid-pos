@@ -293,7 +293,45 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                               fontWeight: FontWeight.w700,
                               color: Colors.black)),
 
-                      _sep(),
+                      if (order.orderType == 'DineIn') ...[
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'Pax: ${order.pax != null && order.pax! > 0 ? order.pax! : 1}',
+                              style: GoogleFonts.robotoMono(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.black87,
+                              ),
+                            ),
+                            Text(
+                              (order.tableName?.trim() ?? '').isEmpty
+                                  ? 'Table: -'
+                                  : ((order.tableName?.trim() ?? '').toLowerCase().startsWith('table')
+                                      ? (order.tableName?.trim() ?? '')
+                                      : 'Table: ${order.tableName?.trim() ?? ''}'),
+                              style: GoogleFonts.robotoMono(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.black87,
+                              ),
+                            ),
+                          ],
+                        ),
+                        _sep(),
+                      ] else if (order.orderType == 'QuickSale' || order.orderType == 'Quick Sale') ...[
+                        Text(
+                          'Quick Sale',
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.robotoMono(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.black87,
+                          ),
+                        ),
+                        _sep(),
+                      ],
 
                       Text('Order Receipt',
                           textAlign: TextAlign.center,

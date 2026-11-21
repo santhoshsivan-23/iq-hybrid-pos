@@ -407,7 +407,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
         if (_todaysSummary == null) return const [];
         return buildShiftZReportLines(
           businessName: _headerInfo.businessName,
+          address: _headerInfo.address,
           addrLine1: _headerInfo.addrLine1,
+          addrLine2: _headerInfo.addrLine2,
           phoneNumber: _headerInfo.phoneNumber,
           summary: _todaysSummary!,
           paperSize: _headerInfo.paperSize,
@@ -418,7 +420,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
         if (_productDate.isEmpty) return const [];
         return buildProductReportLines(
           businessName: _headerInfo.businessName,
+          address: _headerInfo.address,
           addrLine1: _headerInfo.addrLine1,
+          addrLine2: _headerInfo.addrLine2,
           phoneNumber: _headerInfo.phoneNumber,
           targetDate: _productDate,
           categories: _productCategories,
@@ -430,7 +434,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
         if (_categoryDate.isEmpty) return const [];
         return buildCategoryReportLines(
           businessName: _headerInfo.businessName,
+          address: _headerInfo.address,
           addrLine1: _headerInfo.addrLine1,
+          addrLine2: _headerInfo.addrLine2,
           phoneNumber: _headerInfo.phoneNumber,
           targetDate: _categoryDate,
           categories: _categoryCategories,
@@ -442,7 +448,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
         if (_hourlyDate.isEmpty) return const [];
         return buildHourlyReportLines(
           businessName: _headerInfo.businessName,
+          address: _headerInfo.address,
           addrLine1: _headerInfo.addrLine1,
+          addrLine2: _headerInfo.addrLine2,
           phoneNumber: _headerInfo.phoneNumber,
           targetDate: _hourlyDate,
           hours: _hourlyRows,
@@ -1075,6 +1083,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
       lines: lines,
       paperSize: _headerInfo.paperSize,
       scrollController: _receiptScrollController,
+      logoBytes: _headerInfo.logoBytes,
     );
   }
 }

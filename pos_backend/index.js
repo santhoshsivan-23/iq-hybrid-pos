@@ -51,6 +51,7 @@ const {
   ensureProductSyncTrackingSchema,
   ensureSplitPaymentsSchema,
   ensureSmartOrderAssetsSchema,
+  ensureBusinessModulesSchema,
 } = require('./config/ensureSchema');
 const cryptoUtil = require('./utils/cryptoUtil');
 const { requireAuth } = require('./middleware/requireAuth');
@@ -228,6 +229,8 @@ server.listen(PORT, async () => {
   await ensureSplitPaymentsSchema();
   // Smart ordering images & headline asset schema
   await ensureSmartOrderAssetsSchema();
+  // Business module configuration & customer admin pos_modules schema
+  await ensureBusinessModulesSchema();
 });
 
 

@@ -1,12 +1,12 @@
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 
 import '../models/printer_settings_model.dart';
-import '../models/receipt_routing_model.dart';
 import '../printing/esc_pos.dart';
 import '../printing/lan_printer.dart';
 import '../printing/usb_printer.dart';
 import 'print_gate.dart';
 import 'printer_service.dart';
+import 'receipt_service.dart';
 import 'terminal_service.dart';
 
 // ══════════════════════════════════════════════════════
@@ -20,7 +20,12 @@ import 'terminal_service.dart';
 class ReportPrintService {
   ReportPrintService._();
 
-  /// Format and print the analytics report on the thermal receipt printer.
+  /// Optional test seam to intercept dispatched print buffers for LAN & USB printers.
+  @visibleForTesting
+  static Future<void> Function(PrinterSettings printer, Uint8List buffer)?
+      printDispatcherOverride;
+
+  /// Format and print the analytics report on all connected and configured LAN and USB thermal printers.
   ///
   /// [stats] is the API response `stats` map.
   /// [paymentBreakdown] is the API response `payment_breakdown` map.
@@ -48,43 +53,86 @@ class ReportPrintService {
           error: 'Receipt printing disabled for this terminal.');
     }
 
-    // Get receipt printers
-    final printers = await PrinterService.instance
-        .printersForRole(ReceiptRole.orderReceipt);
-    if (printers.isEmpty) {
-      return const PrintResult(
-          success: false,
-          error: 'No active printers configured for receipts.');
-    }
-
-    final printer = printers.first;
-
-    // Build ESC/POS buffer
-    final buffer = _buildReportBuffer(
-      stats: stats,
-      paymentBreakdown: paymentBreakdown ?? {},
-      orderTypeBreakdown: orderTypeBreakdown ?? {},
-      productAnalysis: (productAnalysis ?? []).cast<Map<String, dynamic>>(),
-      categoryAnalysis: (categoryAnalysis ?? []).cast<Map<String, dynamic>>(),
-      startDate: startDate,
-      endDate: endDate,
-      paperSize: printer.paperSize,
-    );
-
-    // Send raw bytes to the printer
-    try {
-      if (printer.connectionType == 'lan') {
-        await sendToLanPrinter(printer.ipAddress, printer.port, buffer);
-      } else {
-        await sendRawToUsb(
-          deviceName: printer.usbDeviceKey ?? printer.printerName,
-          bytes: buffer,
-        );
+    // Include all currently configured and enabled LAN and USB printers where printReports is true
+    final allPrinters = await PrinterService.instance.list();
+    final eligiblePrinters = allPrinters.where((p) {
+      if (!p.isEnabled) return false;
+      if (!p.printReports) return false;
+      if (p.connectionType == 'lan') {
+        return p.ipAddress != null && p.ipAddress!.trim().isNotEmpty;
       }
-      return PrintResult(success: true, printerName: printer.printerName);
-    } catch (e) {
-      return PrintResult(success: false, error: 'Print error: $e');
+      return true; // USB printer
+    }).toList();
+
+    if (eligiblePrinters.isEmpty) {
+      return const PrintResult(
+        success: false,
+        error:
+            'No active printer has report printing enabled. Please enable "Print Reports" in Printer Settings.',
+      );
     }
+
+    final header = await ReceiptService.resolveReportHeaderInfo();
+    Uint8List? logoEscPos;
+    if (header.logoBytes != null && header.logoBytes!.isNotEmpty) {
+      try {
+        logoEscPos = await convertLogoToEscPos(header.logoBytes);
+      } catch (_) {}
+    }
+
+    final printed = <String>[];
+    final failures = <String>[];
+
+    // Trigger print operation for every eligible printer (both LAN and USB)
+    for (final printer in eligiblePrinters) {
+      final buffer = _buildReportBuffer(
+        stats: stats,
+        paymentBreakdown: paymentBreakdown ?? {},
+        orderTypeBreakdown: orderTypeBreakdown ?? {},
+        productAnalysis: (productAnalysis ?? []).cast<Map<String, dynamic>>(),
+        categoryAnalysis: (categoryAnalysis ?? []).cast<Map<String, dynamic>>(),
+        startDate: startDate,
+        endDate: endDate,
+        paperSize: printer.paperSize,
+        logoEscPos: logoEscPos,
+        businessName: header.businessName,
+        address: header.address,
+        addrLine1: header.addrLine1,
+        addrLine2: header.addrLine2,
+        phoneNumber: header.phoneNumber,
+      );
+
+      try {
+        if (printDispatcherOverride != null) {
+          await printDispatcherOverride!(printer, buffer);
+        } else if (printer.connectionType == 'lan') {
+          await sendToLanPrinter(printer.ipAddress, printer.port, buffer);
+        } else {
+          await sendRawToUsb(
+            deviceName: printer.usbDeviceKey ?? printer.printerName,
+            bytes: buffer,
+          );
+        }
+        printed.add(printer.printerName);
+      } catch (e) {
+        failures.add('${printer.printerName}: $e');
+      }
+    }
+
+    if (printed.isEmpty) {
+      return PrintResult(
+        success: false,
+        error: failures.isNotEmpty
+            ? 'Printing failed on ${failures.join('; ')}'
+            : 'Print failed on all printers.',
+      );
+    }
+
+    return PrintResult(
+      success: true,
+      printerName: printed.join(', '),
+      error: failures.isEmpty ? null : 'Failed on: ${failures.join('; ')}',
+    );
   }
 
   static Uint8List _buildReportBuffer({
@@ -96,6 +144,12 @@ class ReportPrintService {
     required String startDate,
     required String endDate,
     required String paperSize,
+    Uint8List? logoEscPos,
+    String? businessName,
+    String? address,
+    String? addrLine1,
+    String? addrLine2,
+    String? phoneNumber,
   }) {
     final width = charsPerLine[paperSize] ?? 48;
     final chunks = <Uint8List>[];
@@ -106,6 +160,27 @@ class ReportPrintService {
 
     // ── Header ──
     chunks.add(Uint8List.fromList([0x1b, 0x61, 0x01])); // center
+    if (logoEscPos != null && logoEscPos.isNotEmpty) {
+      chunks.add(logoEscPos);
+    }
+    if (businessName != null && businessName.trim().isNotEmpty) {
+      chunks.add(Uint8List.fromList([0x1b, 0x45, 0x01])); // bold on
+      chunks.add(_bytes('${businessName.trim()}\n'));
+      chunks.add(Uint8List.fromList([0x1b, 0x45, 0x00])); // bold off
+    }
+    if (address != null && address.trim().isNotEmpty) {
+      chunks.add(_bytes('${address.trim()}\n'));
+    }
+    if (addrLine1 != null && addrLine1.trim().isNotEmpty && addrLine1.trim() != address?.trim()) {
+      chunks.add(_bytes('${addrLine1.trim()}\n'));
+    }
+    if (addrLine2 != null && addrLine2.trim().isNotEmpty) {
+      chunks.add(_bytes('${addrLine2.trim()}\n'));
+    }
+    if (phoneNumber != null && phoneNumber.trim().isNotEmpty) {
+      chunks.add(_bytes('Tel: ${phoneNumber.trim()}\n'));
+    }
+    chunks.add(_bytes('${'=' * width}\n'));
     chunks.add(Uint8List.fromList([0x1b, 0x45, 0x01])); // bold on
     chunks.add(_bytes('ANALYTICS REPORT\n'));
     chunks.add(Uint8List.fromList([0x1b, 0x45, 0x00])); // bold off

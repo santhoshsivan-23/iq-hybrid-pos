@@ -9,11 +9,13 @@ import 'package:flutter_frontend/constants/app_constants.dart';
 import 'package:flutter_frontend/constants/pos_sections.dart';
 import 'package:flutter_frontend/data/product_cache.dart';
 import 'package:flutter_frontend/data/product_repository.dart';
+import 'package:flutter_frontend/models/business_module_config.dart';
 import 'package:flutter_frontend/models/category_model.dart';
 import 'package:flutter_frontend/models/product_model.dart';
 import 'package:flutter_frontend/models/terminal_model.dart';
 import 'package:flutter_frontend/models/user_model.dart';
 import 'package:flutter_frontend/screens/stock_management_screen.dart';
+import 'package:flutter_frontend/services/business_module_service.dart';
 import 'package:flutter_frontend/services/product_service.dart';
 import 'package:flutter_frontend/services/terminal_service.dart';
 import 'package:flutter_frontend/state/product_catalog.dart';
@@ -91,6 +93,10 @@ Future<void> _setupCatalog() async {
     AppConstants.prefUser: _user.toJsonString(),
     AppConstants.prefTerminal: _terminal.toJsonString(),
   });
+  BusinessModuleService.instance.configNotifier.value = const BusinessModuleConfig(
+    businessId: '100',
+    moduleStockManagement: true,
+  );
   await TerminalService.instance.loadStoredTerminal();
 
   final productCache = InMemoryProductCache();
@@ -270,6 +276,50 @@ void main() {
       expect(find.text('Beef Burger'), findsOneWidget);
       expect(find.text('Chocolate Cake'), findsOneWidget);
       expect(find.text('Mineral Water'), findsOneWidget);
+    });
+
+    testWidgets('Toggle indicator smoothly slides left to right and right to left without animating body content', (tester) async {
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: StockManagementScreen(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final indicatorFinder = find.byKey(const ValueKey('stock_view_toggle_indicator'));
+      expect(indicatorFinder, findsOneWidget);
+
+      // Initially on 'Summary' (Left): left offset is 0.0
+      AnimatedPositioned indicator = tester.widget<AnimatedPositioned>(indicatorFinder);
+      expect(indicator.left, equals(0.0));
+      expect(find.byType(StockAnalyticsView), findsOneWidget);
+
+      // Tap 'Stock Items': indicator begins sliding from left (0.0) to right (130.0)
+      await tester.tap(find.text('Stock Items'));
+      await tester.pump(const Duration(milliseconds: 100)); // mid-animation
+
+      // Complete animation
+      await tester.pumpAndSettle();
+
+      indicator = tester.widget<AnimatedPositioned>(indicatorFinder);
+      expect(indicator.left, equals(130.0)); // Slid to right
+      expect(find.byType(StockAnalyticsView), findsNothing);
+      expect(find.text('Total Products'), findsOneWidget);
+
+      // Tap 'Summary': indicator slides back from right (130.0) to left (0.0)
+      await tester.tap(find.text('Summary'));
+      await tester.pump(const Duration(milliseconds: 100)); // mid-animation
+
+      // Complete animation
+      await tester.pumpAndSettle();
+
+      indicator = tester.widget<AnimatedPositioned>(indicatorFinder);
+      expect(indicator.left, equals(0.0)); // Slid back to left
+      expect(find.byType(StockAnalyticsView), findsOneWidget);
     });
 
     testWidgets('Grid view search input opens CustomOnScreenKeyboard at bottom-center', (tester) async {

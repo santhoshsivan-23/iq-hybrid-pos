@@ -44,7 +44,7 @@ class SqliteFloorTableCache implements FloorTableCache {
 
   /// Schema version. Bump + drop-and-resync on structural changes; no migration
   /// needed since rows are server copies and can always be re-fetched.
-  static const int _schemaVersion = 2;
+  static const int _schemaVersion = 3;
 
   static const int _batchSize = 200;
 
@@ -79,6 +79,12 @@ class SqliteFloorTableCache implements FloorTableCache {
           },
         ),
       );
+
+      try {
+        await _db?.execute('ALTER TABLE tables ADD COLUMN pax INTEGER NOT NULL DEFAULT 0');
+      } catch (_) {
+        // Column already exists or freshly created
+      }
     } catch (error) {
       _db = null;
       debugPrint('FloorTableCache unavailable, running without it: $error');
@@ -114,6 +120,7 @@ class SqliteFloorTableCache implements FloorTableCache {
         floor_name          TEXT,
         table_name          TEXT    NOT NULL,
         status              TEXT    NOT NULL DEFAULT 'Available',
+        pax                 INTEGER NOT NULL DEFAULT 0,
         has_active_order    INTEGER NOT NULL DEFAULT 0,
         active_order_id     INTEGER,
         active_order_number TEXT,
@@ -191,6 +198,12 @@ class SqliteFloorTableCache implements FloorTableCache {
         final rawShape = payload['shape'] as String? ?? 'Square';
         final double defaultW = rawShape == 'Rectangle' ? 140.0 : 100.0;
         final double defaultH = rawShape == 'Rectangle' ? 90.0 : 100.0;
+        final rawPax = r['pax'] ?? payload['pax'];
+        final int paxCount = rawPax is int
+            ? rawPax
+            : rawPax is num
+                ? rawPax.toInt()
+                : int.tryParse(rawPax?.toString() ?? '') ?? 0;
 
         // Merge live status columns over the payload (payload may be stale
         // if only updateTableStatus was called after the last full sync).
@@ -200,6 +213,7 @@ class SqliteFloorTableCache implements FloorTableCache {
           floorName: r['floor_name'] as String?,
           tableName: r['table_name'] as String,
           status: r['status'] as String,
+          pax: paxCount,
           shape: rawShape,
           positionX: (payload['position_x'] as num?)?.toDouble() ?? 0.0,
           positionY: (payload['position_y'] as num?)?.toDouble() ?? 0.0,
@@ -468,6 +482,7 @@ class SqliteFloorTableCache implements FloorTableCache {
         'floor_name': t.floorName,
         'table_name': t.tableName,
         'status': t.status,
+        'pax': t.pax,
         'has_active_order': t.hasActiveOrder ? 1 : 0,
         'active_order_id': t.activeOrderId,
         'active_order_number': t.activeOrderNumber,

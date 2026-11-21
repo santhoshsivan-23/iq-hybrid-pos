@@ -470,13 +470,19 @@ class _AddCustomerDialogState extends State<AddCustomerDialog> {
                               color: AppConstants.posTextDark,
                             ),
                           ),
-                          Text(
-                            _activeTab == CustomerPopupTab.search
-                                ? 'Search existing customer by phone number'
-                                : 'Add a new customer to save & attach to cart',
-                            style: GoogleFonts.inter(
-                              fontSize: 12,
-                              color: AppConstants.posTextMedium,
+                          AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 200),
+                            transitionBuilder: (child, animation) =>
+                                FadeTransition(opacity: animation, child: child),
+                            child: Text(
+                              _activeTab == CustomerPopupTab.search
+                                  ? 'Search existing customer by phone number'
+                                  : 'Add a new customer to save & attach to cart',
+                              key: ValueKey(_activeTab),
+                              style: GoogleFonts.inter(
+                                fontSize: 12,
+                                color: AppConstants.posTextMedium,
+                              ),
                             ),
                           ),
                         ],
@@ -530,118 +536,116 @@ class _AddCustomerDialogState extends State<AddCustomerDialog> {
                     border: Border.all(color: const Color(0xFFE2E8F0)),
                   ),
                   padding: const EdgeInsets.all(3),
-                  child: Row(
+                  child: Stack(
                     children: [
-                      // Left: Search Customer
-                      Expanded(
-                        child: GestureDetector(
-                          onTap: () => _switchTab(CustomerPopupTab.search),
-                          behavior: HitTestBehavior.opaque,
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 180),
+                      // Smooth animated sliding indicator pill
+                      AnimatedAlign(
+                        duration: const Duration(milliseconds: 240),
+                        curve: Curves.easeInOutCubic,
+                        alignment: _activeTab == CustomerPopupTab.search
+                            ? Alignment.centerLeft
+                            : Alignment.centerRight,
+                        child: FractionallySizedBox(
+                          widthFactor: 0.5,
+                          heightFactor: 1.0,
+                          child: Container(
                             decoration: BoxDecoration(
-                              color: _activeTab == CustomerPopupTab.search
-                                  ? Colors.white
-                                  : Colors.transparent,
+                              color: Colors.white,
                               borderRadius: BorderRadius.circular(9),
-                              boxShadow: _activeTab == CustomerPopupTab.search
-                                  ? [
-                                      BoxShadow(
-                                        color: Colors.black.withValues(alpha: 0.05),
-                                        blurRadius: 4,
-                                        offset: const Offset(0, 1),
-                                      ),
-                                    ]
-                                  : null,
-                            ),
-                            alignment: Alignment.center,
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(
-                                  Icons.search_rounded,
-                                  size: 17,
-                                  color: _activeTab == CustomerPopupTab.search
-                                      ? AppConstants.posGreenDark
-                                      : AppConstants.posTextMedium,
-                                ),
-                                const SizedBox(width: 6),
-                                Flexible(
-                                  child: Text(
-                                    'Search Customer',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: GoogleFonts.inter(
-                                      fontSize: 13,
-                                      fontWeight: _activeTab == CustomerPopupTab.search
-                                          ? FontWeight.w700
-                                          : FontWeight.w600,
-                                      color: _activeTab == CustomerPopupTab.search
-                                          ? AppConstants.posGreenDark
-                                          : AppConstants.posTextMedium,
-                                    ),
-                                  ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.06),
+                                  blurRadius: 4,
+                                  offset: const Offset(0, 1),
                                 ),
                               ],
                             ),
                           ),
                         ),
                       ),
-
-                      // Right: Add Customer
-                      Expanded(
-                        child: GestureDetector(
-                          onTap: () => _switchTab(CustomerPopupTab.add),
-                          behavior: HitTestBehavior.opaque,
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 180),
-                            decoration: BoxDecoration(
-                              color: _activeTab == CustomerPopupTab.add
-                                  ? Colors.white
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(9),
-                              boxShadow: _activeTab == CustomerPopupTab.add
-                                  ? [
-                                      BoxShadow(
-                                        color: Colors.black.withValues(alpha: 0.05),
-                                        blurRadius: 4,
-                                        offset: const Offset(0, 1),
+                      // Clickable tab items
+                      Row(
+                        children: [
+                          // Left: Search Customer
+                          Expanded(
+                            child: GestureDetector(
+                              key: const ValueKey('tab_search_customer'),
+                              onTap: () => _switchTab(CustomerPopupTab.search),
+                              behavior: HitTestBehavior.opaque,
+                              child: Center(
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      Icons.search_rounded,
+                                      size: 17,
+                                      color: _activeTab == CustomerPopupTab.search
+                                          ? AppConstants.posGreenDark
+                                          : AppConstants.posTextMedium,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        'Search Customer',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: GoogleFonts.inter(
+                                          fontSize: 13,
+                                          fontWeight: _activeTab == CustomerPopupTab.search
+                                              ? FontWeight.w700
+                                              : FontWeight.w600,
+                                          color: _activeTab == CustomerPopupTab.search
+                                              ? AppConstants.posGreenDark
+                                              : AppConstants.posTextMedium,
+                                        ),
                                       ),
-                                    ]
-                                  : null,
-                            ),
-                            alignment: Alignment.center,
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(
-                                  Icons.person_add_alt_1_rounded,
-                                  size: 17,
-                                  color: _activeTab == CustomerPopupTab.add
-                                      ? AppConstants.posGreenDark
-                                      : AppConstants.posTextMedium,
+                                    ),
+                                  ],
                                 ),
-                                const SizedBox(width: 6),
-                                Flexible(
-                                  child: Text(
-                                    'Add Customer',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: GoogleFonts.inter(
-                                      fontSize: 13,
-                                      fontWeight: _activeTab == CustomerPopupTab.add
-                                          ? FontWeight.w700
-                                          : FontWeight.w600,
+                              ),
+                            ),
+                          ),
+
+                          // Right: Add Customer
+                          Expanded(
+                            child: GestureDetector(
+                              key: const ValueKey('tab_add_customer'),
+                              onTap: () => _switchTab(CustomerPopupTab.add),
+                              behavior: HitTestBehavior.opaque,
+                              child: Center(
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      Icons.person_add_alt_1_rounded,
+                                      size: 17,
                                       color: _activeTab == CustomerPopupTab.add
                                           ? AppConstants.posGreenDark
                                           : AppConstants.posTextMedium,
                                     ),
-                                  ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        'Add Customer',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: GoogleFonts.inter(
+                                          fontSize: 13,
+                                          fontWeight: _activeTab == CustomerPopupTab.add
+                                              ? FontWeight.w700
+                                              : FontWeight.w600,
+                                          color: _activeTab == CustomerPopupTab.add
+                                              ? AppConstants.posGreenDark
+                                              : AppConstants.posTextMedium,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ],
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                       ),
                     ],
                   ),
@@ -719,11 +723,18 @@ class _AddCustomerDialogState extends State<AddCustomerDialog> {
                   const SizedBox(height: 14),
                 ],
 
-                // ── 4. Main Body: Switch between Search Customer & Add Customer ──
-                if (_activeTab == CustomerPopupTab.search)
-                  _buildSearchCustomerSection()
-                else
-                  _buildAddCustomerSection(),
+                // ── 4. Main Body: Smooth Cross-Fade Switch between Search Customer & Add Customer ──
+                AnimatedCrossFade(
+                  firstChild: _buildSearchCustomerSection(),
+                  secondChild: _buildAddCustomerSection(),
+                  crossFadeState: _activeTab == CustomerPopupTab.search
+                      ? CrossFadeState.showFirst
+                      : CrossFadeState.showSecond,
+                  duration: const Duration(milliseconds: 240),
+                  firstCurve: Curves.easeOutCubic,
+                  secondCurve: Curves.easeInCubic,
+                  sizeCurve: Curves.easeInOutCubic,
+                ),
 
                 // Error message
                 if (_errorMessage != null) ...[

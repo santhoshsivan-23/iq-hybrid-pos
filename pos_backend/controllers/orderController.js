@@ -804,6 +804,7 @@ async function createOrder(req, res) {
       floor_name = null,
       table_id = null,
       table_name = null,
+      pax = null,
       order_type = 'QuickSale',
       customer_id = null,
       customer_name = null,
@@ -927,15 +928,25 @@ async function createOrder(req, res) {
     const fName = (typeVal === 'DineIn' && floor_name) ? String(floor_name).trim() : null;
     const tId = (typeVal === 'DineIn' && table_id != null) ? parseInt(table_id, 10) : null;
     const tName = (typeVal === 'DineIn' && table_name) ? String(table_name).trim() : null;
+    const paxParsed = (pax != null && !isNaN(parseInt(pax, 10))) ? parseInt(pax, 10) : null;
+    const paxVal = (paxParsed != null && paxParsed > 0) ? paxParsed : (typeVal === 'DineIn' ? 1 : 0);
 
     // Who placed this, and from where.
     const rawTermId = terminal_id ?? req.headers['x-terminal-id'];
     const terminal = await resolveTerminal(rawTermId, businessId);
-    const termId = terminal?.id ?? null;
-    const termName = terminal?.terminal_name ?? null;
-    const termType = terminal?.terminal_type ?? null;
+    let termId = terminal?.id ?? null;
+    let termName = terminal?.terminal_name ?? null;
+    let termType = terminal?.terminal_type ?? null;
     const userId = req.user?.id ?? null;
     const userName = req.user?.username ?? null;
+
+    const isSmartOrderRequest = paymentChannel === 'Smart Ordering' ||
+      (req.body && (req.body.channel === 'Smart Ordering' || req.body.order_source === 'Smart Ordering'));
+    const orderSource = isSmartOrderRequest ? 'Smart Ordering' : (req.body?.order_source || 'POS');
+    if (orderSource === 'Smart Ordering') {
+      if (!termName) termName = 'Smart Ordering';
+      if (!termType) termType = 'SmartOrdering';
+    }
 
     // Terminal-based product synchronization guard (Payment Protection):
     // Block Proceed to Payment (Dine-In KitchenIn/Completed, QuickSale Pending/Completed)
@@ -1114,6 +1125,7 @@ async function createOrder(req, res) {
             original_amount = ?, round_off_amount = ?, payable_amount = ?,
             applied_coupon_id = ?, applied_coupon_code = ?,
             coupon_discount_amount = ?, coupon_deduction_mode = ?,
+            pax = CASE WHEN ? > 0 THEN ? ELSE pax END,
             customer_id = COALESCE(?, customer_id),
             payment_method = ?,
             split_payments = ?,
@@ -1127,6 +1139,7 @@ async function createOrder(req, res) {
             taxPct, taxAmt, finalGrandTotalVal,
             originalAmountVal, roundOffAmountVal, payableAmountVal,
             appliedCouponId, appliedCouponCode, couponDiscountAmt, couponDeductionMode,
+            paxVal, paxVal,
             resolvedCustomerId, finalPaymentMethod, splitJson,
             termId, termName, termType, userId, userName,
             cashShiftId,
@@ -1156,10 +1169,10 @@ async function createOrder(req, res) {
            tax_percentage, tax_amount, grand_total, original_amount, round_off_amount, payable_amount,
            applied_coupon_id, applied_coupon_code, coupon_discount_amount, coupon_deduction_mode,
            payment_status, order_status,
-           floor_id, floor_name, table_id, table_name, order_type,
+           floor_id, floor_name, table_id, table_name, pax, order_type,
            customer_id, payment_method, split_payments,
-           terminal_id, terminal_name, terminal_type, user_id, username, cash_shift_id)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           terminal_id, terminal_name, terminal_type, user_id, username, cash_shift_id, order_source)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           finalOrderNum,
           businessId,
@@ -1182,6 +1195,7 @@ async function createOrder(req, res) {
           fName,
           tId,
           tName,
+          paxVal,
           typeVal,
           resolvedCustomerId,
           finalPaymentMethod,
@@ -1192,6 +1206,7 @@ async function createOrder(req, res) {
           userId,
           userName,
           cashShiftId,
+          orderSource,
         ]
       );
       orderId = result.insertId;
@@ -1386,6 +1401,7 @@ async function createOrder(req, res) {
         terminal_id: termId,
         terminal_name: termName,
         terminal_type: termType,
+        order_source: orderSource,
         print_receipt: terminal ? (terminal.print_receipt === 1 || terminal.print_receipt === true) : true,
         user_id: userId,
         username: userName,
@@ -1491,7 +1507,7 @@ async function createOrder(req, res) {
 }
 
 // GET /api/orders - Get Orders List
-// Query params: page, limit, status, floor_id, table_id, order_type, start_date, end_date
+// Query params: page, limit, status, floor_id, table_id, order_type, start_date, end_date, start_time, end_time, order_source, business_id
 async function getOrders(req, res) {
   try {
     const {
@@ -1503,8 +1519,12 @@ async function getOrders(req, res) {
       order_type = '',
       start_date = '',
       end_date = '',
+      start_time = '',
+      end_time = '',
       terminal_type = '',
       business_id = '',
+      order_source = '',
+      channel = '',
     } = req.query;
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
@@ -1518,16 +1538,30 @@ async function getOrders(req, res) {
     const whereClauses = [];
     const params = [];
 
+    const reqBizId = business_id || req.query.businessId;
     const resolvedBizId = (req.user && req.user.business_id)
       ? String(req.user.business_id).trim()
-      : (business_id ? String(business_id).trim() : (req.headers && req.headers['x-business-id'] ? String(req.headers['x-business-id']).trim() : null));
+      : (reqBizId ? String(reqBizId).trim() : (req.headers && req.headers['x-business-id'] ? String(req.headers['x-business-id']).trim() : null));
 
     if (resolvedBizId && resolvedBizId !== 'all') {
       whereClauses.push('o.business_id = ?');
       params.push(resolvedBizId);
     }
 
-    if (status && VALID_STATUSES.includes(status)) {
+    // Filter by order source / channel
+    const sourceFilter = order_source || channel || req.query.orderSource;
+    if (sourceFilter) {
+      if (sourceFilter.toLowerCase() === 'smart ordering' || sourceFilter.toLowerCase() === 'smart_ordering') {
+        whereClauses.push('(o.order_source = "Smart Ordering" OR o.terminal_name = "Smart Ordering" OR o.terminal_type = "SmartOrdering")');
+      } else {
+        whereClauses.push('o.order_source = ?');
+        params.push(sourceFilter);
+      }
+    }
+
+    if (status === 'ongoing') {
+      whereClauses.push("o.order_status IN ('Pending', 'KitchenIn')");
+    } else if (status && VALID_STATUSES.includes(status)) {
       const matchStatus = (status === 'Canceled') ? 'Cancelled' : status;
       whereClauses.push('(o.order_status = ? OR (o.order_status = "Cancelled" AND ? = "Canceled"))');
       params.push(matchStatus, status);
@@ -1554,14 +1588,18 @@ async function getOrders(req, res) {
       params.push(terminal_type);
     }
 
-    if (start_date) {
+    const startVal = start_time || req.query.startTime || start_date || req.query.startDate;
+    if (startVal) {
+      const cleanStart = String(startVal).replace('T', ' ').replace('Z', '').split('.')[0];
       whereClauses.push('o.created_at >= ?');
-      params.push(start_date.length === 10 ? `${start_date} 00:00:00` : start_date);
+      params.push(cleanStart.length === 10 ? `${cleanStart} 00:00:00` : cleanStart);
     }
 
-    if (end_date) {
+    const endVal = end_time || req.query.endTime || end_date || req.query.endDate;
+    if (endVal) {
+      const cleanEnd = String(endVal).replace('T', ' ').replace('Z', '').split('.')[0];
       whereClauses.push('o.created_at <= ?');
-      params.push(end_date.length === 10 ? `${end_date} 23:59:59` : end_date);
+      params.push(cleanEnd.length === 10 ? `${cleanEnd} 23:59:59` : cleanEnd);
     }
 
     if (req.query.customer_id && !isNaN(parseInt(req.query.customer_id, 10))) {
@@ -1721,6 +1759,7 @@ async function deleteOrderById(req, res) {
     }
 
     const order = rows[0];
+    order.pax = parseInt(order.pax || (order.order_type === 'DineIn' ? 1 : 0), 10);
     const businessId = req.user?.business_id || order.business_id || '100';
 
     conn = await db.getConnection();
@@ -1788,7 +1827,10 @@ async function updateOrderStatus(req, res) {
       });
     }
 
-    let { order_status, payment_method, split_payments } = req.body;
+    let { order_status, payment_method, split_payments, pax } = req.body;
+    const parsedUpdatePax = (pax != null && !isNaN(parseInt(pax, 10)) && parseInt(pax, 10) > 0)
+      ? parseInt(pax, 10)
+      : 0;
 
     if (!order_status || !VALID_STATUSES.includes(order_status)) {
       return res.status(400).json({
@@ -2128,6 +2170,7 @@ async function updateOrderStatus(req, res) {
           SET order_status = ?,
               payment_method = ?,
               split_payments = ?,
+              pax = CASE WHEN ? > 0 THEN ? ELSE pax END,
               customer_id = COALESCE(?, customer_id),
               cash_shift_id = COALESCE(?, cash_shift_id),
               subtotal = ?,
@@ -2151,6 +2194,8 @@ async function updateOrderStatus(req, res) {
         order_status,
         effectivePaymentMethod,
         splitJson,
+        parsedUpdatePax,
+        parsedUpdatePax,
         resolvedUpdateCustomerId,
         attachShiftId,
         nextSubtotal,
@@ -2835,6 +2880,7 @@ async function getOrderById(req, res) {
     }
 
     const order = rows[0];
+    order.pax = parseInt(order.pax || (order.order_type === 'DineIn' ? 1 : 0), 10);
     const [items] = await db.execute(
       'SELECT oi.*, p.category_id FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
       [id]
@@ -2907,6 +2953,7 @@ async function getActiveOrderByTable(req, res) {
     }
 
     const order = rows[0];
+    order.pax = parseInt(order.pax || (order.order_type === 'DineIn' ? 1 : 0), 10);
     const [items] = await db.execute(
       'SELECT oi.*, p.category_id FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
       [order.id]
@@ -2991,6 +3038,10 @@ async function appendItemsToTableOrder(req, res) {
         req.body.table_name = tableRows[0].table_name;
         req.body.order_type = 'DineIn';
         req.body.order_status = 'KitchenIn';
+        req.body.order_source = 'Smart Ordering';
+        req.body.channel = 'Smart Ordering';
+        req.body.terminal_name = 'Smart Ordering';
+        req.body.terminal_type = 'SmartOrdering';
       }
       req._paymentChannel = 'Smart Ordering';
       return createOrder(req, res);
@@ -3171,6 +3222,7 @@ async function appendItemsToTableOrder(req, res) {
         coupon_deduction_mode = ?,
         customer_id = COALESCE(?, customer_id),
         payment_method = ?,
+        order_source = 'Smart Ordering',
         order_status = 'KitchenIn'
        WHERE id = ?`,
       [
@@ -3223,6 +3275,7 @@ async function appendItemsToTableOrder(req, res) {
       terminal_id: null,
       terminal_name: 'Smart Ordering',
       terminal_type: 'SmartOrdering',
+      order_source: 'Smart Ordering',
       order_type: 'DineIn',
       order_status: 'KitchenIn',
       table_id: tId,
@@ -3270,6 +3323,9 @@ async function createTakeawayOrder(req, res) {
   req._paymentChannel = 'Smart Ordering';
   if (!req.body) req.body = {};
   req.body.channel = 'Smart Ordering';
+  req.body.order_source = 'Smart Ordering';
+  req.body.terminal_name = 'Smart Ordering';
+  req.body.terminal_type = 'SmartOrdering';
   req.body.order_type = 'QuickSale';
   req.body.order_status = 'Completed';
   req.body.payment_status = 'Paid';

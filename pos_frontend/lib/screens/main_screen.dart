@@ -5,8 +5,10 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../constants/pos_sections.dart';
 import '../models/user_model.dart';
+import '../models/business_module_config.dart';
 import '../services/auth_service.dart';
 import '../services/barcode_scanner_service.dart';
+import '../services/business_module_service.dart';
 import '../services/cash_float_service.dart';
 import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
@@ -23,6 +25,7 @@ import '../screens/settings_screen.dart';
 import '../screens/dine_in_screen.dart';
 import '../screens/kitchen_in_screen.dart';
 import '../screens/kitchen_in_t_screen.dart';
+import '../screens/smart_ordering_screen.dart';
 import '../screens/sales_history_screen.dart';
 import '../screens/printers_screen.dart';
 import '../screens/reports_screen.dart';
@@ -32,6 +35,8 @@ import '../screens/account_screen.dart';
 import '../screens/terminals_screen.dart';
 import '../screens/cash_shifts_screen.dart';
 import '../screens/stock_management_screen.dart';
+import '../screens/view_orders_screen.dart';
+import '../services/settings_service.dart';
 
 /// Root POS screen: a fixed header across the top, the sidebar on the left,
 /// and the active section's content filling the rest.
@@ -72,6 +77,10 @@ class _MainScreenState extends State<MainScreen> {
     super.initState();
     _loadUser();
     _orderSub = SocketService.instance.onOrderCreated.listen(_onLiveOrder);
+    SettingsService.instance.getViewOrdersMode().then((_) {
+      if (mounted) setState(() {});
+    });
+    SettingsService.instance.syncRevision.addListener(_onSettingsSynced);
 
     // Started from the shell rather than from `main()`: this installs a
     // keyboard handler, and over the login screen every keystroke belongs to a
@@ -96,7 +105,12 @@ class _MainScreenState extends State<MainScreen> {
   @override
   void dispose() {
     _orderSub?.cancel();
+    SettingsService.instance.syncRevision.removeListener(_onSettingsSynced);
     super.dispose();
+  }
+
+  void _onSettingsSynced() {
+    if (mounted) setState(() {});
   }
 
   void _onLiveOrder(OrderEvent event) {
@@ -168,12 +182,42 @@ class _MainScreenState extends State<MainScreen> {
     await CloseShiftDialog.show(context);
   }
 
+  List<PosSection> get _primarySections {
+    final isDineIn = BusinessModuleService.instance.isDineInEnabled();
+    final isSmartOrdering = BusinessModuleService.instance.isSmartOrderingEnabled();
+    final isCommonView = SettingsService.instance.cachedViewOrdersMode == SettingsService.kViewOrdersModeCommon;
+
+    if (isCommonView) {
+      return [
+        PosSection.dashboard,
+        if (isDineIn) PosSection.dineIn,
+        PosSection.quickSale,
+        PosSection.viewOrders,
+      ];
+    }
+
+    return kSidebarPrimarySections.where((section) {
+      if (!isDineIn && (section == PosSection.dineIn || section == PosSection.kitchenIn)) {
+        return false;
+      }
+      if (!isSmartOrdering && section == PosSection.smartOrdering) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
+
   List<PosSection> get _bottomSections {
     final isAdmin = _currentUser?.isAdmin ?? false;
-    if (isAdmin) {
-      return kSidebarBottomSections;
-    }
-    return kSidebarBottomSections.where((s) => s != PosSection.account).toList();
+    final isPrinters = BusinessModuleService.instance.isPrintersEnabled();
+    final isBarcode = BusinessModuleService.instance.isBarcodeEnabled();
+
+    return kSidebarBottomSections.where((s) {
+      if (s == PosSection.account && !isAdmin) return false;
+      if (s == PosSection.printers && !isPrinters) return false;
+      if (s == PosSection.barcodeScanner && !isBarcode) return false;
+      return true;
+    }).toList();
   }
 
   Widget _buildContent() {
@@ -196,6 +240,10 @@ class _MainScreenState extends State<MainScreen> {
         // position — and would only fire on a Primary terminal, which is
         // exactly the gap the screen's own subscription closes.
         return KitchenInTScreen(onMenuToggle: _toggleSidebar);
+      case PosSection.smartOrdering:
+        return SmartOrderingScreen(onMenuToggle: _toggleSidebar);
+      case PosSection.viewOrders:
+        return ViewOrdersScreen(onMenuToggle: _toggleSidebar);
       case PosSection.salesHistory:
         return SalesHistoryScreen(
           key: ValueKey('history-$_liveOrderRevision'),
@@ -235,33 +283,65 @@ class _MainScreenState extends State<MainScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppConstants.posBackground,
-      body: Column(
-        children: [
-          // Fixed across every section — the body below is what swaps.
-          AppHeader(
-            activeSection: _selectedSection,
-            onSectionSelected: _selectSection,
-          ),
-          Expanded(
-            child: Row(
-              children: [
-                SidebarWidget(
-                  selectedSection: _selectedSection,
-                  isListView: _isListView,
-                  primarySections: kSidebarPrimarySections,
-                  bottomSections: _bottomSections,
-                  onSectionSelected: _selectSection,
-                  onToggleToList: () => setState(() => _isListView = true),
-                  onToggleToGrid: () => setState(() => _isListView = false),
+    return ValueListenableBuilder<BusinessModuleConfig>(
+      valueListenable: BusinessModuleService.instance.configNotifier,
+      builder: (context, moduleConfig, _) {
+        final primary = _primarySections;
+        final bottom = _bottomSections;
+        final isCommonView = SettingsService.instance.cachedViewOrdersMode == SettingsService.kViewOrdersModeCommon;
+
+        // Auto-switch between individual order sections and View Orders when mode changes
+        if (isCommonView &&
+            (_selectedSection == PosSection.kitchenIn ||
+             _selectedSection == PosSection.kitchenInT ||
+             _selectedSection == PosSection.smartOrdering)) {
+          _selectedSection = PosSection.viewOrders;
+        } else if (!isCommonView && _selectedSection == PosSection.viewOrders) {
+          _selectedSection = moduleConfig.isDineInEnabled ? PosSection.kitchenIn : PosSection.kitchenInT;
+        }
+
+        // If the selected section is hidden due to module deactivation, fall back to Quick Sale
+        final isSectionDisabled = (_selectedSection == PosSection.dineIn && !moduleConfig.isDineInEnabled) ||
+            (_selectedSection == PosSection.kitchenIn && !moduleConfig.isDineInEnabled) ||
+            (_selectedSection == PosSection.smartOrdering && !moduleConfig.isSmartOrderingEnabled) ||
+            (_selectedSection == PosSection.printers && !moduleConfig.isPrintersEnabled) ||
+            (_selectedSection == PosSection.barcodeScanner && !moduleConfig.isBarcodeEnabled) ||
+            (_selectedSection == PosSection.analysis && !moduleConfig.isAnalyticsEnabled) ||
+            (_selectedSection == PosSection.stockManagement && !moduleConfig.isStockManagementEnabled);
+
+        if (isSectionDisabled) {
+          _selectedSection = PosSection.quickSale;
+        }
+
+        return Scaffold(
+          backgroundColor: AppConstants.posBackground,
+          body: Column(
+            children: [
+              // Fixed across every section — the body below is what swaps.
+              AppHeader(
+                activeSection: _selectedSection,
+                onSectionSelected: _selectSection,
+              ),
+              Expanded(
+                child: Row(
+                  children: [
+                    SidebarWidget(
+                      selectedSection: _selectedSection,
+                      isListView: _isListView,
+                      primarySections: primary,
+                      bottomSections: bottom,
+                      onSectionSelected: _selectSection,
+                      onToggleToList: () => setState(() => _isListView = true),
+                      onToggleToGrid: () => setState(() => _isListView = false),
+                    ),
+                    Expanded(child: _buildContent()),
+                  ],
                 ),
-                Expanded(child: _buildContent()),
-              ],
-            ),
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

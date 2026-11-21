@@ -5,12 +5,14 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_frontend/services/floor_table_service.dart';
 import 'package:flutter_frontend/constants/app_constants.dart';
+import 'package:flutter_frontend/models/business_module_config.dart';
 import 'package:flutter_frontend/models/terminal_model.dart';
 import 'package:flutter_frontend/models/user_model.dart';
 import 'package:flutter_frontend/screens/pdf_viewer_screen.dart';
 import 'package:flutter_frontend/screens/reports_folder_screen.dart';
 import 'package:flutter_frontend/screens/sales_history_screen.dart';
 import 'package:flutter_frontend/screens/settings_screen.dart';
+import 'package:flutter_frontend/services/business_module_service.dart';
 import 'package:flutter_frontend/services/cash_float_service.dart';
 import 'package:flutter_frontend/services/order_service.dart';
 import 'package:flutter_frontend/services/printer_service.dart';
@@ -157,6 +159,7 @@ void main() {
   });
 
   tearDown(() {
+    BusinessModuleService.instance.resetToDefault();
     ReportStorageService.rootOverride = null;
     try {
       tempDir.deleteSync(recursive: true);
@@ -171,6 +174,12 @@ void main() {
     });
 
     testWidgets('2. Settings -> Email Configuration displays Enable Send Email toggle and persists on save', (tester) async {
+      BusinessModuleService.instance.setMockConfig(
+        BusinessModuleConfig(
+          businessId: '001',
+          moduleEmailConfiguration: true,
+        ),
+      );
       await _setupEnv(_buildMockClient());
       tester.view.devicePixelRatio = 1.0;
       tester.view.physicalSize = const Size(1400, 2800);

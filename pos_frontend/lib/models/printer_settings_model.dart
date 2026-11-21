@@ -46,6 +46,10 @@ class PrinterSettings {
   /// Whether kitchen tickets print on this machine.
   final bool kitchenReceiptEnabled;
 
+  /// Whether reports (Cash Register, Reports Screen, Analytics Dashboard)
+  /// print on this machine.
+  final bool printReports;
+
   /// Linked Printer Group for category-based or product-based routing.
   final int? printerGroupId;
   final String? printerGroupName;
@@ -74,6 +78,7 @@ class PrinterSettings {
     this.isEnabled = true,
     this.orderReceiptEnabled = true,
     this.kitchenReceiptEnabled = true,
+    this.printReports = false,
     this.printerGroupId,
     this.printerGroupName,
     this.assignmentType,
@@ -108,6 +113,9 @@ class PrinterSettings {
   /// still be handed jobs.
   bool printsNow(ReceiptRole role) => isEnabled && prints(role);
 
+  /// Whether paper will actually come out of this machine for reports.
+  bool get printsReportsNow => isEnabled && printReports;
+
   /// Flips one receipt type, leaving the other exactly as it was.
   PrinterSettings withRole(ReceiptRole role, bool enabled) => switch (role) {
         ReceiptRole.orderReceipt => copyWith(orderReceiptEnabled: enabled),
@@ -141,6 +149,7 @@ class PrinterSettings {
           ? true
           : _truthy(j['order_receipt_enabled']),
       kitchenReceiptEnabled: _legacyKitchenFlag(j),
+      printReports: _truthy(j['print_reports']),
       printerGroupId: j['printer_group_id'] != null
           ? AppConstants.parseInt(j['printer_group_id'])
           : (j['printerGroupId'] != null
@@ -214,6 +223,7 @@ class PrinterSettings {
         'is_enabled': isEnabled ? 1 : 0,
         'order_receipt_enabled': orderReceiptEnabled ? 1 : 0,
         'kitchen_receipt_enabled': kitchenReceiptEnabled ? 1 : 0,
+        'print_reports': printReports ? 1 : 0,
         'printer_group_id': printerGroupId,
         'printer_group_name': printerGroupName,
         'assignment_type': assignmentType,
@@ -242,6 +252,7 @@ class PrinterSettings {
     bool? isEnabled,
     bool? orderReceiptEnabled,
     bool? kitchenReceiptEnabled,
+    bool? printReports,
     int? printerGroupId,
     String? printerGroupName,
     String? assignmentType,
@@ -271,6 +282,7 @@ class PrinterSettings {
       orderReceiptEnabled: orderReceiptEnabled ?? this.orderReceiptEnabled,
       kitchenReceiptEnabled:
           kitchenReceiptEnabled ?? this.kitchenReceiptEnabled,
+      printReports: printReports ?? this.printReports,
       printerGroupId: clearPrinterGroup ? null : (printerGroupId ?? this.printerGroupId),
       printerGroupName: clearPrinterGroup ? null : (printerGroupName ?? this.printerGroupName),
       assignmentType: clearPrinterGroup ? null : (assignmentType ?? this.assignmentType),

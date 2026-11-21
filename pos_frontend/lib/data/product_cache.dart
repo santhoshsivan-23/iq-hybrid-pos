@@ -134,6 +134,13 @@ abstract class ProductCache {
   /// as deleted.
   Future<void> removeProducts(String businessId, List<int> ids);
 
+  /// Searches cached products for one business by name, SKU, or barcode.
+  Future<List<ProductModel>> searchProducts(
+    String businessId,
+    String query, {
+    int limit = 50,
+  });
+
   /// Direct stock count and status update for one product (e.g. from real-time socket events).
   Future<void> updateStockDirect(
     String businessId,
@@ -260,6 +267,29 @@ class InMemoryProductCache implements ProductCache {
       categories: current.categories,
       syncedAt: current.syncedAt,
     );
+  }
+
+  @override
+  Future<List<ProductModel>> searchProducts(
+    String businessId,
+    String query, {
+    int limit = 50,
+  }) async {
+    final wanted = query.trim().toLowerCase();
+    if (wanted.isEmpty) return const [];
+
+    final catalog = await read(businessId);
+    final results = <ProductModel>[];
+    for (final p in catalog.products) {
+      final name = p.name.toLowerCase();
+      final sku = p.sku?.toLowerCase() ?? '';
+      final barcode = p.barcode?.toLowerCase() ?? '';
+      if (name.contains(wanted) || sku.contains(wanted) || barcode.contains(wanted)) {
+        results.add(p);
+        if (results.length >= limit) break;
+      }
+    }
+    return results;
   }
 
   @override

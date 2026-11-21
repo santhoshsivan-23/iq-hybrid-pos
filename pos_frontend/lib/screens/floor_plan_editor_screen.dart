@@ -51,6 +51,18 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
   double _dragCurrentTableY = 0;
   bool _hasMovedDuringGesture = false;
 
+  // Table Swipe Expansion State (smooth dynamic preview & release commit)
+  int? _expansionTableId;
+  String? _expansionDirection; // 'right' | 'down'
+  Offset _expansionStartGlobal = Offset.zero;
+  double _expansionPreviewWidth = 0.0;
+  double _expansionPreviewHeight = 0.0;
+  int _expansionAvailableBlockCount = 0;
+  int _expansionRequestedBlockCount = 0;
+  bool _expansionCanFit = false;
+  List<Rect> _expansionAvailableBlockRects = [];
+  List<Rect> _expansionBlockedBlockRects = [];
+
   // Toolbar settings
   bool _snapToGrid = true;
   final double _gridSize = 20.0;
@@ -428,43 +440,267 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
     _transController.value = Matrix4.identity();
   }
 
-  // ── Resize Table ────────────────────────────────────────────
+  // ── Smooth Table Expansion on Swipe ─────────────────────────
 
-  void _handleTableResize(TableModel table, DragUpdateDetails details) {
-    double newW = table.width;
-    double newH = table.height;
+  /// Computes contiguous available grid blocks (20px) in the given direction until an obstacle (another table or canvas edge).
+  Map<String, dynamic> computeAvailableBlocks({
+    required TableModel table,
+    required String direction,
+  }) {
+    final List<Rect> availableRects = [];
+    final List<Rect> blockedRects = [];
+    final otherTables = _tables.where((t) => t.id != table.id).toList();
 
-    if (table.shape == 'Circle' || table.shape == 'Square') {
-      final double delta = math.max(details.delta.dx, details.delta.dy);
-      double size = table.width + delta;
-      if (_snapToGrid) {
-        size = (size / _gridSize).round() * _gridSize;
+    if (direction == 'right') {
+      final double startX = table.positionX + table.width;
+      final double y = table.positionY;
+      final double h = table.height;
+
+      double currentX = startX;
+      while (availableRects.length < 30) {
+        if (currentX + _gridSize > _canvasWidth + 0.01) {
+          blockedRects.add(Rect.fromLTWH(currentX, y, _gridSize, h));
+          break;
+        }
+
+        final testRect = Rect.fromLTWH(currentX, y, _gridSize, h);
+        final testDeflated = testRect.deflate(0.5);
+
+        bool collides = false;
+        for (final other in otherTables) {
+          final otherRect = Rect.fromLTWH(
+            other.positionX,
+            other.positionY,
+            other.width,
+            other.height,
+          );
+          if (testDeflated.overlaps(otherRect)) {
+            collides = true;
+            break;
+          }
+        }
+
+        if (collides) {
+          blockedRects.add(testRect);
+          break;
+        } else {
+          availableRects.add(testRect);
+          currentX += _gridSize;
+        }
       }
-      size = size.clamp(60.0, 360.0);
-      newW = size;
-      newH = size;
+    } else if (direction == 'down') {
+      final double x = table.positionX;
+      final double startY = table.positionY + table.height;
+      final double w = table.width;
+
+      double currentY = startY;
+      while (availableRects.length < 30) {
+        if (currentY + _gridSize > _canvasHeight + 0.01) {
+          blockedRects.add(Rect.fromLTWH(x, currentY, w, _gridSize));
+          break;
+        }
+
+        final testRect = Rect.fromLTWH(x, currentY, w, _gridSize);
+        final testDeflated = testRect.deflate(0.5);
+
+        bool collides = false;
+        for (final other in otherTables) {
+          final otherRect = Rect.fromLTWH(
+            other.positionX,
+            other.positionY,
+            other.width,
+            other.height,
+          );
+          if (testDeflated.overlaps(otherRect)) {
+            collides = true;
+            break;
+          }
+        }
+
+        if (collides) {
+          blockedRects.add(testRect);
+          break;
+        } else {
+          availableRects.add(testRect);
+          currentY += _gridSize;
+        }
+      }
+    }
+
+    return {
+      'available': availableRects,
+      'blocked': blockedRects,
+    };
+  }
+
+  void _startExpansionSwipe(TableModel table, Offset globalPosition) {
+    _selectFpTable(table.id);
+    setState(() {
+      _expansionTableId = table.id;
+      _expansionStartGlobal = globalPosition;
+      _expansionDirection = null;
+      _expansionPreviewWidth = table.width;
+      _expansionPreviewHeight = table.height;
+      _expansionAvailableBlockCount = 0;
+      _expansionRequestedBlockCount = 0;
+      _expansionCanFit = false;
+      _expansionAvailableBlockRects = [];
+      _expansionBlockedBlockRects = [];
+    });
+  }
+
+  void _updateExpansionSwipe(TableModel table, Offset globalPosition) {
+    if (_expansionTableId != table.id) return;
+
+    final double scale = _transController.value.getMaxScaleOnAxis();
+    final double safeScale = scale > 0.05 ? scale : 1.0;
+    final double deltaX = (globalPosition.dx - _expansionStartGlobal.dx) / safeScale;
+    final double deltaY = (globalPosition.dy - _expansionStartGlobal.dy) / safeScale;
+
+    // Detect direction once user has moved slightly (> 6px)
+    String? dir = _expansionDirection;
+    if (dir == null) {
+      if (deltaX.abs() > 6 || deltaY.abs() > 6) {
+        if (deltaX > 0 && deltaX >= deltaY) {
+          dir = 'right';
+        } else if (deltaY > 0 && deltaY > deltaX) {
+          dir = 'down';
+        }
+      }
     } else {
-      newW = table.width + details.delta.dx;
-      newH = table.height + details.delta.dy;
-      if (_snapToGrid) {
-        newW = (newW / _gridSize).round() * _gridSize;
-        newH = (newH / _gridSize).round() * _gridSize;
+      // Dynamic switching if dominant axis shifts significantly
+      if (dir == 'right' && deltaY > deltaX + 25 && deltaY > 20) {
+        dir = 'down';
+      } else if (dir == 'down' && deltaX > deltaY + 25 && deltaX > 20) {
+        dir = 'right';
       }
-      newW = newW.clamp(70.0, 400.0);
-      newH = newH.clamp(50.0, 300.0);
     }
 
-    // Clamp within canvas boundaries
-    if (table.positionX + newW > _canvasWidth) {
-      newW = _canvasWidth - table.positionX;
-    }
-    if (table.positionY + newH > _canvasHeight) {
-      newH = _canvasHeight - table.positionY;
+    if (dir == null) {
+      // Not yet a valid expansion gesture
+      setState(() {
+        _expansionPreviewWidth = table.width;
+        _expansionPreviewHeight = table.height;
+        _expansionAvailableBlockCount = 0;
+        _expansionRequestedBlockCount = 0;
+        _expansionCanFit = false;
+        _expansionAvailableBlockRects = [];
+        _expansionBlockedBlockRects = [];
+      });
+      return;
     }
 
-    if (newW != table.width || newH != table.height) {
-      _updateTable(table.copyWith(width: newW, height: newH));
+    final blockAnalysis = computeAvailableBlocks(table: table, direction: dir);
+    final List<Rect> avail = blockAnalysis['available'] as List<Rect>;
+    final List<Rect> blocked = blockAnalysis['blocked'] as List<Rect>;
+    final int maxAvail = avail.length;
+
+    double previewW = table.width;
+    double previewH = table.height;
+    int reqBlocks = 0;
+    bool canFit = false;
+
+    if (dir == 'right') {
+      final double extra = math.max(0.0, deltaX);
+      reqBlocks = (extra / _gridSize).round();
+      if (reqBlocks > 0) {
+        final double targetW = table.width + reqBlocks * _gridSize;
+        if (reqBlocks <= maxAvail) {
+          previewW = targetW;
+          canFit = true;
+        } else {
+          previewW = table.width + maxAvail * _gridSize;
+          canFit = false;
+        }
+      } else {
+        previewW = table.width;
+        canFit = maxAvail > 0;
+      }
+      previewH = table.height;
+    } else if (dir == 'down') {
+      final double extra = math.max(0.0, deltaY);
+      reqBlocks = (extra / _gridSize).round();
+      if (reqBlocks > 0) {
+        final double targetH = table.height + reqBlocks * _gridSize;
+        if (reqBlocks <= maxAvail) {
+          previewH = targetH;
+          canFit = true;
+        } else {
+          previewH = table.height + maxAvail * _gridSize;
+          canFit = false;
+        }
+      } else {
+        previewH = table.height;
+        canFit = maxAvail > 0;
+      }
+      previewW = table.width;
     }
+
+    setState(() {
+      _expansionDirection = dir;
+      _expansionAvailableBlockCount = maxAvail;
+      _expansionRequestedBlockCount = reqBlocks;
+      _expansionCanFit = canFit;
+      _expansionPreviewWidth = previewW;
+      _expansionPreviewHeight = previewH;
+      _expansionAvailableBlockRects = avail;
+      _expansionBlockedBlockRects = blocked;
+    });
+  }
+
+  void _endExpansionSwipe(TableModel table) {
+    if (_expansionTableId != table.id) return;
+
+    final dir = _expansionDirection;
+    final reqBlocks = _expansionRequestedBlockCount;
+    final availBlocks = _expansionAvailableBlockCount;
+
+    // Apply expansion only if blocks are requested and at least one block can be accommodated
+    if (dir != null && reqBlocks > 0 && availBlocks > 0) {
+      final int blocksToApply = math.min(reqBlocks, availBlocks);
+      double finalW = table.width;
+      double finalH = table.height;
+
+      if (dir == 'right') {
+        finalW = table.width + blocksToApply * _gridSize;
+      } else if (dir == 'down') {
+        finalH = table.height + blocksToApply * _gridSize;
+      }
+
+      final String finalShape = (finalW != finalH) ? 'Rectangle' : table.shape;
+
+      _updateTable(table.copyWith(
+        width: finalW,
+        height: finalH,
+        shape: finalShape,
+      ));
+
+      _showToast(
+        'Expanded ${table.tableName} ($dir): ${finalW.round()}×${finalH.round()}px (+$blocksToApply blocks)',
+      );
+    } else if (dir != null && reqBlocks > 0 && availBlocks == 0) {
+      _showToast(
+        'Cannot expand ${table.tableName}: required blocks are unavailable',
+        isError: true,
+      );
+    }
+
+    _cancelExpansionSwipe();
+  }
+
+  void _cancelExpansionSwipe() {
+    setState(() {
+      _expansionTableId = null;
+      _expansionDirection = null;
+      _expansionStartGlobal = Offset.zero;
+      _expansionPreviewWidth = 0.0;
+      _expansionPreviewHeight = 0.0;
+      _expansionAvailableBlockCount = 0;
+      _expansionRequestedBlockCount = 0;
+      _expansionCanFit = false;
+      _expansionAvailableBlockRects = [];
+      _expansionBlockedBlockRects = [];
+    });
   }
 
   // ── Inspector Input Handlers ────────────────────────────────
@@ -1075,7 +1311,7 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
         minScale: 0.35,
         maxScale: 2.5,
         constrained: false,
-        panEnabled: _draggingTableId == null && _movableTableId == null,
+        panEnabled: _draggingTableId == null && _movableTableId == null && _expansionTableId == null,
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () {
@@ -1107,6 +1343,10 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
                   ),
                 ),
 
+                // Available & Blocked Grid Blocks Preview (rendered behind/around tables)
+                if (_expansionTableId != null && _expansionDirection != null)
+                  _buildExpansionBlocksOverlay(),
+
                 // Empty state guidance
                 if (_tables.isEmpty)
                   Center(
@@ -1135,9 +1375,159 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
                 // Table items rendered dynamically
                 for (final table in _tables)
                   _buildCanvasTableItem(table),
+
+                // Expansion Footprint Preview Box with Live Badge (rendered on top of tables)
+                if (_expansionTableId != null && _expansionDirection != null)
+                  _buildExpansionFootprintOverlay(),
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  /// Renders available and blocked grid blocks behind the expanding table
+  Widget _buildExpansionBlocksOverlay() {
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: Stack(
+          children: [
+            // Available blocks (soft green tint with border)
+            for (final rect in _expansionAvailableBlockRects)
+              Positioned(
+                left: rect.left,
+                top: rect.top,
+                width: rect.width,
+                height: rect.height,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: const Color(0x3310B981), // 20% emerald
+                    border: Border.all(color: const Color(0x9910B981), width: 1.2),
+                    borderRadius: BorderRadius.circular(3),
+                  ),
+                  child: Center(
+                    child: Container(
+                      width: 5,
+                      height: 5,
+                      decoration: const BoxDecoration(
+                        color: Color(0xFF10B981),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
+            // Blocked obstacle blocks (soft red tint with border)
+            for (final rect in _expansionBlockedBlockRects)
+              Positioned(
+                left: rect.left,
+                top: rect.top,
+                width: rect.width,
+                height: rect.height,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: const Color(0x33EF4444), // 20% red
+                    border: Border.all(color: const Color(0x99EF4444), width: 1.2),
+                    borderRadius: BorderRadius.circular(3),
+                  ),
+                  child: const Center(
+                    child: Icon(Icons.block_rounded, size: 13, color: Color(0xFFEF4444)),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Renders dynamic live expansion bounding box and floating badge over the table
+  Widget _buildExpansionFootprintOverlay() {
+    final table = _tables.where((t) => t.id == _expansionTableId).firstOrNull;
+    if (table == null || _expansionDirection == null) return const SizedBox.shrink();
+
+    final bool isRight = _expansionDirection == 'right';
+    final bool canFit = _expansionCanFit;
+    final int req = _expansionRequestedBlockCount;
+    final int avail = _expansionAvailableBlockCount;
+
+    String badgeText;
+    if (req == 0) {
+      badgeText = 'Swipe ${isRight ? "right" : "down"} to expand (20px blocks)';
+    } else if (canFit) {
+      final double deltaPx = isRight
+          ? (_expansionPreviewWidth - table.width)
+          : (_expansionPreviewHeight - table.height);
+      badgeText = '+$req Block${req > 1 ? "s" : ""} (${deltaPx.round()}px) • ${_expansionPreviewWidth.round()}×${_expansionPreviewHeight.round()}px';
+    } else {
+      badgeText = avail > 0
+          ? 'Fits $avail of $req blocks • ${_expansionPreviewWidth.round()}×${_expansionPreviewHeight.round()}px'
+          : 'Blocked • 0 blocks available';
+    }
+
+    return Positioned(
+      left: table.positionX,
+      top: table.positionY,
+      width: _expansionPreviewWidth,
+      height: _expansionPreviewHeight,
+      child: IgnorePointer(
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            // Expansion footprint bounding box
+            Container(
+              decoration: BoxDecoration(
+                color: canFit ? const Color(0x1810B981) : const Color(0x18EF4444),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: canFit ? AppConstants.posGreen : const Color(0xFFEF4444),
+                  width: 2.2,
+                ),
+              ),
+            ),
+
+            // Live Floating Badge
+            Positioned(
+              right: isRight ? 6 : null,
+              bottom: 6,
+              left: isRight ? null : 6,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                decoration: BoxDecoration(
+                  color: canFit ? const Color(0xFF065F46) : const Color(0xFF991B1B),
+                  borderRadius: BorderRadius.circular(6),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x33000000),
+                      blurRadius: 6,
+                      offset: Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      canFit ? Icons.open_in_full_rounded : Icons.warning_amber_rounded,
+                      size: 11,
+                      color: Colors.white,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      badgeText,
+                      style: GoogleFonts.inter(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1185,8 +1575,8 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
         onPointerUp: (e) {
           final dx = e.position.dx - swipeStartX;
           final dy = e.position.dy - swipeStartY;
-          // Only process as swipe if user wasn't dragging or moving the table
-          if (_draggingTableId == null && !_hasMovedDuringGesture) {
+          // Only process as swipe if user wasn't dragging or moving the table or expanding dimensions
+          if (_draggingTableId == null && _expansionTableId == null && !_hasMovedDuringGesture) {
             if (dx > 40 || dy > 40) {
               // Swipe right or down -> Expand table smoothly
               _expandTable(table.id);
@@ -1287,27 +1677,34 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
                               ),
                             ),
                             const SizedBox(width: 4),
-                            // Green Arrow Expand/Collapse Button
-                            GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: () => _toggleTableExpand(table.id),
-                              child: Tooltip(
-                                message: isExpanded ? 'Collapse table' : 'Expand table',
-                                child: Container(
-                                  padding: const EdgeInsets.all(2),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFDCFCE7),
-                                    shape: BoxShape.circle,
-                                    border: Border.all(color: AppConstants.posGreen, width: 1),
-                                  ),
-                                  child: AnimatedRotation(
-                                    turns: isExpanded ? 0.5 : 0.0,
-                                    duration: const Duration(milliseconds: 250),
-                                    curve: Curves.easeInOut,
-                                    child: const Icon(
-                                      Icons.keyboard_arrow_down_rounded,
-                                      size: 14,
-                                      color: AppConstants.posGreenDark,
+                            // Green Arrow Expand/Collapse Button & Touch Area
+                            Listener(
+                              onPointerDown: (e) => _startExpansionSwipe(table, e.position),
+                              onPointerMove: (e) => _updateExpansionSwipe(table, e.position),
+                              onPointerUp: (e) => _endExpansionSwipe(table),
+                              onPointerCancel: (e) => _cancelExpansionSwipe(),
+                              child: GestureDetector(
+                                key: Key('green_expand_btn_${table.id}'),
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () => _toggleTableExpand(table.id),
+                                child: Tooltip(
+                                  message: isExpanded ? 'Collapse table' : 'Expand table',
+                                  child: Container(
+                                    padding: const EdgeInsets.all(2.5),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFDCFCE7),
+                                      shape: BoxShape.circle,
+                                      border: Border.all(color: AppConstants.posGreen, width: 1.2),
+                                    ),
+                                    child: AnimatedRotation(
+                                      turns: isExpanded ? 0.5 : 0.0,
+                                      duration: const Duration(milliseconds: 250),
+                                      curve: Curves.easeInOut,
+                                      child: const Icon(
+                                        Icons.keyboard_arrow_down_rounded,
+                                        size: 14,
+                                        color: AppConstants.posGreenDark,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -1387,28 +1784,34 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
                 ),
               ),
 
-              // Resize Handle (active when selected)
+              // Resize / Expansion Handle (active when selected)
               if (isSelected)
                 Positioned(
                   right: 0,
                   bottom: 0,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onPanUpdate: (details) => _handleTableResize(table, details),
-                    child: Container(
-                      width: 18,
-                      height: 18,
-                      decoration: const BoxDecoration(
-                        color: AppConstants.posGreen,
-                        borderRadius: BorderRadius.only(
-                          topLeft: Radius.circular(5),
-                          bottomRight: Radius.circular(8),
+                  child: Listener(
+                    onPointerDown: (e) => _startExpansionSwipe(table, e.position),
+                    onPointerMove: (e) => _updateExpansionSwipe(table, e.position),
+                    onPointerUp: (e) => _endExpansionSwipe(table),
+                    onPointerCancel: (e) => _cancelExpansionSwipe(),
+                    child: GestureDetector(
+                      key: Key('green_resize_handle_${table.id}'),
+                      behavior: HitTestBehavior.opaque,
+                      child: Container(
+                        width: 20,
+                        height: 20,
+                        decoration: const BoxDecoration(
+                          color: AppConstants.posGreen,
+                          borderRadius: BorderRadius.only(
+                            topLeft: Radius.circular(6),
+                            bottomRight: Radius.circular(8),
+                          ),
                         ),
-                      ),
-                      child: const Icon(
-                        Icons.south_east_rounded,
-                        size: 11,
-                        color: Colors.white,
+                        child: const Icon(
+                          Icons.south_east_rounded,
+                          size: 12,
+                          color: Colors.white,
+                        ),
                       ),
                     ),
                   ),

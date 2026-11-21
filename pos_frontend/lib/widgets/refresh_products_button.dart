@@ -4,15 +4,17 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../constants/app_constants.dart';
+import '../services/settings_service.dart';
 import '../state/floor_plan_state.dart';
 import '../state/product_catalog.dart';
 
 // ══════════════════════════════════════════════════════
 //  REFRESH / SYNC BUTTON
 //
-//  The one way to make the POS go and ask the server for the menu.
+//  The one way to make the POS go and ask the server for the menu and settings.
 //
-//      [ ↻ Refresh ] ──▶ Product API ──▶ Local Product DB
+//      [ ↻ Refresh ] ──▶ Product API  ──▶ Local Product DB
+//                    ──▶ Settings API ──▶ SharedPreferences & SQLite
 //                                              │
 //                                     ┌────────┴────────┐
 //                                Quick Sale         Dine-In
@@ -20,11 +22,11 @@ import '../state/product_catalog.dart';
 //  It lives in the shared header rather than inside an ordering screen for two
 //  reasons. The catalogue is shared, so a Refresh from Quick Sale and one from
 //  Dine-In would have to be the same button anyway; and a manager who has just
-//  changed a price is as likely to be looking at Inventory as at the till.
+//  changed a price or settings is as likely to be looking at Inventory as at the till.
 //
-//  Everything on screen stays put while it runs. The old products are still the
-//  best answer available until better ones arrive — and if they never do, they
-//  are still the best answer, so a failure leaves them exactly where they are
+//  Everything on screen stays put while it runs. The old products and settings are
+//  still the best answer available until better ones arrive — and if they never do,
+//  they are still the best answer, so a failure leaves them exactly where they are
 //  and says so in a snackbar.
 // ══════════════════════════════════════════════════════
 
@@ -67,8 +69,17 @@ class _RefreshProductsButtonState extends State<RefreshProductsButton>
       // Trigger floor/table sync alongside catalog refresh
       unawaited(FloorPlanState.instance.refresh());
       // Manual header refresh performs a full synchronization: downloads all
-      // product details and images into Android local storage & SQLite cache.
-      final ok = await catalog.refresh(forceFull: true);
+      // product details and images into local storage & SQLite cache, and
+      // additionally triggers the existing Sync Settings functionality.
+      final results = await Future.wait([
+        catalog.refresh(forceFull: true),
+        SettingsService.instance.syncSettings(),
+      ]);
+
+      final productOk = results[0] as bool;
+      final settingsRes = results[1] as Map<String, dynamic>;
+      final settingsOk = settingsRes['success'] == true;
+      final ok = productOk && settingsOk;
 
       if (!mounted) return;
       messenger.hideCurrentSnackBar();
@@ -76,9 +87,12 @@ class _RefreshProductsButtonState extends State<RefreshProductsButton>
         SnackBar(
           content: Text(
             ok
-                ? 'Products updated.'
-                : catalog.lastError ??
-                    'Unable to refresh products. Please try again.',
+                ? 'Products and settings updated.'
+                : (!productOk
+                    ? (catalog.lastError ??
+                        'Unable to refresh products. Please try again.')
+                    : (settingsRes['message'] as String? ??
+                        'Unable to refresh settings. Please try again.')),
             style: GoogleFonts.inter(color: Colors.white),
           ),
           backgroundColor: ok ? AppConstants.posGreenDark : AppConstants.posRed,
@@ -86,6 +100,22 @@ class _RefreshProductsButtonState extends State<RefreshProductsButton>
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
           margin: const EdgeInsets.all(16),
           duration: Duration(seconds: ok ? 2 : 4),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            'Unable to refresh: $e',
+            style: GoogleFonts.inter(color: Colors.white),
+          ),
+          backgroundColor: AppConstants.posRed,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          margin: const EdgeInsets.all(16),
+          duration: const Duration(seconds: 4),
         ),
       );
     } finally {
@@ -108,8 +138,8 @@ class _RefreshProductsButtonState extends State<RefreshProductsButton>
 
     return Tooltip(
       message: busy
-          ? 'Refreshing products…'
-          : 'Refresh products from the server',
+          ? 'Refreshing products & settings…'
+          : 'Refresh products and settings from the server',
       child: InkWell(
         // Disabled while syncing to prevent repeated taps
         onTap: busy ? null : _refresh,

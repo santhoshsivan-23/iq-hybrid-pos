@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -196,5 +197,148 @@ void main() {
     expect(capturedTopupBody!['amount'], 250.0);
     expect(capturedTopupBody!.containsKey('payment_reference'), isFalse);
     expect(returnedBalance, 400.0);
+  });
+
+  testWidgets('AddCustomerDialog smoothly switches between Search Customer and Add Customer tabs', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1024, 768));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: darkBaseTheme(),
+        home: const Scaffold(
+          body: AddCustomerDialog(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Verify initial state: Search Customer tab active
+    final alignFinder = find.byType(AnimatedAlign);
+    expect(alignFinder, findsOneWidget);
+    var animatedAlign = tester.widget<AnimatedAlign>(alignFinder);
+    expect(animatedAlign.alignment, Alignment.centerLeft);
+
+    final crossFadeFinder = find.byType(AnimatedCrossFade);
+    expect(crossFadeFinder, findsOneWidget);
+    var crossFade = tester.widget<AnimatedCrossFade>(crossFadeFinder);
+    expect(crossFade.crossFadeState, CrossFadeState.showFirst);
+
+    // Switch to Add Customer tab
+    await tester.tap(find.byKey(const ValueKey('tab_add_customer')));
+    // Pump midway through transition (100ms) to ensure smooth interpolation
+    await tester.pump(const Duration(milliseconds: 100));
+    crossFade = tester.widget<AnimatedCrossFade>(crossFadeFinder);
+    expect(crossFade.crossFadeState, CrossFadeState.showSecond);
+
+    // Complete transition
+    await tester.pumpAndSettle();
+    animatedAlign = tester.widget<AnimatedAlign>(alignFinder);
+    expect(animatedAlign.alignment, Alignment.centerRight);
+    expect(find.text('Customer Name *'), findsOneWidget);
+
+    // Switch back to Search Customer tab
+    await tester.tap(find.byKey(const ValueKey('tab_search_customer')));
+    await tester.pumpAndSettle();
+    animatedAlign = tester.widget<AnimatedAlign>(alignFinder);
+    expect(animatedAlign.alignment, Alignment.centerLeft);
+    crossFade = tester.widget<AnimatedCrossFade>(crossFadeFinder);
+    expect(crossFade.crossFadeState, CrossFadeState.showFirst);
+    expect(find.text('Customer Phone Number'), findsOneWidget);
+  });
+
+  testWidgets('CreditTopupDialog Complete Top-up button shows inline loader, remains visible, and prevents multiple clicks', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1024, 768));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    int topupCallCount = 0;
+    final topupCompleter = Completer<http.Response>();
+
+    CustomerService.instance.client = MockClient((req) async {
+      if (req.url.path.contains('/api/customer/credits/topup')) {
+        topupCallCount++;
+        return topupCompleter.future;
+      }
+      return http.Response('{"success": true, "payment_methods": []}', 200);
+    });
+
+    double? returnedBalance;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: darkBaseTheme(),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => ElevatedButton(
+              onPressed: () async {
+                returnedBalance = await showCreditTopupDialog(
+                  context,
+                  customerId: 42,
+                  customerName: 'Arun Kumar',
+                  currentCredits: 100.0,
+                );
+              },
+              child: const Text('Open Add Credit'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open Add Credit'));
+    await tester.pumpAndSettle();
+
+    // Enter amount '100'
+    final keypadFinder = find.byType(CustomNumericKeypad);
+    await tester.tap(find.descendant(of: keypadFinder, matching: find.text('1')));
+    await tester.pump();
+    await tester.tap(find.descendant(of: keypadFinder, matching: find.text('0')));
+    await tester.pump();
+    await tester.tap(find.descendant(of: keypadFinder, matching: find.text('0')));
+    await tester.pump();
+
+    // Verify initial button state: Complete Top-Up is visible, no spinner
+    final buttonFinder = find.byKey(const ValueKey('complete_topup_button'));
+    expect(buttonFinder, findsOneWidget);
+    expect(find.text('Complete Top-Up'), findsOneWidget);
+    expect(find.byKey(const ValueKey('topup_loading_indicator')), findsNothing);
+
+    // Tap Complete Top-Up button
+    await tester.tap(buttonFinder);
+    await tester.pump(); // Advance frame to trigger loading state
+
+    // Button must remain visible throughout the process
+    expect(buttonFinder, findsOneWidget);
+    // Button text must remain visible
+    expect(find.text('Complete Top-Up'), findsOneWidget);
+    // Inline loading indicator must be displayed inside the button
+    expect(find.byKey(const ValueKey('topup_loading_indicator')), findsOneWidget);
+    expect(topupCallCount, 1);
+
+    // Attempt second tap while operation is processing (multiple click prevention)
+    await tester.tap(buttonFinder, warnIfMissed: false);
+    await tester.pump();
+    expect(topupCallCount, 1); // Still exactly 1 call
+
+    // Complete the pending HTTP request
+    topupCompleter.complete(
+      http.Response(
+        jsonEncode({
+          'success': true,
+          'customer': {
+            'id': 42,
+            'credits': 200.0,
+          },
+        }),
+        201,
+        headers: {'content-type': 'application/json'},
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    // Dialog pops and returns updated balance
+    expect(find.byType(CreditTopupDialog), findsNothing);
+    expect(returnedBalance, 200.0);
   });
 }

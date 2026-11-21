@@ -76,6 +76,7 @@ function formatPrinter(row) {
     is_default: Boolean(row.is_default),
     order_receipt_enabled: Boolean(row.order_receipt_enabled),
     kitchen_receipt_enabled: Boolean(row.kitchen_receipt_enabled),
+    print_reports: Boolean(row.print_reports),
     store_logo_path: row.store_logo_path || null,
     addr_line1: row.addr_line1 || null,
     addr_line2: row.addr_line2 || null,
@@ -138,6 +139,7 @@ async function addPrinter(req, res) {
       is_default = 0,
       order_receipt_enabled = 1,
       kitchen_receipt_enabled = 1,
+      print_reports = 0,
       store_logo_path = null,
       addr_line1 = null,
       addr_line2 = null,
@@ -169,9 +171,9 @@ async function addPrinter(req, res) {
     const [result] = await db.execute(
       `INSERT INTO printers (
         business_id, printer_name, connection_type, ip_address, port, paper_size,
-        is_enabled, is_default, order_receipt_enabled, kitchen_receipt_enabled,
+        is_enabled, is_default, order_receipt_enabled, kitchen_receipt_enabled, print_reports,
         store_logo_path, addr_line1, addr_line2, addr_line3, addr_line4, phone_number, business_name, printer_group_id
-      ) VALUES (?, ?, 'lan', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, 'lan', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON DUPLICATE KEY UPDATE
         printer_name = VALUES(printer_name),
         paper_size = VALUES(paper_size),
@@ -179,6 +181,7 @@ async function addPrinter(req, res) {
         is_default = VALUES(is_default),
         order_receipt_enabled = VALUES(order_receipt_enabled),
         kitchen_receipt_enabled = VALUES(kitchen_receipt_enabled),
+        print_reports = VALUES(print_reports),
         store_logo_path = VALUES(store_logo_path),
         addr_line1 = VALUES(addr_line1),
         addr_line2 = VALUES(addr_line2),
@@ -198,6 +201,7 @@ async function addPrinter(req, res) {
         isDef,
         order_receipt_enabled ? 1 : 0,
         kitchen_receipt_enabled ? 1 : 0,
+        print_reports ? 1 : 0,
         store_logo_path || null,
         addr_line1 || null,
         addr_line2 || null,
@@ -257,6 +261,7 @@ async function updatePrinter(req, res) {
       is_default = 0,
       order_receipt_enabled = 1,
       kitchen_receipt_enabled = 1,
+      print_reports = 0,
       store_logo_path = null,
       addr_line1 = null,
       addr_line2 = null,
@@ -295,6 +300,7 @@ async function updatePrinter(req, res) {
         is_default = ?,
         order_receipt_enabled = ?,
         kitchen_receipt_enabled = ?,
+        print_reports = ?,
         store_logo_path = ?,
         addr_line1 = ?,
         addr_line2 = ?,
@@ -314,6 +320,7 @@ async function updatePrinter(req, res) {
         isDef,
         order_receipt_enabled ? 1 : 0,
         kitchen_receipt_enabled ? 1 : 0,
+        print_reports ? 1 : 0,
         store_logo_path || null,
         addr_line1 || null,
         addr_line2 || null,

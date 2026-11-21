@@ -425,6 +425,12 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
   }
 
   Widget _buildViewToggle() {
+    const double indicatorWidth = 130.0;
+    const double indicatorHeight = 36.0;
+    const double totalWidth = indicatorWidth * 2; // 260.0
+
+    final isAnalytics = _viewMode == StockViewMode.analytics;
+
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
@@ -439,78 +445,122 @@ class _StockManagementScreenState extends State<StockManagementScreen> {
         ],
       ),
       padding: const EdgeInsets.all(3),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // Left Toggle: Summary / Analytics View
-          _buildToggleSegment(
-            title: 'Summary',
-            icon: Icons.bar_chart_rounded,
-            isActive: _viewMode == StockViewMode.analytics,
-            onTap: () {
-              if (_showKeyboard) {
-                setState(() => _showKeyboard = false);
-                _searchFocusNode.unfocus();
-              }
-              setState(() => _viewMode = StockViewMode.analytics);
-            },
-          ),
-          // Right Toggle: Stock Items Grid View
-          _buildToggleSegment(
-            title: 'Stock Items',
-            icon: Icons.grid_view_rounded,
-            isActive: _viewMode == StockViewMode.grid,
-            onTap: () => setState(() => _viewMode = StockViewMode.grid),
-          ),
-        ],
+      child: SizedBox(
+        width: totalWidth,
+        height: indicatorHeight,
+        child: Stack(
+          children: [
+            // 1. Sliding Toggle Indicator (Left to Right / Right to Left)
+            AnimatedPositioned(
+              key: const ValueKey('stock_view_toggle_indicator'),
+              duration: const Duration(milliseconds: 250),
+              curve: Curves.easeInOutCubic,
+              left: isAnalytics ? 0.0 : indicatorWidth,
+              top: 0.0,
+              bottom: 0.0,
+              width: indicatorWidth,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: AppConstants.posGreen,
+                  borderRadius: BorderRadius.circular(18),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color.fromRGBO(61, 184, 58, 0.25),
+                      blurRadius: 5,
+                      offset: Offset(0, 2),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            // 2. Foreground Toggle Buttons
+            Row(
+              children: [
+                // Left Toggle: Summary / Analytics View
+                Expanded(
+                  child: _buildToggleSegmentButton(
+                    title: 'Summary',
+                    icon: Icons.bar_chart_rounded,
+                    isActive: isAnalytics,
+                    onTap: () {
+                      if (_showKeyboard) {
+                        setState(() => _showKeyboard = false);
+                        _searchFocusNode.unfocus();
+                      }
+                      if (_viewMode != StockViewMode.analytics) {
+                        setState(() => _viewMode = StockViewMode.analytics);
+                      }
+                    },
+                  ),
+                ),
+                // Right Toggle: Stock Items Grid View
+                Expanded(
+                  child: _buildToggleSegmentButton(
+                    title: 'Stock Items',
+                    icon: Icons.grid_view_rounded,
+                    isActive: !isAnalytics,
+                    onTap: () {
+                      if (_viewMode != StockViewMode.grid) {
+                        setState(() => _viewMode = StockViewMode.grid);
+                      }
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildToggleSegment({
+  Widget _buildToggleSegmentButton({
     required String title,
     required IconData icon,
     required bool isActive,
     required VoidCallback onTap,
   }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(18),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeInOut,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-        decoration: BoxDecoration(
-          color: isActive ? AppConstants.posGreen : Colors.transparent,
-          borderRadius: BorderRadius.circular(18),
-          boxShadow: isActive
-              ? const [
-                  BoxShadow(
-                    color: Color.fromRGBO(61, 184, 58, 0.25),
-                    blurRadius: 5,
-                    offset: Offset(0, 2),
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        splashColor: Colors.transparent,
+        highlightColor: Colors.transparent,
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  TweenAnimationBuilder<Color?>(
+                    duration: const Duration(milliseconds: 200),
+                    tween: ColorTween(
+                      end: isActive ? Colors.white : AppConstants.posTextMedium,
+                    ),
+                    builder: (_, color, child) => Icon(
+                      icon,
+                      size: 16,
+                      color: color,
+                    ),
                   ),
-                ]
-              : null,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 16,
-              color: isActive ? Colors.white : AppConstants.posTextMedium,
-            ),
-            const SizedBox(width: 6),
-            Text(
-              title,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: isActive ? FontWeight.w700 : FontWeight.w600,
-                color: isActive ? Colors.white : AppConstants.posTextDark,
+                  const SizedBox(width: 6),
+                  AnimatedDefaultTextStyle(
+                    duration: const Duration(milliseconds: 200),
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: isActive ? FontWeight.w700 : FontWeight.w600,
+                      color: isActive ? Colors.white : AppConstants.posTextDark,
+                    ),
+                    child: Text(title),
+                  ),
+                ],
               ),
             ),
-          ],
+          ),
         ),
       ),
     );

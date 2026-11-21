@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/floor_table_model.dart';
+import '../models/business_module_config.dart';
+import '../services/business_module_service.dart';
 import '../services/floor_table_service.dart';
 import '../services/image_sync_service.dart';
 import '../services/settings_service.dart';
@@ -13,6 +15,7 @@ import '../services/table_qr_pdf_service.dart';
 import '../services/report_email_service.dart';
 import '../state/floor_plan_state.dart';
 import '../utils/order_pricing.dart';
+import 'app_restart_loading_screen.dart';
 import 'floor_plan_editor_screen.dart';
 
 // ══════════════════════════════════════════════════════
@@ -107,6 +110,44 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   late SettingsCategory _activeCategory;
 
+  List<_SettingsNavOption> get _visibleCategories {
+    final isDineIn = BusinessModuleService.instance.isDineInEnabled();
+    final isEmail = BusinessModuleService.instance.isEmailConfigEnabled();
+    final isSmartOrdering = BusinessModuleService.instance.isSmartOrderingEnabled();
+
+    return _kSettingsCategories.where((opt) {
+      if (opt.category == SettingsCategory.floorTableManagement && !isDineIn) {
+        return false;
+      }
+      if (opt.category == SettingsCategory.emailSettings && !isEmail) {
+        return false;
+      }
+      if (opt.category == SettingsCategory.smartOrdering && !isSmartOrdering) {
+        return false;
+      }
+      return true;
+    }).map((opt) {
+      if (opt.category == SettingsCategory.gridLayout && !isDineIn) {
+        return const _SettingsNavOption(
+          category: SettingsCategory.gridLayout,
+          index: 2,
+          title: 'Product Grid Layout Settings',
+          subtitle: 'Grid columns & product images',
+          icon: Icons.grid_view_rounded,
+        );
+      }
+      return opt;
+    }).toList();
+  }
+
+  SettingsCategory get _effectiveActiveCategory {
+    final visible = _visibleCategories;
+    if (!visible.any((opt) => opt.category == _activeCategory)) {
+      return visible.isNotEmpty ? visible.first.category : SettingsCategory.syncSettings;
+    }
+    return _activeCategory;
+  }
+
   // ── Card 0: Sync Settings ────────────────────────────────
   bool _isSyncingSettings = false;
   DateTime? _lastSyncedSettingsAt;
@@ -193,6 +234,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _draftRoundOffType != _savedRoundOffType ||
       (_draftRoundOffValue - _savedRoundOffValue).abs() > 0.0001;
 
+  // View Orders Settings
+  bool _isLoadingViewOrders = false;
+  bool _isSavingViewOrders = false;
+  String _savedViewOrdersMode = SettingsService.kViewOrdersModeIndividual;
+  String _draftViewOrdersMode = SettingsService.kViewOrdersModeIndividual;
+  _CardFeedback? _viewOrdersFeedback;
+
+  bool get _isViewOrdersDirty => _draftViewOrdersMode != _savedViewOrdersMode;
+
   @override
   void initState() {
     super.initState();
@@ -201,6 +251,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     // Independent section loads — changing one card never refetches the others.
     _loadSyncSettingsStatus();
     _loadGridSettings();
+    _loadViewOrdersSettings();
     _loadFloors();
     _loadTaxSettings();
     _loadSmartOrderingSettings();
@@ -211,6 +262,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void _onExternalSettingsSync() {
     _loadSyncSettingsStatus();
     _loadRoundOffSettings();
+    _loadViewOrdersSettings();
   }
 
   @override
@@ -324,12 +376,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
   }
 
-  bool get _isGridDirty =>
-      _draftGridColumns != _savedGridColumns ||
-      _draftShowProductImages != _savedShowProductImages ||
-      _draftOdsGridColumns != _savedOdsGridColumns ||
-      _draftKdsGridColumns != _savedKdsGridColumns ||
-      _draftKdsOrientation != _savedKdsOrientation;
+  bool get _isGridDirty {
+    final isDineIn = BusinessModuleService.instance.isDineInEnabled();
+    final productDirty = _draftGridColumns != _savedGridColumns ||
+        _draftShowProductImages != _savedShowProductImages;
+    if (!isDineIn) return productDirty;
+    return productDirty ||
+        _draftOdsGridColumns != _savedOdsGridColumns ||
+        _draftKdsGridColumns != _savedKdsGridColumns ||
+        _draftKdsOrientation != _savedKdsOrientation;
+  }
 
   Future<void> _saveGridSettings() async {
     setState(() {
@@ -352,8 +408,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _savedOdsGridColumns = _draftOdsGridColumns;
         _savedKdsGridColumns = _draftKdsGridColumns;
         _savedKdsOrientation = _draftKdsOrientation;
+        final isDineIn = BusinessModuleService.instance.isDineInEnabled();
         _gridFeedback = _CardFeedback(
-          'Grid settings saved — $_draftGridColumns products/row, images ${_draftShowProductImages ? "enabled" : "hidden"}, ODS $_draftOdsGridColumns/row, KDS $_draftKdsGridColumns/row ($_draftKdsOrientation) (saved to SQLite).',
+          isDineIn
+              ? 'Grid settings saved — $_draftGridColumns products/row, images ${_draftShowProductImages ? "enabled" : "hidden"}, ODS $_draftOdsGridColumns/row, KDS $_draftKdsGridColumns/row ($_draftKdsOrientation) (saved to SQLite).'
+              : 'Grid settings saved — $_draftGridColumns products/row, images ${_draftShowProductImages ? "enabled" : "hidden"} (saved to SQLite).',
         );
       } else {
         _gridFeedback = const _CardFeedback(
@@ -362,6 +421,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
         );
       }
     });
+  }
+
+  // ══════════════════════════════════════════════════
+  //  VIEW ORDERS SETTINGS (COMMON / INDIVIDUAL VIEW)
+  // ══════════════════════════════════════════════════
+
+  Future<void> _loadViewOrdersSettings() async {
+    final mode = await SettingsService.instance.getViewOrdersMode();
+    if (!mounted) return;
+    if (_savedViewOrdersMode != mode || _draftViewOrdersMode != mode) {
+      setState(() {
+        _savedViewOrdersMode = mode;
+        _draftViewOrdersMode = mode;
+        _isLoadingViewOrders = false;
+      });
+    }
+  }
+
+  Future<void> _saveViewOrdersSettings() async {
+    setState(() {
+      _isSavingViewOrders = true;
+      _viewOrdersFeedback = null;
+    });
+    try {
+      final success = await SettingsService.instance.setViewOrdersMode(_draftViewOrdersMode);
+      if (!mounted) return;
+      setState(() {
+        _isSavingViewOrders = false;
+        if (success) {
+          _savedViewOrdersMode = _draftViewOrdersMode;
+          _viewOrdersFeedback = const _CardFeedback(
+            'View Orders settings saved successfully.',
+          );
+        } else {
+          _viewOrdersFeedback = const _CardFeedback(
+            'Failed to save View Orders settings. Please try again.',
+            isError: true,
+          );
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isSavingViewOrders = false;
+        _viewOrdersFeedback = _CardFeedback(
+          'Error saving View Orders settings: $e',
+          isError: true,
+        );
+      });
+    }
   }
 
   // ══════════════════════════════════════════════════
@@ -1153,81 +1262,88 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      color: AppConstants.posBackground,
-      child: Column(
-        children: [
-          _buildHeader(),
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final isWide = constraints.maxWidth >= 960;
-                if (!isWide) {
-                  return Column(
-                    children: [
-                      _buildTopNavStrip(),
-                      Expanded(
-                        child: SingleChildScrollView(
-                          padding: const EdgeInsets.all(20),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              _buildActiveCategoryHeaderBanner(),
-                              const SizedBox(height: 18),
-                              _buildActiveCategoryContent(),
-                            ],
+    return ValueListenableBuilder<BusinessModuleConfig>(
+      valueListenable: BusinessModuleService.instance.configNotifier,
+      builder: (context, moduleConfig, _) {
+        return Container(
+          color: AppConstants.posBackground,
+          child: Column(
+            children: [
+              _buildHeader(),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isWide = constraints.maxWidth >= 960;
+                    if (!isWide) {
+                      return Column(
+                        children: [
+                          _buildTopNavStrip(),
+                          Expanded(
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.all(20),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  _buildActiveCategoryHeaderBanner(),
+                                  const SizedBox(height: 18),
+                                  _buildActiveCategoryContent(),
+                                  const SizedBox(height: 28),
+                                  _buildRestartButton(),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    }
+
+                    // Wide / POS Tablet Landscape / Desktop Layout:
+                    // Left: Selected Settings section (Expanded)
+                    // Right: Neat, card-based navigation section (width 330px)
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // Main Settings Content Area (Left)
+                        Expanded(
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.all(28),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _buildActiveCategoryHeaderBanner(),
+                                const SizedBox(height: 20),
+                                _buildActiveCategoryContent(),
+                              ],
+                            ),
                           ),
                         ),
-                      ),
-                    ],
-                  );
-                }
 
-                // Wide / POS Tablet Landscape / Desktop Layout:
-                // Left: Selected Settings section (Expanded)
-                // Right: Neat, card-based navigation section (width 330px)
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // Main Settings Content Area (Left)
-                    Expanded(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.all(28),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _buildActiveCategoryHeaderBanner(),
-                            const SizedBox(height: 20),
-                            _buildActiveCategoryContent(),
-                          ],
+                        // Card-Based Navigation Section (Right Side)
+                        Container(
+                          width: 330,
+                          decoration: const BoxDecoration(
+                            color: Colors.white,
+                            border: Border(
+                              left: BorderSide(color: AppConstants.posBorder),
+                            ),
+                          ),
+                          child: _buildRightNavPanel(),
                         ),
-                      ),
-                    ),
-
-                    // Card-Based Navigation Section (Right Side)
-                    Container(
-                      width: 330,
-                      decoration: const BoxDecoration(
-                        color: Colors.white,
-                        border: Border(
-                          left: BorderSide(color: AppConstants.posBorder),
-                        ),
-                      ),
-                      child: _buildRightNavPanel(),
-                    ),
-                  ],
-                );
-              },
-            ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
   // ── ACTIVE CATEGORY CONTENT ──
   Widget _buildActiveCategoryContent() {
-    switch (_activeCategory) {
+    switch (_effectiveActiveCategory) {
       case SettingsCategory.syncSettings:
         // Move Tax Percentage and Round-Off Settings into the Sync Settings section
         return Column(
@@ -1241,8 +1357,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ],
         );
       case SettingsCategory.gridLayout:
-        return _buildProductGridSettingsCard();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildProductGridSettingsCard(),
+            const SizedBox(height: 24),
+            _buildViewOrdersSettingsCard(),
+          ],
+        );
       case SettingsCategory.floorTableManagement:
+        if (!BusinessModuleService.instance.isDineInEnabled()) {
+          return _buildSyncSettingsCard();
+        }
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1252,17 +1378,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ],
         );
       case SettingsCategory.smartOrdering:
+        if (!BusinessModuleService.instance.isSmartOrderingEnabled()) {
+          return _buildSyncSettingsCard();
+        }
         return _buildSmartOrderingCard();
       case SettingsCategory.emailSettings:
+        if (!BusinessModuleService.instance.isEmailConfigEnabled()) {
+          return _buildSyncSettingsCard();
+        }
         return _buildEmailSettingsCard();
     }
   }
 
   // ── ACTIVE CATEGORY HEADER BANNER ──
   Widget _buildActiveCategoryHeaderBanner() {
-    final activeMeta = _kSettingsCategories.firstWhere(
-      (opt) => opt.category == _activeCategory,
-      orElse: () => _kSettingsCategories.first,
+    final activeMeta = _visibleCategories.firstWhere(
+      (opt) => opt.category == _effectiveActiveCategory,
+      orElse: () => _visibleCategories.first,
     );
 
     return Container(
@@ -1391,47 +1523,174 @@ class _SettingsScreenState extends State<SettingsScreen> {
         Expanded(
           child: ListView.separated(
             padding: const EdgeInsets.all(14),
-            itemCount: _kSettingsCategories.length,
+            itemCount: _visibleCategories.length,
             separatorBuilder: (_, _) => const SizedBox(height: 10),
             itemBuilder: (context, index) {
-              final option = _kSettingsCategories[index];
+              final option = _visibleCategories[index];
               return _buildNavCard(option);
             },
           ),
         ),
 
-        // Footer Note
+        // Restart Application Action Button
         Container(
           padding: const EdgeInsets.all(14),
           decoration: const BoxDecoration(
             color: Color(0xFFF9FAFB),
             border: Border(top: BorderSide(color: AppConstants.posBorder)),
           ),
-          child: Row(
-            children: [
-              const Icon(Icons.info_outline_rounded, size: 16, color: AppConstants.posTextMedium),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Changes in each category save independently.',
-                  style: const TextStyle(
-                    fontFamily: 'Inter',
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w500,
-                    color: AppConstants.posTextMedium,
-                  ),
-                ),
-              ),
-            ],
-          ),
+          child: _buildRestartButton(),
         ),
       ],
     );
   }
 
+  // ── RESTART APPLICATION BUTTON & DIALOG ──
+  Widget _buildRestartButton() {
+    return SizedBox(
+      width: double.infinity,
+      height: 44,
+      child: ElevatedButton.icon(
+        key: const ValueKey('restart_app_button'),
+        onPressed: _showRestartConfirmationDialog,
+        style: ElevatedButton.styleFrom(
+          backgroundColor: const Color(0xFFDC2626), // Clean crimson red
+          foregroundColor: Colors.white,
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        ),
+        icon: const Icon(Icons.restart_alt_rounded, size: 20),
+        label: const Text(
+          'Restart',
+          style: TextStyle(
+            fontFamily: 'Inter',
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.1,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showRestartConfirmationDialog() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+        child: ConstrainedBox(
+          key: const ValueKey('restart_confirmation_card'),
+          constraints: const BoxConstraints(maxWidth: 400),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(22, 22, 22, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEE2E2),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(
+                        Icons.restart_alt_rounded,
+                        color: Color(0xFFDC2626),
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Text(
+                        'Restart Application',
+                        style: TextStyle(
+                          fontFamily: 'Inter',
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'Are you sure you want to restart the application? The app will completely reinitialize all components, synchronize settings & modules, and return to the Login screen.',
+                  style: TextStyle(
+                    fontFamily: 'Inter',
+                    fontSize: 13.5,
+                    color: AppConstants.posTextMedium,
+                    height: 1.45,
+                  ),
+                ),
+                const SizedBox(height: 22),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      key: const ValueKey('cancel_restart_button'),
+                      onPressed: () => Navigator.of(ctx).pop(false),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      ),
+                      child: const Text(
+                        'Cancel',
+                        style: TextStyle(
+                          fontFamily: 'Inter',
+                          fontWeight: FontWeight.w600,
+                          color: AppConstants.posTextMedium,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    ElevatedButton(
+                      key: const ValueKey('confirm_restart_button'),
+                      onPressed: () => Navigator.of(ctx).pop(true),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFDC2626),
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      child: const Text(
+                        'Restart',
+                        style: TextStyle(
+                          fontFamily: 'Inter',
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (confirmed == true && mounted) {
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(
+          builder: (_) => const AppRestartLoadingScreen(),
+        ),
+        (route) => false,
+      );
+    }
+  }
+
   // ── NAVIGATION CARD WIDGET ──
   Widget _buildNavCard(_SettingsNavOption option) {
-    final isSelected = _activeCategory == option.category;
+    final isSelected = _effectiveActiveCategory == option.category;
 
     return Material(
       color: Colors.transparent,
@@ -1551,7 +1810,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         physics: const BouncingScrollPhysics(),
         child: Row(
           children: [
-            for (final option in _kSettingsCategories) ...[
+            for (final option in _visibleCategories) ...[
               _buildTopNavChip(option),
               const SizedBox(width: 8),
             ],
@@ -1562,7 +1821,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _buildTopNavChip(_SettingsNavOption option) {
-    final isSelected = _activeCategory == option.category;
+    final isSelected = _effectiveActiveCategory == option.category;
 
     return Material(
       color: Colors.transparent,
@@ -1611,9 +1870,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   // ── HEADER ──
   Widget _buildHeader() {
-    final activeMeta = _kSettingsCategories.firstWhere(
-      (opt) => opt.category == _activeCategory,
-      orElse: () => _kSettingsCategories.first,
+    final activeMeta = _visibleCategories.firstWhere(
+      (opt) => opt.category == _effectiveActiveCategory,
+      orElse: () => _visibleCategories.first,
     );
 
     return Container(
@@ -1683,6 +1942,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           IconButton(
             onPressed: () {
               _loadGridSettings();
+              _loadViewOrdersSettings();
               _loadFloors();
               _loadTaxSettings();
               _loadSmartOrderingSettings();
@@ -2068,11 +2328,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _buildProductGridSettingsCard() {
     const columnOptions = [3, 4, 5, 6, 7];
+    final isDineIn = BusinessModuleService.instance.isDineInEnabled();
 
     return _configCard(
       icon: Icons.grid_view_rounded,
-      title: 'Product, ODS & KDS Grid Layout Settings',
-      subtitle: 'Customize product card display, ODS density, and KDS card grid & orientation.',
+      title: isDineIn
+          ? 'Product, ODS & KDS Grid Layout Settings'
+          : 'Product Grid Layout Settings',
+      subtitle: isDineIn
+          ? 'Customize product card display, ODS density, and KDS card grid & orientation.'
+          : 'Customize product card display and grid columns.',
       child: _isLoadingGrid
           ? _cardLoader()
           : Column(
@@ -2296,199 +2561,201 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     );
                   }).toList(),
                 ),
-                const SizedBox(height: 22),
-                const Divider(color: Color(0xFFF3F4F6), height: 1),
-                const SizedBox(height: 18),
-                // ── ODS Card Grid (Columns: 4, 5, 6) ──
-                Text(
-                  'ODS Card Grid (Order Display System)',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posTextDark,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Configure how many ticket cards appear per row in ODS Mode (Preparing and Ready columns). Persisted in SQLite.',
-                  style: GoogleFonts.inter(
-                    fontSize: 12,
-                    color: AppConstants.posTextMedium,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [4, 5, 6].map((cols) {
-                    final isSelected = _draftOdsGridColumns == cols;
-                    return GestureDetector(
-                      onTap: () => setState(() {
-                        _draftOdsGridColumns = cols;
-                        _gridFeedback = null;
-                      }),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: isSelected ? const Color(0xFF6366F1) : const Color(0xFFF3F4F6),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: isSelected ? const Color(0xFF6366F1) : const Color(0xFFE5E7EB),
-                            width: 1.5,
-                          ),
-                          boxShadow: isSelected
-                              ? [
-                                  BoxShadow(
-                                    color: const Color(0xFF6366F1).withValues(alpha: 0.25),
-                                    blurRadius: 6,
-                                    offset: const Offset(0, 2),
-                                  )
-                                ]
-                              : [],
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.display_settings_rounded,
-                              size: 15,
-                              color: isSelected ? Colors.white : AppConstants.posTextMedium,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              '$cols per row',
-                              style: GoogleFonts.inter(
-                                fontSize: 13,
-                                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                                color: isSelected ? Colors.white : AppConstants.posTextDark,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 22),
-                const Divider(color: Color(0xFFF3F4F6), height: 1),
-                const SizedBox(height: 18),
-                // ── KDS Card Grid (Columns: 1, 2, 3) ──
-                Text(
-                  'KDS Card Grid (Kitchen Display System)',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posTextDark,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Configure how many kitchen order cards appear per row in Kitchen Mode (KDS). Persisted in SQLite.',
-                  style: GoogleFonts.inter(
-                    fontSize: 12,
-                    color: AppConstants.posTextMedium,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [1, 2, 3].map((cols) {
-                    final isSelected = _draftKdsGridColumns == cols;
-                    return GestureDetector(
-                      onTap: () => setState(() {
-                        _draftKdsGridColumns = cols;
-                        _gridFeedback = null;
-                      }),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: isSelected ? const Color(0xFFF59E0B) : const Color(0xFFF3F4F6),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: isSelected ? const Color(0xFFF59E0B) : const Color(0xFFE5E7EB),
-                            width: 1.5,
-                          ),
-                          boxShadow: isSelected
-                              ? [
-                                  BoxShadow(
-                                    color: const Color(0xFFF59E0B).withValues(alpha: 0.25),
-                                    blurRadius: 6,
-                                    offset: const Offset(0, 2),
-                                  )
-                                ]
-                              : [],
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.kitchen_rounded,
-                              size: 15,
-                              color: isSelected ? Colors.white : AppConstants.posTextMedium,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              '$cols per row',
-                              style: GoogleFonts.inter(
-                                fontSize: 13,
-                                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                                color: isSelected ? Colors.white : AppConstants.posTextDark,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 22),
-                const Divider(color: Color(0xFFF3F4F6), height: 1),
-                const SizedBox(height: 18),
-                // ── KDS Orientation (Vertical / Horizontal) ──
-                Text(
-                  'KDS Orientation',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posTextDark,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Select vertical scrolling or horizontal swiping layout for Kitchen Mode (KDS).',
-                  style: GoogleFonts.inter(
-                    fontSize: 12,
-                    color: AppConstants.posTextMedium,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [
-                    _buildKdsOrientationOption(
-                      label: 'Vertical',
-                      icon: Icons.view_agenda_rounded,
-                      isSelected: _draftKdsOrientation == 'Vertical',
-                      onTap: () => setState(() {
-                        _draftKdsOrientation = 'Vertical';
-                        _gridFeedback = null;
-                      }),
+                if (isDineIn) ...[
+                  const SizedBox(height: 22),
+                  const Divider(color: Color(0xFFF3F4F6), height: 1),
+                  const SizedBox(height: 18),
+                  // ── ODS Card Grid (Columns: 4, 5, 6) ──
+                  Text(
+                    'ODS Card Grid (Order Display System)',
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posTextDark,
                     ),
-                    _buildKdsOrientationOption(
-                      label: 'Horizontal',
-                      icon: Icons.view_column_rounded,
-                      isSelected: _draftKdsOrientation == 'Horizontal',
-                      onTap: () => setState(() {
-                        _draftKdsOrientation = 'Horizontal';
-                        _gridFeedback = null;
-                      }),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Configure how many ticket cards appear per row in ODS Mode (Preparing and Ready columns). Persisted in SQLite.',
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      color: AppConstants.posTextMedium,
                     ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [4, 5, 6].map((cols) {
+                      final isSelected = _draftOdsGridColumns == cols;
+                      return GestureDetector(
+                        onTap: () => setState(() {
+                          _draftOdsGridColumns = cols;
+                          _gridFeedback = null;
+                        }),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: isSelected ? const Color(0xFF6366F1) : const Color(0xFFF3F4F6),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: isSelected ? const Color(0xFF6366F1) : const Color(0xFFE5E7EB),
+                              width: 1.5,
+                            ),
+                            boxShadow: isSelected
+                                ? [
+                                    BoxShadow(
+                                      color: const Color(0xFF6366F1).withValues(alpha: 0.25),
+                                      blurRadius: 6,
+                                      offset: const Offset(0, 2),
+                                    )
+                                  ]
+                                : [],
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.display_settings_rounded,
+                                size: 15,
+                                color: isSelected ? Colors.white : AppConstants.posTextMedium,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '$cols per row',
+                                style: GoogleFonts.inter(
+                                  fontSize: 13,
+                                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                                  color: isSelected ? Colors.white : AppConstants.posTextDark,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 22),
+                  const Divider(color: Color(0xFFF3F4F6), height: 1),
+                  const SizedBox(height: 18),
+                  // ── KDS Card Grid (Columns: 1, 2, 3) ──
+                  Text(
+                    'KDS Card Grid (Kitchen Display System)',
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posTextDark,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Configure how many kitchen order cards appear per row in Kitchen Mode (KDS). Persisted in SQLite.',
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      color: AppConstants.posTextMedium,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [1, 2, 3].map((cols) {
+                      final isSelected = _draftKdsGridColumns == cols;
+                      return GestureDetector(
+                        onTap: () => setState(() {
+                          _draftKdsGridColumns = cols;
+                          _gridFeedback = null;
+                        }),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: isSelected ? const Color(0xFFF59E0B) : const Color(0xFFF3F4F6),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: isSelected ? const Color(0xFFF59E0B) : const Color(0xFFE5E7EB),
+                              width: 1.5,
+                            ),
+                            boxShadow: isSelected
+                                ? [
+                                    BoxShadow(
+                                      color: const Color(0xFFF59E0B).withValues(alpha: 0.25),
+                                      blurRadius: 6,
+                                      offset: const Offset(0, 2),
+                                    )
+                                  ]
+                                : [],
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.kitchen_rounded,
+                                size: 15,
+                                color: isSelected ? Colors.white : AppConstants.posTextMedium,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '$cols per row',
+                                style: GoogleFonts.inter(
+                                  fontSize: 13,
+                                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                                  color: isSelected ? Colors.white : AppConstants.posTextDark,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 22),
+                  const Divider(color: Color(0xFFF3F4F6), height: 1),
+                  const SizedBox(height: 18),
+                  // ── KDS Orientation (Vertical / Horizontal) ──
+                  Text(
+                    'KDS Orientation',
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posTextDark,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Select vertical scrolling or horizontal swiping layout for Kitchen Mode (KDS).',
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      color: AppConstants.posTextMedium,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      _buildKdsOrientationOption(
+                        label: 'Vertical',
+                        icon: Icons.view_agenda_rounded,
+                        isSelected: _draftKdsOrientation == 'Vertical',
+                        onTap: () => setState(() {
+                          _draftKdsOrientation = 'Vertical';
+                          _gridFeedback = null;
+                        }),
+                      ),
+                      _buildKdsOrientationOption(
+                        label: 'Horizontal',
+                        icon: Icons.view_column_rounded,
+                        isSelected: _draftKdsOrientation == 'Horizontal',
+                        onTap: () => setState(() {
+                          _draftKdsOrientation = 'Horizontal';
+                          _gridFeedback = null;
+                        }),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ),
       footer: _isLoadingGrid
@@ -2546,6 +2813,170 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 fontSize: 13,
                 fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
                 color: isSelected ? Colors.white : AppConstants.posTextDark,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  CARD 1B — VIEW ORDERS SETTINGS
+  // ══════════════════════════════════════════════════
+
+  Widget _buildViewOrdersSettingsCard() {
+    return _configCard(
+      icon: Icons.layers_rounded,
+      title: 'View Orders Settings',
+      subtitle: 'Configure how Kitchen In, Kitchen In (T), and Smart Ordering screens appear in the sidebar navigation.',
+      child: _isLoadingViewOrders
+          ? _cardLoader()
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Sidebar Order Screen Navigation',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Choose whether order screens are displayed as individual options in the sidebar or unified under a single "View Orders" screen with a common header.',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    color: AppConstants.posTextMedium,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isNarrow = constraints.maxWidth < 600;
+                    final individualTile = _buildViewOrdersModeTile(
+                      mode: SettingsService.kViewOrdersModeIndividual,
+                      title: 'Individual View (Default)',
+                      subtitle: 'Display Kitchen In, Kitchen In (T), and Smart Ordering as separate options in the sidebar.',
+                      icon: Icons.view_sidebar_rounded,
+                    );
+                    final commonTile = _buildViewOrdersModeTile(
+                      mode: SettingsService.kViewOrdersModeCommon,
+                      title: 'Common View',
+                      subtitle: 'Hide the three individual sidebar options and display a single View Orders option in the sidebar.',
+                      icon: Icons.tab_rounded,
+                    );
+
+                    if (isNarrow) {
+                      return Column(
+                        children: [
+                          individualTile,
+                          const SizedBox(height: 12),
+                          commonTile,
+                        ],
+                      );
+                    }
+
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(child: individualTile),
+                        const SizedBox(width: 14),
+                        Expanded(child: commonTile),
+                      ],
+                    );
+                  },
+                ),
+              ],
+            ),
+      footer: _isLoadingViewOrders
+          ? null
+          : _cardFooter(
+              isDirty: _isViewOrdersDirty,
+              isSaving: _isSavingViewOrders,
+              onSave: _saveViewOrdersSettings,
+              feedback: _viewOrdersFeedback,
+              label: 'Save View Orders Settings',
+            ),
+    );
+  }
+
+  Widget _buildViewOrdersModeTile({
+    required String mode,
+    required String title,
+    required String subtitle,
+    required IconData icon,
+  }) {
+    final isSelected = _draftViewOrdersMode == mode;
+    return GestureDetector(
+      onTap: () => setState(() {
+        _draftViewOrdersMode = mode;
+        _viewOrdersFeedback = null;
+      }),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: isSelected ? AppConstants.posGreenLight : Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: isSelected ? AppConstants.posGreen : const Color(0xFFE5E7EB),
+            width: isSelected ? 2 : 1.5,
+          ),
+          boxShadow: isSelected
+              ? [
+                  BoxShadow(
+                    color: AppConstants.posGreen.withValues(alpha: 0.15),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ]
+              : [],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: isSelected ? AppConstants.posGreen : const Color(0xFFF3F4F6),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Icon(
+                    icon,
+                    size: 20,
+                    color: isSelected ? Colors.white : AppConstants.posTextMedium,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: GoogleFonts.inter(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: isSelected ? AppConstants.posGreen : AppConstants.posTextDark,
+                    ),
+                  ),
+                ),
+                if (isSelected)
+                  const Icon(
+                    Icons.check_circle_rounded,
+                    color: AppConstants.posGreen,
+                    size: 20,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              subtitle,
+              style: GoogleFonts.inter(
+                fontSize: 12,
+                color: AppConstants.posTextMedium,
+                height: 1.4,
               ),
             ),
           ],

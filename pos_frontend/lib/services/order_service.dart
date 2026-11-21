@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
+import '../data/order_sqlite.dart';
 import '../utils/kitchen_delta.dart';
 import 'auth_service.dart';
 import 'cash_float_service.dart';
@@ -102,6 +103,7 @@ class OrderService {
     String? floorName,
     int? tableId,
     String? tableName,
+    int? pax,
     String orderType = typeQuickSale,
     int? customerId,
     String? customerName,
@@ -143,6 +145,7 @@ class OrderService {
               'floor_name':     floorName,
               'table_id':       tableId,
               'table_name':     tableName,
+              if (pax != null && pax > 0) 'pax': pax,
               'order_type':     orderType,
               if (customerId != null && customerId > 0)
                 'customer_id':   customerId,
@@ -160,6 +163,28 @@ class OrderService {
           .timeout(const Duration(seconds: 15));
 
       final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] == true) {
+        final savedOrderId = AppConstants.parseInt(body['order_id'] ?? body['id']);
+        if (savedOrderId > 0) {
+          await OrderSqlite.instance.saveOrderFromMap({
+            ...body,
+            'id': savedOrderId,
+            'order_id': savedOrderId,
+            'order_number': body['order_number'],
+            'table_id': tableId,
+            'table_name': tableName,
+            'floor_id': floorId,
+            'floor_name': floorName,
+            'pax': pax ?? (orderType == typeDineIn ? 1 : 0),
+            'order_status': orderStatus,
+            'order_type': orderType,
+            'subtotal': subtotal,
+            'tax_amount': taxAmount,
+            'grand_total': grandTotal,
+            'items': items,
+          });
+        }
+      }
       return body;
     } catch (e) {
       return {
@@ -225,8 +250,16 @@ class OrderService {
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId');
       final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
       final body     = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] == true && body['order'] is Map) {
+        final orderMap = Map<String, dynamic>.from(body['order'] as Map);
+        await OrderSqlite.instance.saveOrderFromMap(orderMap);
+      }
       return body;
     } catch (e) {
+      final cached = await OrderSqlite.instance.getOrderById(orderId);
+      if (cached != null) {
+        return {'success': true, 'order': cached};
+      }
       return {
         'success': false,
         'message': 'Error connecting to server: $e',
@@ -381,12 +414,14 @@ class OrderService {
       if (res['success'] == true) {
         final orders = res['orders'] as List<dynamic>? ?? [];
         if (orders.isNotEmpty) {
-          return orders.first as Map<String, dynamic>;
+          final orderMap = orders.first as Map<String, dynamic>;
+          await OrderSqlite.instance.saveOrderFromMap(orderMap);
+          return orderMap;
         }
       }
-      return null;
+      return await OrderSqlite.instance.getActiveOrderForTable(tableId);
     } catch (_) {
-      return null;
+      return await OrderSqlite.instance.getActiveOrderForTable(tableId);
     }
   }
 
@@ -549,6 +584,7 @@ class OrderService {
   Future<Map<String, dynamic>> updateOrderStatus(
     int orderId,
     String newStatus, {
+    int? pax,
     String? paymentMethod,
     List<Map<String, dynamic>>? splitPayments,
     String? discountType,
@@ -580,6 +616,7 @@ class OrderService {
             headers: await _authedJsonHeaders(),
             body: jsonEncode({
               'order_status': newStatus,
+              if (pax != null && pax > 0) 'pax': pax,
               if (activeShiftId != null && activeShiftId > 0)
                 'shift_id': activeShiftId,
               if (paymentMethod != null && paymentMethod.trim().isNotEmpty)
@@ -603,6 +640,9 @@ class OrderService {
           )
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] == true) {
+        await OrderSqlite.instance.updateOrderStatus(orderId, newStatus, pax: pax);
+      }
       return body;
     } catch (e) {
       return {
@@ -684,6 +724,60 @@ class OrderService {
       return {
         'success': false,
         'message': 'Error connecting to server: $e',
+      };
+    }
+  }
+
+  /// Fetches ongoing orders placed via Smart Ordering.
+  Future<Map<String, dynamic>> getOngoingSmartOrders({
+    required String businessId,
+  }) async {
+    try {
+      final queryParams = <String, String>{
+        'status': 'ongoing',
+        'order_source': 'Smart Ordering',
+        if (businessId.isNotEmpty) 'business_id': businessId,
+      };
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/orders')
+          .replace(queryParameters: queryParams);
+      final response = await client
+          .get(uri, headers: await _authedApiHeaders())
+          .timeout(const Duration(seconds: 15));
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+        'orders': [],
+      };
+    }
+  }
+
+  /// Fetches completed orders placed via Smart Ordering within the specified cash register time window.
+  Future<Map<String, dynamic>> getCompletedSmartOrders({
+    required String businessId,
+    required String startTime,
+    required String endTime,
+  }) async {
+    try {
+      final queryParams = <String, String>{
+        'status': 'completed',
+        'order_source': 'Smart Ordering',
+        if (businessId.isNotEmpty) 'business_id': businessId,
+        'start_time': startTime,
+        'end_time': endTime,
+      };
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/orders')
+          .replace(queryParameters: queryParams);
+      final response = await client
+          .get(uri, headers: await _authedApiHeaders())
+          .timeout(const Duration(seconds: 15));
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+        'orders': [],
       };
     }
   }

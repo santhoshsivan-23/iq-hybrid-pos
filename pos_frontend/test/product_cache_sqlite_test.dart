@@ -397,4 +397,57 @@ void main() {
       expect(read.products, hasLength(1));
     });
   });
+
+  group('searchProducts', () {
+    test('searches by name, SKU, and barcode with exact matches sorted first', () async {
+      final cache = SqliteProductCache();
+      await cache.replaceCatalog(
+        businessId: _shop,
+        products: [
+          ProductModel(
+            id: 1,
+            name: 'Chicken Burger',
+            sku: 'CHK-BUR-001',
+            barcode: '890123456001',
+            price: 5.5,
+            categoryId: 1,
+            categoryName: 'Burgers',
+          ),
+          ProductModel(
+            id: 2,
+            name: 'Cheese Burger',
+            sku: 'CHS-BUR-002',
+            barcode: '890123456002',
+            price: 6.0,
+            categoryId: 1,
+            categoryName: 'Burgers',
+          ),
+          ProductModel(
+            id: 3,
+            name: 'Special Item',
+            sku: 'BUR-SPECIAL',
+            barcode: 'CHK-BUR-001', // Barcode matches sku of item 1
+            price: 8.0,
+            categoryId: 1,
+            categoryName: 'Burgers',
+          ),
+        ],
+        categories: [CategoryModel(id: 1, name: 'Burgers')],
+        syncedAt: DateTime.utc(2026, 8, 1),
+      );
+
+      // Search by partial name
+      final nameResults = await cache.searchProducts(_shop, 'Burger');
+      expect(nameResults, hasLength(2));
+      expect(nameResults.map((p) => p.id), containsAll([1, 2]));
+
+      // Search by exact SKU
+      final skuResults = await cache.searchProducts(_shop, 'CHK-BUR-001');
+      expect(skuResults.first.id, 1); // Item 1 matches SKU exactly, so it is sorted first
+
+      // Search scoped by businessId
+      final otherShopResults = await cache.searchProducts(_otherShop, 'Burger');
+      expect(otherShopResults, isEmpty);
+    });
+  });
 }

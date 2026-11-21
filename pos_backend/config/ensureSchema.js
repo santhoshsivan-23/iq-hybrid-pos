@@ -224,6 +224,10 @@ async function ensureTerminalPortalSchema() {
     await ensureNullable('users', 'company_name', 'VARCHAR(150)');
     await ensureNullable('users', 'phone', 'VARCHAR(20)');
     await ensureNullable('users', 'industry', 'VARCHAR(100)');
+    await ensureColumn('users', 'address', 'VARCHAR(255) NULL');
+    await ensureColumn('users', 'addr_line1', 'VARCHAR(255) NULL');
+    await ensureColumn('users', 'addr_line2', 'VARCHAR(255) NULL');
+    await ensureColumn('users', 'logo_path', 'TEXT NULL');
 
     await ensureColumn(
       'users',
@@ -248,6 +252,14 @@ async function ensureTerminalPortalSchema() {
     await ensureColumn('orders', 'username', 'VARCHAR(100) NULL');
     await ensureIndex('orders', 'idx_orders_terminal', 'terminal_id');
     await ensureIndex('orders', 'idx_orders_user', 'user_id');
+
+    // Smart Ordering order source attribution
+    await ensureColumn('orders', 'order_source', "VARCHAR(50) NOT NULL DEFAULT 'POS'");
+    await ensureIndex('orders', 'idx_orders_source', 'order_source');
+    await db.execute(
+      `UPDATE orders SET order_source = 'Smart Ordering'
+       WHERE terminal_name = 'Smart Ordering' OR terminal_type = 'SmartOrdering'`
+    );
 
     // Availability, kept separate from the `stock` quantity on purpose. A
     // kitchen marks a dish unavailable when it runs out mid-service without
@@ -317,6 +329,7 @@ async function ensureLicenseSchema() {
 
     await ensureColumn('users', 'owner_name', 'VARCHAR(150) NULL');
     await ensureColumn('users', 'expiration_date', 'DATE NULL');
+    await ensureColumn('users', 'renewal_date', 'DATE NULL');
 
     // Mirrors the Firestore renewal state so an expired login knows whether it
     // is worth reading Firestore at all — a customer who has not asked for a
@@ -788,6 +801,7 @@ async function ensureFloorTableSchema() {
           floor_id INT NOT NULL,
           table_name VARCHAR(100) NOT NULL,
           status ENUM('Available', 'Reserved') NOT NULL DEFAULT 'Available',
+          pax INT NOT NULL DEFAULT 0,
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
           INDEX idx_tables_floor (floor_id)
@@ -798,6 +812,7 @@ async function ensureFloorTableSchema() {
       await ensureColumn('tables', 'floor_id', 'INT NOT NULL');
       await ensureColumn('tables', 'table_name', 'VARCHAR(100) NOT NULL');
       await ensureColumn('tables', 'status', "ENUM('Available', 'Reserved') NOT NULL DEFAULT 'Available'");
+      await ensureColumn('tables', 'pax', 'INT NOT NULL DEFAULT 0');
       await ensureIndex('tables', 'idx_tables_floor', 'floor_id');
     }
 
@@ -807,6 +822,7 @@ async function ensureFloorTableSchema() {
       await ensureColumn('orders', 'floor_name', 'VARCHAR(100) NULL');
       await ensureColumn('orders', 'table_id', 'INT NULL');
       await ensureColumn('orders', 'table_name', 'VARCHAR(100) NULL');
+      await ensureColumn('orders', 'pax', 'INT NOT NULL DEFAULT 1');
       await ensureColumn('orders', 'order_type', "ENUM('QuickSale', 'DineIn') NOT NULL DEFAULT 'QuickSale'");
     }
   } catch (error) {
@@ -1316,6 +1332,7 @@ async function ensurePrintersSchema() {
           is_default              TINYINT(1) NOT NULL DEFAULT 0,
           order_receipt_enabled   TINYINT(1) NOT NULL DEFAULT 1,
           kitchen_receipt_enabled TINYINT(1) NOT NULL DEFAULT 1,
+          print_reports           TINYINT(1) NOT NULL DEFAULT 0,
           store_logo_path         TEXT NULL,
           addr_line1              VARCHAR(255) NULL,
           addr_line2              VARCHAR(255) NULL,
@@ -1342,6 +1359,7 @@ async function ensurePrintersSchema() {
       await ensureColumn('printers', 'is_default', 'TINYINT(1) NOT NULL DEFAULT 0');
       await ensureColumn('printers', 'order_receipt_enabled', 'TINYINT(1) NOT NULL DEFAULT 1');
       await ensureColumn('printers', 'kitchen_receipt_enabled', 'TINYINT(1) NOT NULL DEFAULT 1');
+      await ensureColumn('printers', 'print_reports', 'TINYINT(1) NOT NULL DEFAULT 0');
       await ensureColumn('printers', 'store_logo_path', 'TEXT NULL');
       await ensureColumn('printers', 'addr_line1', 'VARCHAR(255) NULL');
       await ensureColumn('printers', 'addr_line2', 'VARCHAR(255) NULL');
@@ -1589,6 +1607,92 @@ async function ensureSmartOrderAssetsSchema() {
   }
 }
 
+/**
+ * Ensures the 7 Super Admin module permissions in `users` table
+ * and the `pos_modules` table for Customer Admin module activations.
+ */
+async function ensureBusinessModulesSchema() {
+  try {
+    // 1. Business address and profile columns in users table
+    await ensureColumn('users', 'address', 'VARCHAR(255) NULL');
+    await ensureColumn('users', 'addr_line1', 'VARCHAR(255) NULL');
+    await ensureColumn('users', 'addr_line2', 'VARCHAR(255) NULL');
+    await ensureColumn('users', 'logo_path', 'TEXT NULL');
+
+    // 2. Super Admin permission columns in `users` table
+    await ensureColumn('users', 'module_dine_in', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('users', 'module_quick_sale', 'TINYINT(1) NOT NULL DEFAULT 1');
+    await ensureColumn('users', 'module_analytics_dashboard', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('users', 'module_printers', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('users', 'module_barcode', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('users', 'module_email_configuration', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('users', 'module_stock_management', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('users', 'module_smart_ordering', 'TINYINT(1) NOT NULL DEFAULT 0');
+
+    // Ensure Quick Sale is enabled (1) by default on existing businesses
+    await db.query(`UPDATE users SET module_quick_sale = 1 WHERE module_quick_sale IS NULL OR module_quick_sale = 0`);
+
+    // 2. Customer Admin module activations table: `pos_modules`
+    const exists = await tableExists('pos_modules');
+    if (!exists) {
+      await db.query(`
+        CREATE TABLE pos_modules (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          business_id CHAR(3) NOT NULL UNIQUE,
+          module_dine_in TINYINT(1) NOT NULL DEFAULT 0,
+          module_quick_sale TINYINT(1) NOT NULL DEFAULT 1,
+          module_analytics_dashboard TINYINT(1) NOT NULL DEFAULT 0,
+          module_printers TINYINT(1) NOT NULL DEFAULT 0,
+          module_barcode TINYINT(1) NOT NULL DEFAULT 0,
+          module_email_configuration TINYINT(1) NOT NULL DEFAULT 0,
+          module_stock_management TINYINT(1) NOT NULL DEFAULT 0,
+          module_smart_ordering TINYINT(1) NOT NULL DEFAULT 0,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          INDEX idx_pos_modules_business (business_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table pos_modules');
+    } else {
+      await ensureColumn('pos_modules', 'business_id', 'CHAR(3) NOT NULL');
+      await ensureColumn('pos_modules', 'module_dine_in', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('pos_modules', 'module_quick_sale', 'TINYINT(1) NOT NULL DEFAULT 1');
+      await ensureColumn('pos_modules', 'module_analytics_dashboard', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('pos_modules', 'module_printers', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('pos_modules', 'module_barcode', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('pos_modules', 'module_email_configuration', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('pos_modules', 'module_stock_management', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('pos_modules', 'module_smart_ordering', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('pos_modules', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
+      await ensureIndex('pos_modules', 'idx_pos_modules_business', 'business_id');
+    }
+
+    // 3. Initialize default pos_modules row for all existing businesses if missing
+    await db.query(`
+      INSERT IGNORE INTO pos_modules (
+        business_id,
+        module_dine_in,
+        module_quick_sale,
+        module_analytics_dashboard,
+        module_printers,
+        module_barcode,
+        module_email_configuration,
+        module_stock_management,
+        module_smart_ordering
+      )
+      SELECT business_id, 0, 1, 0, 0, 0, 0, 0, 0
+      FROM users
+      WHERE (role = 'Admin' OR company_name IS NOT NULL)
+        AND business_id IS NOT NULL
+        AND business_id != ''
+    `);
+
+    // Ensure Quick Sale remains 1 in pos_modules
+    await db.query(`UPDATE pos_modules SET module_quick_sale = 1 WHERE module_quick_sale != 1`);
+  } catch (error) {
+    console.error('⚠️  ensureBusinessModulesSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -1614,6 +1718,7 @@ module.exports = {
   ensureProductSyncTrackingSchema,
   ensureSplitPaymentsSchema,
   ensureSmartOrderAssetsSchema,
+  ensureBusinessModulesSchema,
 };
 
 

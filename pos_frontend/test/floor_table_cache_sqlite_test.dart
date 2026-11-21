@@ -38,6 +38,7 @@ void main() {
       floorId: 1,
       floorName: 'Ground Floor',
       tableName: 'Table 1',
+      pax: 4,
       status: 'Available',
       hasActiveOrder: false,
     ),
@@ -46,6 +47,7 @@ void main() {
       floorId: 1,
       floorName: 'Ground Floor',
       tableName: 'Table 2',
+      pax: 2,
       status: 'Available',
       hasActiveOrder: false,
     ),
@@ -54,6 +56,7 @@ void main() {
       floorId: 2,
       floorName: 'First Floor',
       tableName: 'Table 3',
+      pax: 6,
       status: 'Reserved',
       hasActiveOrder: true,
       activeOrderId: 101,
@@ -83,6 +86,9 @@ void main() {
       expect(plan.floors.length, 2);
       expect(plan.tables.length, 3);
       expect(plan.syncedAt, isNotNull);
+      expect(plan.tableById[1]!.pax, 4);
+      expect(plan.tableById[2]!.pax, 2);
+      expect(plan.tableById[3]!.pax, 6);
     });
 
     test('floors are keyed by business_id', () async {
@@ -270,6 +276,67 @@ void main() {
       final plan = CachedFloorPlan(floors: floors, tables: tables);
       expect(plan.tablesForFloor(1).length, 2);
       expect(plan.tablesForFloor(2).length, 1);
+    });
+  });
+
+  group('TableModel & SQLite Pax Count support', () {
+    test('TableModel serialization and deserialization with pax', () {
+      final json = {
+        'id': 10,
+        'floor_id': 1,
+        'table_name': 'Table 10',
+        'status': 'Available',
+        'pax': 8,
+        'shape': 'Rectangle',
+      };
+      final table = TableModel.fromJson(json);
+      expect(table.pax, 8);
+
+      final serialized = table.toJson();
+      expect(serialized['pax'], 8);
+
+      final copied = table.copyWith(pax: 12);
+      expect(copied.pax, 12);
+      expect(copied.tableName, 'Table 10');
+    });
+
+    test('TableModel handles string or null pax gracefully', () {
+      final t1 = TableModel.fromJson({
+        'id': 11,
+        'floor_id': 1,
+        'table_name': 'Table 11',
+        'pax': '6',
+      });
+      expect(t1.pax, 6);
+
+      final t2 = TableModel.fromJson({
+        'id': 12,
+        'floor_id': 1,
+        'table_name': 'Table 12',
+      });
+      expect(t2.pax, 0);
+    });
+
+    test('SQLite cache persists pax across cache reload (offline simulation)', () async {
+      await cache.replaceFloorPlan(
+        businessId: businessId,
+        floors: floors,
+        tables: [
+          TableModel(id: 50, floorId: 1, tableName: 'VIP 1', pax: 10),
+          TableModel(id: 51, floorId: 1, tableName: 'Booth 2', pax: 4),
+        ],
+        syncedAt: syncedAt,
+      );
+
+      // Re-read from cache
+      final plan = await cache.read(businessId);
+      final vip = plan.tableById[50];
+      final booth = plan.tableById[51];
+
+      expect(vip, isNotNull);
+      expect(vip!.pax, 10);
+      expect(booth, isNotNull);
+      expect(booth!.pax, 4);
     });
   });
 }

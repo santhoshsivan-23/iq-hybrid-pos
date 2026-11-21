@@ -25,6 +25,10 @@ class UserModel {
   final String role;
   final String status;
   final String? createdAt;
+  final String? address;
+  final String? addrLine1;
+  final String? addrLine2;
+  final String? logoPath;
 
   /// `YYYY-MM-DD` the business's license runs out, or null when it carries no
   /// expiry. The date belongs to the business, not to this user — every account
@@ -48,6 +52,10 @@ class UserModel {
     required this.role,
     this.status = 'Active',
     this.createdAt,
+    this.address,
+    this.addrLine1,
+    this.addrLine2,
+    this.logoPath,
     this.expirationDate,
     this.licenseDaysRemaining,
   });
@@ -70,6 +78,10 @@ class UserModel {
       role: json['role']?.toString() ?? 'Staff',
       status: json['status']?.toString() ?? 'Active',
       createdAt: json['created_at']?.toString(),
+      address: json['address']?.toString(),
+      addrLine1: json['addr_line1']?.toString() ?? json['address_line1']?.toString(),
+      addrLine2: json['addr_line2']?.toString() ?? json['address_line2']?.toString(),
+      logoPath: json['logo_path']?.toString() ?? json['store_logo']?.toString(),
       expirationDate: json['expiration_date']?.toString(),
       licenseDaysRemaining: json['license_days_remaining'] is num
           ? (json['license_days_remaining'] as num).toInt()
@@ -90,6 +102,10 @@ class UserModel {
         'role': role,
         'status': status,
         'created_at': createdAt,
+        'address': address,
+        'addr_line1': addrLine1,
+        'addr_line2': addrLine2,
+        'logo_path': logoPath,
         'expiration_date': expirationDate,
         'license_days_remaining': licenseDaysRemaining,
       };

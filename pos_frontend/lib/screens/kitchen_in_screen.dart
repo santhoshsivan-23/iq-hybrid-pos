@@ -24,16 +24,24 @@ import 'ods_screen.dart';
 
 class KitchenInScreen extends StatefulWidget {
   final VoidCallback? onMenuToggle;
+  final bool showTopBar;
 
-  const KitchenInScreen({super.key, this.onMenuToggle});
+  const KitchenInScreen({
+    super.key,
+    this.onMenuToggle,
+    this.showTopBar = true,
+  });
 
   @override
-  State<KitchenInScreen> createState() => _KitchenInScreenState();
+  State<KitchenInScreen> createState() => KitchenInScreenState();
 }
 
-class _KitchenInScreenState extends State<KitchenInScreen> {
+class KitchenInScreenState extends State<KitchenInScreen> {
   bool _isLoading          = true;
   List<dynamic> _orders    = [];
+
+  /// Public method to refresh kitchen orders
+  void refreshOrders() => _fetchKitchenOrders();
 
   /// Tracks order IDs that have their item details expanded.
   final Set<int> _expandedOrderIds = {};
@@ -246,7 +254,7 @@ class _KitchenInScreenState extends State<KitchenInScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildTopBar(),
+        if (widget.showTopBar) _buildTopBar(),
         Expanded(
           child: _isLoading
               ? const Center(child: CircularProgressIndicator(color: AppConstants.posGreen))

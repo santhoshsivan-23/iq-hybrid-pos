@@ -628,6 +628,8 @@ class _CreditTopupDialogState extends State<CreditTopupDialog> {
   }
 
   Future<void> _handleTopup() async {
+    if (_isLoading) return;
+
     final rawText = _amountController.text.trim();
     final amt = double.tryParse(rawText);
 
@@ -1092,26 +1094,38 @@ class _CreditTopupDialogState extends State<CreditTopupDialog> {
                                       Expanded(
                                         flex: 2,
                                         child: ElevatedButton(
+                                          key: const ValueKey('complete_topup_button'),
                                           onPressed: _isLoading ? null : _handleTopup,
                                           style: ElevatedButton.styleFrom(
                                             backgroundColor: AppConstants.posGreen,
                                             foregroundColor: Colors.white,
+                                            disabledBackgroundColor: AppConstants.posGreen.withValues(alpha: 0.85),
+                                            disabledForegroundColor: Colors.white,
                                             elevation: 0,
-                                            padding: const EdgeInsets.symmetric(vertical: 13),
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 13),
                                             shape: RoundedRectangleBorder(
                                               borderRadius: BorderRadius.circular(10),
                                             ),
                                           ),
-                                          child: _isLoading
-                                              ? const SizedBox(
-                                                  width: 18,
-                                                  height: 18,
-                                                  child: CircularProgressIndicator(
-                                                    strokeWidth: 2,
-                                                    valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                                          child: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Row(
+                                              mainAxisAlignment: MainAxisAlignment.center,
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                if (_isLoading) ...[
+                                                  const SizedBox(
+                                                    key: ValueKey('topup_loading_indicator'),
+                                                    width: 16,
+                                                    height: 16,
+                                                    child: CircularProgressIndicator(
+                                                      strokeWidth: 2.2,
+                                                      valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                                                    ),
                                                   ),
-                                                )
-                                              : Text(
+                                                  const SizedBox(width: 8),
+                                                ],
+                                                Text(
                                                   'Complete Top-Up',
                                                   style: GoogleFonts.inter(
                                                     fontSize: 13,
@@ -1119,6 +1133,9 @@ class _CreditTopupDialogState extends State<CreditTopupDialog> {
                                                     color: Colors.white,
                                                   ),
                                                 ),
+                                              ],
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ],

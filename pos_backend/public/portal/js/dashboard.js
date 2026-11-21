@@ -32,6 +32,12 @@
       action: 'Open customers',
     },
     {
+      title: 'Business Details',
+      body: 'View business profile information and configure enabled POS modules based on Super Admin permissions.',
+      href: 'business-details.html',
+      action: 'Open business details',
+    },
+    {
       title: 'Business Settings',
       body: 'Configure Tax, Payment Methods, and Round-Off settings for POS and Smart Ordering.',
       href: 'business-settings.html',

@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS tables (
   table_name VARCHAR(100) NOT NULL,
   shape      ENUM('Square', 'Rectangle', 'Circle') NOT NULL DEFAULT 'Square',
   status     ENUM('Available', 'Reserved') NOT NULL DEFAULT 'Available',
+  pax        INT NOT NULL DEFAULT 0,
   position_x DOUBLE NOT NULL DEFAULT 0.0,
   position_y DOUBLE NOT NULL DEFAULT 0.0,
   width      DOUBLE NOT NULL DEFAULT 100.0,
@@ -34,6 +35,7 @@ ADD COLUMN IF NOT EXISTS floor_id INT NULL,
 ADD COLUMN IF NOT EXISTS floor_name VARCHAR(100) NULL,
 ADD COLUMN IF NOT EXISTS table_id INT NULL,
 ADD COLUMN IF NOT EXISTS table_name VARCHAR(100) NULL,
+ADD COLUMN IF NOT EXISTS pax INT NOT NULL DEFAULT 1,
 ADD COLUMN IF NOT EXISTS order_type ENUM('QuickSale', 'DineIn') NOT NULL DEFAULT 'QuickSale';
 
 -- Seed default floors if empty

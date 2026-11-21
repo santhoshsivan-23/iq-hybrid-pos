@@ -49,6 +49,7 @@ class OrderEvent {
   final int itemCount;
   final double grandTotal;
   final DateTime receivedAt;
+  final String? orderSource;
 
   const OrderEvent({
     required this.orderId,
@@ -67,6 +68,7 @@ class OrderEvent {
     required this.itemCount,
     required this.grandTotal,
     required this.receivedAt,
+    this.orderSource,
   });
 
   bool get isDineIn => orderType == 'DineIn';
@@ -76,6 +78,12 @@ class OrderEvent {
 
   /// Whether a Sub terminal — a waiter's handheld — rang this order.
   bool get isFromSubTerminal => terminalType == 'Sub';
+
+  /// Whether this order was placed through Smart Ordering.
+  bool get isSmartOrdering =>
+      orderSource == 'Smart Ordering' ||
+      terminalType == 'SmartOrdering' ||
+      terminalName == 'Smart Ordering';
 
   /// "Table 4" for dine-in, the customer's name for a quick sale, and the
   /// order number when neither is known — always something to show.
@@ -114,6 +122,7 @@ class OrderEvent {
       itemCount: AppConstants.parseInt(json['item_count']),
       grandTotal: AppConstants.parseDouble(json['grand_total']),
       receivedAt: DateTime.now(),
+      orderSource: json['order_source']?.toString(),
     );
   }
 }
@@ -250,6 +259,16 @@ class SocketService {
   /// Test seam to skip opening a live Socket.IO network connection during widget tests.
   @visibleForTesting
   bool skipConnectionForTest = false;
+
+  @visibleForTesting
+  void emitOrderCreatedForTest(OrderEvent event) {
+    _orderCreatedCtrl.add(event);
+  }
+
+  @visibleForTesting
+  void emitOrderChangedForTest(OrderEvent event) {
+    _orderChangedCtrl.add(event);
+  }
 
   bool _connected = false;
   bool get isConnected => _connected;

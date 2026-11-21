@@ -33,6 +33,7 @@
   var modalAlert = document.getElementById('modal-alert');
   var floorSelect = document.getElementById('table-floor');
   var tableNameInput = document.getElementById('table-name');
+  var tablePaxInput = document.getElementById('table-pax');
   var tableShapeSelect = document.getElementById('table-shape');
   var tableStatusSelect = document.getElementById('table-status');
   var modalSaveBtn = document.getElementById('modal-save');
@@ -222,11 +223,14 @@
           statusBadge = '<span class="badge badge-active"><span class="dot"></span>Available</span>';
         }
 
+        var paxBadge = '<span class="badge" style="background:#f1f5f9;color:#334155;font-weight:600;"><span class="emoji" style="margin-right:3px;">👥</span>' + (t.pax !== undefined && t.pax !== null ? t.pax : 0) + ' Pax</span>';
+
         return (
           '<tr>' +
           '<td><strong>#' + escapeHtml(String(t.id)) + '</strong></td>' +
           '<td><div class="cell-strong">' + escapeHtml(t.table_name) + '</div></td>' +
           '<td><span class="code-chip">' + escapeHtml(t.floor_name || 'Floor ' + t.floor_id) + '</span></td>' +
+          '<td>' + paxBadge + '</td>' +
           '<td>' + statusBadge + '</td>' +
           '<td class="actions-col">' +
           '<div class="row-actions">' +
@@ -249,6 +253,7 @@
       '<th style="width: 100px;">Table ID</th>' +
       '<th>Table Name</th>' +
       '<th>Floor</th>' +
+      '<th style="width: 100px;">Pax</th>' +
       '<th style="width: 130px;">Status</th>' +
       '<th class="actions-col">Actions</th>' +
       '</tr>' +
@@ -359,6 +364,7 @@
     clearModalAlert();
 
     tableNameInput.value = '';
+    if (tablePaxInput) tablePaxInput.value = '';
     tableStatusSelect.value = 'Available';
     if (tableShapeSelect) tableShapeSelect.value = 'Square';
 
@@ -388,6 +394,7 @@
 
     renderFloorSelect(table.floor_id);
     tableNameInput.value = table.table_name || '';
+    if (tablePaxInput) tablePaxInput.value = (table.pax !== undefined && table.pax !== null) ? table.pax : 0;
     tableStatusSelect.value = table.status || 'Available';
     if (tableShapeSelect) tableShapeSelect.value = table.shape || 'Square';
 
@@ -429,11 +436,23 @@
       }
 
       var fid = parseInt(floorVal, 10);
+      var paxVal = tablePaxInput ? tablePaxInput.value.trim() : '';
+      var paxInt = 0;
+      if (paxVal !== '') {
+        paxInt = parseInt(paxVal, 10);
+        if (isNaN(paxInt) || paxInt < 0) {
+          showModalAlert('Pax Count must be a valid non-negative number.');
+          tablePaxInput.focus();
+          return;
+        }
+      }
+
       var payload = {
         floor_id: fid,
         table_name: nameVal,
         status: statusVal,
         shape: shapeVal,
+        pax: paxInt,
       };
 
       var isEdit = !!tablesState.editingTableId;

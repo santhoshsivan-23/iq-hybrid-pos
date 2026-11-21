@@ -5,13 +5,26 @@ const {
   isValidPhone,
   passwordPolicyError,
 } = require('../utils/validators');
+const { toDateString, isExpired, daysRemaining } = require('../utils/license');
 
 // ─────────────────────────────────────────
 // The only columns ever sent back to a client. `password` is deliberately
 // absent — no code path in this controller selects or returns it.
 // ─────────────────────────────────────────
 const ACCOUNT_COLUMNS = `
-  id, business_id, company_name, username, email, phone, industry, role, created_at
+  id, business_id, company_name, username, email, phone, industry, role, status, created_at,
+  COALESCE(address, '') AS address,
+  COALESCE(addr_line1, '') AS addr_line1,
+  COALESCE(addr_line2, '') AS addr_line2,
+  COALESCE(logo_path, '') AS logo_path,
+  COALESCE(module_dine_in, 0) AS module_dine_in,
+  COALESCE(module_quick_sale, 1) AS module_quick_sale,
+  COALESCE(module_analytics_dashboard, 0) AS module_analytics_dashboard,
+  COALESCE(module_printers, 0) AS module_printers,
+  COALESCE(module_barcode, 0) AS module_barcode,
+  COALESCE(module_email_configuration, 0) AS module_email_configuration,
+  COALESCE(module_stock_management, 0) AS module_stock_management,
+  COALESCE(module_smart_ordering, 0) AS module_smart_ordering
 `;
 
 // The only columns a user may change. Anything else in the request body —
@@ -26,11 +39,40 @@ const EDITABLE_FIELDS = [
 ];
 
 async function findAccountById(id) {
-  const [rows] = await db.execute(
-    `SELECT ${ACCOUNT_COLUMNS} FROM users WHERE id = ?`,
-    [id]
-  );
-  return rows[0] || null;
+  try {
+    const [rows] = await db.execute(
+      `SELECT ${ACCOUNT_COLUMNS} FROM users WHERE id = ?`,
+      [id]
+    );
+    return rows[0] || null;
+  } catch (error) {
+    if (error && error.code === 'ER_BAD_FIELD_ERROR') {
+      const [rows] = await db.execute(
+        `SELECT id, business_id, company_name, username, email, phone, industry, role, status, created_at,
+                COALESCE(module_dine_in, 0) AS module_dine_in,
+                COALESCE(module_quick_sale, 1) AS module_quick_sale,
+                COALESCE(module_analytics_dashboard, 0) AS module_analytics_dashboard,
+                COALESCE(module_printers, 0) AS module_printers,
+                COALESCE(module_barcode, 0) AS module_barcode,
+                COALESCE(module_email_configuration, 0) AS module_email_configuration,
+                COALESCE(module_stock_management, 0) AS module_stock_management,
+                COALESCE(module_smart_ordering, 0) AS module_smart_ordering
+         FROM users WHERE id = ?`,
+        [id]
+      );
+      if (rows.length > 0) {
+        return {
+          ...rows[0],
+          address: '',
+          addr_line1: '',
+          addr_line2: '',
+          logo_path: '',
+        };
+      }
+      return null;
+    }
+    throw error;
+  }
 }
 
 // ─────────────────────────────────────────
@@ -46,6 +88,71 @@ async function getAccount(req, res) {
         message: 'Account not found.',
       });
     }
+
+    const superAdmin = {
+      module_dine_in: Boolean(account.module_dine_in),
+      module_quick_sale: true,
+      module_analytics_dashboard: Boolean(account.module_analytics_dashboard),
+      module_printers: Boolean(account.module_printers),
+      module_barcode: Boolean(account.module_barcode),
+      module_email_configuration: Boolean(account.module_email_configuration),
+      module_stock_management: Boolean(account.module_stock_management),
+      module_smart_ordering: Boolean(account.module_smart_ordering),
+    };
+
+    const [posRows] = await db.execute(
+      'SELECT * FROM pos_modules WHERE business_id = ? LIMIT 1',
+      [account.business_id]
+    );
+
+    let customerSelections = {
+      module_dine_in: false,
+      module_quick_sale: true,
+      module_analytics_dashboard: false,
+      module_printers: false,
+      module_barcode: false,
+      module_email_configuration: false,
+      module_stock_management: false,
+      module_smart_ordering: false,
+    };
+
+    if (posRows.length > 0) {
+      const pm = posRows[0];
+      customerSelections = {
+        module_dine_in: Boolean(pm.module_dine_in),
+        module_quick_sale: true,
+        module_analytics_dashboard: Boolean(pm.module_analytics_dashboard),
+        module_printers: Boolean(pm.module_printers),
+        module_barcode: Boolean(pm.module_barcode),
+        module_email_configuration: Boolean(pm.module_email_configuration),
+        module_stock_management: Boolean(pm.module_stock_management),
+        module_smart_ordering: Boolean(pm.module_smart_ordering),
+      };
+    }
+
+    const effectiveModules = {
+      module_dine_in: superAdmin.module_dine_in && customerSelections.module_dine_in,
+      module_quick_sale: true,
+      module_analytics_dashboard: superAdmin.module_analytics_dashboard && customerSelections.module_analytics_dashboard,
+      module_printers: superAdmin.module_printers && customerSelections.module_printers,
+      module_barcode: superAdmin.module_barcode && customerSelections.module_barcode,
+      module_email_configuration: superAdmin.module_email_configuration && customerSelections.module_email_configuration,
+      module_stock_management: superAdmin.module_stock_management && customerSelections.module_stock_management,
+      module_smart_ordering: superAdmin.module_smart_ordering && customerSelections.module_smart_ordering,
+    };
+
+    account.super_admin_permissions = superAdmin;
+    account.customer_selections = customerSelections;
+    account.effective_modules = effectiveModules;
+
+    account.module_dine_in = effectiveModules.module_dine_in;
+    account.module_quick_sale = true;
+    account.module_analytics_dashboard = effectiveModules.module_analytics_dashboard;
+    account.module_printers = effectiveModules.module_printers;
+    account.module_barcode = effectiveModules.module_barcode;
+    account.module_email_configuration = effectiveModules.module_email_configuration;
+    account.module_stock_management = effectiveModules.module_stock_management;
+    account.module_smart_ordering = effectiveModules.module_smart_ordering;
 
     return res.status(200).json({ success: true, user: account });
   } catch (error) {
@@ -209,4 +316,346 @@ async function changePassword(req, res) {
   }
 }
 
-module.exports = { getAccount, updateAccount, changePassword, EDITABLE_FIELDS };
+// ─────────────────────────────────────────
+// GET /api/account/modules
+// Returns business information, Super Admin permitted modules,
+// Customer Admin selected modules, and effective modules.
+// ─────────────────────────────────────────
+async function getBusinessModules(req, res) {
+  try {
+    const bizId = (req.user && req.user.business_id) || req.query.business_id || req.headers['x-business-id'];
+    if (!bizId) {
+      return res.status(400).json({
+        success: false,
+        message: 'No business associated with this account.',
+      });
+    }
+
+    // 1. Fetch business and Super Admin module permissions from users
+    let bizRows;
+    try {
+      [bizRows] = await db.execute(
+        `SELECT id, business_id, company_name, username, email, phone, industry, role, status, created_at,
+                COALESCE(address, '') AS address,
+                COALESCE(addr_line1, '') AS addr_line1,
+                COALESCE(addr_line2, '') AS addr_line2,
+                COALESCE(logo_path, '') AS logo_path,
+                expiration_date,
+                renewal_date,
+                COALESCE(module_dine_in, 0) AS module_dine_in,
+                COALESCE(module_quick_sale, 1) AS module_quick_sale,
+                COALESCE(module_analytics_dashboard, 0) AS module_analytics_dashboard,
+                COALESCE(module_printers, 0) AS module_printers,
+                COALESCE(module_barcode, 0) AS module_barcode,
+                COALESCE(module_email_configuration, 0) AS module_email_configuration,
+                COALESCE(module_stock_management, 0) AS module_stock_management,
+                COALESCE(module_smart_ordering, 0) AS module_smart_ordering
+         FROM users
+         WHERE business_id = ?
+         ORDER BY CASE WHEN role = 'Admin' THEN 0 ELSE 1 END, id ASC
+         LIMIT 1`,
+        [bizId]
+      );
+    } catch (dbErr) {
+      try {
+        [bizRows] = await db.execute(
+          `SELECT id, business_id, company_name, username, email, phone, industry, role, status, created_at,
+                  COALESCE(address, '') AS address,
+                  COALESCE(addr_line1, '') AS addr_line1,
+                  COALESCE(addr_line2, '') AS addr_line2,
+                  COALESCE(logo_path, '') AS logo_path,
+                  expiration_date,
+                  COALESCE(module_dine_in, 0) AS module_dine_in,
+                  COALESCE(module_quick_sale, 1) AS module_quick_sale,
+                  COALESCE(module_analytics_dashboard, 0) AS module_analytics_dashboard,
+                  COALESCE(module_printers, 0) AS module_printers,
+                  COALESCE(module_barcode, 0) AS module_barcode,
+                  COALESCE(module_email_configuration, 0) AS module_email_configuration,
+                  COALESCE(module_stock_management, 0) AS module_stock_management,
+                  COALESCE(module_smart_ordering, 0) AS module_smart_ordering
+           FROM users
+           WHERE business_id = ?
+           ORDER BY CASE WHEN role = 'Admin' THEN 0 ELSE 1 END, id ASC
+           LIMIT 1`,
+          [bizId]
+        );
+        if (bizRows.length > 0) {
+          bizRows[0].renewal_date = null;
+        }
+      } catch (innerErr) {
+        if (innerErr && innerErr.code === 'ER_BAD_FIELD_ERROR') {
+          [bizRows] = await db.execute(
+            `SELECT id, business_id, company_name, username, email, phone, industry, role, status, created_at,
+                    expiration_date,
+                    COALESCE(module_dine_in, 0) AS module_dine_in,
+                    COALESCE(module_quick_sale, 1) AS module_quick_sale,
+                    COALESCE(module_analytics_dashboard, 0) AS module_analytics_dashboard,
+                    COALESCE(module_printers, 0) AS module_printers,
+                    COALESCE(module_barcode, 0) AS module_barcode,
+                    COALESCE(module_email_configuration, 0) AS module_email_configuration,
+                    COALESCE(module_stock_management, 0) AS module_stock_management,
+                    COALESCE(module_smart_ordering, 0) AS module_smart_ordering
+             FROM users
+             WHERE business_id = ?
+             ORDER BY CASE WHEN role = 'Admin' THEN 0 ELSE 1 END, id ASC
+             LIMIT 1`,
+            [bizId]
+          );
+          if (bizRows.length > 0) {
+            bizRows[0].address = '';
+            bizRows[0].addr_line1 = '';
+            bizRows[0].addr_line2 = '';
+            bizRows[0].logo_path = '';
+            bizRows[0].renewal_date = null;
+          }
+        } else {
+          throw innerErr;
+        }
+      }
+    }
+
+    if (bizRows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Business not found.',
+      });
+    }
+
+    const b = bizRows[0];
+
+    const superAdminPermissions = {
+      module_dine_in: Boolean(b.module_dine_in),
+      module_quick_sale: true,
+      module_analytics_dashboard: Boolean(b.module_analytics_dashboard),
+      module_printers: Boolean(b.module_printers),
+      module_barcode: Boolean(b.module_barcode),
+      module_email_configuration: Boolean(b.module_email_configuration),
+      module_stock_management: Boolean(b.module_stock_management),
+      module_smart_ordering: Boolean(b.module_smart_ordering),
+    };
+
+    // 2. Fetch Customer Admin module selections from pos_modules
+    const [posRows] = await db.execute(
+      'SELECT * FROM pos_modules WHERE business_id = ? LIMIT 1',
+      [bizId]
+    );
+
+    let customerSelections;
+    if (posRows.length === 0) {
+      customerSelections = {
+        module_dine_in: false,
+        module_quick_sale: true,
+        module_analytics_dashboard: false,
+        module_printers: false,
+        module_barcode: false,
+        module_email_configuration: false,
+        module_stock_management: false,
+        module_smart_ordering: false,
+      };
+    } else {
+      const pm = posRows[0];
+      customerSelections = {
+        module_dine_in: Boolean(pm.module_dine_in),
+        module_quick_sale: true,
+        module_analytics_dashboard: Boolean(pm.module_analytics_dashboard),
+        module_printers: Boolean(pm.module_printers),
+        module_barcode: Boolean(pm.module_barcode),
+        module_email_configuration: Boolean(pm.module_email_configuration),
+        module_stock_management: Boolean(pm.module_stock_management),
+        module_smart_ordering: Boolean(pm.module_smart_ordering),
+      };
+    }
+
+    // 3. Compute effective module configuration
+    const effectiveModules = {
+      module_dine_in: superAdminPermissions.module_dine_in && customerSelections.module_dine_in,
+      module_quick_sale: true,
+      module_analytics_dashboard: superAdminPermissions.module_analytics_dashboard && customerSelections.module_analytics_dashboard,
+      module_printers: superAdminPermissions.module_printers && customerSelections.module_printers,
+      module_barcode: superAdminPermissions.module_barcode && customerSelections.module_barcode,
+      module_email_configuration: superAdminPermissions.module_email_configuration && customerSelections.module_email_configuration,
+      module_stock_management: superAdminPermissions.module_stock_management && customerSelections.module_stock_management,
+      module_smart_ordering: superAdminPermissions.module_smart_ordering && customerSelections.module_smart_ordering,
+    };
+
+    const expDateStr = toDateString(b.expiration_date);
+    const renewalDateStr = toDateString(b.renewal_date);
+    const daysRem = daysRemaining(b.expiration_date);
+    const expired = isExpired(b.expiration_date);
+
+    return res.status(200).json({
+      success: true,
+      expiration_date: expDateStr,
+      renewal_date: renewalDateStr,
+      license_days_remaining: daysRem,
+      is_license_expired: expired,
+      business: {
+        id: b.id,
+        business_id: b.business_id,
+        company_name: b.company_name || 'My Restaurant',
+        username: b.username,
+        email: b.email,
+        phone: b.phone,
+        industry: b.industry || 'Restaurant',
+        status: b.status || 'Active',
+        address: b.address || '',
+        addr_line1: b.addr_line1 || '',
+        addr_line2: b.addr_line2 || '',
+        logo_path: b.logo_path || '',
+        created_at: b.created_at,
+        expiration_date: expDateStr,
+        renewal_date: renewalDateStr,
+        license_days_remaining: daysRem,
+        is_license_expired: expired,
+      },
+      super_admin_permissions: superAdminPermissions,
+      customer_selections: customerSelections,
+      effective_modules: effectiveModules,
+    });
+  } catch (error) {
+    console.error('getBusinessModules error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to retrieve business details and module configuration.',
+    });
+  }
+}
+
+// ─────────────────────────────────────────
+// PUT /api/account/modules
+// Updates customer active module selections in pos_modules.
+// Gating Rule: If Super Admin has disabled a module, Customer Admin cannot enable it.
+// Quick Sale is ALWAYS enabled and locked.
+// ─────────────────────────────────────────
+async function updateBusinessModules(req, res) {
+  try {
+    const bizId = req.user.business_id;
+    if (!bizId) {
+      return res.status(400).json({
+        success: false,
+        message: 'No business associated with this account.',
+      });
+    }
+
+    // 1. Fetch Super Admin permissions from users
+    const [bizRows] = await db.execute(
+      `SELECT id, business_id,
+              COALESCE(module_dine_in, 0) AS module_dine_in,
+              COALESCE(module_quick_sale, 1) AS module_quick_sale,
+              COALESCE(module_analytics_dashboard, 0) AS module_analytics_dashboard,
+              COALESCE(module_printers, 0) AS module_printers,
+              COALESCE(module_barcode, 0) AS module_barcode,
+              COALESCE(module_email_configuration, 0) AS module_email_configuration,
+              COALESCE(module_stock_management, 0) AS module_stock_management,
+              COALESCE(module_smart_ordering, 0) AS module_smart_ordering
+       FROM users
+       WHERE business_id = ?
+       ORDER BY CASE WHEN role = 'Admin' THEN 0 ELSE 1 END, id ASC
+       LIMIT 1`,
+      [bizId]
+    );
+
+    if (bizRows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Business not found.',
+      });
+    }
+
+    const b = bizRows[0];
+    const superAdmin = {
+      module_dine_in: Boolean(b.module_dine_in),
+      module_quick_sale: true,
+      module_analytics_dashboard: Boolean(b.module_analytics_dashboard),
+      module_printers: Boolean(b.module_printers),
+      module_barcode: Boolean(b.module_barcode),
+      module_email_configuration: Boolean(b.module_email_configuration),
+      module_stock_management: Boolean(b.module_stock_management),
+      module_smart_ordering: Boolean(b.module_smart_ordering),
+    };
+
+    const toBool = (val) => val === true || val === 1 || val === '1' || val === 'true';
+
+    // Enforcement: Only modules permitted by Super Admin can be enabled by Customer Admin
+    const dineIn = superAdmin.module_dine_in && toBool(req.body.module_dine_in) ? 1 : 0;
+    const quickSale = 1; // Always enabled and locked
+    const analytics = superAdmin.module_analytics_dashboard && toBool(req.body.module_analytics_dashboard) ? 1 : 0;
+    const printers = superAdmin.module_printers && toBool(req.body.module_printers) ? 1 : 0;
+    const barcode = superAdmin.module_barcode && toBool(req.body.module_barcode) ? 1 : 0;
+    const emailConfig = superAdmin.module_email_configuration && toBool(req.body.module_email_configuration) ? 1 : 0;
+    const stock = superAdmin.module_stock_management && toBool(req.body.module_stock_management) ? 1 : 0;
+    const smartOrdering = superAdmin.module_smart_ordering && toBool(req.body.module_smart_ordering) ? 1 : 0;
+
+    // 2. Upsert into pos_modules (unique business_id, no duplicates)
+    await db.execute(
+      `INSERT INTO pos_modules (
+        business_id,
+        module_dine_in,
+        module_quick_sale,
+        module_analytics_dashboard,
+        module_printers,
+        module_barcode,
+        module_email_configuration,
+        module_stock_management,
+        module_smart_ordering
+      ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        module_dine_in = VALUES(module_dine_in),
+        module_quick_sale = 1,
+        module_analytics_dashboard = VALUES(module_analytics_dashboard),
+        module_printers = VALUES(module_printers),
+        module_barcode = VALUES(module_barcode),
+        module_email_configuration = VALUES(module_email_configuration),
+        module_stock_management = VALUES(module_stock_management),
+        module_smart_ordering = VALUES(module_smart_ordering),
+        updated_at = CURRENT_TIMESTAMP`,
+      [bizId, dineIn, analytics, printers, barcode, emailConfig, stock, smartOrdering]
+    );
+
+    const customerSelections = {
+      module_dine_in: Boolean(dineIn),
+      module_quick_sale: true,
+      module_analytics_dashboard: Boolean(analytics),
+      module_printers: Boolean(printers),
+      module_barcode: Boolean(barcode),
+      module_email_configuration: Boolean(emailConfig),
+      module_stock_management: Boolean(stock),
+      module_smart_ordering: Boolean(smartOrdering),
+    };
+
+    const effectiveModules = {
+      module_dine_in: superAdmin.module_dine_in && customerSelections.module_dine_in,
+      module_quick_sale: true,
+      module_analytics_dashboard: superAdmin.module_analytics_dashboard && customerSelections.module_analytics_dashboard,
+      module_printers: superAdmin.module_printers && customerSelections.module_printers,
+      module_barcode: superAdmin.module_barcode && customerSelections.module_barcode,
+      module_email_configuration: superAdmin.module_email_configuration && customerSelections.module_email_configuration,
+      module_stock_management: superAdmin.module_stock_management && customerSelections.module_stock_management,
+      module_smart_ordering: superAdmin.module_smart_ordering && customerSelections.module_smart_ordering,
+    };
+
+    return res.status(200).json({
+      success: true,
+      message: 'Business module configuration saved successfully.',
+      business_id: bizId,
+      super_admin_permissions: superAdmin,
+      customer_selections: customerSelections,
+      effective_modules: effectiveModules,
+    });
+  } catch (error) {
+    console.error('updateBusinessModules error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to save module configuration.',
+    });
+  }
+}
+
+module.exports = {
+  getAccount,
+  updateAccount,
+  changePassword,
+  getBusinessModules,
+  updateBusinessModules,
+  EDITABLE_FIELDS,
+};

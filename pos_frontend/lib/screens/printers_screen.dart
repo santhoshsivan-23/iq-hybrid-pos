@@ -143,6 +143,11 @@ class _PrintersScreenState extends State<PrintersScreen> {
     await _loadPrinters();
   }
 
+  Future<void> _handleTogglePrintReports(int id, bool printReports) async {
+    await PrinterService.instance.togglePrintReports(id, printReports);
+    await _loadPrinters();
+  }
+
   Future<void> _handleSyncPrinters() async {
     setState(() => _isSyncingPrinters = true);
     try {
@@ -809,6 +814,13 @@ class _PrintersScreenState extends State<PrintersScreen> {
                           ? AppConstants.posGreen
                           : const Color(0xFFF59E0B),
                     ),
+                  _rowSwitch(
+                    value: printer.printReports,
+                    onChanged: (v) => _handleTogglePrintReports(printer.id, v),
+                    onLabel: 'REPORTS ON',
+                    offLabel: 'REPORTS OFF',
+                    onColor: const Color(0xFF6366F1),
+                  ),
                 ],
               ),
             ),
@@ -865,17 +877,21 @@ class _PrintersScreenState extends State<PrintersScreen> {
   /// legitimate, and both are silent — this is where they stop being silent.
   Widget _printerSummary(PrinterSettings printer) {
     final roles = ReceiptRole.values.where(printer.prints).toList();
+    final List<String> roleLabels = roles.map((r) => r.label).toList();
+    if (printer.printReports) {
+      roleLabels.add('Reports');
+    }
 
     final String text;
     final Color tint;
     if (!printer.isEnabled) {
       text = 'Inactive — nothing prints on this machine.';
       tint = AppConstants.posTextLight;
-    } else if (roles.isEmpty) {
+    } else if (roleLabels.isEmpty) {
       text = 'Set up, but printing nothing.';
       tint = AppConstants.posTextLight;
     } else {
-      final roleText = roles.map((r) => r.label).join(' · ');
+      final roleText = roleLabels.join(' · ');
       final groupText = printer.hasItemFilter
           ? ' · Routing: ${printer.printerGroupName} (${printer.assignmentType == 'Category' ? '${printer.categoryIds.length} categories' : '${printer.productIds.length} products'})'
           : ' · Routing: All products';
@@ -1166,6 +1182,7 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
   late TextEditingController _ipAddress;
   late TextEditingController _port;
   late String _paperSize;
+  bool _printReports = false;
 
   /// The value to save — either null (no logo), an absolute path (newly
   /// picked file, copied on save) or a filename already in the app dir.
@@ -1211,6 +1228,7 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
     _port = TextEditingController(
         text: p?.port != null ? p!.port.toString() : '9100');
     _paperSize = p?.paperSize ?? PaperSize.mm80;
+    _printReports = p?.printReports ?? false;
     _storeLogo = p?.storeLogoPath;
     _addrLine1 = TextEditingController(text: p?.addrLine1 ?? '');
     _addrLine2 = TextEditingController(text: p?.addrLine2 ?? '');
@@ -1420,6 +1438,7 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
             productIds: chosenGroup?.productIds,
             categoryNames: chosenGroup?.categoryNames,
             productNames: chosenGroup?.productNames,
+            printReports: _printReports,
           )
         : await PrinterService.instance.create(
             businessName: _businessName.text.trim(),
@@ -1445,6 +1464,7 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
             productIds: chosenGroup?.productIds,
             categoryNames: chosenGroup?.categoryNames,
             productNames: chosenGroup?.productNames,
+            printReports: _printReports,
           );
 
     if (!mounted) return;
@@ -1909,6 +1929,51 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
                   ))
               .toList(),
           onChanged: (v) => setState(() => _paperSize = v),
+        ),
+        const SizedBox(height: 16),
+
+        _labelWithIcon(Icons.assessment_outlined, 'Report Printing'),
+        const SizedBox(height: 6),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF8FAFC),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppConstants.posBorderMedium),
+          ),
+          child: Row(
+            children: [
+              const Icon(Icons.print_outlined, size: 20, color: Color(0xFF6366F1)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Print Reports',
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: AppConstants.posTextDark,
+                      ),
+                    ),
+                    Text(
+                      'Allow this printer to receive cash register, daily, and analytics reports.',
+                      style: GoogleFonts.inter(
+                        fontSize: 11,
+                        color: AppConstants.posTextMedium,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                value: _printReports,
+                activeThumbColor: const Color(0xFF6366F1),
+                onChanged: (val) => setState(() => _printReports = val),
+              ),
+            ],
+          ),
         ),
       ],
     );

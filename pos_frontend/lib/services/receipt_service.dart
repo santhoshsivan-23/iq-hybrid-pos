@@ -10,6 +10,7 @@ import '../printing/esc_pos.dart';
 import '../utils/kitchen_delta.dart';
 import '../widgets/receipt_preview_dialog.dart';
 import 'auth_service.dart';
+import 'business_module_service.dart';
 import 'order_service.dart';
 import 'print_gate.dart';
 import 'printer_service.dart';
@@ -83,14 +84,18 @@ class KitchenDeltaResult {
 /// on-screen report previews and ESC/POS thermal prints.
 class ReportHeaderInfo {
   final String businessName;
+  final String? address;
   final String? addrLine1;
+  final String? addrLine2;
   final String? phoneNumber;
   final String paperSize;
   final Uint8List? logoBytes;
 
   const ReportHeaderInfo({
     required this.businessName,
+    this.address,
     this.addrLine1,
+    this.addrLine2,
     this.phoneNumber,
     this.paperSize = PaperSize.mm80,
     this.logoBytes,
@@ -585,28 +590,90 @@ class ReceiptService {
   /// Resolves header branding and paper size consistently for report previews
   /// and thermal print output.
   static Future<ReportHeaderInfo> resolveReportHeaderInfo() async {
-    final resolvedUserBiz = await resolveBusinessName();
+    final bizConfig = BusinessModuleService.instance.currentConfig;
+    final storedUser = await AuthService.instance.getStoredUser();
     final printers =
         await PrinterService.instance.printersForRole(ReceiptRole.orderReceipt);
     final primaryPrinter = printers.isNotEmpty ? printers.first : null;
-    final bizName = (resolvedUserBiz != null && resolvedUserBiz.trim().isNotEmpty)
-        ? resolvedUserBiz.trim()
-        : ((primaryPrinter != null && primaryPrinter.businessName.trim().isNotEmpty)
-            ? primaryPrinter.businessName.trim()
-            : 'IQ Restaurant POS');
+
+    final bizNameConfig = bizConfig.companyName.trim();
+    final userBizName = storedUser?.companyName.trim();
+    final primaryBizName = primaryPrinter?.businessName.trim();
+    final bizName = bizNameConfig.isNotEmpty
+        ? bizNameConfig
+        : ((userBizName != null && userBizName.isNotEmpty)
+            ? userBizName
+            : ((primaryBizName != null && primaryBizName.isNotEmpty)
+                ? primaryBizName
+                : 'IQ Restaurant POS'));
+
+    final bizAddress = bizConfig.address.trim();
+    final userAddress = storedUser?.address?.trim();
+    final address = bizAddress.isNotEmpty
+        ? bizAddress
+        : ((userAddress != null && userAddress.isNotEmpty)
+            ? userAddress
+            : null);
+
+    final bizAddr1 = bizConfig.addrLine1.trim();
+    final userAddr1 = storedUser?.addrLine1?.trim();
+    final primaryAddr1 = primaryPrinter?.addrLine1?.trim();
+    final addr1 = bizAddr1.isNotEmpty
+        ? bizAddr1
+        : ((userAddr1 != null && userAddr1.isNotEmpty)
+            ? userAddr1
+            : ((primaryAddr1 != null && primaryAddr1.isNotEmpty)
+                ? primaryAddr1
+                : null));
+
+    final bizAddr2 = bizConfig.addrLine2.trim();
+    final userAddr2 = storedUser?.addrLine2?.trim();
+    final primaryAddr2 = primaryPrinter?.addrLine2?.trim();
+    final addr2 = bizAddr2.isNotEmpty
+        ? bizAddr2
+        : ((userAddr2 != null && userAddr2.isNotEmpty)
+            ? userAddr2
+            : ((primaryAddr2 != null && primaryAddr2.isNotEmpty)
+                ? primaryAddr2
+                : null));
+
+    final bizPhone = bizConfig.phone.trim();
+    final userPhone = storedUser?.phone.trim();
+    final primaryPhone = primaryPrinter?.phoneNumber?.trim();
+    final phone = bizPhone.isNotEmpty
+        ? bizPhone
+        : ((userPhone != null && userPhone.isNotEmpty)
+            ? userPhone
+            : ((primaryPhone != null && primaryPhone.isNotEmpty)
+                ? primaryPhone
+                : null));
 
     Uint8List? logoBytes;
+    final bizLogoPath = bizConfig.logoPath.trim();
+    final bizLogoUrl = bizConfig.logoUrl.trim();
+    final userLogoPath = storedUser?.logoPath?.trim();
+    final primaryLogo = primaryPrinter?.storeLogoPath;
+
+    final candidateLogoPath = bizLogoPath.isNotEmpty
+        ? bizLogoPath
+        : (bizLogoUrl.isNotEmpty
+            ? bizLogoUrl
+            : ((userLogoPath != null && userLogoPath.isNotEmpty)
+                ? userLogoPath
+                : primaryLogo));
+
     try {
-      logoBytes = await PrinterService.instance
-          .readLogoBytes(primaryPrinter?.storeLogoPath);
+      logoBytes = await PrinterService.instance.readLogoBytes(candidateLogoPath);
     } catch (_) {
       logoBytes = null;
     }
 
     return ReportHeaderInfo(
       businessName: bizName,
-      addrLine1: primaryPrinter?.addrLine1,
-      phoneNumber: primaryPrinter?.phoneNumber,
+      address: address,
+      addrLine1: addr1,
+      addrLine2: addr2,
+      phoneNumber: phone,
       paperSize: primaryPrinter?.paperSize ?? PaperSize.mm80,
       logoBytes: logoBytes,
     );
@@ -638,16 +705,28 @@ class ReceiptService {
     }
     try {
       final header = await resolveReportHeaderInfo();
+      Uint8List? prebuiltLogo;
+      if (header.logoBytes != null && header.logoBytes!.isNotEmpty) {
+        try {
+          prebuiltLogo = await convertLogoToEscPos(header.logoBytes);
+        } catch (_) {}
+      }
       final zReportBytes = buildShiftZReport(
         businessName: header.businessName,
+        address: header.address,
         addrLine1: header.addrLine1,
+        addrLine2: header.addrLine2,
         phoneNumber: header.phoneNumber,
         summary: summary,
         paperSize: header.paperSize,
         includeDetailedRevenue: includeDetailedRevenue,
         isTodaysReport: isTodaysReport,
+        prebuiltLogoEscPos: prebuiltLogo,
       );
-      return await PrinterService.instance.sendRawBytes(zReportBytes);
+      return await PrinterService.instance.sendReportRawBytes(
+        zReportBytes,
+        reportName: 'Cash Register Report',
+      );
     } catch (e) {
       debugPrint('printShiftZReport error: $e');
       return PrintResult(success: false, error: e.toString());
@@ -666,17 +745,29 @@ class ReceiptService {
     }
     try {
       final header = await resolveReportHeaderInfo();
+      Uint8List? prebuiltLogo;
+      if (header.logoBytes != null && header.logoBytes!.isNotEmpty) {
+        try {
+          prebuiltLogo = await convertLogoToEscPos(header.logoBytes);
+        } catch (_) {}
+      }
       final reportBytes = buildProductReport(
         businessName: header.businessName,
+        address: header.address,
         addrLine1: header.addrLine1,
+        addrLine2: header.addrLine2,
         phoneNumber: header.phoneNumber,
         targetDate: targetDate,
         categories: categories,
         summary: summary,
         paperSize: header.paperSize,
         printedAt: printedAt,
+        prebuiltLogoEscPos: prebuiltLogo,
       );
-      return await PrinterService.instance.sendRawBytes(reportBytes);
+      return await PrinterService.instance.sendReportRawBytes(
+        reportBytes,
+        reportName: 'Product Report',
+      );
     } catch (e) {
       debugPrint('printProductReport error: $e');
       return PrintResult(success: false, error: e.toString());
@@ -712,17 +803,29 @@ class ReceiptService {
     }
     try {
       final header = await resolveReportHeaderInfo();
+      Uint8List? prebuiltLogo;
+      if (header.logoBytes != null && header.logoBytes!.isNotEmpty) {
+        try {
+          prebuiltLogo = await convertLogoToEscPos(header.logoBytes);
+        } catch (_) {}
+      }
       final reportBytes = buildCategoryReport(
         businessName: header.businessName,
+        address: header.address,
         addrLine1: header.addrLine1,
+        addrLine2: header.addrLine2,
         phoneNumber: header.phoneNumber,
         targetDate: targetDate,
         categories: categories,
         summary: summary,
         paperSize: header.paperSize,
         printedAt: printedAt,
+        prebuiltLogoEscPos: prebuiltLogo,
       );
-      return await PrinterService.instance.sendRawBytes(reportBytes);
+      return await PrinterService.instance.sendReportRawBytes(
+        reportBytes,
+        reportName: 'Category Report',
+      );
     } catch (e) {
       debugPrint('printCategoryReport error: $e');
       return PrintResult(success: false, error: e.toString());
@@ -757,17 +860,29 @@ class ReceiptService {
     }
     try {
       final header = await resolveReportHeaderInfo();
+      Uint8List? prebuiltLogo;
+      if (header.logoBytes != null && header.logoBytes!.isNotEmpty) {
+        try {
+          prebuiltLogo = await convertLogoToEscPos(header.logoBytes);
+        } catch (_) {}
+      }
       final reportBytes = buildHourlyReport(
         businessName: header.businessName,
+        address: header.address,
         addrLine1: header.addrLine1,
+        addrLine2: header.addrLine2,
         phoneNumber: header.phoneNumber,
         targetDate: targetDate,
         hours: hours,
         summary: summary,
         paperSize: header.paperSize,
         printedAt: printedAt,
+        prebuiltLogoEscPos: prebuiltLogo,
       );
-      return await PrinterService.instance.sendRawBytes(reportBytes);
+      return await PrinterService.instance.sendReportRawBytes(
+        reportBytes,
+        reportName: 'Hourly Report',
+      );
     } catch (e) {
       debugPrint('printHourlyReport error: $e');
       return PrintResult(success: false, error: e.toString());
@@ -798,21 +913,31 @@ class ReceiptService {
   }) async {
     if (!canPrintHere) return false;
     try {
-      final bizName = await resolveBusinessName() ?? 'IQ Restaurant POS';
-      final printers = await PrinterService.instance.printersForRole(ReceiptRole.orderReceipt);
-      final primaryPrinter = printers.isNotEmpty ? printers.first : null;
+      final header = await resolveReportHeaderInfo();
+      Uint8List? prebuiltLogo;
+      if (header.logoBytes != null && header.logoBytes!.isNotEmpty) {
+        try {
+          prebuiltLogo = await convertLogoToEscPos(header.logoBytes);
+        } catch (_) {}
+      }
 
       final reportBytes = buildDailyConsolidatedReport(
-        businessName: bizName,
-        addrLine1: primaryPrinter?.addrLine1,
-        phoneNumber: primaryPrinter?.phoneNumber,
+        businessName: header.businessName,
+        address: header.address,
+        addrLine1: header.addrLine1,
+        addrLine2: header.addrLine2,
+        phoneNumber: header.phoneNumber,
         targetDate: targetDate,
         summary: summary,
         shifts: shifts,
-        paperSize: primaryPrinter?.paperSize ?? PaperSize.mm80,
+        paperSize: header.paperSize,
+        prebuiltLogoEscPos: prebuiltLogo,
       );
 
-      final res = await PrinterService.instance.sendRawBytes(reportBytes);
+      final res = await PrinterService.instance.sendReportRawBytes(
+        reportBytes,
+        reportName: 'Daily Consolidated Report',
+      );
       return res.success;
     } catch (e) {
       debugPrint('printDailyConsolidatedReport error: $e');

@@ -178,6 +178,7 @@ class ReceiptOrder {
   /// the customer receipt ignores them.
   final String? orderType;
   final String? tableName;
+  final int? pax;
   final String? customerName;
   final String? customerPhone;
   final String? terminalName;
@@ -214,6 +215,7 @@ class ReceiptOrder {
     this.createdAt,
     this.orderType,
     this.tableName,
+    this.pax,
     this.customerName,
     this.customerPhone,
     this.terminalName,
@@ -429,6 +431,11 @@ class ReceiptOrder {
       createdAt: created,
       orderType: raw['order_type'] as String?,
       tableName: raw['table_name'] as String?,
+      pax: raw['pax'] != null
+          ? (AppConstants.parseInt(raw['pax']) > 0
+              ? AppConstants.parseInt(raw['pax'])
+              : null)
+          : null,
       customerName: raw['customer_name'] as String?,
       customerPhone: raw['customer_phone'] as String?,
       terminalName: raw['terminal_name'] as String?,

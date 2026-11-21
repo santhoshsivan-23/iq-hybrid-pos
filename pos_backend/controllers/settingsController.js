@@ -143,6 +143,7 @@ async function syncSettings(req, res) {
 
     const formattedTables = tables.map((t) => ({
       ...t,
+      pax: parseInt(t.pax || 0, 10),
       has_active_order: Boolean(t.has_active_order),
       qr_url: `${baseUrl}/?tableId=${t.id}`,
     }));

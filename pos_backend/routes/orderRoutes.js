@@ -28,6 +28,7 @@ router.use(attachUser);
 
 router.post('/',                      createOrder);
 router.get('/',                       getOrders);
+router.get('/smart-ordering',         getOrders);
 router.get('/stats',                  getOrderStats);
 router.delete('/cancelled',           deleteCancelledOrders);
 

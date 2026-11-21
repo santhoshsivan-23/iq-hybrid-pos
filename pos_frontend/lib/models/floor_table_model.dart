@@ -46,6 +46,7 @@ class TableModel {
   final String? floorName;
   final String tableName;
   final String status; // 'Available' | 'Reserved'
+  final int pax;
   final String shape; // 'Square' | 'Rectangle' | 'Circle'
   final double positionX;
   final double positionY;
@@ -64,6 +65,7 @@ class TableModel {
     this.floorName,
     required this.tableName,
     this.status = 'Available',
+    this.pax = 0,
     this.shape = 'Square',
     this.positionX = 0.0,
     this.positionY = 0.0,
@@ -88,6 +90,13 @@ class TableModel {
     final double defaultW = rawShape == 'Rectangle' ? 140.0 : 100.0;
     final double defaultH = rawShape == 'Rectangle' ? 90.0 : 100.0;
 
+    final rawPax = json['pax'];
+    final int paxVal = rawPax is int
+        ? rawPax
+        : rawPax is num
+            ? rawPax.toInt()
+            : int.tryParse(rawPax?.toString() ?? '') ?? 0;
+
     return TableModel(
       id: json['id'] is int ? json['id'] : int.parse(json['id'].toString()),
       floorId: json['floor_id'] is int
@@ -96,6 +105,7 @@ class TableModel {
       floorName: json['floor_name'] as String?,
       tableName: json['table_name'] as String? ?? '',
       status: json['status'] as String? ?? 'Available',
+      pax: paxVal,
       shape: rawShape,
       positionX: (json['position_x'] as num?)?.toDouble() ?? 0.0,
       positionY: (json['position_y'] as num?)?.toDouble() ?? 0.0,
@@ -119,6 +129,7 @@ class TableModel {
       'floor_name': floorName,
       'table_name': tableName,
       'status': status,
+      'pax': pax,
       'shape': shape,
       'position_x': positionX,
       'position_y': positionY,
@@ -139,6 +150,7 @@ class TableModel {
     String? floorName,
     String? tableName,
     String? status,
+    int? pax,
     String? shape,
     double? positionX,
     double? positionY,
@@ -158,6 +170,7 @@ class TableModel {
       floorName: floorName ?? this.floorName,
       tableName: tableName ?? this.tableName,
       status: status ?? this.status,
+      pax: pax ?? this.pax,
       shape: shape ?? this.shape,
       positionX: positionX ?? this.positionX,
       positionY: positionY ?? this.positionY,

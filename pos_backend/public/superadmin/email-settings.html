@@ -10,55 +10,57 @@
 </head>
 
 <body class="dashboard-page">
-  <!-- Navbar -->
-  <header class="navbar">
-    <div class="brand-section">
-      <a href="/superadmin/dashboard" style="text-decoration: none; display: flex; align-items: center; gap: 12px;">
+  <div class="sa-layout">
+    <!-- Super Admin Sidebar -->
+    <aside class="sa-sidebar">
+      <div class="sa-sidebar-brand">
         <div class="brand-icon">
           <i class="fa-solid fa-shield-halved"></i>
         </div>
-        <span class="brand-title">IQ POS</span>
-        <span class="brand-badge">Super Admin</span>
-      </a>
-    </div>
-
-    <div class="user-nav">
-      <!-- Business Settings Dropdown -->
-      <div class="nav-dropdown" id="businessSettingsDropdown">
-        <button id="businessSettingsBtn" class="btn-business-settings" title="Business Settings">
-          <i class="fa-solid fa-sliders"></i>
-          <span>Business Settings</span>
-          <i class="fa-solid fa-chevron-down nav-chevron"></i>
-        </button>
-        <div class="dropdown-menu" id="businessSettingsMenu">
-          <a href="/superadmin/email-settings" class="dropdown-item">
-            <div class="dropdown-item-icon"><i class="fa-solid fa-envelope-circle-check"></i></div>
-            <div class="dropdown-item-content">
-              <span class="dropdown-item-title">Business Email Settings</span>
-              <span class="dropdown-item-sub">Gmail OAuth &amp; Report Dispatch</span>
-            </div>
-          </a>
+        <div>
+          <div class="brand-title">IQ POS</div>
+          <div class="brand-badge">Super Admin</div>
         </div>
       </div>
 
-      <a href="/superadmin/dashboard" class="btn-logout" style="color: #cbd5e1; border-color: #334155; text-decoration: none;">
-        <i class="fa-solid fa-table-columns"></i>
-        <span>Dashboard</span>
-      </a>
+      <nav class="sa-nav">
+        <div class="sa-nav-section-title">Business Management</div>
+        <a href="/superadmin/dashboard" class="sa-nav-link" id="navPlatformDirectory">
+          <i class="fa-solid fa-store"></i>
+          <span>Platform Business Directory</span>
+        </a>
 
-      <div class="user-tag">
-        <div class="user-avatar" id="userAvatar">SA</div>
-        <span id="usernameDisplay">Super Admin</span>
+        <div class="sa-nav-section-title">Business Configuration</div>
+        <div class="sa-nav-group open" id="navGroupBusinessSettings">
+          <div class="sa-nav-group-header">
+            <i class="fa-solid fa-sliders"></i>
+            <span>Business Settings</span>
+            <i class="fa-solid fa-chevron-down sa-group-chevron"></i>
+          </div>
+          <div class="sa-nav-subitems">
+            <a href="/superadmin/email-settings" class="sa-nav-sublink active" id="navBusinessEmailSettings">
+              <i class="fa-solid fa-envelope-circle-check"></i>
+              <span>Business Email Settings</span>
+            </a>
+          </div>
+        </div>
+      </nav>
+
+      <div class="sa-sidebar-footer">
+        <div class="user-tag">
+          <div class="user-avatar" id="userAvatar">SA</div>
+          <span id="usernameDisplay">Super Admin</span>
+        </div>
+        <button id="logoutBtn" class="btn-logout" title="Sign out from Super Admin portal">
+          <i class="fa-solid fa-arrow-right-from-bracket"></i>
+          <span>Logout</span>
+        </button>
       </div>
-      <button id="logoutBtn" class="btn-logout" title="Sign out from Super Admin portal">
-        <i class="fa-solid fa-arrow-right-from-bracket"></i>
-        <span>Logout</span>
-      </button>
-    </div>
-  </header>
+    </aside>
 
-  <!-- Main Content Area -->
-  <main class="main-content">
+    <!-- Main Content Area -->
+    <div class="sa-main-area">
+      <main class="main-content">
     <!-- Breadcrumb Navigation -->
     <nav class="breadcrumb-nav">
       <a href="/superadmin/dashboard" class="breadcrumb-item">
@@ -314,6 +316,8 @@
       </div>
     </div>
   </main>
+  </div>
+  </div>
 
   <script src="/superadmin/js/auth.js"></script>
   <script src="/superadmin/js/email-settings.js"></script>

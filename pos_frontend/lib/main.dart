@@ -4,17 +4,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'constants/app_constants.dart';
+import 'screens/app_restart_loading_screen.dart';
 import 'screens/login_screen.dart';
 import 'screens/register_screen.dart';
 import 'screens/main_screen.dart';
 import 'screens/terminal_selection_screen.dart';
 import 'services/auth_service.dart';
+import 'services/business_module_service.dart';
 import 'services/cash_float_service.dart';
 import 'services/kitchen_auto_print.dart';
 import 'services/notification_center.dart';
 import 'services/receipt_auto_print.dart';
 import 'services/image_sync_service.dart';
 import 'services/socket_service.dart';
+import 'services/startup_license_service.dart';
 import 'services/terminal_service.dart';
 import 'state/floor_plan_state.dart';
 import 'state/product_catalog.dart';
@@ -31,7 +34,20 @@ void main() async {
   // them to temporarily appear via system edge-swipe gestures and auto-hide afterward.
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
 
+  // Validate license on startup (calls POS Modules API, updates locally stored expiration date)
+  final licenseResult = await StartupLicenseService.instance.validateStartupLicense();
+
   final isLoggedIn = await AuthService.instance.isLoggedIn();
+  if (licenseResult.isExpired && isLoggedIn) {
+    // Prevent access to POS if license has expired
+    await AuthService.instance.logout();
+  } else if (isLoggedIn) {
+    final user = await AuthService.instance.getStoredUser();
+    if (user != null && user.businessId.isNotEmpty) {
+      await BusinessModuleService.instance.initializeForSession(user.businessId);
+    }
+  }
+
   // Restore the terminal before the first frame: printing and the live order
   // feed both read it, and a screen that renders before it is loaded would
   // briefly behave like an unidentified device.
@@ -40,7 +56,7 @@ void main() async {
   // A signed-in session that has not picked a terminal resumes at the picker,
   // not the dashboard — the POS is unusable until the device knows what it is.
   final String initialRoute;
-  if (!isLoggedIn) {
+  if (licenseResult.isExpired || !isLoggedIn) {
     initialRoute = '/login';
   } else if (terminal == null) {
     initialRoute = '/terminal';
@@ -80,11 +96,84 @@ void main() async {
     }
   }
 
-  runApp(POSApp(initialRoute: initialRoute));
+  runApp(
+    RestartWidget(
+      initialRoute: initialRoute,
+      builder: (route) => POSApp(initialRoute: route),
+    ),
+  );
+}
+
+/// Root application widget that enables completely restarting the app lifecycle
+/// and reconstructing the entire widget tree from scratch with a fresh route.
+class RestartWidget extends StatefulWidget {
+  final Widget Function(String route) builder;
+  final String initialRoute;
+
+  const RestartWidget({
+    super.key,
+    required this.builder,
+    required this.initialRoute,
+  });
+
+  /// Triggers a complete application restart from the root widget.
+  static void restartApp(BuildContext context, {String nextRoute = '/login'}) {
+    POSApp.resetNavigatorKey();
+    final state = context.findAncestorStateOfType<_RestartWidgetState>();
+    if (state != null) {
+      state.restartApp(nextRoute: nextRoute);
+    } else {
+      try {
+        Navigator.of(context).pushNamedAndRemoveUntil(nextRoute, (route) => false);
+      } catch (_) {
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const LoginScreen()),
+          (route) => false,
+        );
+      }
+    }
+  }
+
+  @override
+  State<RestartWidget> createState() => _RestartWidgetState();
+}
+
+class _RestartWidgetState extends State<RestartWidget> {
+  Key _key = UniqueKey();
+  late String _currentRoute;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentRoute = widget.initialRoute;
+  }
+
+  void restartApp({String nextRoute = '/login'}) {
+    POSApp.resetNavigatorKey();
+    setState(() {
+      _currentRoute = nextRoute;
+      _key = UniqueKey();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return KeyedSubtree(
+      key: _key,
+      child: widget.builder(_currentRoute),
+    );
+  }
 }
 
 class POSApp extends StatelessWidget {
-  static final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
+  static GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
+
+  /// Resets the navigator key so that subsequent application rebuilds create a
+  /// completely fresh [NavigatorState] starting at the new initialRoute instead of
+  /// retaining the previous route stack.
+  static void resetNavigatorKey() {
+    navigatorKey = GlobalKey<NavigatorState>();
+  }
 
   final String initialRoute;
   const POSApp({super.key, required this.initialRoute});
@@ -102,6 +191,7 @@ class POSApp extends StatelessWidget {
         '/register': (_) => const RegisterScreen(),
         '/terminal': (_) => const TerminalSelectionScreen(),
         '/main': (_) => const MainScreen(),
+        '/restart': (_) => const AppRestartLoadingScreen(),
       },
     );
   }

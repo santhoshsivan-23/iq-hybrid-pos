@@ -6,8 +6,10 @@ import 'package:flutter_frontend/constants/app_constants.dart';
 import 'package:flutter_frontend/constants/pos_sections.dart';
 import 'package:flutter_frontend/data/product_cache.dart';
 import 'package:flutter_frontend/data/product_repository.dart';
+import 'package:flutter_frontend/models/business_module_config.dart';
 import 'package:flutter_frontend/models/terminal_model.dart';
 import 'package:flutter_frontend/models/user_model.dart';
+import 'package:flutter_frontend/services/business_module_service.dart';
 import 'package:flutter_frontend/services/terminal_service.dart';
 import 'package:flutter_frontend/state/product_catalog.dart';
 import 'package:flutter_frontend/widgets/app_header.dart';
@@ -67,6 +69,22 @@ void main() {
     // the header, so the store is swapped for the in-memory one rather than
     // letting a sign-out reach a real database file.
     ProductRepository.instance.cache = InMemoryProductCache();
+    BusinessModuleService.instance.setMockConfig(
+      BusinessModuleConfig(
+        businessId: '100',
+        moduleDineIn: true,
+        moduleQuickSale: true,
+        moduleAnalyticsDashboard: true,
+        modulePrinters: true,
+        moduleBarcode: true,
+        moduleEmailConfiguration: true,
+        moduleStockManagement: true,
+      ),
+    );
+  });
+
+  tearDown(() {
+    BusinessModuleService.instance.resetToDefault();
   });
 
   group('AppHeader', () {

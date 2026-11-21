@@ -23,6 +23,7 @@ async function addTable(req, res) {
       floor_id,
       table_name,
       status = 'Available',
+      pax = 0,
       shape = 'Square',
       width,
       height,
@@ -42,6 +43,18 @@ async function addTable(req, res) {
         success: false,
         message: 'Table name/number is required.',
       });
+    }
+
+    let paxCount = 0;
+    if (pax !== undefined && pax !== null && String(pax).trim() !== '') {
+      const parsedPax = parseInt(pax, 10);
+      if (isNaN(parsedPax) || parsedPax < 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Pax count must be a non-negative number.',
+        });
+      }
+      paxCount = parsedPax;
     }
 
     const fid = parseInt(floor_id, 10);
@@ -78,9 +91,9 @@ async function addTable(req, res) {
     }
 
     const [result] = await db.execute(
-      `INSERT INTO tables (floor_id, table_name, status, shape, position_x, position_y, width, height) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [fid, name, tableStatus, tableShape, posX, posY, tWidth, tHeight]
+      `INSERT INTO tables (floor_id, table_name, status, shape, position_x, position_y, width, height, pax) 
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [fid, name, tableStatus, tableShape, posX, posY, tWidth, tHeight, paxCount]
     );
 
     const [newTable] = await db.execute(
@@ -151,6 +164,7 @@ async function getTables(req, res) {
 
     const formatted = tables.map((t) => ({
       ...t,
+      pax: parseInt(t.pax || 0, 10),
       has_active_order: Boolean(t.has_active_order),
       qr_url: `${baseUrl}/?tableId=${t.id}`,
     }));
@@ -202,6 +216,7 @@ async function getTableById(req, res) {
       success: true,
       table: {
         ...rows[0],
+        pax: parseInt(rows[0].pax || 0, 10),
         has_active_order: Boolean(rows[0].has_active_order),
         qr_url: qrTargetUrl,
       },
@@ -277,7 +292,7 @@ async function getTableQR(req, res) {
 async function updateTable(req, res) {
   try {
     const { id } = req.params;
-    const { floor_id, table_name, shape, width, height, position_x, position_y } = req.body;
+    const { floor_id, table_name, shape, width, height, position_x, position_y, pax } = req.body;
 
     if (!table_name || String(table_name).trim() === '') {
       return res.status(400).json({
@@ -298,6 +313,18 @@ async function updateTable(req, res) {
 
     const updateFields = ['table_name = ?'];
     const updateParams = [name];
+
+    if (pax !== undefined && pax !== null && String(pax).trim() !== '') {
+      const parsedPax = parseInt(pax, 10);
+      if (isNaN(parsedPax) || parsedPax < 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Pax count must be a non-negative number.',
+        });
+      }
+      updateFields.push('pax = ?');
+      updateParams.push(parsedPax);
+    }
 
     if (floor_id) {
       const fid = parseInt(floor_id, 10);
@@ -363,6 +390,7 @@ async function updateTable(req, res) {
       message: 'Table updated successfully.',
       table: {
         ...updated[0],
+        pax: parseInt(updated[0].pax || 0, 10),
         qr_url: qrTargetUrl,
       },
     });

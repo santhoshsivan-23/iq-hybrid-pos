@@ -369,6 +369,27 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
     _bytes('${order.orderNumber ?? ''}\n'),
     sep,
 
+    // ── Dine-In Only: Pax Count (Left) & Table Number (Right) directly above Order Receipt title ──
+    if (order.orderType == 'DineIn') ...[
+      _alignLeft,
+      _bytes(
+        '${padLine(
+          'Pax: ${order.pax != null && order.pax! > 0 ? order.pax! : 1}',
+          (order.tableName?.trim() ?? '').isEmpty
+              ? 'Table: -'
+              : ((order.tableName?.trim() ?? '').toLowerCase().startsWith('table')
+                  ? (order.tableName?.trim() ?? '')
+                  : 'Table: ${order.tableName?.trim() ?? ''}'),
+          width,
+        )}\n',
+      ),
+      sep,
+    ] else if (order.orderType == 'QuickSale' || order.orderType == 'Quick Sale') ...[
+      _alignCenter,
+      _bytes('Quick Sale\n'),
+      sep,
+    ],
+
     // ── "Order Receipt" title ──
     _boldOn,
     _bytes('Order Receipt\n'),
@@ -670,8 +691,10 @@ Future<Uint8List> buildKitchenTicketBuffer(ReceiptData receipt) async {
   // A dine-in ticket belongs to a table; a quick sale belongs to a name, and
   // falls back to the order type when the customer gave none.
   final isDineIn = order.orderType == 'DineIn';
+  final tableName = (order.tableName?.isNotEmpty ?? false ? order.tableName! : 'Dine In');
+  final paxSuffix = (order.pax != null && order.pax! > 0) ? ' (${order.pax} Pax)' : '';
   final destination = isDineIn
-      ? (order.tableName?.isNotEmpty ?? false ? order.tableName! : 'Dine In')
+      ? '$tableName$paxSuffix'
       : (order.customerName?.isNotEmpty ?? false
           ? order.customerName!
           : 'Quick Sale');
@@ -803,8 +826,10 @@ Future<Uint8List> buildVoidTicketBuffer(ReceiptData receipt) async {
 
   // ── Destination (Table or Customer / Quick Sale) ──
   final isDineIn = order.orderType == 'DineIn';
+  final tableName = (order.tableName?.isNotEmpty ?? false ? order.tableName! : 'Dine In');
+  final paxSuffix = (order.pax != null && order.pax! > 0) ? ' (${order.pax} Pax)' : '';
   final destination = isDineIn
-      ? (order.tableName?.isNotEmpty ?? false ? order.tableName! : 'Dine In')
+      ? '$tableName$paxSuffix'
       : (order.customerName?.isNotEmpty ?? false
           ? order.customerName!
           : 'Quick Sale');
@@ -911,7 +936,9 @@ Uint8List buildCashDrawerKick() {
 /// Builds an audit slip for manual Cash Movement (Cash In, Cash Out, Safe Drop).
 Uint8List buildCashMovementSlip({
   required String businessName,
+  String? address,
   String? addrLine1,
+  String? addrLine2,
   String? phoneNumber,
   required String slipType,
   required String shiftNumber,
@@ -922,6 +949,7 @@ Uint8List buildCashMovementSlip({
   String? notes,
   DateTime? timestamp,
   String paperSize = PaperSize.mm80,
+  Uint8List? prebuiltLogoEscPos,
 }) {
   final width = charsPerLine[paperSize] ?? 48;
   final sep = _bytes('${'-' * width}\n');
@@ -933,13 +961,16 @@ Uint8List buildCashMovementSlip({
     _init,
     _setLeftMarginZero,
     _alignCenter,
-    if (businessName.isNotEmpty) ...[
+    if (prebuiltLogoEscPos != null && prebuiltLogoEscPos.isNotEmpty) prebuiltLogoEscPos,
+    if (businessName.trim().isNotEmpty) ...[
       _boldOn,
-      _bytes('$businessName\n'),
+      _bytes('${businessName.trim()}\n'),
       _boldOff,
     ],
-    if (addrLine1 != null && addrLine1.isNotEmpty) _bytes('$addrLine1\n'),
-    if (phoneNumber != null && phoneNumber.isNotEmpty) _bytes('Tel: $phoneNumber\n'),
+    if (address != null && address.trim().isNotEmpty) _bytes('${address.trim()}\n'),
+    if (addrLine1 != null && addrLine1.trim().isNotEmpty && addrLine1.trim() != address?.trim()) _bytes('${addrLine1.trim()}\n'),
+    if (addrLine2 != null && addrLine2.trim().isNotEmpty) _bytes('${addrLine2.trim()}\n'),
+    if (phoneNumber != null && phoneNumber.trim().isNotEmpty) _bytes('Tel: ${phoneNumber.trim()}\n'),
     dSep,
     _boldOn,
     _sizeDouble,
@@ -993,11 +1024,17 @@ class ThermalReceiptLine {
 }
 
 /// Converts [lines] into raw ESC/POS thermal printer bytes.
-Uint8List encodeThermalReceiptLines(List<ThermalReceiptLine> lines) {
+Uint8List encodeThermalReceiptLines(
+  List<ThermalReceiptLine> lines, {
+  Uint8List? prebuiltLogoEscPos,
+}) {
   final parts = <Uint8List>[
     _init,
     _setLeftMarginZero,
   ];
+  if (prebuiltLogoEscPos != null && prebuiltLogoEscPos.isNotEmpty) {
+    parts.addAll([_alignCenter, prebuiltLogoEscPos]);
+  }
   ThermalLineAlign? currentAlign;
 
   for (final line in lines) {
@@ -1036,7 +1073,9 @@ List<String> _wrapThermalText(String text, int width) {
 /// Builds the formatted line list for End-of-Shift / Terminal / Today's Z-Report.
 List<ThermalReceiptLine> buildShiftZReportLines({
   required String businessName,
+  String? address,
   String? addrLine1,
+  String? addrLine2,
   String? phoneNumber,
   required Map<String, dynamic> summary,
   String paperSize = PaperSize.mm80,
@@ -1149,12 +1188,16 @@ List<ThermalReceiptLine> buildShiftZReportLines({
   }
 
   final lines = <ThermalReceiptLine>[
-    if (businessName.isNotEmpty)
-      ThermalReceiptLine(businessName, align: ThermalLineAlign.center, bold: true),
-    if (addrLine1 != null && addrLine1.isNotEmpty)
-      ThermalReceiptLine(addrLine1, align: ThermalLineAlign.center),
-    if (phoneNumber != null && phoneNumber.isNotEmpty)
-      ThermalReceiptLine('Tel: $phoneNumber', align: ThermalLineAlign.center),
+    if (businessName.trim().isNotEmpty)
+      ThermalReceiptLine(businessName.trim(), align: ThermalLineAlign.center, bold: true),
+    if (address != null && address.trim().isNotEmpty)
+      ThermalReceiptLine(address.trim(), align: ThermalLineAlign.center),
+    if (addrLine1 != null && addrLine1.trim().isNotEmpty && addrLine1.trim() != address?.trim())
+      ThermalReceiptLine(addrLine1.trim(), align: ThermalLineAlign.center),
+    if (addrLine2 != null && addrLine2.trim().isNotEmpty)
+      ThermalReceiptLine(addrLine2.trim(), align: ThermalLineAlign.center),
+    if (phoneNumber != null && phoneNumber.trim().isNotEmpty)
+      ThermalReceiptLine('Tel: ${phoneNumber.trim()}', align: ThermalLineAlign.center),
     ThermalReceiptLine(dSep, align: ThermalLineAlign.center, isSeparator: true),
     ThermalReceiptLine(
       isTerminalReport ? 'TERMINAL Z-REPORT' : '*** SHIFT Z-REPORT ***',
@@ -1549,30 +1592,38 @@ List<ThermalReceiptLine> buildShiftZReportLines({
 /// Builds the full End-of-Shift Z-Report thermal slip.
 Uint8List buildShiftZReport({
   required String businessName,
+  String? address,
   String? addrLine1,
+  String? addrLine2,
   String? phoneNumber,
   required Map<String, dynamic> summary,
   String paperSize = PaperSize.mm80,
   bool includeDetailedRevenue = false,
   bool isTodaysReport = false,
+  Uint8List? prebuiltLogoEscPos,
 }) {
   return encodeThermalReceiptLines(
     buildShiftZReportLines(
       businessName: businessName,
+      address: address,
       addrLine1: addrLine1,
+      addrLine2: addrLine2,
       phoneNumber: phoneNumber,
       summary: summary,
       paperSize: paperSize,
       includeDetailedRevenue: includeDetailedRevenue,
       isTodaysReport: isTodaysReport,
     ),
+    prebuiltLogoEscPos: prebuiltLogoEscPos,
   );
 }
 
 /// Builds formatted lines for Product Report grouped by category.
 List<ThermalReceiptLine> buildProductReportLines({
   required String businessName,
+  String? address,
   String? addrLine1,
+  String? addrLine2,
   String? phoneNumber,
   required String targetDate,
   required List<Map<String, dynamic>> categories,
@@ -1602,12 +1653,16 @@ List<ThermalReceiptLine> buildProductReportLines({
   final totalProductSales = parseNum(summary['total_product_sales']);
 
   final lines = <ThermalReceiptLine>[
-    if (businessName.isNotEmpty)
-      ThermalReceiptLine(businessName, align: ThermalLineAlign.center, bold: true),
-    if (addrLine1 != null && addrLine1.isNotEmpty)
-      ThermalReceiptLine(addrLine1, align: ThermalLineAlign.center),
-    if (phoneNumber != null && phoneNumber.isNotEmpty)
-      ThermalReceiptLine('Tel: $phoneNumber', align: ThermalLineAlign.center),
+    if (businessName.trim().isNotEmpty)
+      ThermalReceiptLine(businessName.trim(), align: ThermalLineAlign.center, bold: true),
+    if (address != null && address.trim().isNotEmpty)
+      ThermalReceiptLine(address.trim(), align: ThermalLineAlign.center),
+    if (addrLine1 != null && addrLine1.trim().isNotEmpty && addrLine1.trim() != address?.trim())
+      ThermalReceiptLine(addrLine1.trim(), align: ThermalLineAlign.center),
+    if (addrLine2 != null && addrLine2.trim().isNotEmpty)
+      ThermalReceiptLine(addrLine2.trim(), align: ThermalLineAlign.center),
+    if (phoneNumber != null && phoneNumber.trim().isNotEmpty)
+      ThermalReceiptLine('Tel: ${phoneNumber.trim()}', align: ThermalLineAlign.center),
     ThermalReceiptLine(dSep, align: ThermalLineAlign.center, isSeparator: true),
     const ThermalReceiptLine(
       'PRODUCT REPORT',
@@ -1780,18 +1835,23 @@ List<ThermalReceiptLine> buildProductReportLines({
 /// Builds ESC/POS thermal print bytes for Product Report.
 Uint8List buildProductReport({
   required String businessName,
+  String? address,
   String? addrLine1,
+  String? addrLine2,
   String? phoneNumber,
   required String targetDate,
   required List<Map<String, dynamic>> categories,
   required Map<String, dynamic> summary,
   String paperSize = PaperSize.mm80,
   String? printedAt,
+  Uint8List? prebuiltLogoEscPos,
 }) {
   return encodeThermalReceiptLines(
     buildProductReportLines(
       businessName: businessName,
+      address: address,
       addrLine1: addrLine1,
+      addrLine2: addrLine2,
       phoneNumber: phoneNumber,
       targetDate: targetDate,
       categories: categories,
@@ -1799,6 +1859,7 @@ Uint8List buildProductReport({
       paperSize: paperSize,
       printedAt: printedAt,
     ),
+    prebuiltLogoEscPos: prebuiltLogoEscPos,
   );
 }
 
@@ -1808,7 +1869,9 @@ Uint8List buildProductReport({
 /// a single overall summary at the bottom (Total Qty, Total Return Qty, Sub Total).
 List<ThermalReceiptLine> buildCategoryReportLines({
   required String businessName,
+  String? address,
   String? addrLine1,
+  String? addrLine2,
   String? phoneNumber,
   required String targetDate,
   required List<Map<String, dynamic>> categories,
@@ -1859,12 +1922,16 @@ List<ThermalReceiptLine> buildCategoryReportLines({
   }
 
   final lines = <ThermalReceiptLine>[
-    if (businessName.isNotEmpty)
-      ThermalReceiptLine(businessName, align: ThermalLineAlign.center, bold: true),
-    if (addrLine1 != null && addrLine1.isNotEmpty)
-      ThermalReceiptLine(addrLine1, align: ThermalLineAlign.center),
-    if (phoneNumber != null && phoneNumber.isNotEmpty)
-      ThermalReceiptLine('Tel: $phoneNumber', align: ThermalLineAlign.center),
+    if (businessName.trim().isNotEmpty)
+      ThermalReceiptLine(businessName.trim(), align: ThermalLineAlign.center, bold: true),
+    if (address != null && address.trim().isNotEmpty)
+      ThermalReceiptLine(address.trim(), align: ThermalLineAlign.center),
+    if (addrLine1 != null && addrLine1.trim().isNotEmpty && addrLine1.trim() != address?.trim())
+      ThermalReceiptLine(addrLine1.trim(), align: ThermalLineAlign.center),
+    if (addrLine2 != null && addrLine2.trim().isNotEmpty)
+      ThermalReceiptLine(addrLine2.trim(), align: ThermalLineAlign.center),
+    if (phoneNumber != null && phoneNumber.trim().isNotEmpty)
+      ThermalReceiptLine('Tel: ${phoneNumber.trim()}', align: ThermalLineAlign.center),
     ThermalReceiptLine(dSep, align: ThermalLineAlign.center, isSeparator: true),
     const ThermalReceiptLine(
       'CATEGORY REPORT',
@@ -1960,18 +2027,23 @@ List<ThermalReceiptLine> buildCategoryReportLines({
 /// Builds ESC/POS thermal print bytes for Category Report.
 Uint8List buildCategoryReport({
   required String businessName,
+  String? address,
   String? addrLine1,
+  String? addrLine2,
   String? phoneNumber,
   required String targetDate,
   required List<Map<String, dynamic>> categories,
   required Map<String, dynamic> summary,
   String paperSize = PaperSize.mm80,
   String? printedAt,
+  Uint8List? prebuiltLogoEscPos,
 }) {
   return encodeThermalReceiptLines(
     buildCategoryReportLines(
       businessName: businessName,
+      address: address,
       addrLine1: addrLine1,
+      addrLine2: addrLine2,
       phoneNumber: phoneNumber,
       targetDate: targetDate,
       categories: categories,
@@ -1979,13 +2051,16 @@ Uint8List buildCategoryReport({
       paperSize: paperSize,
       printedAt: printedAt,
     ),
+    prebuiltLogoEscPos: prebuiltLogoEscPos,
   );
 }
 
 /// Builds formatted lines for Hourly Report (only hours with recorded sales).
 List<ThermalReceiptLine> buildHourlyReportLines({
   required String businessName,
+  String? address,
   String? addrLine1,
+  String? addrLine2,
   String? phoneNumber,
   required String targetDate,
   required List<Map<String, dynamic>> hours,
@@ -2013,12 +2088,16 @@ List<ThermalReceiptLine> buildHourlyReportLines({
   final nowStr = printedAt ?? DateTime.now().toString().substring(0, 16);
 
   final lines = <ThermalReceiptLine>[
-    if (businessName.isNotEmpty)
-      ThermalReceiptLine(businessName, align: ThermalLineAlign.center, bold: true),
-    if (addrLine1 != null && addrLine1.isNotEmpty)
-      ThermalReceiptLine(addrLine1, align: ThermalLineAlign.center),
-    if (phoneNumber != null && phoneNumber.isNotEmpty)
-      ThermalReceiptLine('Tel: $phoneNumber', align: ThermalLineAlign.center),
+    if (businessName.trim().isNotEmpty)
+      ThermalReceiptLine(businessName.trim(), align: ThermalLineAlign.center, bold: true),
+    if (address != null && address.trim().isNotEmpty)
+      ThermalReceiptLine(address.trim(), align: ThermalLineAlign.center),
+    if (addrLine1 != null && addrLine1.trim().isNotEmpty && addrLine1.trim() != address?.trim())
+      ThermalReceiptLine(addrLine1.trim(), align: ThermalLineAlign.center),
+    if (addrLine2 != null && addrLine2.trim().isNotEmpty)
+      ThermalReceiptLine(addrLine2.trim(), align: ThermalLineAlign.center),
+    if (phoneNumber != null && phoneNumber.trim().isNotEmpty)
+      ThermalReceiptLine('Tel: ${phoneNumber.trim()}', align: ThermalLineAlign.center),
     ThermalReceiptLine(dSep, align: ThermalLineAlign.center, isSeparator: true),
     const ThermalReceiptLine(
       'HOURLY REPORT',
@@ -2098,18 +2177,23 @@ List<ThermalReceiptLine> buildHourlyReportLines({
 /// Builds ESC/POS thermal print bytes for Hourly Report.
 Uint8List buildHourlyReport({
   required String businessName,
+  String? address,
   String? addrLine1,
+  String? addrLine2,
   String? phoneNumber,
   required String targetDate,
   required List<Map<String, dynamic>> hours,
   required Map<String, dynamic> summary,
   String paperSize = PaperSize.mm80,
   String? printedAt,
+  Uint8List? prebuiltLogoEscPos,
 }) {
   return encodeThermalReceiptLines(
     buildHourlyReportLines(
       businessName: businessName,
+      address: address,
       addrLine1: addrLine1,
+      addrLine2: addrLine2,
       phoneNumber: phoneNumber,
       targetDate: targetDate,
       hours: hours,
@@ -2117,18 +2201,22 @@ Uint8List buildHourlyReport({
       paperSize: paperSize,
       printedAt: printedAt,
     ),
+    prebuiltLogoEscPos: prebuiltLogoEscPos,
   );
 }
 
 /// Builds thermal print bytes for Daily Consolidated Cash Report across all shifts for a date.
 Uint8List buildDailyConsolidatedReport({
   required String businessName,
+  String? address,
   String? addrLine1,
+  String? addrLine2,
   String? phoneNumber,
   required String targetDate,
   required Map<String, dynamic> summary,
   required List<dynamic> shifts,
   String paperSize = PaperSize.mm80,
+  Uint8List? prebuiltLogoEscPos,
 }) {
   final width = charsPerLine[paperSize] ?? 48;
   final sep = _bytes('${'-' * width}\n');
@@ -2193,13 +2281,16 @@ Uint8List buildDailyConsolidatedReport({
     _init,
     _setLeftMarginZero,
     _alignCenter,
-    if (businessName.isNotEmpty) ...[
+    if (prebuiltLogoEscPos != null && prebuiltLogoEscPos.isNotEmpty) prebuiltLogoEscPos,
+    if (businessName.trim().isNotEmpty) ...[
       _boldOn,
-      _bytes('$businessName\n'),
+      _bytes('${businessName.trim()}\n'),
       _boldOff,
     ],
-    if (addrLine1 != null && addrLine1.isNotEmpty) _bytes('$addrLine1\n'),
-    if (phoneNumber != null && phoneNumber.isNotEmpty) _bytes('Tel: $phoneNumber\n'),
+    if (address != null && address.trim().isNotEmpty) _bytes('${address.trim()}\n'),
+    if (addrLine1 != null && addrLine1.trim().isNotEmpty && addrLine1.trim() != address?.trim()) _bytes('${addrLine1.trim()}\n'),
+    if (addrLine2 != null && addrLine2.trim().isNotEmpty) _bytes('${addrLine2.trim()}\n'),
+    if (phoneNumber != null && phoneNumber.trim().isNotEmpty) _bytes('Tel: ${phoneNumber.trim()}\n'),
     dSep,
     _boldOn,
     _sizeDouble,

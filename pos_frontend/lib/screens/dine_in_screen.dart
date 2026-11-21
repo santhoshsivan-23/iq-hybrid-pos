@@ -36,6 +36,7 @@ import '../widgets/smart_order_qr_dialog.dart';
 
 import '../models/product_modifier_model.dart';
 import '../models/receipt_model.dart';
+import '../widgets/table_pax_selection_dialog.dart';
 
 // ══════════════════════════════════════════════════════
 //  CART ITEM MODEL
@@ -141,6 +142,7 @@ class _TableCartState {
   String? customerPhone;
   double? customerCredits;
   int? customerPoints;
+  int? pax;
 
   bool get isMovedToKitchenIn => activeOrderId != null && activeOrderId! > 0;
 
@@ -640,6 +642,7 @@ class _DineInScreenState extends State<DineInScreen>
   Future<void> _openTableCart(
     TableModel table, {
     bool reopenIfClosed = true,
+    int? initialPax,
   }) async {
     // Load existing KitchenIn order for this table (if any)
     final existing = await OrderService.instance.getActiveOrderForTable(
@@ -656,6 +659,11 @@ class _DineInScreenState extends State<DineInScreen>
           ? AppConstants.parseInt(existing['id'])
           : null;
       state.activeOrderNumber = existing['order_number'] as String?;
+      final rawPax = existing['pax'];
+      final existingPax = rawPax != null ? AppConstants.parseInt(rawPax) : null;
+      state.pax = (existingPax != null && existingPax > 0)
+          ? existingPax
+          : (initialPax ?? state.pax ?? (table.pax > 0 ? table.pax : 1));
       state.customerId = existing['customer_id'] != null
           ? AppConstants.parseInt(existing['customer_id'])
           : null;
@@ -749,9 +757,44 @@ class _DineInScreenState extends State<DineInScreen>
       state.customerCredits = null;
       state.customerPoints = null;
       state.serverHadCoupon = false;
+      state.pax = initialPax ?? state.pax ?? (table.pax > 0 ? table.pax : 1);
+    }
+
+    if (table.pax > 0 && (state.pax ?? 0) > table.pax) {
+      state.pax = table.pax;
+    }
+    if ((state.pax ?? 0) < 1) {
+      state.pax = 1;
     }
 
     setState(() => _cartTable = table);
+  }
+
+  /// Handles user tapping on a Dine-In table.
+  /// If the table already has an active order (occupied), opens it directly.
+  /// If Available, shows the TablePaxSelectionDialog to configure pax count before opening.
+  Future<void> _handleTableTap(TableModel table) async {
+    if (table.isInKitchen) {
+      await _openTableCart(table);
+      return;
+    }
+
+    final currentPax = _tableCartMap[table.id]?.pax ?? (table.pax > 0 ? table.pax : 1);
+    final selectedPax = await showDialog<int>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => TablePaxSelectionDialog(
+        tableName: table.tableName,
+        floorName: table.floorName ?? _selectedFloor?.name,
+        tablePax: table.pax,
+        initialPax: currentPax,
+        isEditing: false,
+      ),
+    );
+
+    if (selectedPax != null && mounted) {
+      await _openTableCart(table, initialPax: selectedPax);
+    }
   }
 
   /// Rebuilds a line's chosen extras from the name the order stored.
@@ -1859,6 +1902,7 @@ class _DineInScreenState extends State<DineInScreen>
       floorName: table.floorName,
       tableId: table.id,
       tableName: table.tableName,
+      pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
       customerId: cartState.customerId,
       customerName: cartState.customerName,
       customerPhone: cartState.customerPhone,
@@ -2261,6 +2305,7 @@ class _DineInScreenState extends State<DineInScreen>
         OrderService.statusCompleted,
         paymentMethod: selectedPaymentMethod,
         splitPayments: splitPayments,
+        pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
         discountType: cartState.discountType,
         discountValue: cartState.discountValue,
         couponId: cartState.appliedCoupon?.id,
@@ -2287,6 +2332,7 @@ class _DineInScreenState extends State<DineInScreen>
         floorName: table.floorName,
         tableId: table.id,
         tableName: table.tableName,
+        pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
         customerId: cartState.customerId,
         customerName: cartState.customerName,
         customerPhone: cartState.customerPhone,
@@ -2367,6 +2413,7 @@ class _DineInScreenState extends State<DineInScreen>
         OrderService.statusCompleted,
         paymentMethod: selectedPaymentMethod,
         splitPayments: splitPayments,
+        pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
         discountType: cartState.discountType,
         discountValue: cartState.discountValue,
         couponId: cartState.appliedCoupon?.id,
@@ -2467,6 +2514,7 @@ class _DineInScreenState extends State<DineInScreen>
         createdAt: DateTime.now(),
         orderType: OrderService.typeDineIn,
         tableName: table.tableName,
+        pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
         paymentMethod: selectedPaymentMethod,
         splitPayments: splitPayments,
         couponName: couponName,
@@ -3319,7 +3367,7 @@ class _DineInScreenState extends State<DineInScreen>
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: () => _openTableCart(table),
+        onTap: () => _handleTableTap(table),
         onLongPress: () => _showTableActionDialog(table),
         customBorder: isCircle
             ? const CircleBorder()
@@ -3345,16 +3393,34 @@ class _DineInScreenState extends State<DineInScreen>
           child: Center(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              child: Text(
-                table.tableName,
-                textAlign: TextAlign.center,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.inter(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                  color: AppConstants.posTextDark,
-                ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    table.tableName,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posTextDark,
+                    ),
+                  ),
+                  if (table.pax > 0) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      '${table.pax} Pax',
+                      textAlign: TextAlign.center,
+                      style: GoogleFonts.inter(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: statusColor,
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
           ),
@@ -3397,7 +3463,7 @@ class _DineInScreenState extends State<DineInScreen>
         : 0;
 
     return GestureDetector(
-      onTap: () => _openTableCart(table),
+      onTap: () => _handleTableTap(table),
       onLongPress: () => _showTableActionDialog(table),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
@@ -3454,12 +3520,37 @@ class _DineInScreenState extends State<DineInScreen>
                     ),
                   ),
                   const SizedBox(height: 4),
-                  Text(
-                    'ID: #${table.id}',
-                    style: GoogleFonts.inter(
-                      fontSize: 11,
-                      color: AppConstants.posTextLight,
-                    ),
+                  Row(
+                    children: [
+                      Text(
+                        'ID: #${table.id}',
+                        style: GoogleFonts.inter(
+                          fontSize: 11,
+                          color: AppConstants.posTextLight,
+                        ),
+                      ),
+                      if (table.pax > 0) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF1F5F9),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            '${table.pax} Pax',
+                            style: GoogleFonts.inter(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: AppConstants.posTextDark,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                   const Spacer(),
                   Container(
@@ -4286,13 +4377,67 @@ class _DineInScreenState extends State<DineInScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        table.tableName,
-                        style: GoogleFonts.inter(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w800,
-                          color: AppConstants.posGreen,
-                        ),
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              table.tableName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.inter(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                                color: AppConstants.posGreen,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          InkWell(
+                            onTap: () async {
+                              final updatedPax = await showDialog<int>(
+                                context: context,
+                                builder: (_) => TablePaxSelectionDialog(
+                                  tableName: table.tableName,
+                                  floorName: table.floorName ?? _selectedFloor?.name,
+                                  tablePax: table.pax,
+                                  initialPax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
+                                  isEditing: true,
+                                ),
+                              );
+                              if (updatedPax != null && mounted) {
+                                setState(() {
+                                  cartState.pax = updatedPax;
+                                });
+                              }
+                            },
+                            borderRadius: BorderRadius.circular(6),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: AppConstants.posGreenBorder),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.people_outline, size: 13, color: AppConstants.posGreenDark),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '${cartState.pax ?? (table.pax > 0 ? table.pax : 1)} Pax',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppConstants.posGreenDark,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 3),
+                                  const Icon(Icons.edit_outlined, size: 11, color: AppConstants.posGreenDark),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                       Text(
                         '${table.floorName ?? ""}  •  ID: #${table.id}',

@@ -33,6 +33,13 @@ class SettingsService {
   static const String kDineInViewGrid = 'grid';
   static const String kDineInViewFloorPlan = 'floor_plan';
 
+  // ── View Orders Configuration Keys ───────────────────────────────
+  static const String prefViewOrdersModeKey = 'configured_view_orders_mode';
+  static const String kViewOrdersModeIndividual = 'individual';
+  static const String kViewOrdersModeCommon = 'common';
+  String _cachedViewOrdersMode = kViewOrdersModeIndividual;
+  String get cachedViewOrdersMode => _cachedViewOrdersMode;
+
   // ── Round-Off Configuration Keys ─────────────────────────────────
   static const String prefRoundOffEnabledKey = 'configured_round_off_enabled';
   static const String prefRoundOffTypeKey = 'configured_round_off_type';
@@ -228,6 +235,11 @@ class SettingsService {
   final ValueNotifier<int> syncRevision = ValueNotifier<int>(0);
 
   Future<Map<String, dynamic>>? _syncInFlight;
+
+  /// For unit testing only: resets the in-flight deduplication future.
+  void resetSyncInFlight() {
+    _syncInFlight = null;
+  }
 
   /// Get tax percentage from local cache (default 5.0%) without hitting the network
   Future<double> getTaxPercentage() async {
@@ -682,6 +694,62 @@ class SettingsService {
     } catch (_) {
       return true; // Still saved locally
     }
+  }
+
+  /// Get View Orders navigation mode ('individual' or 'common', default 'individual')
+  Future<String> getViewOrdersMode() async {
+    // 1. Try SQLite first
+    final sqliteVal = await _getSqliteValue('view_orders_mode');
+    if (sqliteVal != null &&
+        (sqliteVal == kViewOrdersModeIndividual || sqliteVal == kViewOrdersModeCommon)) {
+      _cachedViewOrdersMode = sqliteVal;
+      return sqliteVal;
+    }
+
+    // 2. Try SharedPreferences
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final mode = prefs.getString(prefViewOrdersModeKey);
+      if (mode != null &&
+          (mode == kViewOrdersModeIndividual || mode == kViewOrdersModeCommon)) {
+        _cachedViewOrdersMode = mode;
+        return mode;
+      }
+    } catch (_) {}
+
+    _cachedViewOrdersMode = kViewOrdersModeIndividual;
+    return kViewOrdersModeIndividual; // Default
+  }
+
+  /// Save View Orders navigation mode ('individual' or 'common')
+  Future<bool> setViewOrdersMode(String mode) async {
+    if (mode != kViewOrdersModeIndividual && mode != kViewOrdersModeCommon) return false;
+    _cachedViewOrdersMode = mode;
+
+    // 1. Save to SQLite
+    await _setSqliteValue('view_orders_mode', mode);
+
+    // 2. Save to SharedPreferences
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(prefViewOrdersModeKey, mode);
+    } catch (_) {}
+
+    // 3. Post to backend if online
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+      await client.post(
+        uri,
+        headers: AppConstants.jsonHeaders,
+        body: jsonEncode({
+          'setting_key': 'view_orders_mode',
+          'setting_value': mode,
+        }),
+      ).timeout(const Duration(seconds: 5));
+    } catch (_) {}
+
+    syncRevision.value++;
+    return true;
   }
 
   /// Get register with password setting (default false)
@@ -1418,6 +1486,16 @@ class SettingsService {
       try {
         await prefs?.setString(prefSyncedSettingsJsonKey, jsonEncode(settingsObj));
       } catch (_) {}
+      if (settingsObj.containsKey('view_orders_mode')) {
+        final mode = settingsObj['view_orders_mode']?.toString();
+        if (mode == kViewOrdersModeIndividual || mode == kViewOrdersModeCommon) {
+          _cachedViewOrdersMode = mode!;
+          await _setSqliteValue('view_orders_mode', mode);
+          try {
+            await prefs?.setString(prefViewOrdersModeKey, mode);
+          } catch (_) {}
+        }
+      }
     }
 
     if (tax != null) {

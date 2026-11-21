@@ -140,6 +140,21 @@ class ProductRepository {
   Future<ProductModel?> findCachedByScanCode(String businessId, String code) =>
       _guard<ProductModel?>(() => cache.findByScanCode(businessId, code), 'scan lookup');
 
+  /// Searches products stored locally in SQLite cache by query matching name, SKU, or barcode.
+  ///
+  /// No network or API calls, ever.
+  Future<List<ProductModel>> searchCachedProducts(
+    String businessId,
+    String query, {
+    int limit = 50,
+  }) async {
+    final results = await _guard<List<ProductModel>>(
+      () => cache.searchProducts(businessId, query, limit: limit),
+      'search products',
+    );
+    return results ?? const [];
+  }
+
   /// Whether the catalogue will survive a restart on this device.
   bool get isCachePersistent => cache.isPersistent;
 

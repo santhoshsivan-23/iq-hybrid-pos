@@ -5,7 +5,10 @@ const {
   loginSuperAdmin,
   getDashboardOverview,
   getBusinesses,
+  getBusinessById,
   updateBusinessStatus,
+  updateBusinessModules,
+  updateBusinessRenewal,
 } = require('../controllers/superAdminController');
 const { requireSuperAdmin } = require('../middleware/superAdminMiddleware');
 
@@ -29,7 +32,11 @@ router.get('/email-settings/oauth/callback', handleOAuthCallback);
 // Protected routes (Super Admin only)
 router.get('/overview', requireSuperAdmin, getDashboardOverview);
 router.get('/businesses', requireSuperAdmin, getBusinesses);
+router.get('/businesses/:id', requireSuperAdmin, getBusinessById);
 router.patch('/businesses/:id/status', requireSuperAdmin, updateBusinessStatus);
+router.patch('/businesses/:id/modules', requireSuperAdmin, updateBusinessModules);
+router.patch('/businesses/:id/renewal', requireSuperAdmin, updateBusinessRenewal);
+router.put('/businesses/:id/renewal', requireSuperAdmin, updateBusinessRenewal);
 router.get('/email-settings', requireSuperAdmin, getAllEmailConfigs);
 router.get('/email-settings/:business_id', requireSuperAdmin, getEmailConfig);
 router.post('/email-settings', requireSuperAdmin, saveEmailConfig);
