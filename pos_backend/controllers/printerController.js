@@ -9,16 +9,18 @@ const db = require('../config/db');
  * 4. Business ID from users table (Admin)
  * 5. Default fallback '100'
  */
-async function resolveBusinessId(req) {
-  if (req.user && req.user.business_id) {
+function resolveBusinessId(req) {
+  if (req.query && req.query.business_id && String(req.query.business_id).trim()) {
+    return String(req.query.business_id).trim();
+  }
+  if (req.headers && req.headers['x-business-id'] && String(req.headers['x-business-id']).trim()) {
+    return String(req.headers['x-business-id']).trim();
+  }
+  if (req.user && req.user.business_id && String(req.user.business_id).trim()) {
     return String(req.user.business_id).trim();
   }
-  const fromParam =
-    (req.query && req.query.business_id) ||
-    (req.body && req.body.business_id) ||
-    (req.headers && req.headers['x-business-id']);
-  if (fromParam && String(fromParam).trim()) {
-    return String(fromParam).trim();
+  if (req.body && req.body.business_id && String(req.body.business_id).trim()) {
+    return String(req.body.business_id).trim();
   }
   const authHeader = (req.headers && req.headers.authorization) || '';
   if (authHeader.startsWith('Bearer ')) {
@@ -30,15 +32,7 @@ async function resolveBusinessId(req) {
       }
     } catch (_) { }
   }
-  try {
-    const [rows] = await db.execute(
-      "SELECT business_id FROM users WHERE role = 'Admin' AND business_id IS NOT NULL AND business_id != '' LIMIT 1"
-    );
-    if (rows.length > 0 && rows[0].business_id) {
-      return String(rows[0].business_id).trim();
-    }
-  } catch (_) { }
-  return '100';
+  return null;
 }
 
 function parseIdArray(raw) {
@@ -97,19 +91,32 @@ function formatPrinter(row) {
 // GET /api/printers
 async function getPrinters(req, res) {
   try {
-    const businessId = await resolveBusinessId(req);
-    const [rows] = await db.execute(
-      `SELECT p.*,
-              pg.name AS printer_group_name,
-              pg.assignment_type,
-              pg.category_ids,
-              pg.product_ids
-       FROM printers p
-       LEFT JOIN printer_groups pg ON p.printer_group_id = pg.id
-       WHERE p.business_id = ? AND p.connection_type = 'lan'
-       ORDER BY p.is_default DESC, p.printer_name ASC`,
-      [businessId]
-    );
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'business_id is required to fetch printers.',
+      });
+    }
+
+    let query = `SELECT p.*,
+                        pg.name AS printer_group_name,
+                        pg.assignment_type,
+                        pg.category_ids,
+                        pg.product_ids
+                 FROM printers p
+                 LEFT JOIN printer_groups pg ON p.printer_group_id = pg.id
+                 WHERE p.business_id = ?`;
+    const params = [businessId];
+
+    if (req.query && req.query.connection_type && String(req.query.connection_type).trim()) {
+      query += ` AND p.connection_type = ?`;
+      params.push(String(req.query.connection_type).trim().toLowerCase());
+    }
+
+    query += ` ORDER BY p.is_default DESC, p.printer_name ASC`;
+
+    const [rows] = await db.execute(query, params);
 
     return res.status(200).json({
       success: true,
@@ -121,7 +128,51 @@ async function getPrinters(req, res) {
     console.error('getPrinters error:', error);
     return res.status(500).json({
       success: false,
-      message: 'Failed to retrieve LAN printers.',
+      message: 'Failed to retrieve printers.',
+    });
+  }
+}
+
+// GET /api/printers/:id
+async function getPrinterById(req, res) {
+  try {
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'business_id is required to fetch printer details.',
+      });
+    }
+    const { id } = req.params;
+    const [rows] = await db.execute(
+      `SELECT p.*,
+              pg.name AS printer_group_name,
+              pg.assignment_type,
+              pg.category_ids,
+              pg.product_ids
+       FROM printers p
+       LEFT JOIN printer_groups pg ON p.printer_group_id = pg.id
+       WHERE p.id = ? AND p.business_id = ?`,
+      [id, businessId]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Printer not found or belongs to another business.',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      business_id: businessId,
+      printer: formatPrinter(rows[0]),
+    });
+  } catch (error) {
+    console.error('getPrinterById error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to retrieve printer.',
     });
   }
 }
@@ -129,9 +180,17 @@ async function getPrinters(req, res) {
 // POST /api/printers
 async function addPrinter(req, res) {
   try {
-    const businessId = await resolveBusinessId(req);
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'business_id is required to add a printer.',
+      });
+    }
+
     const {
       printer_name,
+      connection_type = 'lan',
       ip_address,
       port = 9100,
       paper_size = 'mm80',
@@ -153,16 +212,37 @@ async function addPrinter(req, res) {
     if (!printer_name || String(printer_name).trim() === '') {
       return res.status(400).json({ success: false, message: 'Printer name is required.' });
     }
-    if (!ip_address || String(ip_address).trim() === '') {
-      return res.status(400).json({ success: false, message: 'IP address is required for LAN printers.' });
+
+    const connType = String(connection_type || 'lan').trim().toLowerCase();
+    let cleanIp = String(ip_address || '').trim();
+    if (connType === 'lan' || connType === 'wifi') {
+      if (!cleanIp) {
+        return res.status(400).json({ success: false, message: 'IP address is required for LAN/Wi-Fi printers.' });
+      }
+    } else {
+      if (!cleanIp) {
+        cleanIp = connType.toUpperCase();
+      }
     }
 
-    const cleanIp = String(ip_address).trim();
     const cleanPort = parseInt(port, 10) || 9100;
     const isDef = is_default ? 1 : 0;
     const cleanGroupId = (printer_group_id != null && !isNaN(parseInt(printer_group_id, 10)) && parseInt(printer_group_id, 10) > 0)
       ? parseInt(printer_group_id, 10)
       : null;
+
+    if (cleanGroupId) {
+      const [pgRows] = await db.execute(
+        'SELECT id FROM printer_groups WHERE id = ? AND business_id = ?',
+        [cleanGroupId, businessId]
+      );
+      if (pgRows.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'The selected printer group does not belong to your business.',
+        });
+      }
+    }
 
     if (isDef === 1) {
       await db.execute('UPDATE printers SET is_default = 0 WHERE business_id = ?', [businessId]);
@@ -173,9 +253,10 @@ async function addPrinter(req, res) {
         business_id, printer_name, connection_type, ip_address, port, paper_size,
         is_enabled, is_default, order_receipt_enabled, kitchen_receipt_enabled, print_reports,
         store_logo_path, addr_line1, addr_line2, addr_line3, addr_line4, phone_number, business_name, printer_group_id
-      ) VALUES (?, ?, 'lan', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON DUPLICATE KEY UPDATE
         printer_name = VALUES(printer_name),
+        connection_type = VALUES(connection_type),
         paper_size = VALUES(paper_size),
         is_enabled = VALUES(is_enabled),
         is_default = VALUES(is_default),
@@ -194,6 +275,7 @@ async function addPrinter(req, res) {
       [
         businessId,
         String(printer_name).trim(),
+        connType,
         cleanIp,
         cleanPort,
         paper_size || 'mm80',
@@ -228,21 +310,21 @@ async function addPrinter(req, res) {
               pg.product_ids
        FROM printers p
        LEFT JOIN printer_groups pg ON p.printer_group_id = pg.id
-       WHERE p.id = ?`,
-      [insertedId]
+       WHERE p.id = ? AND p.business_id = ?`,
+      [insertedId, businessId]
     );
     const saved = savedRows.length > 0 ? formatPrinter(savedRows[0]) : null;
 
     return res.status(201).json({
       success: true,
-      message: 'LAN printer saved successfully.',
+      message: 'Printer saved successfully.',
       printer: saved,
     });
   } catch (error) {
     console.error('addPrinter error:', error);
     return res.status(500).json({
       success: false,
-      message: 'Failed to save LAN printer.',
+      message: 'Failed to save printer.',
     });
   }
 }
@@ -250,10 +332,17 @@ async function addPrinter(req, res) {
 // PUT /api/printers/:id
 async function updatePrinter(req, res) {
   try {
-    const businessId = await resolveBusinessId(req);
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'business_id is required to update a printer.',
+      });
+    }
     const { id } = req.params;
     const {
       printer_name,
+      connection_type = 'lan',
       ip_address,
       port = 9100,
       paper_size = 'mm80',
@@ -278,21 +367,67 @@ async function updatePrinter(req, res) {
     );
 
     if (existing.length === 0) {
-      return res.status(404).json({ success: false, message: 'Printer not found.' });
+      return res.status(404).json({ success: false, message: 'Printer not found or belongs to another business.' });
     }
 
+    if (!printer_name || String(printer_name).trim() === '') {
+      return res.status(400).json({ success: false, message: 'Printer name is required.' });
+    }
+
+    const connType = String(connection_type || existing[0].connection_type || 'lan').trim().toLowerCase();
+    let cleanIp = String(ip_address !== undefined ? ip_address : existing[0].ip_address || '').trim();
+    if (connType === 'lan' || connType === 'wifi') {
+      if (!cleanIp) {
+        return res.status(400).json({ success: false, message: 'IP address is required for LAN/Wi-Fi printers.' });
+      }
+    } else {
+      if (!cleanIp) {
+        cleanIp = connType.toUpperCase();
+      }
+    }
+
+    const cleanPort = parseInt(port, 10) || 9100;
     const isDef = is_default ? 1 : 0;
+
+    // Check IP/port collision within same business if IP or port changed
+    if (cleanIp && (cleanIp !== existing[0].ip_address || cleanPort !== existing[0].port)) {
+      const [clash] = await db.execute(
+        'SELECT id FROM printers WHERE business_id = ? AND ip_address = ? AND port = ? AND id != ?',
+        [businessId, cleanIp, cleanPort, id]
+      );
+      if (clash.length > 0) {
+        return res.status(400).json({
+          success: false,
+          message: `Another printer is already configured with IP "${cleanIp}" on port ${cleanPort}.`,
+        });
+      }
+    }
+
     if (isDef === 1) {
       await db.execute('UPDATE printers SET is_default = 0 WHERE business_id = ? AND id != ?', [businessId, id]);
     }
 
-    const cleanGroupId = (printer_group_id !== undefined)
+    let cleanGroupId = (printer_group_id !== undefined)
       ? (printer_group_id != null && !isNaN(parseInt(printer_group_id, 10)) && parseInt(printer_group_id, 10) > 0 ? parseInt(printer_group_id, 10) : null)
       : existing[0].printer_group_id;
+
+    if (cleanGroupId) {
+      const [pgRows] = await db.execute(
+        'SELECT id FROM printer_groups WHERE id = ? AND business_id = ?',
+        [cleanGroupId, businessId]
+      );
+      if (pgRows.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'The selected printer group does not belong to your business.',
+        });
+      }
+    }
 
     await db.execute(
       `UPDATE printers SET
         printer_name = ?,
+        connection_type = ?,
         ip_address = ?,
         port = ?,
         paper_size = ?,
@@ -313,21 +448,22 @@ async function updatePrinter(req, res) {
       WHERE id = ? AND business_id = ?`,
       [
         String(printer_name || '').trim(),
-        String(ip_address || '').trim(),
-        parseInt(port, 10) || 9100,
+        connType,
+        cleanIp,
+        cleanPort,
         paper_size || 'mm80',
         is_enabled ? 1 : 0,
         isDef,
         order_receipt_enabled ? 1 : 0,
         kitchen_receipt_enabled ? 1 : 0,
         print_reports ? 1 : 0,
-        store_logo_path || null,
-        addr_line1 || null,
-        addr_line2 || null,
-        addr_line3 || null,
-        addr_line4 || null,
-        phone_number || null,
-        business_name || '',
+        store_logo_path !== undefined ? (store_logo_path || null) : existing[0].store_logo_path,
+        addr_line1 !== undefined ? (addr_line1 || null) : existing[0].addr_line1,
+        addr_line2 !== undefined ? (addr_line2 || null) : existing[0].addr_line2,
+        addr_line3 !== undefined ? (addr_line3 || null) : existing[0].addr_line3,
+        addr_line4 !== undefined ? (addr_line4 || null) : existing[0].addr_line4,
+        phone_number !== undefined ? (phone_number || null) : existing[0].phone_number,
+        business_name !== undefined ? (business_name || '') : existing[0].business_name,
         cleanGroupId,
         id,
         businessId,
@@ -342,19 +478,20 @@ async function updatePrinter(req, res) {
               pg.product_ids
        FROM printers p
        LEFT JOIN printer_groups pg ON p.printer_group_id = pg.id
-       WHERE p.id = ?`,
-      [id]
+       WHERE p.id = ? AND p.business_id = ?`,
+      [id, businessId]
     );
+
     return res.status(200).json({
       success: true,
-      message: 'LAN printer updated successfully.',
+      message: 'Printer updated successfully.',
       printer: formatPrinter(updatedRows[0]),
     });
   } catch (error) {
     console.error('updatePrinter error:', error);
     return res.status(500).json({
       success: false,
-      message: 'Failed to update LAN printer.',
+      message: 'Failed to update printer.',
     });
   }
 }
@@ -362,7 +499,13 @@ async function updatePrinter(req, res) {
 // DELETE /api/printers/:id
 async function deletePrinter(req, res) {
   try {
-    const businessId = await resolveBusinessId(req);
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'business_id is required to delete a printer.',
+      });
+    }
     const { id } = req.params;
 
     const [result] = await db.execute(
@@ -371,44 +514,51 @@ async function deletePrinter(req, res) {
     );
 
     if (result.affectedRows === 0) {
-      // Also try matching by ip or port if id was client-generated
-      return res.status(200).json({
-        success: true,
-        message: 'Printer deleted or not found.',
+      return res.status(404).json({
+        success: false,
+        message: 'Printer not found or belongs to another business.',
       });
     }
 
     return res.status(200).json({
       success: true,
-      message: 'LAN printer deleted successfully.',
+      message: 'Printer deleted successfully.',
     });
   } catch (error) {
     console.error('deletePrinter error:', error);
     return res.status(500).json({
       success: false,
-      message: 'Failed to delete LAN printer.',
+      message: 'Failed to delete printer.',
     });
   }
 }
 
 // POST /api/printers/sync
-// Batch synchronize all LAN printers for the given business
+// Batch synchronize printers for the given business
 async function syncPrinters(req, res) {
   try {
-    const businessId = await resolveBusinessId(req);
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'business_id is required to synchronize printers.',
+      });
+    }
     const { printers = [] } = req.body;
 
     if (Array.isArray(printers)) {
       for (const p of printers) {
-        if (!p || p.connection_type !== 'lan' && p.connectionType !== 'lan') continue;
+        if (!p) continue;
         const name = p.printer_name || p.printerName;
-        const ip = p.ip_address || p.ipAddress;
+        const connType = String(p.connection_type || p.connectionType || 'lan').toLowerCase();
+        const ip = p.ip_address || p.ipAddress || (connType !== 'lan' ? connType.toUpperCase() : '');
         const port = parseInt(p.port, 10) || 9100;
         const paperSize = p.paper_size || p.paperSize || 'mm80';
         const isEnabled = (p.is_enabled ?? p.isEnabled) ? 1 : 0;
         const isDefault = (p.is_default ?? p.isDefault) ? 1 : 0;
         const orderReceipt = (p.order_receipt_enabled ?? p.orderReceiptEnabled) ? 1 : 0;
         const kitchenReceipt = (p.kitchen_receipt_enabled ?? p.kitchenReceiptEnabled) ? 1 : 0;
+        const printReports = (p.print_reports ?? p.printReports) ? 1 : 0;
         const storeLogo = p.store_logo_path || p.storeLogoPath || null;
         const a1 = p.addr_line1 || p.addrLine1 || null;
         const a2 = p.addr_line2 || p.addrLine2 || null;
@@ -426,16 +576,18 @@ async function syncPrinters(req, res) {
         await db.execute(
           `INSERT INTO printers (
             business_id, printer_name, connection_type, ip_address, port, paper_size,
-            is_enabled, is_default, order_receipt_enabled, kitchen_receipt_enabled,
+            is_enabled, is_default, order_receipt_enabled, kitchen_receipt_enabled, print_reports,
             store_logo_path, addr_line1, addr_line2, addr_line3, addr_line4, phone_number, business_name, printer_group_id
-          ) VALUES (?, ?, 'lan', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON DUPLICATE KEY UPDATE
             printer_name = VALUES(printer_name),
+            connection_type = VALUES(connection_type),
             paper_size = VALUES(paper_size),
             is_enabled = VALUES(is_enabled),
             is_default = VALUES(is_default),
             order_receipt_enabled = VALUES(order_receipt_enabled),
             kitchen_receipt_enabled = VALUES(kitchen_receipt_enabled),
+            print_reports = VALUES(print_reports),
             store_logo_path = VALUES(store_logo_path),
             addr_line1 = VALUES(addr_line1),
             addr_line2 = VALUES(addr_line2),
@@ -448,6 +600,7 @@ async function syncPrinters(req, res) {
           [
             businessId,
             String(name).trim(),
+            connType,
             String(ip).trim(),
             port,
             paperSize,
@@ -455,6 +608,7 @@ async function syncPrinters(req, res) {
             isDefault,
             orderReceipt,
             kitchenReceipt,
+            printReports,
             storeLogo,
             a1,
             a2,
@@ -476,14 +630,14 @@ async function syncPrinters(req, res) {
               pg.product_ids
        FROM printers p
        LEFT JOIN printer_groups pg ON p.printer_group_id = pg.id
-       WHERE p.business_id = ? AND p.connection_type = 'lan'
+       WHERE p.business_id = ?
        ORDER BY p.is_default DESC, p.printer_name ASC`,
       [businessId]
     );
 
     return res.status(200).json({
       success: true,
-      message: 'LAN printers synchronized successfully.',
+      message: 'Printers synchronized successfully.',
       business_id: businessId,
       printers: rows.map(formatPrinter),
       count: rows.length,
@@ -492,13 +646,14 @@ async function syncPrinters(req, res) {
     console.error('syncPrinters error:', error);
     return res.status(500).json({
       success: false,
-      message: 'Failed to synchronize LAN printers.',
+      message: 'Failed to synchronize printers.',
     });
   }
 }
 
 module.exports = {
   getPrinters,
+  getPrinterById,
   addPrinter,
   updatePrinter,
   deletePrinter,

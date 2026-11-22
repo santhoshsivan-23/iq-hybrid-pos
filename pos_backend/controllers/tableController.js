@@ -1,6 +1,11 @@
 const QRCode = require('qrcode');
 const db = require('../config/db');
 const socket = require('../socket');
+const {
+  getDefaultBusinessId,
+  resolveBusinessIdFromReq,
+  validateBusinessId,
+} = require('../utils/businessValidator');
 
 /** Get configured base URL for Smart Ordering */
 async function getBaseSmartOrderingUrl() {
@@ -16,23 +21,10 @@ async function getBaseSmartOrderingUrl() {
   return 'http://localhost:5173';
 }
 
-/** Get default Business ID dynamically from registered admin */
-async function getDefaultBusinessId() {
-  try {
-    const [rows] = await db.execute(
-      "SELECT business_id FROM users WHERE role = 'Admin' AND business_id IS NOT NULL AND business_id != '' ORDER BY id ASC LIMIT 1"
-    );
-    if (rows.length > 0 && rows[0].business_id) {
-      return String(rows[0].business_id).trim();
-    }
-  } catch (_) {}
-  return '';
-}
-
-/** Helper to construct Table QR URL with tableId and businessId */
+/** Helper to construct Table QR URL with tableId and business_id */
 function buildTableQrUrl(baseUrl, tableId, businessId) {
   const cleanBase = baseUrl.replace(/\/+$/, '');
-  const bizParam = businessId ? `&businessId=${encodeURIComponent(businessId)}` : '';
+  const bizParam = businessId ? `&business_id=${encodeURIComponent(businessId)}` : '';
   return `${cleanBase}/?tableId=${tableId}${bizParam}`;
 }
 
@@ -110,9 +102,8 @@ async function addTable(req, res) {
       });
     }
 
-    const bizId = (req.user && req.user.business_id)
-      ? String(req.user.business_id).trim()
-      : (req.body?.business_id || req.body?.businessId || req.headers['x-business-id'] || (await getDefaultBusinessId()));
+    const reqBiz = resolveBusinessIdFromReq(req);
+    const bizId = reqBiz ? String(reqBiz).trim() : (await getDefaultBusinessId());
 
     const [result] = await db.execute(
       `INSERT INTO tables (floor_id, table_name, status, shape, position_x, position_y, width, height, pax, business_id) 
@@ -161,10 +152,12 @@ async function addTable(req, res) {
   }
 }
 
-// GET /api/tables - Get Tables (Filter by floor_id optional)
+// GET /api/tables - Get Tables (Filter by business_id and optional floor_id)
 async function getTables(req, res) {
   try {
     const { floor_id } = req.query;
+    const reqBiz = resolveBusinessIdFromReq(req);
+    const bizId = reqBiz ? String(reqBiz).trim() : null;
 
     let sql = `
       SELECT t.*, f.name AS floor_name,
@@ -175,10 +168,20 @@ async function getTables(req, res) {
       JOIN floors f ON t.floor_id = f.id
     `;
     const params = [];
+    const whereClauses = [];
+
+    if (bizId) {
+      whereClauses.push('t.business_id = ?');
+      params.push(bizId);
+    }
 
     if (floor_id && !isNaN(parseInt(floor_id, 10))) {
-      sql += ' WHERE t.floor_id = ?';
+      whereClauses.push('t.floor_id = ?');
       params.push(parseInt(floor_id, 10));
+    }
+
+    if (whereClauses.length > 0) {
+      sql += ' WHERE ' + whereClauses.join(' AND ');
     }
 
     sql += ' ORDER BY t.id ASC';
@@ -188,13 +191,13 @@ async function getTables(req, res) {
     const defaultBiz = await getDefaultBusinessId();
 
     const formatted = tables.map((t) => {
-      const bizId = t.business_id || req.user?.business_id || req.headers['x-business-id'] || req.query?.businessId || req.query?.business_id || defaultBiz;
+      const effectiveBiz = t.business_id || bizId || defaultBiz;
       return {
         ...t,
-        business_id: bizId,
+        business_id: effectiveBiz,
         pax: parseInt(t.pax || 0, 10),
         has_active_order: Boolean(t.has_active_order),
-        qr_url: buildTableQrUrl(baseUrl, t.id, bizId),
+        qr_url: buildTableQrUrl(baseUrl, t.id, effectiveBiz),
       };
     });
 

@@ -19,14 +19,14 @@ function resolveOriginTerminalId(req) {
 }
 
 /**
- * Extracts an explicit business_id from JWT user, request body, or query.
- * Returns null when absent so `markProductUpdatedForAllTerminals` can resolve
- * the authoritative business_id from the originating terminal record.
+ * Extracts an explicit business_id from query, headers, JWT user, or request body.
+ * Returns null when absent so functions can validate or resolve appropriately.
  */
 function resolveExplicitBusinessId(req) {
+  if (req.query && req.query.business_id) return String(req.query.business_id).trim();
+  if (req.headers && req.headers['x-business-id']) return String(req.headers['x-business-id']).trim();
   if (req.user && req.user.business_id) return String(req.user.business_id).trim();
   if (req.body && req.body.business_id) return String(req.body.business_id).trim();
-  if (req.query && req.query.business_id) return String(req.query.business_id).trim();
   return null;
 }
 
@@ -35,6 +35,22 @@ function resolveExplicitBusinessId(req) {
 // ─────────────────────────────────────────
 async function ensureTablesExist() {
   try {
+    const [bizCols] = await db.execute("SHOW COLUMNS FROM products LIKE 'business_id'");
+    if (bizCols.length === 0) {
+      const [bizRows] = await db.execute(
+        "SELECT business_id FROM terminals WHERE business_id IS NOT NULL AND business_id != '' LIMIT 1"
+      );
+      const fallbackBiz = (bizRows.length > 0 && bizRows[0].business_id)
+        ? String(bizRows[0].business_id).trim()
+        : null;
+      if (fallbackBiz) {
+        await db.execute(`ALTER TABLE products ADD COLUMN business_id VARCHAR(50) NOT NULL DEFAULT '${fallbackBiz}' AFTER id`);
+      } else {
+        await db.execute('ALTER TABLE products ADD COLUMN business_id VARCHAR(50) NOT NULL AFTER id');
+      }
+    }
+    await ensureIndex('idx_products_business_id', 'CREATE INDEX idx_products_business_id ON products (business_id)');
+
     const [cols] = await db.execute("SHOW COLUMNS FROM products LIKE 'product_type'");
     if (cols.length === 0) {
       await db.execute("ALTER TABLE products ADD COLUMN product_type ENUM('normal', 'modifier', 'combo') NOT NULL DEFAULT 'normal'");
@@ -251,16 +267,21 @@ function normalizeCode(value) {
  *
  * Returns an error message, or null when the SKU is free.
  */
-async function skuConflict(sku, excludeId = null) {
+async function skuConflict(sku, excludeId = null, businessId = null) {
   if (sku === null) return null;
 
-  const params = excludeId === null ? [sku] : [sku, excludeId];
-  const [clash] = await db.execute(
-    `SELECT id, name FROM products
-      WHERE sku = ?${excludeId === null ? '' : ' AND id <> ?'}
-      LIMIT 1`,
-    params
-  );
+  let sql = 'SELECT id, name FROM products WHERE sku = ?';
+  const params = [sku];
+  if (businessId) {
+    sql += ' AND business_id = ?';
+    params.push(businessId);
+  }
+  if (excludeId !== null) {
+    sql += ' AND id <> ?';
+    params.push(excludeId);
+  }
+  sql += ' LIMIT 1';
+  const [clash] = await db.execute(sql, params);
 
   if (clash.length === 0) return null;
   return `SKU "${sku}" is already used by "${clash[0].name}". Each product needs its own SKU — it is the value the barcode carries.`;
@@ -285,6 +306,7 @@ function normalizeImageUrl(value) {
 async function formatProduct(p) {
   if (!p) return null;
   const product = { ...p };
+  product.business_id = p.business_id ? String(p.business_id).trim() : null;
   product.price = parseFloat(product.price) || 0.0;
   product.product_type = product.product_type || 'normal';
   product.track_stock = Boolean(product.track_stock);
@@ -314,6 +336,14 @@ async function formatProduct(p) {
 // ─────────────────────────────────────────
 async function addProduct(req, res) {
   try {
+    const businessId = resolveExplicitBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'business_id is required to create a product.',
+      });
+    }
+
     const {
       name,
       subtitle,
@@ -369,15 +399,15 @@ async function addProduct(req, res) {
     const productStatus = status === 'Inactive' ? 'Inactive' : 'Active';
     const catId = category_id ? parseInt(category_id, 10) : null;
 
-    const conflict = await skuConflict(trimmedSku);
+    const conflict = await skuConflict(trimmedSku, null, businessId);
     if (conflict) {
       return res.status(409).json({ success: false, message: conflict });
     }
 
     if (normalizedBarcode !== null) {
       const [clash] = await db.execute(
-        'SELECT id, name FROM products WHERE barcode = ? LIMIT 1',
-        [normalizedBarcode]
+        'SELECT id, name FROM products WHERE barcode = ? AND business_id = ? LIMIT 1',
+        [normalizedBarcode, businessId]
       );
       if (clash.length > 0) {
         return res.status(409).json({
@@ -389,9 +419,10 @@ async function addProduct(req, res) {
 
     const [result] = await db.execute(
       `INSERT INTO products
-        (name, subtitle, category_id, sku, barcode, brand, price, stock, track_stock, status, stock_status, image_url, product_type)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (business_id, name, subtitle, category_id, sku, barcode, brand, price, stock, track_stock, status, stock_status, image_url, product_type)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
+        businessId,
         trimmedName,
         trimmedSubtitle,
         catId,
@@ -409,7 +440,7 @@ async function addProduct(req, res) {
     );
 
     const productId = result.insertId;
-    const bId = (req.user && req.user.business_id) ? String(req.user.business_id).trim() : '100';
+    const bId = businessId;
 
     if (trackStockBool && productStock > 0) {
       try {
@@ -460,17 +491,16 @@ async function addProduct(req, res) {
 
     const formattedProduct = await formatProduct(newProd[0]);
     const originTerminalId = resolveOriginTerminalId(req);
-    const explicitBizId = resolveExplicitBusinessId(req);
 
     // Record pending synchronization for all other active terminals
     // (excludes Primary POS terminal ID when the product was added from Primary POS).
     const syncTrack = await markProductUpdatedForAllTerminals(
       productId,
-      explicitBizId,
+      businessId,
       'created',
       { excludeTerminalId: originTerminalId }
     );
-    const effectiveBizId = syncTrack.businessId || explicitBizId || bId;
+    const effectiveBizId = syncTrack.businessId || businessId;
 
     try {
       emitToBusiness(effectiveBizId, 'product.created', {
@@ -510,17 +540,27 @@ async function addProduct(req, res) {
 // ─────────────────────────────────────────
 async function getProducts(req, res) {
   try {
+    const businessId = resolveExplicitBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'business_id is required to fetch products.',
+      });
+    }
+
     const { page = 1, limit = 20, search = '', status = '', category_id = '', product_type = '', product_type_not = '', updated_since = '', all = 'false' } = req.query;
 
     if (all === 'true') {
       const [rows] = await db.execute(`
-        SELECT p.id, p.name, p.price, p.sku, p.category_id, p.status, c.name AS category_name
+        SELECT p.id, p.business_id, p.name, p.price, p.sku, p.category_id, p.status, c.name AS category_name
         FROM products p
         LEFT JOIN categories c ON p.category_id = c.id
+        WHERE p.business_id = ?
         ORDER BY p.name ASC
-      `);
+      `, [businessId]);
       return res.status(200).json({
         success: true,
+        business_id: businessId,
         products: rows.map((r) => ({ ...r, price: parseFloat(r.price) || 0.0 })),
       });
     }
@@ -536,8 +576,8 @@ async function getProducts(req, res) {
       LEFT JOIN categories c ON p.category_id = c.id
     `;
 
-    const whereClauses = [];
-    const queryParams = [];
+    const whereClauses = ['p.business_id = ?'];
+    const queryParams = [businessId];
 
     if (search && String(search).trim() !== '') {
       const term = `%${String(search).trim()}%`;
@@ -575,11 +615,9 @@ async function getProducts(req, res) {
       }
     }
 
-    if (whereClauses.length > 0) {
-      const whereStr = ' WHERE ' + whereClauses.join(' AND ');
-      countSql += whereStr;
-      dataSql += whereStr;
-    }
+    const whereStr = ' WHERE ' + whereClauses.join(' AND ');
+    countSql += whereStr;
+    dataSql += whereStr;
 
     dataSql += ` ORDER BY p.created_at DESC LIMIT ${limitNum} OFFSET ${offset}`;
 
@@ -592,11 +630,11 @@ async function getProducts(req, res) {
 
     const totalPages = Math.ceil(total / limitNum) || 1;
 
-    // Aggregate statistics for Dashboard cards
-    const [statTotalProds] = await db.execute('SELECT COUNT(*) as cnt FROM products');
+    // Aggregate statistics for Dashboard cards scoped strictly to business_id
+    const [statTotalProds] = await db.execute('SELECT COUNT(*) as cnt FROM products WHERE business_id = ?', [businessId]);
     const [statCategories] = await db.execute('SELECT COUNT(*) as cnt FROM categories');
-    const [statActiveItems] = await db.execute("SELECT COUNT(*) as cnt FROM products WHERE status = 'Active'");
-    const [statLowStock] = await db.execute('SELECT COUNT(*) as cnt FROM products WHERE stock < 10');
+    const [statActiveItems] = await db.execute("SELECT COUNT(*) as cnt FROM products WHERE status = 'Active' AND business_id = ?", [businessId]);
+    const [statLowStock] = await db.execute('SELECT COUNT(*) as cnt FROM products WHERE stock < 10 AND business_id = ?', [businessId]);
 
     // Every Product API call from POS sends terminal_id (query param or header).
     const reqTerminalId = parseTerminalId(
@@ -605,6 +643,7 @@ async function getProducts(req, res) {
 
     return res.status(200).json({
       success: true,
+      business_id: businessId,
       ...(reqTerminalId ? { terminal_id: reqTerminalId } : {}),
       products: formattedProducts,
       pagination: {
@@ -635,13 +674,17 @@ async function getProducts(req, res) {
 async function getProductById(req, res) {
   try {
     const { id } = req.params;
-    const [rows] = await db.execute(
-      `SELECT p.*, c.name AS category_name 
+    const businessId = resolveExplicitBusinessId(req);
+    let sql = `SELECT p.*, c.name AS category_name 
        FROM products p 
        LEFT JOIN categories c ON p.category_id = c.id 
-       WHERE p.id = ?`,
-      [id]
-    );
+       WHERE p.id = ?`;
+    const params = [id];
+    if (businessId) {
+      sql += ' AND p.business_id = ?';
+      params.push(businessId);
+    }
+    const [rows] = await db.execute(sql, params);
 
     if (rows.length === 0) {
       return res.status(404).json({
@@ -703,15 +746,20 @@ async function getProductByBarcode(req, res) {
       });
     }
 
-    const [rows] = await db.execute(
-      `SELECT p.*, c.name AS category_name
+    const businessId = resolveExplicitBusinessId(req);
+    let sql = `SELECT p.*, c.name AS category_name
          FROM products p
          LEFT JOIN categories c ON p.category_id = c.id
-        WHERE p.sku = ? OR p.barcode = ?
-        ORDER BY (p.sku = ?) DESC
-        LIMIT 1`,
-      [code, code, code]
-    );
+        WHERE (p.sku = ? OR p.barcode = ?)`;
+    const params = [code, code];
+    if (businessId) {
+      sql += ' AND p.business_id = ?';
+      params.push(businessId);
+    }
+    sql += ' ORDER BY (p.sku = ?) DESC LIMIT 1';
+    params.push(code);
+
+    const [rows] = await db.execute(sql, params);
 
     if (rows.length === 0) {
       return res.status(404).json({
@@ -760,16 +808,22 @@ async function updateProduct(req, res) {
       combo_item_ids = [],
     } = req.body;
 
-    const [existing] = await db.execute(
-      'SELECT id, stock, track_stock, stock_status, barcode FROM products WHERE id = ?',
-      [id]
-    );
+    const explicitBizId = resolveExplicitBusinessId(req);
+
+    let checkSql = 'SELECT id, business_id, stock, track_stock, stock_status, barcode FROM products WHERE id = ?';
+    const checkParams = [id];
+    if (explicitBizId) {
+      checkSql += ' AND business_id = ?';
+      checkParams.push(explicitBizId);
+    }
+    const [existing] = await db.execute(checkSql, checkParams);
     if (existing.length === 0) {
       return res.status(404).json({
         success: false,
         message: 'Product not found.',
       });
     }
+    const effectiveBizId = existing[0].business_id ? String(existing[0].business_id).trim() : explicitBizId;
 
     if (!name || String(name).trim() === '') {
       return res.status(400).json({
@@ -834,16 +888,20 @@ async function updateProduct(req, res) {
       );
     }
 
-    const conflict = await skuConflict(trimmedSku, id);
+    const conflict = await skuConflict(trimmedSku, id, effectiveBizId);
     if (conflict) {
       return res.status(409).json({ success: false, message: conflict });
     }
 
     if (normalizedBarcode !== null) {
-      const [clash] = await db.execute(
-        'SELECT id, name FROM products WHERE barcode = ? AND id <> ? LIMIT 1',
-        [normalizedBarcode, id]
-      );
+      let barcodeClashSql = 'SELECT id, name FROM products WHERE barcode = ? AND id <> ?';
+      const barcodeClashParams = [normalizedBarcode, id];
+      if (effectiveBizId) {
+        barcodeClashSql += ' AND business_id = ?';
+        barcodeClashParams.push(effectiveBizId);
+      }
+      barcodeClashSql += ' LIMIT 1';
+      const [clash] = await db.execute(barcodeClashSql, barcodeClashParams);
       if (clash.length > 0) {
         return res.status(409).json({
           success: false,
@@ -874,7 +932,7 @@ async function updateProduct(req, res) {
       ]
     );
 
-    const bId = (req.user && req.user.business_id) ? String(req.user.business_id).trim() : '100';
+    const bId = effectiveBizId;
     if (trackStockBool && productStock !== existing[0].stock) {
       const qtyDiff = productStock - existing[0].stock;
       try {
@@ -927,34 +985,35 @@ async function updateProduct(req, res) {
 
     const formattedProduct = await formatProduct(updated[0]);
     const originTerminalId = resolveOriginTerminalId(req);
-    const explicitBizId = resolveExplicitBusinessId(req);
 
     // Record pending synchronization for all other active terminals
     // (excludes Primary POS terminal ID when updated from Primary POS).
     const syncTrack = await markProductUpdatedForAllTerminals(
       id,
-      explicitBizId,
+      effectiveBizId,
       'updated',
       { excludeTerminalId: originTerminalId }
     );
-    const effectiveBizId = syncTrack.businessId || explicitBizId || bId;
+    const emitBizId = syncTrack.businessId || effectiveBizId;
 
-    try {
-      emitToBusiness(effectiveBizId, 'product.updated', {
-        ...formattedProduct,
-        ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
-      });
-      emitToBusiness(effectiveBizId, 'stock.updated', {
-        business_id: effectiveBizId,
-        ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
-        updates: [{
-          product_id: formattedProduct.id,
-          stock: formattedProduct.stock,
-          track_stock: formattedProduct.track_stock,
-          stock_status: formattedProduct.stock_status,
-        }],
-      });
-    } catch (_) {}
+    if (emitBizId) {
+      try {
+        emitToBusiness(emitBizId, 'product.updated', {
+          ...formattedProduct,
+          ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+        });
+        emitToBusiness(emitBizId, 'stock.updated', {
+          business_id: emitBizId,
+          ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+          updates: [{
+            product_id: formattedProduct.id,
+            stock: formattedProduct.stock,
+            track_stock: formattedProduct.track_stock,
+            stock_status: formattedProduct.stock_status,
+          }],
+        });
+      } catch (_) {}
+    }
 
     return res.status(200).json({
       success: true,
@@ -976,34 +1035,43 @@ async function updateProduct(req, res) {
 async function deleteProduct(req, res) {
   try {
     const { id } = req.params;
+    const explicitBizId = resolveExplicitBusinessId(req);
 
-    const [existing] = await db.execute('SELECT id FROM products WHERE id = ?', [id]);
+    let checkSql = 'SELECT id, business_id FROM products WHERE id = ?';
+    const checkParams = [id];
+    if (explicitBizId) {
+      checkSql += ' AND business_id = ?';
+      checkParams.push(explicitBizId);
+    }
+    const [existing] = await db.execute(checkSql, checkParams);
     if (existing.length === 0) {
       return res.status(404).json({
         success: false,
         message: 'Product not found.',
       });
     }
+    const effectiveBizId = existing[0].business_id ? String(existing[0].business_id).trim() : explicitBizId;
 
     await db.execute('DELETE FROM products WHERE id = ?', [id]);
 
-    const explicitBizId = resolveExplicitBusinessId(req);
     const originTerminalId = resolveOriginTerminalId(req);
     // Record pending synchronization for all other active terminals
     // (excludes Primary POS terminal ID when deleted from Primary POS).
     const syncTrack = await markProductUpdatedForAllTerminals(
       id,
-      explicitBizId,
+      effectiveBizId,
       'deleted',
       { excludeTerminalId: originTerminalId }
     );
-    const bId = syncTrack.businessId || explicitBizId || '100';
-    try {
-      emitToBusiness(bId, 'product.deleted', {
-        product_id: parseInt(id, 10),
-        ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
-      });
-    } catch (_) {}
+    const bId = syncTrack.businessId || effectiveBizId;
+    if (bId) {
+      try {
+        emitToBusiness(bId, 'product.deleted', {
+          product_id: parseInt(id, 10),
+          ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+        });
+      } catch (_) {}
+    }
 
     return res.status(200).json({
       success: true,
@@ -1033,6 +1101,7 @@ async function updateStockStatus(req, res) {
   try {
     const { id } = req.params;
     const { stock_status } = req.body;
+    const explicitBizId = resolveExplicitBusinessId(req);
 
     if (!STOCK_STATUSES.includes(stock_status)) {
       return res.status(400).json({
@@ -1041,16 +1110,20 @@ async function updateStockStatus(req, res) {
       });
     }
 
-    const [existing] = await db.execute(
-      'SELECT id, track_stock, stock FROM products WHERE id = ?',
-      [id]
-    );
+    let checkSql = 'SELECT id, business_id, track_stock, stock FROM products WHERE id = ?';
+    const checkParams = [id];
+    if (explicitBizId) {
+      checkSql += ' AND business_id = ?';
+      checkParams.push(explicitBizId);
+    }
+    const [existing] = await db.execute(checkSql, checkParams);
     if (existing.length === 0) {
       return res.status(404).json({
         success: false,
         message: 'Product not found.',
       });
     }
+    const effectiveBizId = existing[0].business_id ? String(existing[0].business_id).trim() : explicitBizId;
 
     await db.execute('UPDATE products SET stock_status = ? WHERE id = ?', [
       stock_status,
@@ -1066,31 +1139,32 @@ async function updateStockStatus(req, res) {
     );
 
     const formattedProduct = await formatProduct(rows[0]);
-    const explicitBizId = resolveExplicitBusinessId(req);
     const originTerminalId = resolveOriginTerminalId(req);
 
     // Record pending synchronization for all other active terminals
     // (excludes Primary POS terminal ID when toggled from Primary POS).
     const syncTrack = await markProductUpdatedForAllTerminals(
       id,
-      explicitBizId,
+      effectiveBizId,
       'updated',
       { excludeTerminalId: originTerminalId }
     );
-    const bId = syncTrack.businessId || explicitBizId || '100';
+    const bId = syncTrack.businessId || effectiveBizId;
 
-    try {
-      emitToBusiness(bId, 'stock.updated', {
-        business_id: bId,
-        ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
-        updates: [{
-          product_id: parseInt(id, 10),
-          stock: formattedProduct.stock,
-          track_stock: formattedProduct.track_stock,
-          stock_status: stock_status,
-        }],
-      });
-    } catch (_) {}
+    if (bId) {
+      try {
+        emitToBusiness(bId, 'stock.updated', {
+          business_id: bId,
+          ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+          updates: [{
+            product_id: parseInt(id, 10),
+            stock: formattedProduct.stock,
+            track_stock: formattedProduct.track_stock,
+            stock_status: stock_status,
+          }],
+        });
+      } catch (_) {}
+    }
 
     return res.status(200).json({
       success: true,
@@ -1115,15 +1189,20 @@ async function adjustStock(req, res) {
   try {
     const { id } = req.params;
     const { adjustment, new_stock, notes, track_stock } = req.body;
+    const explicitBizId = resolveExplicitBusinessId(req);
 
-    const [rows] = await db.execute(
-      'SELECT id, name, track_stock, stock, stock_status FROM products WHERE id = ?',
-      [id]
-    );
+    let checkSql = 'SELECT id, business_id, name, track_stock, stock, stock_status FROM products WHERE id = ?';
+    const checkParams = [id];
+    if (explicitBizId) {
+      checkSql += ' AND business_id = ?';
+      checkParams.push(explicitBizId);
+    }
+    const [rows] = await db.execute(checkSql, checkParams);
     if (rows.length === 0) {
       return res.status(404).json({ success: false, message: 'Product not found.' });
     }
     const product = rows[0];
+    const effectiveBizId = product.business_id ? String(product.business_id).trim() : explicitBizId;
 
     // Determine whether stock tracking is enabled or explicitly toggled
     let isTracking = product.track_stock === 1 || product.track_stock === true;
@@ -1140,37 +1219,38 @@ async function adjustStock(req, res) {
         [id]
       );
 
-      const explicitBizId = resolveExplicitBusinessId(req);
       const originTerminalId = resolveOriginTerminalId(req);
       const syncTrack = await markProductUpdatedForAllTerminals(
         id,
-        explicitBizId,
+        effectiveBizId,
         'updated',
         { excludeTerminalId: originTerminalId }
       );
-      const bId = syncTrack.businessId || explicitBizId || '100';
-      try {
-        await db.execute(
-          `INSERT INTO stock_movements (business_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          [bId, id, req.user?.id || null, 'Adjustment', -(product.stock || 0), product.stock || 0, 0, notes || 'Disabled stock tracking']
-        );
-      } catch (smErr) {
-        console.error('Failed to log stock movement on adjustStock:', smErr.message);
-      }
+      const bId = syncTrack.businessId || effectiveBizId;
+      if (bId) {
+        try {
+          await db.execute(
+            `INSERT INTO stock_movements (business_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [bId, id, req.user?.id || null, 'Adjustment', -(product.stock || 0), product.stock || 0, 0, notes || 'Disabled stock tracking']
+          );
+        } catch (smErr) {
+          console.error('Failed to log stock movement on adjustStock:', smErr.message);
+        }
 
-      try {
-        emitToBusiness(bId, 'stock.updated', {
-          business_id: bId,
-          ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
-          updates: [{
-            product_id: parseInt(id, 10),
-            stock: null,
-            track_stock: false,
-            stock_status: 'InStock',
-          }],
-        });
-      } catch (_) {}
+        try {
+          emitToBusiness(bId, 'stock.updated', {
+            business_id: bId,
+            ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+            updates: [{
+              product_id: parseInt(id, 10),
+              stock: null,
+              track_stock: false,
+              stock_status: 'InStock',
+            }],
+          });
+        } catch (_) {}
+      }
 
       return res.status(200).json({
         success: true,
@@ -1209,23 +1289,37 @@ async function adjustStock(req, res) {
       [finalStock, newStockStatus, id]
     );
 
-    const explicitBizId = resolveExplicitBusinessId(req);
     const originTerminalId = resolveOriginTerminalId(req);
     const syncTrack = await markProductUpdatedForAllTerminals(
       id,
-      explicitBizId,
+      effectiveBizId,
       'updated',
       { excludeTerminalId: originTerminalId }
     );
-    const bId = syncTrack.businessId || explicitBizId || '100';
-    try {
-      await db.execute(
-        `INSERT INTO stock_movements (business_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [bId, id, req.user?.id || null, changeType, qtyChanged, product.stock || 0, finalStock, notes || 'Manual adjustment']
-      );
-    } catch (smErr) {
-      console.error('Failed to log stock movement on adjustStock:', smErr.message);
+    const bId = syncTrack.businessId || effectiveBizId;
+    if (bId) {
+      try {
+        await db.execute(
+          `INSERT INTO stock_movements (business_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [bId, id, req.user?.id || null, changeType, qtyChanged, product.stock || 0, finalStock, notes || 'Manual adjustment']
+        );
+      } catch (smErr) {
+        console.error('Failed to log stock movement on adjustStock:', smErr.message);
+      }
+
+      try {
+        emitToBusiness(bId, 'stock.updated', {
+          business_id: bId,
+          ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+          updates: [{
+            product_id: parseInt(id, 10),
+            stock: finalStock,
+            track_stock: true,
+            stock_status: newStockStatus,
+          }],
+        });
+      } catch (_) {}
     }
 
     const [updatedRows] = await db.execute(
@@ -1236,19 +1330,6 @@ async function adjustStock(req, res) {
       [id]
     );
     const formatted = await formatProduct(updatedRows[0]);
-
-    try {
-      emitToBusiness(bId, 'stock.updated', {
-        business_id: bId,
-        ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
-        updates: [{
-          product_id: parseInt(id, 10),
-          stock: finalStock,
-          track_stock: true,
-          stock_status: newStockStatus,
-        }],
-      });
-    } catch (_) {}
 
     return res.status(200).json({
       success: true,
@@ -1276,9 +1357,7 @@ async function getProductSyncStatus(req, res) {
       });
     }
 
-    const explicitBizId = (req.user && req.user.business_id)
-      ? String(req.user.business_id).trim()
-      : (req.query.business_id ? String(req.query.business_id).trim() : null);
+    const explicitBizId = resolveExplicitBusinessId(req);
 
     const status = await getPendingSyncForTerminal(tid, explicitBizId);
     return res.status(200).json({
@@ -1312,9 +1391,7 @@ async function getProductSyncDelta(req, res) {
       });
     }
 
-    const explicitBizId = (req.user && req.user.business_id)
-      ? String(req.user.business_id).trim()
-      : (req.query.business_id ? String(req.query.business_id).trim() : null);
+    const explicitBizId = resolveExplicitBusinessId(req);
 
     const delta = await getPendingDeltaForTerminal(tid, explicitBizId);
 
@@ -1323,14 +1400,19 @@ async function getProductSyncDelta(req, res) {
 
     if (delta.upsert_product_ids.length > 0) {
       const placeholders = delta.upsert_product_ids.map(() => '?').join(', ');
-      const [rows] = await db.execute(
-        `SELECT p.*, c.name AS category_name
+      let selectSql = `SELECT p.*, c.name AS category_name
            FROM products p
            LEFT JOIN categories c ON p.category_id = c.id
-          WHERE p.id IN (${placeholders})
-          ORDER BY p.id ASC`,
-        delta.upsert_product_ids
-      );
+          WHERE p.id IN (${placeholders})`;
+      const selectParams = [...delta.upsert_product_ids];
+      const bizIdToFilter = explicitBizId || delta.business_id;
+      if (bizIdToFilter) {
+        selectSql += ' AND p.business_id = ?';
+        selectParams.push(bizIdToFilter);
+      }
+      selectSql += ' ORDER BY p.id ASC';
+
+      const [rows] = await db.execute(selectSql, selectParams);
 
       const foundIds = new Set();
       for (const row of rows) {

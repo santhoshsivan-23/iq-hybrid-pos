@@ -53,9 +53,10 @@
 
   // ── Load Floors and Tables ────────────────────────────
   function loadData() {
+    var bizQuery = user.business_id ? '?business_id=' + encodeURIComponent(user.business_id) : '';
     return Promise.all([
       Api.get('/api/floors'),
-      Api.get('/api/tables'),
+      Api.get('/api/tables' + bizQuery),
     ])
       .then(function (results) {
         tablesState.floors = results[0].floors || [];
@@ -309,7 +310,10 @@
     tableHost.querySelectorAll('[data-action="copy"]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         var id = btn.getAttribute('data-id');
-        var link = window.location.origin + '/?tableId=' + id;
+        var tableObj = tablesState.tables.find(function (t) { return String(t.id) === String(id); });
+        var link = (tableObj && tableObj.qr_url)
+          ? tableObj.qr_url
+          : ('http://localhost:5173/?tableId=' + id + (user.business_id ? '&business_id=' + encodeURIComponent(user.business_id) : ''));
         navigator.clipboard.writeText(link).then(function () {
           toast('Table #' + id + ' link copied to clipboard.');
         }).catch(function () {
@@ -453,6 +457,7 @@
         status: statusVal,
         shape: shapeVal,
         pax: paxInt,
+        business_id: user.business_id,
       };
 
       var isEdit = !!tablesState.editingTableId;
@@ -513,7 +518,8 @@
     qrUrlInput.value = 'Generating QR code…';
     Portal.openModal('qr-modal');
 
-    Api.get('/api/tables/' + tableId + '/qr')
+    var bizQuery = user.business_id ? '?business_id=' + encodeURIComponent(user.business_id) : '';
+    Api.get('/api/tables/' + tableId + '/qr' + bizQuery)
       .then(function (res) {
         currentQRData = res;
         if (qrTableHeading) qrTableHeading.textContent = res.table_name;

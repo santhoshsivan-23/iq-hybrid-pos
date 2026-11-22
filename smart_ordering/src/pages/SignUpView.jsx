@@ -17,6 +17,7 @@ import { customerRegister } from '../api/api';
 export default function SignUpView({
   onRegisterSuccess,
   onGoToLogin,
+  businessId = null,
 }) {
   const [formData, setFormData] = useState({ name: '', phone: '', password: '' });
   const [showPassword, setShowPassword] = useState(false);
@@ -49,10 +50,15 @@ export default function SignUpView({
     setIsLoading(true);
 
     try {
+      const storedBiz = businessId
+        || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('smart_ordering_business_id') : null)
+        || (typeof localStorage !== 'undefined' ? localStorage.getItem('smart_ordering_business_id') : null);
+
       const payload = {
         name: formData.name.trim(),
         phone: formData.phone.trim(),
         password: formData.password.trim(),
+        ...(storedBiz ? { business_id: storedBiz } : {}),
       };
 
       const res = await customerRegister(payload);

@@ -133,11 +133,16 @@ class ProductLookupService {
     }
 
     try {
+      final bId = await resolveBusinessId();
+      final bizParam = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/products/barcode/${Uri.encodeComponent(code)}',
+        '${AppConstants.baseUrl}/api/products/barcode/${Uri.encodeComponent(code)}$bizParam',
       );
       final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
+          .get(uri, headers: {
+            ...AppConstants.apiHeaders,
+            if (bId.isNotEmpty) 'X-Business-Id': bId,
+          })
           .timeout(_timeout);
 
       final body = jsonDecode(response.body);

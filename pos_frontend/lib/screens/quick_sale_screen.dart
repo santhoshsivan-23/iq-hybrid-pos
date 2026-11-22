@@ -1537,13 +1537,22 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   //  CART PANEL
   // ══════════════════════════════════════════════════
 
-  void _showTakeawayQrDialog() {
+  void _showTakeawayQrDialog() async {
+    final bizId = await SettingsService.resolveCurrentBusinessId();
+    final baseUrl = await SettingsService.instance.getSmartOrderingBaseUrl();
+    final defaultUrl = SettingsService.buildSmartOrderingUrl(
+      baseUrl: baseUrl,
+      mode: 'takeaway',
+      businessId: bizId,
+    );
+
+    if (!mounted) return;
     SmartOrderQrDialog.show(
       context: context,
       title: 'Takeaway · Smart Ordering QR',
       subtitle: 'Scan to place online takeaway orders',
-      fetchQr: () => SettingsService.instance.getSmartOrderQR(mode: 'takeaway'),
-      defaultUrl: 'http://localhost:5173/?takeaway',
+      fetchQr: () => SettingsService.instance.getSmartOrderQR(mode: 'takeaway', businessId: bizId),
+      defaultUrl: defaultUrl,
       placardTitle: 'TAKEAWAY ORDER',
       placardSubtitle: 'Scan with your phone camera to order online',
       placardType: 'SMART ORDERING TAKEAWAY PLACARD',

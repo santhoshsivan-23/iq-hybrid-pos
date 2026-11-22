@@ -90,27 +90,42 @@ class ProductService {
   @visibleForTesting
   http.Client client = http.Client();
 
+  Future<String> _resolveBusinessId(String? businessId) async {
+    if (businessId != null && businessId.trim().isNotEmpty) {
+      return businessId.trim();
+    }
+    try {
+      final user = await AuthService.instance.getStoredUser();
+      if (user?.businessId != null && user!.businessId.trim().isNotEmpty) {
+        return user.businessId.trim();
+      }
+    } catch (_) {}
+    return '';
+  }
+
   Future<Map<String, String>> _buildHeaders({
     bool json = false,
     int? terminalId,
+    String? businessId,
   }) async {
     String? token;
     try {
       token = await AuthService.instance.getToken();
     } catch (_) {}
     final tid = terminalId ?? TerminalService.instance.current?.id;
+    final bId = await _resolveBusinessId(businessId);
     return {
       ...(json ? AppConstants.jsonHeaders : AppConstants.apiHeaders),
       if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
       if (tid != null && tid > 0) 'X-Terminal-Id': '$tid',
+      if (bId.isNotEmpty) 'X-Business-Id': bId,
     };
   }
 
   // ── Get Products ──
   ///
-  /// Always includes the active POS terminal ID (`terminal_id` query param and
-  /// `X-Terminal-Id` header) when a terminal is selected on this device so the
-  /// backend knows which terminal fetched the catalog.
+  /// Always includes the business ID (`business_id` query param and `X-Business-Id`
+  /// header) and active POS terminal ID when selected.
   Future<Map<String, dynamic>> getProducts({
     int page = 1,
     int limit = 40,
@@ -119,19 +134,24 @@ class ProductService {
     String categoryId = '',
     DateTime? updatedSince,
     int? terminalId,
+    String? businessId,
   }) async {
     try {
       final tid = terminalId ?? TerminalService.instance.current?.id;
+      final effectiveBizId = await _resolveBusinessId(businessId);
       final since = updatedSince == null
           ? ''
           : '&updated_since=${Uri.encodeComponent(updatedSince.toUtc().toIso8601String())}';
       final termParam = (tid != null && tid > 0) ? '&terminal_id=$tid' : '';
+      final bizParam = effectiveBizId.isNotEmpty
+          ? '&business_id=${Uri.encodeComponent(effectiveBizId)}'
+          : '';
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/products?page=$page&limit=$limit&search=${Uri.encodeComponent(search)}&status=$status&category_id=$categoryId$since$termParam',
+        '${AppConstants.baseUrl}/api/products?page=$page&limit=$limit&search=${Uri.encodeComponent(search)}&status=$status&category_id=$categoryId$since$termParam$bizParam',
       );
 
       final response = await client
-          .get(uri, headers: await _buildHeaders(terminalId: tid))
+          .get(uri, headers: await _buildHeaders(terminalId: tid, businessId: effectiveBizId))
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
 
@@ -170,18 +190,22 @@ class ProductService {
   /// Checks `product_sync_tracking` on the backend for this terminal before
   /// proceeding to payment (Dine-In Kitchen In / Complete Order, Quick Sale
   /// Pending Order / Complete Order).
-  Future<ProductSyncStatus> checkSyncStatus({int? terminalId}) async {
+  Future<ProductSyncStatus> checkSyncStatus({int? terminalId, String? businessId}) async {
     final tid = terminalId ?? TerminalService.instance.current?.id;
     if (tid == null || tid <= 0) {
       return const ProductSyncStatus.notRequired();
     }
+    final effectiveBizId = await _resolveBusinessId(businessId);
 
     try {
+      final bizParam = effectiveBizId.isNotEmpty
+          ? '&business_id=${Uri.encodeComponent(effectiveBizId)}'
+          : '';
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/products/sync-status?terminal_id=$tid',
+        '${AppConstants.baseUrl}/api/products/sync-status?terminal_id=$tid$bizParam',
       );
       final response = await client
-          .get(uri, headers: await _buildHeaders(terminalId: tid))
+          .get(uri, headers: await _buildHeaders(terminalId: tid, businessId: effectiveBizId))
           .timeout(const Duration(seconds: 8));
       if (response.statusCode != 200) {
         return const ProductSyncStatus.notRequired(reachable: false);
@@ -214,18 +238,22 @@ class ProductService {
 
   /// Fetches ONLY newly added, updated, and deleted products pending for this
   /// terminal from `GET /api/products/sync-delta?terminal_id=<id>`.
-  Future<ProductSyncDelta> fetchSyncDelta({int? terminalId}) async {
+  Future<ProductSyncDelta> fetchSyncDelta({int? terminalId, String? businessId}) async {
     final tid = terminalId ?? TerminalService.instance.current?.id;
     if (tid == null || tid <= 0) {
       return const ProductSyncDelta.unsupported();
     }
+    final effectiveBizId = await _resolveBusinessId(businessId);
 
     try {
+      final bizParam = effectiveBizId.isNotEmpty
+          ? '&business_id=${Uri.encodeComponent(effectiveBizId)}'
+          : '';
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/products/sync-delta?terminal_id=$tid',
+        '${AppConstants.baseUrl}/api/products/sync-delta?terminal_id=$tid$bizParam',
       );
       final response = await client
-          .get(uri, headers: await _buildHeaders(terminalId: tid))
+          .get(uri, headers: await _buildHeaders(terminalId: tid, businessId: effectiveBizId))
           .timeout(const Duration(seconds: 15));
 
       if (response.statusCode == 404) {
@@ -284,20 +312,23 @@ class ProductService {
   /// Removes ONLY this terminal's ID from `product_sync_tracking`.
   Future<bool> acknowledgeSync({
     int? terminalId,
+    String? businessId,
     List<int>? productIds,
     String? syncedBefore,
   }) async {
     final tid = terminalId ?? TerminalService.instance.current?.id;
     if (tid == null || tid <= 0) return true;
+    final effectiveBizId = await _resolveBusinessId(businessId);
 
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/products/sync-ack');
       final response = await client
           .post(
             uri,
-            headers: await _buildHeaders(json: true, terminalId: tid),
+            headers: await _buildHeaders(json: true, terminalId: tid, businessId: effectiveBizId),
             body: jsonEncode({
               'terminal_id': tid,
+              if (effectiveBizId.isNotEmpty) 'business_id': effectiveBizId,
               if (productIds != null && productIds.isNotEmpty)
                 'product_ids': productIds,
               if (syncedBefore != null && syncedBefore.trim().isNotEmpty)
@@ -322,18 +353,25 @@ class ProductService {
     String search = '',
     String status = '',
     String productType = '',
+    String? businessId,
   }) async {
     try {
+      final effectiveBizId = await _resolveBusinessId(businessId);
       final catParam = categoryId.isEmpty ? 'all' : Uri.encodeComponent(categoryId);
       final searchParam = search.isEmpty ? '' : '&search=${Uri.encodeComponent(search)}';
       final statusParam = status.isEmpty ? '' : '&status=${Uri.encodeComponent(status)}';
       final typeParam = productType.isEmpty ? '' : '&product_type=${Uri.encodeComponent(productType)}';
+      final bizParam = effectiveBizId.isNotEmpty
+          ? '&business_id=${Uri.encodeComponent(effectiveBizId)}'
+          : '';
 
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/category-products?category_id=$catParam&page=$page&limit=$limit$searchParam$statusParam$typeParam',
+        '${AppConstants.baseUrl}/api/category-products?category_id=$catParam&page=$page&limit=$limit$searchParam$statusParam$typeParam$bizParam',
       );
 
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final response = await client
+          .get(uri, headers: await _buildHeaders(businessId: effectiveBizId))
+          .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
 
       if (body['success'] == true) {
@@ -383,17 +421,20 @@ class ProductService {
     String status = 'Active',
     String? imageUrl,
     String productType = 'normal',
+    String? businessId,
     List<Map<String, dynamic>>? modifiers,
     List<int>? comboItemIds,
   }) async {
     try {
       final tid = TerminalService.instance.current?.id;
+      final effectiveBizId = await _resolveBusinessId(businessId);
       final uri = Uri.parse('${AppConstants.baseUrl}/api/products');
       final response = await client
           .post(
             uri,
-            headers: await _buildHeaders(json: true, terminalId: tid),
+            headers: await _buildHeaders(json: true, terminalId: tid, businessId: effectiveBizId),
             body: jsonEncode({
+              if (effectiveBizId.isNotEmpty) 'business_id': effectiveBizId,
               'name': name,
               'subtitle': subtitle,
               'category_id': categoryId,
@@ -436,17 +477,20 @@ class ProductService {
     String status = 'Active',
     String? imageUrl,
     String productType = 'normal',
+    String? businessId,
     List<Map<String, dynamic>>? modifiers,
     List<int>? comboItemIds,
   }) async {
     try {
       final tid = TerminalService.instance.current?.id;
+      final effectiveBizId = await _resolveBusinessId(businessId);
       final uri = Uri.parse('${AppConstants.baseUrl}/api/products/$id');
       final response = await client
           .put(
             uri,
-            headers: await _buildHeaders(json: true, terminalId: tid),
+            headers: await _buildHeaders(json: true, terminalId: tid, businessId: effectiveBizId),
             body: jsonEncode({
+              if (effectiveBizId.isNotEmpty) 'business_id': effectiveBizId,
               'name': name,
               'subtitle': subtitle,
               'category_id': categoryId,
@@ -484,18 +528,21 @@ class ProductService {
   Future<Map<String, dynamic>> updateStockStatus({
     required int id,
     required bool outOfStock,
+    String? businessId,
   }) async {
     try {
       final tid = TerminalService.instance.current?.id;
+      final effectiveBizId = await _resolveBusinessId(businessId);
       final uri =
           Uri.parse('${AppConstants.baseUrl}/api/products/$id/stock-status');
       final response = await client
           .patch(
             uri,
-            headers: await _buildHeaders(json: true, terminalId: tid),
+            headers: await _buildHeaders(json: true, terminalId: tid, businessId: effectiveBizId),
             body: jsonEncode({
               'stock_status': outOfStock ? 'OutOfStock' : 'InStock',
               if (tid != null && tid > 0) 'terminal_id': tid,
+              if (effectiveBizId.isNotEmpty) 'business_id': effectiveBizId,
             }),
           )
           .timeout(const Duration(seconds: 15));
@@ -516,21 +563,24 @@ class ProductService {
     int? newStock,
     bool? trackStock,
     String? notes,
+    String? businessId,
   }) async {
     try {
       final tid = TerminalService.instance.current?.id;
+      final effectiveBizId = await _resolveBusinessId(businessId);
       final uri =
           Uri.parse('${AppConstants.baseUrl}/api/products/$id/adjust-stock');
       final response = await client
           .patch(
             uri,
-            headers: await _buildHeaders(json: true, terminalId: tid),
+            headers: await _buildHeaders(json: true, terminalId: tid, businessId: effectiveBizId),
             body: jsonEncode({
               'adjustment': ?adjustment,
               'new_stock': ?newStock,
               'track_stock': ?trackStock,
               'notes': ?notes,
               if (tid != null && tid > 0) 'terminal_id': tid,
+              if (effectiveBizId.isNotEmpty) 'business_id': effectiveBizId,
             }),
           )
           .timeout(const Duration(seconds: 15));
@@ -544,13 +594,17 @@ class ProductService {
     }
   }
 
-  Future<Map<String, dynamic>> deleteProduct(int id) async {
+  Future<Map<String, dynamic>> deleteProduct(int id, {String? businessId}) async {
     try {
       final tid = TerminalService.instance.current?.id;
-      final query = (tid != null && tid > 0) ? '?terminal_id=$tid' : '';
+      final effectiveBizId = await _resolveBusinessId(businessId);
+      final params = <String>[];
+      if (tid != null && tid > 0) params.add('terminal_id=$tid');
+      if (effectiveBizId.isNotEmpty) params.add('business_id=${Uri.encodeComponent(effectiveBizId)}');
+      final query = params.isNotEmpty ? '?${params.join('&')}' : '';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/products/$id$query');
       final response = await client
-          .delete(uri, headers: await _buildHeaders(terminalId: tid))
+          .delete(uri, headers: await _buildHeaders(terminalId: tid, businessId: effectiveBizId))
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       return body;

@@ -23,12 +23,35 @@
   var togglePasswordEl = document.getElementById('toggle-password-setting');
   var toggleDeliveryModuleEl = document.getElementById('toggle-delivery-module');
   var baseUrlInput = document.getElementById('input-base-url');
+  var signupUrlInput = document.getElementById('input-signup-url');
+  var copySignupUrlBtn = document.getElementById('btn-copy-signup-url');
   var saveSettingsBtn = document.getElementById('btn-save-settings');
   var settingFeedback = document.getElementById('setting-feedback');
   var settingBadge = document.getElementById('setting-status-badge');
   var searchInput = document.getElementById('search');
   var tableHost = document.getElementById('table-host');
   var paginationHost = document.getElementById('pagination-host');
+
+  function updateSignupUrl(baseUrl) {
+    if (!signupUrlInput) return;
+    var base = (baseUrl || 'http://localhost:5173').replace(/\/+$/, '');
+    var bizParam = user.business_id ? '&business_id=' + encodeURIComponent(user.business_id) : '';
+    signupUrlInput.value = base + '/?signup' + bizParam;
+  }
+
+  if (copySignupUrlBtn) {
+    copySignupUrlBtn.addEventListener('click', function () {
+      if (!signupUrlInput || !signupUrlInput.value) return;
+      navigator.clipboard.writeText(signupUrlInput.value).then(function () {
+        var orig = copySignupUrlBtn.textContent;
+        copySignupUrlBtn.textContent = 'Copied!';
+        Portal.toast('Customer signup link copied to clipboard.');
+        setTimeout(function () {
+          copySignupUrlBtn.textContent = orig;
+        }, 1800);
+      });
+    });
+  }
 
   function showSettingFeedback(msg, isError) {
     settingFeedback.className = 'setting-alert ' + (isError ? 'error' : 'success');
@@ -60,6 +83,7 @@
         toggleDeliveryModuleEl.checked = isDeliveryEnabled;
         baseUrlInput.value = settings.smart_ordering_base_url || 'http://localhost:5173';
         updateSettingBadge(isPassReq);
+        updateSignupUrl(baseUrlInput.value);
       })
       .catch(function (err) {
         console.error('Failed to load settings:', err);
@@ -80,6 +104,7 @@
       .then(function () {
         saveSettingsBtn.disabled = false;
         updateSettingBadge(togglePasswordEl.checked);
+        updateSignupUrl(baseUrl);
         showSettingFeedback('Settings saved successfully! Smart ordering authentication updated.', false);
       })
       .catch(function (err) {
@@ -107,6 +132,9 @@
     if (paginationHost) paginationHost.innerHTML = '';
 
     var url = '/api/customers/all?page=' + customersState.page + '&limit=' + customersState.limit;
+    if (user.business_id) {
+      url += '&business_id=' + encodeURIComponent(user.business_id);
+    }
     if (customersState.search) {
       url += '&search=' + encodeURIComponent(customersState.search);
     }

@@ -79,15 +79,57 @@ export async function fetchImageBlobUrl(imageUrl) {
   }
 }
 
-async function apiRequest(endpoint, options = {}) {
-  const url = endpoint.startsWith('http') ? endpoint : `${API_BASE}${endpoint}`;
-  let storedBizId = null;
+export function getStoredBusinessId() {
   try {
+    if (typeof window !== 'undefined' && window.location && window.location.search) {
+      const params = new URLSearchParams(window.location.search);
+      const urlBiz = params.get('business_id') || params.get('businessId') || params.get('bizId');
+      if (urlBiz && urlBiz.trim()) {
+        const clean = urlBiz.trim();
+        try {
+          sessionStorage.setItem('smart_ordering_business_id', clean);
+          localStorage.setItem('smart_ordering_business_id', clean);
+        } catch { }
+        return clean;
+      }
+    }
     if (typeof sessionStorage !== 'undefined') {
-      storedBizId = sessionStorage.getItem('smart_ordering_business_id');
+      const s = sessionStorage.getItem('smart_ordering_business_id');
+      if (s && s.trim()) return s.trim();
+    }
+    if (typeof localStorage !== 'undefined') {
+      const l = localStorage.getItem('smart_ordering_business_id');
+      if (l && l.trim()) return l.trim();
     }
   } catch { }
+  return null;
+}
 
+async function apiRequest(endpoint, options = {}) {
+  let url = endpoint.startsWith('http') ? endpoint : `${API_BASE}${endpoint}`;
+  const storedBizId = getStoredBusinessId();
+
+  // 1. Ensure business_id is in URL query parameters
+  if (storedBizId && !url.includes('business_id=') && !url.includes('businessId=')) {
+    const sep = url.includes('?') ? '&' : '?';
+    url = `${url}${sep}business_id=${encodeURIComponent(storedBizId)}`;
+  }
+
+  // 2. Ensure business_id is in JSON body payload for POST/PUT/PATCH
+  let body = options.body;
+  if (storedBizId && body && typeof body === 'string') {
+    try {
+      const parsed = JSON.parse(body);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        if (!parsed.business_id && !parsed.businessId) {
+          parsed.business_id = storedBizId;
+          body = JSON.stringify(parsed);
+        }
+      }
+    } catch { }
+  }
+
+  // 3. Ensure business_id is in request headers
   const headers = {
     'Accept': 'application/json',
     'ngrok-skip-browser-warning': 'true',
@@ -98,6 +140,7 @@ async function apiRequest(endpoint, options = {}) {
 
   const res = await fetch(url, {
     ...options,
+    body,
     headers,
   });
 
@@ -126,74 +169,92 @@ async function apiRequest(endpoint, options = {}) {
   }
 }
 
-export async function fetchCustomerSettings() {
-  return apiRequest('/api/customer/settings');
+export async function fetchCustomerSettings(businessId = null) {
+  const biz = businessId || getStoredBusinessId();
+  const query = biz ? `?business_id=${encodeURIComponent(biz)}` : '';
+  return apiRequest(`/api/customer/settings${query}`);
 }
 
-export async function fetchSyncSettings() {
-  return apiRequest('/api/settings/sync');
+export async function fetchSyncSettings(businessId = null) {
+  const biz = businessId || getStoredBusinessId();
+  const query = biz ? `?business_id=${encodeURIComponent(biz)}` : '';
+  return apiRequest(`/api/settings/sync${query}`);
 }
 
-export async function fetchCartConfig() {
-  return apiRequest('/api/smart-order/cart-config');
+export async function fetchCartConfig(businessId = null) {
+  const biz = businessId || getStoredBusinessId();
+  const query = biz ? `?business_id=${encodeURIComponent(biz)}` : '';
+  return apiRequest(`/api/smart-order/cart-config${query}`);
 }
 
-export async function fetchTaxSettings() {
-  return apiRequest('/api/settings/tax');
+export async function fetchTaxSettings(businessId = null) {
+  const biz = businessId || getStoredBusinessId();
+  const query = biz ? `?business_id=${encodeURIComponent(biz)}` : '';
+  return apiRequest(`/api/settings/tax${query}`);
 }
 
 export async function fetchTableDetails(tableId, businessId = null) {
-  let biz = businessId;
-  if (!biz) {
-    try {
-      if (typeof sessionStorage !== 'undefined') {
-        biz = sessionStorage.getItem('smart_ordering_business_id');
-      }
-    } catch { }
-  }
-  const query = biz ? `?businessId=${encodeURIComponent(biz)}` : '';
+  const biz = businessId || getStoredBusinessId();
+  const query = biz ? `?business_id=${encodeURIComponent(biz)}` : '';
   return apiRequest(`/api/tables/${tableId}${query}`);
 }
 
-export async function fetchActiveTableOrder(tableId) {
-  return apiRequest(`/api/orders/active-table/${tableId}`);
+export async function fetchActiveTableOrder(tableId, businessId = null) {
+  const biz = businessId || getStoredBusinessId();
+  const query = biz ? `?business_id=${encodeURIComponent(biz)}` : '';
+  return apiRequest(`/api/orders/active-table/${tableId}${query}`);
 }
 
-export async function fetchCategories() {
-  return apiRequest('/api/categories?status=Active');
-}
-
-export async function fetchDisplayAssets() {
-  return apiRequest('/api/smart-order/display-assets');
-}
-
-export async function fetchHeadlineConfig() {
-  return apiRequest('/api/smart-order/config');
-}
-
-export async function fetchPaymentMethods() {
-  return apiRequest('/api/payment-methods?enabled_only=true&channel=smart_ordering');
-}
-
-export async function fetchProducts({ page = 1, limit = 20, categoryId = 'all' }) {
-  let url = `/api/smart-order/products?page=${page}&limit=${limit}`;
-  if (categoryId !== 'all') {
-    url += `&category_id=${categoryId}`;
+export async function fetchCategories(businessId = null) {
+  const effectiveBiz = businessId || getStoredBusinessId();
+  let url = '/api/categories?status=Active';
+  if (effectiveBiz) {
+    url += `&business_id=${encodeURIComponent(effectiveBiz)}`;
   }
   return apiRequest(url);
 }
 
-export async function searchProducts(query) {
-  return apiRequest(`/api/smart-order/products/search?q=${encodeURIComponent(query)}`);
+export async function fetchDisplayAssets(businessId = null) {
+  const biz = businessId || getStoredBusinessId();
+  const query = biz ? `?business_id=${encodeURIComponent(biz)}` : '';
+  return apiRequest(`/api/smart-order/display-assets${query}`);
+}
+
+export async function fetchHeadlineConfig(businessId = null) {
+  const biz = businessId || getStoredBusinessId();
+  const query = biz ? `?business_id=${encodeURIComponent(biz)}` : '';
+  return apiRequest(`/api/smart-order/config${query}`);
+}
+
+export async function fetchPaymentMethods(businessId = null) {
+  const biz = businessId || getStoredBusinessId();
+  const query = biz ? `&business_id=${encodeURIComponent(biz)}` : '';
+  return apiRequest(`/api/payment-methods?enabled_only=true&channel=smart_ordering${query}`);
+}
+
+export async function fetchProducts({ page = 1, limit = 20, categoryId = 'all', businessId = null }) {
+  const effectiveBiz = businessId || getStoredBusinessId();
+  let url = `/api/smart-order/products?page=${page}&limit=${limit}`;
+  if (categoryId !== 'all') {
+    url += `&category_id=${categoryId}`;
+  }
+  if (effectiveBiz) {
+    url += `&business_id=${encodeURIComponent(effectiveBiz)}`;
+  }
+  return apiRequest(url);
+}
+
+export async function searchProducts(query, businessId = null) {
+  const effectiveBiz = businessId || getStoredBusinessId();
+  let url = `/api/smart-order/products/search?q=${encodeURIComponent(query)}`;
+  if (effectiveBiz) {
+    url += `&business_id=${encodeURIComponent(effectiveBiz)}`;
+  }
+  return apiRequest(url);
 }
 
 export async function submitTableOrder(tableId, payload, token = '') {
-  let storedBiz = null;
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      storedBiz = sessionStorage.getItem('smart_ordering_business_id');
-    }
-  } catch { }
+  const storedBiz = getStoredBusinessId();
   const effectiveBiz = payload.business_id || payload.businessId || storedBiz;
   const mergedPayload = {
     ...payload,
@@ -212,12 +273,7 @@ export async function submitTableOrder(tableId, payload, token = '') {
 }
 
 export async function submitTakeawayOrder(payload, token = '') {
-  let storedBiz = null;
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      storedBiz = sessionStorage.getItem('smart_ordering_business_id');
-    }
-  } catch { }
+  const storedBiz = getStoredBusinessId();
   const effectiveBiz = payload.business_id || payload.businessId || storedBiz;
   const mergedPayload = {
     ...payload,
@@ -236,29 +292,79 @@ export async function submitTakeawayOrder(payload, token = '') {
 }
 
 export async function customerRegister(payload) {
+  const storedBiz = getStoredBusinessId();
+  const effectiveBiz = payload.business_id || payload.businessId || storedBiz;
+  const mergedPayload = {
+    ...payload,
+    ...(effectiveBiz ? { business_id: effectiveBiz } : {}),
+  };
+
   return apiRequest('/api/customer/register', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    headers: {
+      'Content-Type': 'application/json',
+      ...(effectiveBiz ? { 'x-business-id': effectiveBiz } : {}),
+    },
+    body: JSON.stringify(mergedPayload),
   });
 }
 
 export async function customerLogin(payload) {
+  const storedBiz = getStoredBusinessId();
+  const effectiveBiz = payload.business_id || payload.businessId || storedBiz;
+  const mergedPayload = {
+    ...payload,
+    ...(effectiveBiz ? { business_id: effectiveBiz } : {}),
+  };
+
   return apiRequest('/api/customer/login', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    headers: {
+      'Content-Type': 'application/json',
+      ...(effectiveBiz ? { 'x-business-id': effectiveBiz } : {}),
+    },
+    body: JSON.stringify(mergedPayload),
   });
 }
 
 export async function updateCustomerProfile(payload, token = '') {
+  const storedBiz = getStoredBusinessId();
+  const effectiveBiz = payload.business_id || payload.businessId || storedBiz;
+  const mergedPayload = {
+    ...payload,
+    ...(effectiveBiz ? { business_id: effectiveBiz } : {}),
+  };
+
   return apiRequest('/api/customer/profile', {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
+      ...(effectiveBiz ? { 'x-business-id': effectiveBiz } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(mergedPayload),
+  });
+}
+
+export async function fetchCustomerOrders({ limit = 10, cursor = null, search = '', businessId = null } = {}, token = '') {
+  const effectiveBiz = businessId || getStoredBusinessId();
+  let url = `/api/customer/orders?limit=${limit}`;
+  if (cursor) {
+    url += `&cursor=${cursor}`;
+  }
+  if (search && String(search).trim()) {
+    url += `&search=${encodeURIComponent(String(search).trim())}`;
+  }
+  if (effectiveBiz) {
+    url += `&business_id=${encodeURIComponent(effectiveBiz)}`;
+  }
+
+  const storedToken = token || (typeof localStorage !== 'undefined' ? localStorage.getItem('smart_ordering_token') : '');
+
+  return apiRequest(url, {
+    headers: {
+      ...(storedToken ? { Authorization: `Bearer ${storedToken}` } : {}),
+    },
   });
 }
 

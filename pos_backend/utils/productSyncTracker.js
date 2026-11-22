@@ -52,7 +52,15 @@ async function resolveBusinessIdForTerminal(terminalId, explicitBusinessId, runn
       }
     } catch (_) {}
   }
-  return '100';
+  try {
+    const [bizRows] = await runner.execute(
+      "SELECT business_id FROM terminals WHERE (status = 'Active' OR status IS NULL) AND business_id IS NOT NULL AND TRIM(business_id) != '' LIMIT 1"
+    );
+    if (bizRows.length > 0 && bizRows[0].business_id) {
+      return String(bizRows[0].business_id).trim();
+    }
+  } catch (_) {}
+  return null;
 }
 
 /**
@@ -86,11 +94,26 @@ async function markProductUpdatedForAllTerminals(
 
     // Resolve the authoritative business_id:
     // 1. Explicit business_id (from JWT / caller) if provided.
-    // 2. Originating terminal's business_id from `terminals` (Primary POS edits).
-    // 3. Default '100', or the sole active business in `terminals` if '100' has none.
-    let bId = await resolveBusinessIdForTerminal(excludeTid, explicitBizId, conn);
+    // 2. Product's own business_id from `products` table if product exists.
+    // 3. Originating terminal's business_id from `terminals` (Primary POS edits).
+    let bId = explicitBizId;
+    if (!bId && pid) {
+      try {
+        const [prodRows] = await conn.execute(
+          'SELECT business_id FROM products WHERE id = ? LIMIT 1',
+          [pid]
+        );
+        if (prodRows.length > 0 && prodRows[0].business_id) {
+          bId = String(prodRows[0].business_id).trim();
+        }
+      } catch (_) {}
+    }
+    if (!bId) {
+      bId = await resolveBusinessIdForTerminal(excludeTid, explicitBizId, conn);
+    }
 
     const fetchActiveTerminals = async (targetBizId) => {
+      if (!targetBizId) return [];
       const termSql = excludeTid
         ? `SELECT id
              FROM terminals
@@ -106,10 +129,9 @@ async function markProductUpdatedForAllTerminals(
       return rows;
     };
 
-    let terminals = await fetchActiveTerminals(bId);
+    let terminals = bId ? await fetchActiveTerminals(bId) : [];
 
-    // If no explicit business_id and no originating terminal were supplied
-    // (e.g., unauthenticated Admin Panel request) and '100' has no terminals,
+    // If no explicit business_id and no originating terminal were supplied,
     // fall back to the single active business present in `terminals`.
     if (terminals.length === 0 && !explicitBizId && !excludeTid) {
       const [bizRows] = await conn.execute(
@@ -129,7 +151,7 @@ async function markProductUpdatedForAllTerminals(
       .map((t) => parseInt(t.id, 10))
       .filter((id) => Number.isFinite(id) && id > 0);
 
-    if (terminalIds.length > 0) {
+    if (terminalIds.length > 0 && bId) {
       const placeholders = terminalIds.map(() => '(?, ?, ?, ?, ?)').join(', ');
       const values = [];
       for (const tid of terminalIds) {
@@ -161,7 +183,7 @@ async function markProductUpdatedForAllTerminals(
       } catch (_) {}
     }
     console.error('⚠️  markProductUpdatedForAllTerminals failed:', error.message);
-    return { terminalIds: [], businessId: explicitBizId || '100', error: error.message };
+    return { terminalIds: [], businessId: explicitBizId || null, error: error.message };
   } finally {
     if (conn) conn.release();
   }

@@ -14,6 +14,11 @@ const {
 const { computeOrderRefundSnapshot } = require('../utils/refundCalculator');
 const { computeRoundOff, getBusinessRoundOffSettings } = require('../utils/roundOffCalculator');
 const { getPendingSyncForTerminal, parseTerminalId } = require('../utils/productSyncTracker');
+const {
+  getDefaultBusinessId,
+  resolveBusinessIdFromReq,
+  validateBusinessId,
+} = require('../utils/businessValidator');
 
 function attachRefundSummaries(orders) {
   if (!Array.isArray(orders)) return;
@@ -47,7 +52,7 @@ async function generateOrderNumber(runner = db) {
  * Resolve or register customer in the centralized `customers` table.
  * Returns { customerId, customerName, customerPhone }.
  */
-async function resolveCustomerRecord(runner, { customerId = null, customerName = null, customerPhone = null, authCustomer = null } = {}) {
+async function resolveCustomerRecord(runner, { customerId = null, customerName = null, customerPhone = null, authCustomer = null, businessId = null } = {}) {
   let resolvedId = customerId ? parseInt(customerId, 10) : (authCustomer?.id ? parseInt(authCustomer.id, 10) : null);
   if (isNaN(resolvedId) || resolvedId <= 0) {
     resolvedId = null;
@@ -82,10 +87,14 @@ async function resolveCustomerRecord(runner, { customerId = null, customerName =
 
   // 2. If phone provided, find or insert customer in centralized table
   if (phoneVal) {
-    const [existing] = await runner.execute(
-      'SELECT id, name, phone, credits FROM customers WHERE phone = ? LIMIT 1',
-      [phoneVal]
-    );
+    let checkSql = 'SELECT id, name, phone, credits FROM customers WHERE phone = ?';
+    const checkParams = [phoneVal];
+    if (businessId) {
+      checkSql += ' AND (business_id = ? OR business_id IS NULL)';
+      checkParams.push(businessId);
+    }
+    checkSql += ' LIMIT 1';
+    const [existing] = await runner.execute(checkSql, checkParams);
     if (existing.length > 0) {
       resolvedId = existing[0].id;
       nameVal = nameVal || existing[0].name;
@@ -102,8 +111,8 @@ async function resolveCustomerRecord(runner, { customerId = null, customerName =
 
     const nameToSave = nameVal || 'Customer';
     const [ins] = await runner.execute(
-      'INSERT INTO customers (name, phone, credits, status) VALUES (?, ?, 0.00, ?)',
-      [nameToSave, phoneVal, 'Active']
+      'INSERT INTO customers (name, phone, credits, status, business_id) VALUES (?, ?, 0.00, ?, ?)',
+      [nameToSave, phoneVal, 'Active', businessId]
     );
     return {
       customerId: ins.insertId,
@@ -116,8 +125,8 @@ async function resolveCustomerRecord(runner, { customerId = null, customerName =
   // 3. If only customer name provided (and not a generic walk-in label)
   if (nameVal && nameVal.toLowerCase() !== 'walk-in' && nameVal.toLowerCase() !== 'walk-in customer') {
     const [ins] = await runner.execute(
-      'INSERT INTO customers (name, phone, credits, status) VALUES (?, NULL, 0.00, ?)',
-      [nameVal, 'Active']
+      'INSERT INTO customers (name, phone, credits, status, business_id) VALUES (?, NULL, 0.00, ?, ?)',
+      [nameVal, 'Active', businessId]
     );
     return {
       customerId: ins.insertId,
@@ -226,18 +235,6 @@ async function resolveTerminal(terminalId, businessId, runner = db) {
   return rows[0] || null;
 }
 
-/** Get default Business ID dynamically from registered admin */
-async function getDefaultBusinessId() {
-  try {
-    const [rows] = await db.execute(
-      "SELECT business_id FROM users WHERE role = 'Admin' AND business_id IS NOT NULL AND business_id != '' ORDER BY id ASC LIMIT 1"
-    );
-    if (rows.length > 0 && rows[0].business_id) {
-      return String(rows[0].business_id).trim();
-    }
-  } catch (_) {}
-  return '';
-}
 
 /**
  * Check whether an active ('Open') Cash Register shift exists in `cash_shifts`
@@ -889,6 +886,32 @@ async function createOrder(req, res) {
       ? String(req.user.business_id).trim()
       : (reqBiz ? String(reqBiz).trim() : (await getDefaultBusinessId()));
 
+    // Validate business ID exists and is active on backend
+    const bizValidation = await validateBusinessId(businessId);
+    if (!bizValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: bizValidation.message,
+      });
+    }
+
+    // If table_id is specified (DineIn), verify the table belongs to this business
+    if (table_id) {
+      const [tableRows] = await db.execute('SELECT id, business_id FROM tables WHERE id = ? LIMIT 1', [table_id]);
+      if (tableRows.length === 0) {
+        return res.status(404).json({
+          success: false,
+          message: `Table #${table_id} not found.`,
+        });
+      }
+      if (tableRows[0].business_id && String(tableRows[0].business_id).trim() !== businessId) {
+        return res.status(403).json({
+          success: false,
+          message: `Table #${table_id} does not belong to business ${businessId}.`,
+        });
+      }
+    }
+
     const rawDiscountType = typeof discount_type === 'string' ? discount_type.trim().toLowerCase() : 'none';
     const discountTypeVal = (rawDiscountType === 'fixed' || rawDiscountType === 'percentage')
       ? rawDiscountType
@@ -1025,6 +1048,7 @@ async function createOrder(req, res) {
       customerName: customer_name,
       customerPhone: customer_phone,
       authCustomer: req.customer,
+      businessId,
     });
     const resolvedCustomerId = resolvedCustomer.customerId;
     const customerVal = resolvedCustomer.customerName;
@@ -1449,6 +1473,7 @@ async function createOrder(req, res) {
       message: 'Order placed successfully.',
       order_id: orderId,
       order_number: finalOrderNum,
+      business_id: businessId,
       subtotal: subtotalVal,
       discount_type: discountTypeVal,
       discount_value: discountVal,
@@ -1480,6 +1505,7 @@ async function createOrder(req, res) {
       order: {
         id: orderId,
         order_number: finalOrderNum,
+        business_id: businessId,
         subtotal: subtotalVal,
         discount_type: discountTypeVal,
         discount_value: discountVal,
@@ -2947,17 +2973,27 @@ async function getActiveOrderByTable(req, res) {
       return res.status(400).json({ success: false, message: 'Invalid table ID.' });
     }
 
-    const [rows] = await db.execute(
-      `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points,
-              t.table_name, t.floor_id, f.name AS floor_name
-       FROM orders o
-       JOIN tables t ON o.table_id = t.id
-       LEFT JOIN floors f ON t.floor_id = f.id
-       LEFT JOIN customers c ON o.customer_id = c.id
-       WHERE o.table_id = ? AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn')
-       ORDER BY o.created_at DESC LIMIT 1`,
-      [tId]
-    );
+    const suppliedBiz = req.query.businessId || req.query.business_id || req.headers['x-business-id'] || req.user?.business_id || null;
+
+    let query = `
+      SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points,
+             t.table_name, t.floor_id, f.name AS floor_name
+      FROM orders o
+      JOIN tables t ON o.table_id = t.id
+      LEFT JOIN floors f ON t.floor_id = f.id
+      LEFT JOIN customers c ON o.customer_id = c.id
+      WHERE o.table_id = ? AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn')
+    `;
+    const params = [tId];
+
+    if (suppliedBiz) {
+      query += ' AND (o.business_id = ? OR t.business_id = ?)';
+      params.push(String(suppliedBiz).trim(), String(suppliedBiz).trim());
+    }
+
+    query += ' ORDER BY o.created_at DESC LIMIT 1';
+
+    const [rows] = await db.execute(query, params);
 
     if (rows.length === 0) {
       return res.status(200).json({
@@ -3022,6 +3058,21 @@ async function appendItemsToTableOrder(req, res) {
     }
 
     const suppliedBizId = bodyBusinessId || req.body?.businessId || req.headers['x-business-id'] || req.query?.businessId || req.query?.business_id || req.user?.business_id;
+    if (!suppliedBizId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business ID is required.',
+      });
+    }
+
+    const bizValidation = await validateBusinessId(suppliedBizId);
+    if (!bizValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: bizValidation.message,
+      });
+    }
+    const validatedBiz = String(bizValidation.businessId).trim();
 
     // Verify table exists and validate business attribution
     const [tableRows] = await db.execute(
@@ -3033,16 +3084,13 @@ async function appendItemsToTableOrder(req, res) {
     }
 
     const tableRecord = tableRows[0];
-    const effectiveSuppliedBiz = suppliedBizId ? String(suppliedBizId).trim() : null;
     const tableBiz = tableRecord.business_id ? String(tableRecord.business_id).trim() : null;
-    if (effectiveSuppliedBiz && tableBiz && tableBiz !== effectiveSuppliedBiz) {
+    if (tableBiz && tableBiz !== validatedBiz) {
       return res.status(403).json({
         success: false,
         message: 'Table does not belong to the specified business.',
       });
     }
-
-    const effectiveBiz = effectiveSuppliedBiz || tableBiz || (await getDefaultBusinessId());
 
     // Check for existing active order on this table
     const [existingOrders] = await db.execute(
@@ -3065,7 +3113,7 @@ async function appendItemsToTableOrder(req, res) {
           is_reserved: true,
         });
       }
-      req.body.business_id = effectiveBiz;
+      req.body.business_id = validatedBiz;
       req.body.floor_id = tableRecord.floor_id;
       req.body.floor_name = tableRecord.floor_name;
       req.body.table_id = tableRecord.id;
@@ -3367,9 +3415,20 @@ async function createTakeawayOrder(req, res) {
   req._paymentChannel = 'Smart Ordering';
   if (!req.body) req.body = {};
   const takeawayBiz = req.body.business_id || req.body.businessId || req.headers['x-business-id'] || req.query?.businessId || req.query?.business_id;
-  if (takeawayBiz) {
-    req.body.business_id = String(takeawayBiz).trim();
+  if (!takeawayBiz) {
+    return res.status(400).json({
+      success: false,
+      message: 'Business ID is required.',
+    });
   }
+  const bizValidation = await validateBusinessId(takeawayBiz);
+  if (!bizValidation.valid) {
+    return res.status(400).json({
+      success: false,
+      message: bizValidation.message,
+    });
+  }
+  req.body.business_id = String(bizValidation.businessId).trim();
   req.body.channel = 'Smart Ordering';
   req.body.order_source = 'Smart Ordering';
   req.body.terminal_name = 'Smart Ordering';
@@ -3404,6 +3463,10 @@ async function getRefundableOrder(req, res) {
     }
 
     const order = orderRows[0];
+    const reqBizId = (req.user && req.user.business_id) || req.headers['x-business-id'] || req.query.business_id;
+    if (reqBizId && order.business_id && String(order.business_id).trim() !== String(reqBizId).trim()) {
+      return res.status(403).json({ success: false, message: 'Unauthorized: order belongs to another business.' });
+    }
     await attachCouponDetails([order]);
 
     const [items] = await db.execute(
@@ -3558,6 +3621,11 @@ async function processRefund(req, res) {
     }
 
     const order = orderRows[0];
+    const reqBizId = (req.user && req.user.business_id) || req.headers['x-business-id'] || safeBody.business_id || req.query.business_id;
+    if (reqBizId && order.business_id && String(order.business_id).trim() !== String(reqBizId).trim()) {
+      await conn.rollback();
+      return res.status(403).json({ success: false, message: 'Unauthorized: order belongs to another business.' });
+    }
 
     if (order.order_status !== 'Completed') {
       await conn.rollback();

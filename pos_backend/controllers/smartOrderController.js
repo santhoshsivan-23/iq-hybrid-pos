@@ -1,10 +1,15 @@
 const QRCode = require('qrcode');
 const db = require('../config/db');
+const {
+  getDefaultBusinessId,
+  resolveBusinessIdFromReq,
+  validateBusinessId,
+} = require('../utils/businessValidator');
 
 /**
  * GET /api/smart-order/products
  * Dedicated 20-product paginated endpoint for Smart Ordering web app.
- * Query params: page (default 1), limit (default 20), category_id (optional)
+ * Query params: page (default 1), limit (default 20), category_id (optional), business_id (optional)
  */
 async function getSmartOrderProducts(req, res) {
   try {
@@ -13,6 +18,23 @@ async function getSmartOrderProducts(req, res) {
       limit = 20,
       category_id = '',
     } = req.query;
+
+    const rawBiz = resolveBusinessIdFromReq(req);
+    if (!rawBiz) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business ID is required.',
+      });
+    }
+
+    const bizValidation = await validateBusinessId(rawBiz);
+    if (!bizValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: bizValidation.message,
+      });
+    }
+    const effectiveBiz = String(bizValidation.businessId).trim();
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.max(1, parseInt(limit, 10) || 20);
@@ -31,6 +53,11 @@ async function getSmartOrderProducts(req, res) {
     `;
     const params = [];
     const countParams = [];
+
+    sql += ' AND p.business_id = ?';
+    countSql += ' AND p.business_id = ?';
+    params.push(effectiveBiz);
+    countParams.push(effectiveBiz);
 
     if (category_id && category_id !== 'all' && !isNaN(parseInt(category_id, 10))) {
       sql += ' AND p.category_id = ?';
@@ -100,6 +127,22 @@ async function searchSmartOrderProducts(req, res) {
   try {
     const { q = '', query = '' } = req.query;
     const searchTerm = String(q || query).trim();
+    const rawBiz = resolveBusinessIdFromReq(req);
+    if (!rawBiz) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business ID is required.',
+      });
+    }
+
+    const bizValidation = await validateBusinessId(rawBiz);
+    if (!bizValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: bizValidation.message,
+      });
+    }
+    const effectiveBiz = String(bizValidation.businessId).trim();
 
     if (!searchTerm) {
       return res.status(200).json({
@@ -111,11 +154,11 @@ async function searchSmartOrderProducts(req, res) {
 
     const wildcard = `%${searchTerm}%`;
 
-    const sql = `
+    let sql = `
       SELECT p.*, c.name AS category_name
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id
-      WHERE p.status = 'Active'
+      WHERE p.status = 'Active' AND p.business_id = ?
         AND (
           p.name LIKE ?
           OR p.sku LIKE ?
@@ -126,14 +169,9 @@ async function searchSmartOrderProducts(req, res) {
       ORDER BY p.name ASC
       LIMIT 50
     `;
+    const params = [effectiveBiz, wildcard, wildcard, wildcard, wildcard, wildcard];
 
-    const [products] = await db.execute(sql, [
-      wildcard,
-      wildcard,
-      wildcard,
-      wildcard,
-      wildcard,
-    ]);
+    const [products] = await db.execute(sql, params);
 
     for (const prod of products) {
       if (prod.product_type === 'modifier') {
@@ -181,6 +219,23 @@ async function getSmartOrderQR(req, res) {
     const { mode = 'signup' } = req.query;
     const isTakeaway = String(mode).toLowerCase() === 'takeaway';
 
+    const reqBiz = resolveBusinessIdFromReq(req);
+    if (!reqBiz) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business ID is required.',
+      });
+    }
+
+    const bizValidation = await validateBusinessId(reqBiz);
+    if (!bizValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: bizValidation.message,
+      });
+    }
+    const businessId = String(bizValidation.businessId).trim();
+
     // Retrieve configured base URL
     const [settingRows] = await db.execute(
       "SELECT setting_value FROM settings WHERE setting_key = 'smart_ordering_base_url' LIMIT 1"
@@ -190,15 +245,22 @@ async function getSmartOrderQR(req, res) {
       baseUrl = settingRows[0].setting_value.replace(/\/+$/, '');
     }
 
-    const targetUrl = isTakeaway ? `${baseUrl}/?takeaway` : 'http://localhost:5173/?signup';
+    const bizParam = `&business_id=${encodeURIComponent(businessId)}`;
+    const targetUrl = isTakeaway
+      ? `${baseUrl}/?takeaway${bizParam}`
+      : `${baseUrl}/?signup${bizParam}`;
 
-    // Fetch business / company name
-    const [userRows] = await db.execute(
-      "SELECT company_name FROM users WHERE role = 'Admin' AND company_name IS NOT NULL AND company_name != '' LIMIT 1"
-    );
-    const businessName = (userRows.length > 0 && userRows[0].company_name)
-      ? userRows[0].company_name
-      : 'Smart Ordering';
+    // Fetch company name dynamically for this specific business ID
+    let businessName = 'Smart Ordering';
+    if (businessId) {
+      const [userRows] = await db.execute(
+        "SELECT company_name FROM users WHERE business_id = ? AND company_name IS NOT NULL AND company_name != '' LIMIT 1",
+        [businessId]
+      );
+      if (userRows.length > 0 && userRows[0].company_name) {
+        businessName = userRows[0].company_name;
+      }
+    }
 
     const qrDataUrl = await QRCode.toDataURL(targetUrl, {
       width: 450,
@@ -215,8 +277,10 @@ async function getSmartOrderQR(req, res) {
     return res.status(200).json({
       success: true,
       mode: isTakeaway ? 'Takeaway' : 'Sign Up',
+      business_id: businessId,
       business_name: businessName,
       target_url: targetUrl,
+      targetUrl: targetUrl,
       qr_url: targetUrl,
       qr_data_url: qrDataUrl,
       qr_svg: qrSvg,
@@ -239,6 +303,23 @@ async function getSmartOrderQR(req, res) {
  */
 async function getSmartOrderCartConfig(req, res) {
   try {
+    const rawBiz = resolveBusinessIdFromReq(req);
+    if (!rawBiz) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business ID is required.',
+      });
+    }
+
+    const bizValidation = await validateBusinessId(rawBiz);
+    if (!bizValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: bizValidation.message,
+      });
+    }
+    const businessId = String(bizValidation.businessId).trim();
+
     const [
       [settingRows],
       [paymentMethodRows],
@@ -265,6 +346,7 @@ async function getSmartOrderCartConfig(req, res) {
 
     return res.status(200).json({
       success: true,
+      business_id: businessId,
       tax_percentage: taxPercentage,
       round_off_enabled: roundOffEnabled,
       round_off_type: roundOffType,

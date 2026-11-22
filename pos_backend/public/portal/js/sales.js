@@ -56,6 +56,46 @@
     btnCloseDrawer: document.getElementById('btn-close-drawer'),
     btnDrawerClose: document.getElementById('btn-drawer-close'),
     btnDrawerDelete: document.getElementById('btn-drawer-delete'),
+    btnDrawerRefund: document.getElementById('btn-drawer-refund'),
+
+    // Refund Modal Elements
+    refundBackdrop: document.getElementById('refund-modal-backdrop'),
+    refundModalTitle: document.getElementById('refund-modal-title'),
+    refundModalSubtitle: document.getElementById('refund-modal-subtitle'),
+    btnCloseRefundModal: document.getElementById('btn-close-refund-modal'),
+    btnCancelRefund: document.getElementById('btn-cancel-refund'),
+    btnSubmitRefund: document.getElementById('btn-submit-refund'),
+    btnModePartial: document.getElementById('btn-mode-partial'),
+    btnModeFull: document.getElementById('btn-mode-full'),
+    refundItemsTbody: document.getElementById('refund-items-tbody'),
+    refundReasonSelect: document.getElementById('refund-reason-select'),
+    refundPaymentMethodSelect: document.getElementById('refund-payment-method-select'),
+    refundNotesBadge: document.getElementById('refund-notes-badge'),
+    refundNotesInput: document.getElementById('refund-notes-input'),
+    refundRestockCheck: document.getElementById('refund-restock-check'),
+    refundSummaryCard: document.getElementById('refund-summary-card'),
+
+    // Confirm Modal Elements
+    confirmBackdrop: document.getElementById('confirm-refund-backdrop'),
+    confirmSubtitle: document.getElementById('confirm-refund-subtitle'),
+    confirmBody: document.getElementById('confirm-refund-body'),
+    btnCloseConfirmModal: document.getElementById('btn-close-confirm-modal'),
+    btnCancelConfirm: document.getElementById('btn-cancel-confirm'),
+    btnExecuteRefund: document.getElementById('btn-execute-refund'),
+  };
+
+  // ── Refund State (Mirrors POS Frontend Flow) ─────────────
+  var refundState = {
+    order: null,
+    items: [],
+    refundMode: 'Partial',
+    refundQuantities: {},
+    selectedReason: 'Customer Dissatisfaction / Food Quality Issue',
+    selectedPaymentMethod: 'Cash',
+    paymentMethods: [],
+    notes: '',
+    restock: true,
+    isSubmitting: false,
   };
 
   // ── Helpers ───────────────────────────────────────────────
@@ -407,6 +447,27 @@
     elements.btnDrawerDelete.setAttribute('data-id', order.id);
     elements.btnDrawerDelete.setAttribute('data-num', orderNum);
 
+    // Refund Button in Drawer Top Header (Right side of Order ID)
+    if (elements.btnDrawerRefund) {
+      if (status === 'Completed') {
+        elements.btnDrawerRefund.style.display = 'inline-flex';
+        elements.btnDrawerRefund.setAttribute('data-id', order.id);
+        if (refundStatus === 'Fully Refunded') {
+          elements.btnDrawerRefund.disabled = true;
+          elements.btnDrawerRefund.classList.add('disabled');
+          elements.btnDrawerRefund.innerHTML = '<span>✓</span> Fully Refunded';
+          elements.btnDrawerRefund.title = 'Order has already been fully refunded';
+        } else {
+          elements.btnDrawerRefund.disabled = false;
+          elements.btnDrawerRefund.classList.remove('disabled');
+          elements.btnDrawerRefund.innerHTML = '<span>↩️</span> Refund';
+          elements.btnDrawerRefund.title = 'Process refund for this order';
+        }
+      } else {
+        elements.btnDrawerRefund.style.display = 'none';
+      }
+    }
+
     // Meta box
     var locationDesc = 'Quick Sale · Takeaway';
     if (orderType === 'DineIn') {
@@ -627,6 +688,533 @@
     });
   }
 
+  // ── Refund Management (Mirrors POS Frontend Refund Flow) ────
+
+  function closeRefundModal() {
+    if (elements.refundBackdrop) {
+      elements.refundBackdrop.classList.remove('show');
+    }
+    refundState.order = null;
+    refundState.items = [];
+    refundState.refundQuantities = {};
+    refundState.isSubmitting = false;
+  }
+
+  function closeConfirmModal() {
+    if (elements.confirmBackdrop) {
+      elements.confirmBackdrop.classList.remove('show');
+    }
+  }
+
+  function syncModePickerUI() {
+    if (elements.btnModePartial) {
+      if (refundState.refundMode === 'Partial') {
+        elements.btnModePartial.classList.add('active');
+      } else {
+        elements.btnModePartial.classList.remove('active');
+      }
+    }
+    if (elements.btnModeFull) {
+      if (refundState.refundMode === 'Full') {
+        elements.btnModeFull.classList.add('active');
+      } else {
+        elements.btnModeFull.classList.remove('active');
+      }
+    }
+  }
+
+  function syncNotesBadge() {
+    if (!elements.refundNotesBadge) return;
+    if (refundState.selectedReason === 'Other') {
+      elements.refundNotesBadge.textContent = 'REQUIRED FOR OTHER';
+      elements.refundNotesBadge.className = 'notes-badge badge-req';
+    } else {
+      elements.refundNotesBadge.textContent = 'OPTIONAL';
+      elements.refundNotesBadge.className = 'notes-badge badge-opt';
+    }
+  }
+
+  function populatePaymentMethodDropdown() {
+    if (!elements.refundPaymentMethodSelect) return;
+    var methods = refundState.paymentMethods;
+    if (!methods || methods.length === 0) {
+      elements.refundPaymentMethodSelect.innerHTML = '<option value="Cash">Cash</option>';
+      return;
+    }
+    var html = methods.map(function (m) {
+      var sel = (m.toLowerCase() === (refundState.selectedPaymentMethod || '').toLowerCase()) ? ' selected' : '';
+      return '<option value="' + escapeHtml(m) + '"' + sel + '>' + escapeHtml(m) + '</option>';
+    }).join('');
+    elements.refundPaymentMethodSelect.innerHTML = html;
+  }
+
+  function getSelectedRefundUnits() {
+    var total = 0;
+    Object.keys(refundState.refundQuantities).forEach(function (id) {
+      total += (refundState.refundQuantities[id] || 0);
+    });
+    return total;
+  }
+
+  function getSelectedRefundSubtotal() {
+    var sub = 0;
+    refundState.items.forEach(function (it) {
+      var q = refundState.refundQuantities[it.id] || 0;
+      var p = parseFloat(it.price) || 0;
+      sub += q * p;
+    });
+    return window.RefundCalculator ? window.RefundCalculator.round2(sub) : Math.round(sub * 100) / 100;
+  }
+
+  function isFinishingAllItems() {
+    var items = refundState.items;
+    if (!items || items.length === 0) return false;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      var qty = parseInt(it.quantity, 10) || 0;
+      var refQty = parseInt(it.refunded_quantity, 10) || 0;
+      var curRef = refundState.refundQuantities[it.id] || 0;
+      if (refQty + curRef < qty) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function renderRefundItemsTable() {
+    var items = refundState.items;
+    if (!items || items.length === 0) {
+      elements.refundItemsTbody.innerHTML =
+        '<tr><td colspan="5" class="state"><span class="emoji">📦</span><p>No refundable items available for this order.</p></td></tr>';
+      return;
+    }
+
+    var isFullMode = (refundState.refundMode === 'Full');
+
+    var html = items.map(function (it) {
+      var id = it.id;
+      var rawName = it.product_name || 'Product';
+      var nameLines = rawName.split('\n');
+      var mainName = nameLines[0];
+      var subLines = nameLines.slice(1);
+      var price = parseFloat(it.price) || 0;
+      var origQty = parseInt(it.quantity, 10) || 0;
+      var refQty = parseInt(it.refunded_quantity, 10) || 0;
+      var remQty = parseInt(it.remaining_quantity, 10) || 0;
+      var selectedQty = refundState.refundQuantities[id] || 0;
+      var isFullyRefunded = (remQty <= 0);
+
+      var stepperHtml = '';
+      if (isFullyRefunded) {
+        stepperHtml =
+          '<span class="badge" style="background:#f1f5f9; color:#94a3b8; font-size:10px; font-weight:700;">Refunded</span>';
+      } else {
+        var minusDisabled = isFullMode || selectedQty <= 0;
+        var plusDisabled = isFullMode || selectedQty >= remQty;
+        stepperHtml =
+          '<div class="refund-stepper">' +
+            '<button type="button" class="stepper-btn" data-stepper-item="' + id + '" data-delta="-1"' + (minusDisabled ? ' disabled' : '') + ' title="Decrease">−</button>' +
+            '<span class="stepper-val' + (selectedQty > 0 ? ' active-qty' : '') + '" id="stepper-val-' + id + '">' + selectedQty + '</span>' +
+            '<button type="button" class="stepper-btn" data-stepper-item="' + id + '" data-delta="1"' + (plusDisabled ? ' disabled' : '') + ' title="Increase">+</button>' +
+          '</div>';
+      }
+
+      return (
+        '<tr data-item-id="' + id + '">' +
+          '<td>' +
+            '<div class="' + (isFullyRefunded ? 'item-refunded-line' : '') + '" style="font-weight:700; color:var(--text);">' +
+              escapeHtml(mainName) +
+            '</div>' +
+            (subLines.length > 0 ? '<div style="font-size:10.5px; color:var(--text-med); margin-top:2px;">' + escapeHtml(subLines.join(' • ')) + '</div>' : '') +
+          '</td>' +
+          '<td style="text-align:right; font-weight:600; color:var(--text);">' +
+            formatMoney(price) +
+          '</td>' +
+          '<td style="text-align:center; font-size:12px; color:var(--text-med);">' +
+            origQty + ' / ' + refQty +
+          '</td>' +
+          '<td style="text-align:center;">' +
+            (isFullyRefunded
+              ? '<span style="color:#94a3b8; font-size:12px;">0</span>'
+              : '<span style="color:#10b981; font-weight:700; font-size:12px;">' + remQty + '</span>') +
+          '</td>' +
+          '<td style="text-align:center;">' +
+            stepperHtml +
+          '</td>' +
+        '</tr>'
+      );
+    }).join('');
+
+    elements.refundItemsTbody.innerHTML = html;
+  }
+
+  function recalcAndRenderSummary() {
+    if (!refundState.order || !window.RefundCalculator) return;
+
+    var curSub = getSelectedRefundSubtotal();
+    var allRefunded = isFinishingAllItems();
+    var snap = window.RefundCalculator.computeSnapshot(refundState.order, curSub, allRefunded);
+
+    var orig = snap.original;
+    var red = snap.currentReduction;
+    var rem = snap.newRemaining;
+    var prevRef = snap.alreadyRefunded;
+    var totalUnits = getSelectedRefundUnits();
+
+    var hasCoupon = (orig.couponAmount || 0) > 0;
+    var hasDiscount = (orig.discountAmount || 0) > 0;
+    var taxPct = snap.taxPercentage;
+    var taxLabel = taxPct > 0 ? ('Tax (' + (taxPct % 1 === 0 ? taxPct.toFixed(0) : taxPct.toFixed(1)) + '%)') : 'Tax';
+
+    var couponType = (refundState.order.coupon_type ||
+      (refundState.order.coupon_details && refundState.order.coupon_details.coupon_type) ||
+      '').trim();
+    var couponLabel = couponType ? ('Coupon (' + couponType + ')') : 'Coupon (Voucher)';
+
+    var html = '';
+
+    // Prior refunds banner
+    if (prevRef.subtotal > 0) {
+      html +=
+        '<div class="prior-refunds-alert">' +
+          'Prior Refunds Applied: ' + formatMoney(prevRef.subtotal) + ' subtotal (' +
+          formatMoney(prevRef.finalTotal) + ' refunded) · ' +
+          'Remaining before selection: ' + formatMoney(snap.previousRemaining.finalTotal) +
+        '</div>';
+    }
+
+    // 4-Column Table Header
+    html +=
+      '<div class="summary-grid-header">' +
+        '<div class="col-desc">DESCRIPTION</div>' +
+        '<div class="col-orig">ORIGINAL</div>' +
+        '<div class="col-red">REDUCTION</div>' +
+        '<div class="col-rem">REMAINING</div>' +
+      '</div>';
+
+    function rowHtml(desc, origVal, redVal, remVal, isTotal) {
+      return (
+        '<div class="summary-grid-row' + (isTotal ? ' total-row' : '') + '">' +
+          '<div class="col-desc">' + escapeHtml(desc) + '</div>' +
+          '<div class="col-orig">' + formatMoney(origVal) + '</div>' +
+          '<div class="col-red">' + (redVal > 0 ? '- ' : '') + formatMoney(redVal) + '</div>' +
+          '<div class="col-rem">' + formatMoney(remVal) + '</div>' +
+        '</div>'
+      );
+    }
+
+    html += rowHtml('Subtotal', orig.subtotal, red.subtotal, rem.subtotal);
+
+    if (hasDiscount) {
+      html += rowHtml('Discount', orig.discountAmount, red.discountAmount, rem.discountAmount);
+    }
+
+    if (snap.isBeforeGst && hasCoupon) {
+      html += rowHtml(couponLabel, orig.couponAmount, red.couponAmount, rem.couponAmount);
+    }
+
+    if (hasDiscount || (snap.isBeforeGst && hasCoupon)) {
+      html += rowHtml('Taxable Subtotal', orig.taxableSubtotal, red.taxableSubtotal, rem.taxableSubtotal);
+    }
+
+    if (orig.taxAmount > 0 || red.taxAmount > 0 || taxPct > 0) {
+      html += rowHtml(taxLabel, orig.taxAmount, red.taxAmount, rem.taxAmount);
+    }
+
+    if (snap.isAfterGst && hasCoupon) {
+      html += rowHtml('Total Incl. GST', orig.totalInclGst, red.totalInclGst, rem.totalInclGst);
+      html += rowHtml(couponLabel, orig.couponAmount, red.couponAmount, rem.couponAmount);
+    }
+
+    html += rowHtml('Final Total', orig.finalTotal, red.finalTotal, rem.finalTotal, true);
+
+    elements.refundSummaryCard.innerHTML = html;
+
+    // Update Submit Button
+    var netRefund = red.finalTotal;
+    elements.btnSubmitRefund.textContent = 'Process Refund (' + formatMoney(netRefund) + ')';
+    elements.btnSubmitRefund.disabled = (totalUnits <= 0);
+  }
+
+  function openRefundModal(orderId) {
+    if (!orderId) return;
+
+    refundState.order = null;
+    refundState.items = [];
+    refundState.refundMode = 'Partial';
+    refundState.refundQuantities = {};
+    refundState.selectedReason = 'Customer Dissatisfaction / Food Quality Issue';
+    refundState.notes = '';
+    refundState.restock = true;
+    refundState.isSubmitting = false;
+
+    if (elements.refundReasonSelect) elements.refundReasonSelect.value = refundState.selectedReason;
+    if (elements.refundNotesInput) elements.refundNotesInput.value = '';
+    if (elements.refundRestockCheck) elements.refundRestockCheck.checked = true;
+    syncNotesBadge();
+    syncModePickerUI();
+
+    elements.refundModalTitle.textContent = 'Process Refund';
+    elements.refundModalSubtitle.textContent = 'Loading refundable order details…';
+    elements.refundItemsTbody.innerHTML =
+      '<tr><td colspan="5" class="state"><span class="emoji">⏳</span><p>Loading refundable items…</p></td></tr>';
+    elements.refundSummaryCard.innerHTML =
+      '<div style="text-align:center; padding:12px; color:var(--text-med); font-size:12px;">Loading financial calculation…</div>';
+    elements.btnSubmitRefund.disabled = true;
+    elements.btnSubmitRefund.textContent = 'Process Refund (₹0.00)';
+
+    elements.refundBackdrop.classList.add('show');
+
+    // 1. Load payment methods
+    var pMethodsPromise = (refundState.paymentMethods.length > 0)
+      ? Promise.resolve(refundState.paymentMethods)
+      : Api.get('/api/payment-methods?enabled_only=true&channel=pos')
+          .then(function (res) {
+            var rows = Array.isArray(res) ? res : (res && res.payment_methods ? res.payment_methods : (res && res.data ? res.data : []));
+            var names = rows
+              .map(function (r) { return (r && r.name) ? String(r.name).trim() : ''; })
+              .filter(function (n) { return n.length > 0; });
+            refundState.paymentMethods = names;
+            return names;
+          })
+          .catch(function (err) {
+            console.error('Failed to load payment methods:', err);
+            return ['Cash'];
+          });
+
+    // 2. Load refundable order
+    var orderPromise = Api.get('/api/orders/' + orderId + '/refundable');
+
+    Promise.all([orderPromise, pMethodsPromise])
+      .then(function (results) {
+        var orderRes = results[0];
+        var methods = results[1] || [];
+
+        if (!orderRes || !orderRes.order) {
+          throw new Error((orderRes && orderRes.message) || 'Order details not found.');
+        }
+
+        var order = orderRes.order;
+        refundState.order = order;
+        refundState.items = order.items || [];
+
+        var origPayment = (order.payment_method || '').trim().toLowerCase();
+        var matched = methods.find(function (m) {
+          return m.toLowerCase() === origPayment;
+        });
+        refundState.selectedPaymentMethod = matched || (methods.length > 0 ? methods[0] : 'Cash');
+
+        populatePaymentMethodDropdown();
+
+        refundState.refundQuantities = {};
+        refundState.items.forEach(function (it) {
+          refundState.refundQuantities[it.id] = 0;
+        });
+
+        var orderNum = order.order_number || ('ORD-' + order.id);
+        var grandTotal = parseFloat(order.grand_total) || 0;
+        var totalPrevRef = parseFloat(order.total_refunded_amount) || 0;
+        var remBalance = Math.max(0, grandTotal - totalPrevRef);
+
+        elements.refundModalTitle.textContent = 'Process Refund — #' + orderNum;
+        elements.refundModalSubtitle.textContent =
+          'Original: ' + formatMoney(grandTotal) +
+          '  ·  Already Refunded: ' + formatMoney(totalPrevRef) +
+          '  ·  Remaining: ' + formatMoney(remBalance);
+
+        renderRefundItemsTable();
+        recalcAndRenderSummary();
+      })
+      .catch(function (err) {
+        console.error('Failed to open refund modal:', err);
+        elements.refundItemsTbody.innerHTML =
+          '<tr><td colspan="5" class="state" style="color:var(--red);"><span class="emoji">⚠️</span><p>' +
+          escapeHtml(err.message || 'Failed to load refundable items.') + '</p></td></tr>';
+      });
+  }
+
+  function openConfirmModal() {
+    if (!refundState.order || !window.RefundCalculator) return;
+
+    var curSub = getSelectedRefundSubtotal();
+    var allRefunded = isFinishingAllItems();
+    var snap = window.RefundCalculator.computeSnapshot(refundState.order, curSub, allRefunded);
+    var red = snap.currentReduction;
+    var totalUnits = getSelectedRefundUnits();
+
+    if (totalUnits <= 0) {
+      alert('Please select at least 1 item to refund.');
+      return;
+    }
+
+    if (!refundState.selectedPaymentMethod) {
+      alert('Please select a return payment method.');
+      return;
+    }
+
+    var notesText = (elements.refundNotesInput ? elements.refundNotesInput.value.trim() : '');
+    refundState.notes = notesText;
+
+    if (refundState.selectedReason === 'Other' && !notesText) {
+      alert('Please enter notes explaining the refund reason.');
+      if (elements.refundNotesInput) elements.refundNotesInput.focus();
+      return;
+    }
+
+    var orderNum = refundState.order.order_number || ('ORD-' + refundState.order.id);
+    var modeLabel = (refundState.refundMode === 'Full') ? 'Full Refund' : 'Partial Refund';
+    elements.confirmSubtitle.textContent = 'Order #' + orderNum + '  •  ' + modeLabel;
+
+    var selectedLines = [];
+    refundState.items.forEach(function (it) {
+      var q = refundState.refundQuantities[it.id] || 0;
+      if (q > 0) {
+        selectedLines.push({
+          name: (it.product_name || 'Product').split('\n')[0],
+          qty: q,
+          price: parseFloat(it.price) || 0,
+        });
+      }
+    });
+
+    var isCash = (String(refundState.selectedPaymentMethod || '').trim().toLowerCase() === 'cash');
+
+    var bodyHtml =
+      // 1. Highlight Amount Box
+      '<div class="confirm-highlight-card">' +
+        '<div>' +
+          '<div class="lbl">TOTAL REFUND AMOUNT</div>' +
+          '<div class="sub">' + totalUnits + ' unit(s) across ' + selectedLines.length + ' item(s)</div>' +
+        '</div>' +
+        '<div class="amount">' + formatMoney(red.finalTotal) + '</div>' +
+      '</div>' +
+
+      // 2. Details Card
+      '<div class="confirm-details-card">' +
+        '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">' +
+          '<span style="font-size:12.5px; font-weight:600; color:var(--text-med);">Return Method</span>' +
+          '<span class="badge" style="background:#ecfdf5; color:#065f46; border:1px solid #a7f3d0; font-weight:700;">' +
+            '💳 ' + escapeHtml(refundState.selectedPaymentMethod) +
+          '</span>' +
+        '</div>' +
+        '<div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:10px;">' +
+          '<span style="font-size:12.5px; font-weight:600; color:var(--text-med);">Refund Reason</span>' +
+          '<span style="font-size:12.5px; font-weight:700; color:var(--text); text-align:right;">' +
+            escapeHtml(refundState.selectedReason) +
+          '</span>' +
+        '</div>' +
+
+        // Items list
+        '<div style="border-top:1px solid #e2e8f0; margin:10px 0; padding-top:10px;">' +
+          '<div style="font-size:10px; font-weight:800; color:#64748b; letter-spacing:0.4px; margin-bottom:6px;">ITEMS TO REFUND</div>' +
+          '<div style="max-height:120px; overflow-y:auto; display:flex; flex-direction:column; gap:4px;">' +
+            selectedLines.map(function (line) {
+              return (
+                '<div class="confirm-item-row">' +
+                  '<span class="confirm-qty-pill">' + line.qty + 'x</span>' +
+                  '<span style="flex:1; font-weight:600; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' +
+                    escapeHtml(line.name) +
+                  '</span>' +
+                  '<span style="font-weight:700; color:var(--text);">' +
+                    formatMoney(line.qty * line.price) +
+                  '</span>' +
+                '</div>'
+              );
+            }).join('') +
+          '</div>' +
+        '</div>' +
+
+        // Proportional breakdown
+        '<div style="border-top:1px solid #e2e8f0; margin:10px 0; padding-top:10px;">' +
+          '<div style="font-size:10px; font-weight:800; color:#64748b; letter-spacing:0.4px; margin-bottom:6px;">PROPORTIONAL BREAKDOWN</div>' +
+          '<div class="confirm-breakdown-row"><span>Refund Subtotal</span><span>' + formatMoney(red.subtotal) + '</span></div>' +
+          (red.discountAmount > 0 ? '<div class="confirm-breakdown-row" style="color:#dc2626;"><span>Discount Reduction</span><span>- ' + formatMoney(red.discountAmount) + '</span></div>' : '') +
+          (red.taxAmount > 0 ? '<div class="confirm-breakdown-row"><span>Tax Reduction</span><span>+ ' + formatMoney(red.taxAmount) + '</span></div>' : '') +
+          (red.couponAmount > 0 ? '<div class="confirm-breakdown-row" style="color:#166534;"><span>Coupon Reduction</span><span>- ' + formatMoney(red.couponAmount) + '</span></div>' : '') +
+          '<div class="confirm-breakdown-row total-row"><span>Remaining Order Total</span><span>' + formatMoney(snap.newRemaining.finalTotal) + '</span></div>' +
+        '</div>' +
+
+        // Notes if any
+        (notesText ? (
+          '<div style="border-top:1px solid #e2e8f0; margin-top:10px; padding-top:8px;">' +
+            '<div style="font-size:11px; font-weight:700; color:var(--text-med); margin-bottom:3px;">Staff Notes</div>' +
+            '<div style="font-size:12px; color:var(--text); line-height:1.35;">' + escapeHtml(notesText) + '</div>' +
+          '</div>'
+        ) : '') +
+      '</div>' +
+
+      // Cash drawer Notice
+      (isCash ? (
+        '<div class="confirm-cash-notice">' +
+          '<span style="font-size:16px;">💵</span>' +
+          '<span>This cash refund will be recorded as a cash refund for this order.</span>' +
+        '</div>'
+      ) : '');
+
+    elements.confirmBody.innerHTML = bodyHtml;
+    elements.btnExecuteRefund.disabled = false;
+    elements.btnExecuteRefund.textContent = 'Confirm Refund';
+    elements.confirmBackdrop.classList.add('show');
+  }
+
+  function executeRefund() {
+    if (!refundState.order || refundState.isSubmitting) return;
+
+    var itemsPayload = [];
+    Object.keys(refundState.refundQuantities).forEach(function (id) {
+      var q = refundState.refundQuantities[id];
+      if (q > 0) {
+        itemsPayload.push({
+          order_item_id: parseInt(id, 10),
+          refund_quantity: q,
+        });
+      }
+    });
+
+    if (itemsPayload.length === 0) {
+      alert('No items selected for refund.');
+      return;
+    }
+
+    refundState.isSubmitting = true;
+    elements.btnExecuteRefund.disabled = true;
+    elements.btnExecuteRefund.innerHTML = '<span>⏳</span> Processing…';
+
+    var payload = {
+      refund_type: refundState.refundMode,
+      refund_reason: refundState.selectedReason,
+      refund_payment_method: refundState.selectedPaymentMethod,
+      notes: refundState.notes ? refundState.notes.trim() : null,
+      items: itemsPayload,
+      restock: elements.refundRestockCheck ? elements.refundRestockCheck.checked : true,
+    };
+
+    Api.post('/api/orders/' + refundState.order.id + '/refund', payload)
+      .then(function (res) {
+        refundState.isSubmitting = false;
+        closeConfirmModal();
+        closeRefundModal();
+
+        var refNum = (res && res.refund && res.refund.refund_number) || 'Completed';
+        var refAmt = res && res.refund ? formatMoney(res.refund.refund_total_amount) : '';
+
+        alert('Refund successfully processed!\nRefund #: ' + refNum + (refAmt ? ('\nTotal Refunded: ' + refAmt) : ''));
+
+        // Refresh drawer details
+        openSaleDrawer(refundState.order.id);
+
+        // Refresh orders table and summary cards
+        loadStats();
+        fetchOrders(state.currentPage);
+      })
+      .catch(function (err) {
+        refundState.isSubmitting = false;
+        elements.btnExecuteRefund.disabled = false;
+        elements.btnExecuteRefund.textContent = 'Confirm Refund';
+        alert('Refund Failed: ' + (err.message || 'Unknown error occurred.'));
+      });
+  }
+
   // ── Event Bindings ────────────────────────────────────────
 
   // Card filter clicks
@@ -717,6 +1305,152 @@
       handleDeleteSale(state.activeDrawerOrder.id, state.activeDrawerOrder.order_number);
     });
   }
+
+  // Refund button in Drawer Top Header (Right side of Order ID)
+  if (elements.btnDrawerRefund) {
+    elements.btnDrawerRefund.addEventListener('click', function () {
+      var orderId = this.getAttribute('data-id');
+      if (orderId) {
+        openRefundModal(orderId);
+      }
+    });
+  }
+
+  // Refund Mode buttons (Partial vs Full)
+  if (elements.btnModePartial) {
+    elements.btnModePartial.addEventListener('click', function () {
+      if (refundState.refundMode === 'Partial') return;
+      refundState.refundMode = 'Partial';
+      syncModePickerUI();
+      refundState.items.forEach(function (it) {
+        refundState.refundQuantities[it.id] = 0;
+      });
+      renderRefundItemsTable();
+      recalcAndRenderSummary();
+    });
+  }
+
+  if (elements.btnModeFull) {
+    elements.btnModeFull.addEventListener('click', function () {
+      if (refundState.refundMode === 'Full') return;
+      refundState.refundMode = 'Full';
+      syncModePickerUI();
+      refundState.items.forEach(function (it) {
+        refundState.refundQuantities[it.id] = parseInt(it.remaining_quantity, 10) || 0;
+      });
+      renderRefundItemsTable();
+      recalcAndRenderSummary();
+    });
+  }
+
+  // Stepper clicks delegation
+  if (elements.refundItemsTbody) {
+    elements.refundItemsTbody.addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-stepper-item]');
+      if (!btn || btn.disabled) return;
+      var itemId = parseInt(btn.getAttribute('data-stepper-item'), 10);
+      var delta = parseInt(btn.getAttribute('data-delta'), 10);
+      if (!itemId || isNaN(delta)) return;
+
+      var it = refundState.items.find(function (x) { return x.id === itemId; });
+      if (!it) return;
+
+      var cur = refundState.refundQuantities[itemId] || 0;
+      var maxRem = parseInt(it.remaining_quantity, 10) || 0;
+      var next = Math.max(0, Math.min(maxRem, cur + delta));
+
+      if (next !== cur) {
+        refundState.refundQuantities[itemId] = next;
+
+        var valEl = document.getElementById('stepper-val-' + itemId);
+        if (valEl) {
+          valEl.textContent = next;
+          if (next > 0) valEl.classList.add('active-qty');
+          else valEl.classList.remove('active-qty');
+        }
+
+        var row = btn.closest('tr');
+        if (row) {
+          var minusBtn = row.querySelector('[data-delta="-1"]');
+          var plusBtn = row.querySelector('[data-delta="1"]');
+          if (minusBtn) minusBtn.disabled = (next <= 0);
+          if (plusBtn) plusBtn.disabled = (next >= maxRem);
+        }
+
+        recalcAndRenderSummary();
+      }
+    });
+  }
+
+  // Reason select
+  if (elements.refundReasonSelect) {
+    elements.refundReasonSelect.addEventListener('change', function () {
+      refundState.selectedReason = this.value;
+      syncNotesBadge();
+    });
+  }
+
+  // Return payment method select
+  if (elements.refundPaymentMethodSelect) {
+    elements.refundPaymentMethodSelect.addEventListener('change', function () {
+      refundState.selectedPaymentMethod = this.value;
+    });
+  }
+
+  // Staff notes input
+  if (elements.refundNotesInput) {
+    elements.refundNotesInput.addEventListener('input', function () {
+      refundState.notes = this.value;
+    });
+  }
+
+  // Restock checkbox
+  if (elements.refundRestockCheck) {
+    elements.refundRestockCheck.addEventListener('change', function () {
+      refundState.restock = this.checked;
+    });
+  }
+
+  // Process Refund button -> opens Confirm Modal
+  if (elements.btnSubmitRefund) {
+    elements.btnSubmitRefund.addEventListener('click', openConfirmModal);
+  }
+
+  // Confirm Modal execute button
+  if (elements.btnExecuteRefund) {
+    elements.btnExecuteRefund.addEventListener('click', executeRefund);
+  }
+
+  // Dismiss buttons
+  if (elements.btnCloseRefundModal) elements.btnCloseRefundModal.addEventListener('click', closeRefundModal);
+  if (elements.btnCancelRefund) elements.btnCancelRefund.addEventListener('click', closeRefundModal);
+  if (elements.btnCloseConfirmModal) elements.btnCloseConfirmModal.addEventListener('click', closeConfirmModal);
+  if (elements.btnCancelConfirm) elements.btnCancelConfirm.addEventListener('click', closeConfirmModal);
+
+  if (elements.refundBackdrop) {
+    elements.refundBackdrop.addEventListener('click', function (e) {
+      if (e.target === elements.refundBackdrop) closeRefundModal();
+    });
+  }
+
+  if (elements.confirmBackdrop) {
+    elements.confirmBackdrop.addEventListener('click', function (e) {
+      if (e.target === elements.confirmBackdrop) closeConfirmModal();
+    });
+  }
+
+  // Escape key closes modals in order
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      if (elements.confirmBackdrop && elements.confirmBackdrop.classList.contains('show')) {
+        closeConfirmModal();
+      } else if (elements.refundBackdrop && elements.refundBackdrop.classList.contains('show')) {
+        closeRefundModal();
+      } else if (elements.drawerBackdrop && elements.drawerBackdrop.classList.contains('show')) {
+        closeSaleDrawer();
+      }
+    }
+  });
 
   // ── Initial Load ──────────────────────────────────────────
   loadStats();

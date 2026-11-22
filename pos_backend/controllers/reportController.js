@@ -53,6 +53,17 @@ function resolveTargetDateRange(query = {}) {
   };
 }
 
+function resolveBusinessId(req) {
+  const b =
+    (req.user && req.user.business_id) ||
+    req.headers['x-business-id'] ||
+    req.headers['business-id'] ||
+    req.headers['business_id'] ||
+    req.query.business_id ||
+    req.query.businessId;
+  return b ? String(b).trim() : null;
+}
+
 /**
  * GET /api/reports/today
  *
@@ -62,8 +73,11 @@ function resolveTargetDateRange(query = {}) {
  */
 async function getTodaysReport(req, res) {
   try {
-    const businessId = String(req.user?.business_id || '100').trim();
-      const range = resolveTargetDateRange(req.query);
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+    const range = resolveTargetDateRange(req.query);
       if (!range) {
         return res.status(400).json({
           success: false,
@@ -413,26 +427,31 @@ async function getTodaysReport(req, res) {
  */
 async function getProductReport(req, res) {
     try {
-      const businessId = String(req.user?.business_id || '100').trim();
-        const range = resolveTargetDateRange(req.query);
-        if (!range) {
-          return res.status(400).json({
-            success: false,
-            message: 'Date parameters must use YYYY-MM-DD format.',
-          });
-        }
+      const businessId = resolveBusinessId(req);
+      if (!businessId) {
+        return res.status(400).json({ success: false, message: 'Business ID is required.' });
+      }
+      const range = resolveTargetDateRange(req.query);
+      if (!range) {
+        return res.status(400).json({
+          success: false,
+          message: 'Date parameters must use YYYY-MM-DD format.',
+        });
+      }
 
-        const { startDate, endDate, startDt, endDt, label } = range;
+      const { startDate, endDate, startDt, endDt, label } = range;
 
-        // Preload product->category dictionary to prevent duplicate rows from OR joins
-        const [catalogRows] = await db.execute(
-          `SELECT p.id,
-              p.name,
-              p.category_id,
-              COALESCE(NULLIF(TRIM(c.name), ''), 'General') AS category_name
-         FROM products p
-         LEFT JOIN categories c ON p.category_id = c.id`
-        );
+      // Preload product->category dictionary to prevent duplicate rows from OR joins
+      const [catalogRows] = await db.execute(
+        `SELECT p.id,
+            p.name,
+            p.category_id,
+            COALESCE(NULLIF(TRIM(c.name), ''), 'General') AS category_name
+       FROM products p
+       LEFT JOIN categories c ON p.category_id = c.id
+      WHERE p.business_id = ?`,
+        [businessId]
+      );
 
         const productById = new Map();
         const productByName = new Map();
@@ -542,13 +561,17 @@ async function getProductReport(req, res) {
             const products = Array.from(c.productsMap.values()).sort((a, b) =>
               a.product_name.localeCompare(b.product_name)
             );
+            const catTotal = round2(c.total_amount);
+            const share = totalProductSales > 0 ? round2((catTotal / totalProductSales) * 100) : 0;
             return {
               category_id: c.category_id,
               category_name: c.category_name,
+              product_count: products.length,
               total_qty: c.total_qty,
               total_refund_qty: c.total_refund_qty,
               total_net_qty: c.total_net_qty,
-              total_amount: round2(c.total_amount),
+              total_amount: catTotal,
+              percentage_share: share,
               products,
             };
           })
@@ -595,9 +618,12 @@ async function getProductReport(req, res) {
  * Only hours with recorded sales activity are returned.
  */
 async function getHourlyReport(req, res) {
-      try {
-        const businessId = String(req.user?.business_id || '100').trim();
-          const range = resolveTargetDateRange(req.query);
+  try {
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+    const range = resolveTargetDateRange(req.query);
           if (!range) {
             return res.status(400).json({
               success: false,

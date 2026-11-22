@@ -866,17 +866,26 @@ class _DineInScreenState extends State<DineInScreen>
     setState(() => _cartTable = null);
   }
 
-  void _showTableQrDialog(TableModel table) {
+  void _showTableQrDialog(TableModel table) async {
     final bizId = (table.businessId != null && table.businessId!.isNotEmpty)
         ? table.businessId!
-        : FloorPlanState.instance.currentBusinessId;
-    final bizParam = bizId.isNotEmpty ? '&businessId=$bizId' : '';
+        : (FloorPlanState.instance.currentBusinessId.isNotEmpty
+            ? FloorPlanState.instance.currentBusinessId
+            : await SettingsService.resolveCurrentBusinessId());
+    final baseUrl = await SettingsService.instance.getSmartOrderingBaseUrl();
+    final defaultUrl = SettingsService.buildSmartOrderingUrl(
+      baseUrl: baseUrl,
+      tableId: table.id,
+      businessId: bizId,
+    );
+
+    if (!mounted) return;
     SmartOrderQrDialog.show(
       context: context,
       title: '${table.tableName} · Smart Ordering QR',
       subtitle: 'Scan to order from ${table.tableName} (${table.floorName ?? "Dine-In Area"})',
-      fetchQr: () => SettingsService.instance.getTableQR(table.id),
-      defaultUrl: 'http://localhost:5173/?tableId=${table.id}$bizParam',
+      fetchQr: () => SettingsService.instance.getTableQR(table.id, businessId: bizId),
+      defaultUrl: defaultUrl,
       placardTitle: table.tableName,
       placardSubtitle: (table.floorName != null && table.floorName!.isNotEmpty)
           ? 'Floor: ${table.floorName}'

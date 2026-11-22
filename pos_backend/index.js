@@ -79,6 +79,11 @@ app.use(
       'Accept',
       'X-Requested-With',
       'X-Terminal-Id',
+      'x-terminal-id',
+      'X-Business-Id',
+      'x-business-id',
+      'business-id',
+      'business_id',
     ],
   })
 );
@@ -129,20 +134,20 @@ app.use('/api/superadmin', superAdminRoutes);
 app.use('/api/categories', categoryRoutes);
 app.use('/api/products', productRoutes);
 app.use('/api/category-products', categoryProductFilterRoutes);
-app.use('/api/smart-order', smartOrderRoutes);
+app.use('/api/smart-order', attachUser, smartOrderRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/settings', settingsRoutes);
-app.use('/api/orders', orderRoutes);
+app.use('/api/orders', attachUser, orderRoutes);
 app.use('/api/floors', floorRoutes);
-app.use('/api/tables', tableRoutes);
+app.use('/api/tables', attachUser, tableRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/account', accountRoutes);
 app.use('/api/terminals', terminalRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/kitchen-tickets', kitchenTicketRoutes);
-app.use('/api/customer', customerRoutes);
-app.use('/api/customers', customerRoutes);
+app.use('/api/customer', attachUser, customerRoutes);
+app.use('/api/customers', attachUser, customerRoutes);
 app.use('/api/payment-methods', paymentMethodRoutes);
 const cashFloatRoutes = require('./routes/cashFloatRoutes');
 app.use('/api/cash-float', cashFloatRoutes);

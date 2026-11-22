@@ -20,6 +20,7 @@ const {
   processRefund,
   getOrderRefunds,
 } = require('../controllers/orderController');
+const { getCustomerOrders } = require('../controllers/customerController');
 
 // Optional, not required: these routes have always accepted anonymous calls and
 // some POS screens still make them. When a token is present the order records
@@ -29,6 +30,7 @@ router.use(attachUser);
 router.post('/',                      createOrder);
 router.get('/',                       getOrders);
 router.get('/smart-ordering',         getOrders);
+router.get('/customer-history',       getCustomerOrders);
 router.get('/stats',                  getOrderStats);
 router.delete('/cancelled',           deleteCancelledOrders);
 

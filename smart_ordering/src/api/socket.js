@@ -1,22 +1,29 @@
 import { io } from 'socket.io-client';
-import { API_BASE } from './api';
+import { API_BASE, getStoredBusinessId } from './api';
 
 let _socket = null;
 const _reconnectCallbacks = [];
 const _listeners = {};
 
-export function connectTableSocket(tableId) {
+export function connectTableSocket(tableId, businessId = null) {
   if (_socket && _socket.connected) return;
   disconnectTableSocket();
+  const bizId = businessId || getStoredBusinessId();
   _socket = io(API_BASE, {
     transports: ['websocket', 'polling'],
     reconnection: true,
     reconnectionDelay: 2000,
     reconnectionDelayMax: 10000,
-    auth: { client_type: 'table', table_id: String(tableId) },
+    auth: {
+      client_type: 'table',
+      table_id: String(tableId),
+      business_id: bizId ? String(bizId) : undefined,
+    },
+    query: bizId ? { business_id: String(bizId) } : {},
     extraHeaders: {
       'ngrok-skip-browser-warning': 'true',
       'bypass-tunnel-reminder': 'true',
+      ...(bizId ? { 'x-business-id': String(bizId) } : {}),
     },
   });
   _socket.on('connect', () => {

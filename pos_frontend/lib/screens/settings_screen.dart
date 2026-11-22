@@ -12,6 +12,8 @@ import '../models/business_module_config.dart';
 import '../services/business_module_service.dart';
 import '../services/floor_table_service.dart';
 import '../services/image_sync_service.dart';
+import '../services/printer_service.dart';
+import '../services/receipt_service.dart';
 import '../services/settings_service.dart';
 import '../services/table_qr_pdf_service.dart';
 import '../services/report_email_service.dart';
@@ -916,153 +918,215 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _openTableQRDialog(TableModel table) async {
+    bool isPrinting = false;
+    final bizId = (table.businessId != null && table.businessId!.isNotEmpty)
+        ? table.businessId!
+        : (FloorPlanState.instance.currentBusinessId.isNotEmpty
+            ? FloorPlanState.instance.currentBusinessId
+            : await SettingsService.resolveCurrentBusinessId());
+    final baseUrl = _savedSmartOrderingUrl.isNotEmpty ? _savedSmartOrderingUrl : 'http://localhost:5173';
+    final fallbackUrl = SettingsService.buildSmartOrderingUrl(
+      baseUrl: baseUrl,
+      tableId: table.id,
+      businessId: bizId,
+    );
+
+    if (!mounted) return;
     showDialog(
       context: context,
-      builder: (ctx) => FutureBuilder<Map<String, dynamic>?>(
-        future: SettingsService.instance.getTableQR(table.id),
-        builder: (context, snapshot) {
-          final data = snapshot.data;
-          final bizId = (table.businessId != null && table.businessId!.isNotEmpty)
-              ? table.businessId!
-              : FloorPlanState.instance.currentBusinessId;
-          final bizParam = bizId.isNotEmpty ? '&businessId=$bizId' : '';
-          final qrUrl = data?['qr_url'] ?? '${AppConstants.baseUrl}/?tableId=${table.id}$bizParam';
-          final qrDataUrl = data?['qr_data_url'] as String?;
+      builder: (ctx) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) => FutureBuilder<Map<String, dynamic>?>(
+          future: SettingsService.instance.getTableQR(table.id, businessId: bizId),
+          builder: (context, snapshot) {
+            final data = snapshot.data;
+            final qrUrl = data?['qr_url'] ?? fallbackUrl;
+            final qrDataUrl = data?['qr_data_url'] as String?;
 
-          return AlertDialog(
-            backgroundColor: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            title: Row(
-              children: [
-                const Icon(Icons.qr_code_2_rounded, color: AppConstants.posGreen, size: 24),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${table.tableName} — Smart Ordering QR',
-                        style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
-                      ),
-                      Text(
-                        'Floor: ${_selectedFloor?.name ?? "Floor"} · Unique ID: #${table.id}',
-                        style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFE5E7EB)),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.05),
-                        blurRadius: 10,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: snapshot.connectionState == ConnectionState.waiting
-                      ? const SizedBox(
-                          width: 180,
-                          height: 180,
-                          child: Center(child: CircularProgressIndicator(color: AppConstants.posGreen)),
-                        )
-                      : qrDataUrl != null && qrDataUrl.contains(',')
-                          ? Image.memory(
-                              base64Decode(qrDataUrl.split(',').last),
-                              width: 180,
-                              height: 180,
-                              fit: BoxFit.contain,
-                            )
-                          : Container(
-                              width: 180,
-                              height: 180,
-                              color: const Color(0xFFF3F4F6),
-                              child: const Center(child: Icon(Icons.qr_code_rounded, size: 90, color: AppConstants.posGreenDark)),
-                            ),
-                ),
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF9FAFB),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0xFFE5E7EB)),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          qrUrl,
-                          style: GoogleFonts.robotoMono(fontSize: 11, color: AppConstants.posTextMedium),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+            return AlertDialog(
+              backgroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+              title: Row(
+                children: [
+                  const Icon(Icons.qr_code_2_rounded, color: AppConstants.posGreen, size: 24),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${table.tableName} — Smart Ordering QR',
+                          style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      IconButton(
-                        icon: const Icon(Icons.copy_rounded, size: 16, color: AppConstants.posGreen),
-                        tooltip: 'Copy Table Link',
-                        onPressed: () {
-                          Clipboard.setData(ClipboardData(text: qrUrl));
+                        Text(
+                          'Floor: ${_selectedFloor?.name ?? "Floor"} · Unique ID: #${table.id}',
+                          style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded, size: 20, color: AppConstants.posTextMedium),
+                    onPressed: () => Navigator.pop(ctx),
+                    splashRadius: 18,
+                  ),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFE5E7EB)),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.05),
+                          blurRadius: 10,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: snapshot.connectionState == ConnectionState.waiting
+                        ? const SizedBox(
+                            width: 180,
+                            height: 180,
+                            child: Center(child: CircularProgressIndicator(color: AppConstants.posGreen)),
+                          )
+                        : qrDataUrl != null && qrDataUrl.contains(',')
+                            ? Image.memory(
+                                base64Decode(qrDataUrl.split(',').last),
+                                width: 180,
+                                height: 180,
+                                fit: BoxFit.contain,
+                              )
+                            : Container(
+                                width: 180,
+                                height: 180,
+                                color: const Color(0xFFF3F4F6),
+                                child: const Center(child: Icon(Icons.qr_code_rounded, size: 90, color: AppConstants.posGreenDark)),
+                              ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Scan this QR code with a smartphone camera to view the menu and place orders directly for ${table.tableName}.',
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      color: AppConstants.posTextMedium,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    // Left corner: Export Table
+                    ElevatedButton.icon(
+                      onPressed: () async {
+                        final res = await TableQrPdfService.instance.exportToFile(
+                          tables: [table],
+                          baseUrl: qrUrl.split('?').first,
+                          businessId: bizId,
+                        );
+                        if (ctx.mounted) {
+                          Navigator.pop(ctx);
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Table link copied successfully'),
-                              duration: Duration(seconds: 2),
+                            SnackBar(
+                              content: Text(res.success
+                                  ? 'Table QR PDF exported to: ${res.path}'
+                                  : (res.error ?? 'Export failed')),
+                              backgroundColor: res.success ? AppConstants.posGreenDark : AppConstants.posRed,
+                              duration: const Duration(seconds: 4),
                             ),
                           );
-                        },
+                        }
+                      },
+                      icon: const Icon(Icons.picture_as_pdf_rounded, size: 16, color: Colors.white),
+                      label: Text('Export Table', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13)),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF0F766E),
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                       ),
-                    ],
-                  ),
+                    ),
+                    // Right corner: Print QR
+                    ElevatedButton.icon(
+                      onPressed: isPrinting
+                          ? null
+                          : () async {
+                              setDialogState(() => isPrinting = true);
+                              try {
+                                Uint8List? qrImageBytes;
+                                if (qrDataUrl != null && qrDataUrl.contains(',')) {
+                                  try {
+                                    qrImageBytes = base64Decode(qrDataUrl.split(',').last);
+                                  } catch (_) {}
+                                }
+                                final bizName = await ReceiptService.resolveBusinessName() ?? 'IQ Restaurant POS';
+                                final res = await PrinterService.instance.printQrPlacard(
+                                  title: table.tableName,
+                                  subtitle: 'Floor: ${_selectedFloor?.name ?? "Floor"}',
+                                  qrUrl: qrUrl,
+                                  qrImageBytes: qrImageBytes,
+                                  restaurantName: bizName,
+                                  placardType: 'SMART ORDERING TABLE PLACARD',
+                                  instructionText: 'Scan to view menu & place orders for ${table.tableName}',
+                                );
+                                if (ctx.mounted) {
+                                  Navigator.pop(ctx);
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(res.success
+                                          ? '✅ Table QR sent directly to printer (${res.printerName ?? "Printer"}).'
+                                          : (res.error ?? 'Failed to send to printer.')),
+                                      backgroundColor: res.success ? AppConstants.posGreenDark : AppConstants.posRed,
+                                      duration: const Duration(seconds: 4),
+                                    ),
+                                  );
+                                }
+                              } catch (e) {
+                                if (ctx.mounted) {
+                                  setDialogState(() => isPrinting = false);
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('Printing error: $e'),
+                                      backgroundColor: AppConstants.posRed,
+                                      duration: const Duration(seconds: 4),
+                                    ),
+                                  );
+                                }
+                              }
+                            },
+                      icon: isPrinting
+                          ? const SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            )
+                          : const Icon(Icons.print_rounded, size: 16, color: Colors.white),
+                      label: Text(
+                        isPrinting ? 'Printing…' : 'Print QR',
+                        style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppConstants.posGreen,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                  ],
                 ),
               ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: Text('Close', style: GoogleFonts.inter(color: AppConstants.posTextMedium, fontWeight: FontWeight.w600)),
-              ),
-              ElevatedButton.icon(
-                onPressed: () async {
-                  final res = await TableQrPdfService.instance.exportToFile(
-                    tables: [table],
-                    baseUrl: qrUrl.split('?').first,
-                  );
-                  if (ctx.mounted) {
-                    Navigator.pop(ctx);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(res.success
-                            ? 'Table QR PDF exported to: ${res.path}'
-                            : (res.error ?? 'Export failed')),
-                        backgroundColor: res.success ? AppConstants.posGreenDark : AppConstants.posRed,
-                        duration: const Duration(seconds: 4),
-                      ),
-                    );
-                  }
-                },
-                icon: const Icon(Icons.picture_as_pdf_rounded, size: 16, color: Colors.white),
-                label: Text('Export Table', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13)),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF0F766E),
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                ),
-              ),
-            ],
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -1073,8 +1137,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
 
+    final bizId = FloorPlanState.instance.currentBusinessId.isNotEmpty
+        ? FloorPlanState.instance.currentBusinessId
+        : await SettingsService.resolveCurrentBusinessId();
     final res = await TableQrPdfService.instance.exportToFile(
       tables: _tables,
+      businessId: bizId,
     );
 
     if (res.success) {
@@ -3165,19 +3233,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 )
                               : LayoutBuilder(
                                   builder: (context, constraints) {
-                                    final columns = constraints.maxWidth >= 900
-                                        ? 5
-                                        : constraints.maxWidth >= 640
-                                            ? 3
-                                            : 2;
+                                    final columns = constraints.maxWidth >= 600 ? 4 : 2;
                                     return GridView.builder(
                                       shrinkWrap: true,
                                       physics: const NeverScrollableScrollPhysics(),
                                       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                                         crossAxisCount: columns,
-                                        childAspectRatio: 1.4,
-                                        crossAxisSpacing: 14,
-                                        mainAxisSpacing: 14,
+                                        childAspectRatio: 1.35,
+                                        crossAxisSpacing: 12,
+                                        mainAxisSpacing: 12,
                                       ),
                                       itemCount: _tables.length,
                                       itemBuilder: (_, i) => _buildTableTile(_tables[i]),
@@ -3217,45 +3281,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              GestureDetector(
-                onTap: () {
-                  final bizId = (table.businessId != null && table.businessId!.isNotEmpty)
-                      ? table.businessId!
-                      : FloorPlanState.instance.currentBusinessId;
-                  final bizParam = bizId.isNotEmpty ? '&businessId=$bizId' : '';
-                  final link = (table.qrUrl != null && table.qrUrl!.isNotEmpty)
-                      ? table.qrUrl!
-                      : '${AppConstants.baseUrl}/?tableId=${table.id}$bizParam';
-                  Clipboard.setData(ClipboardData(text: link));
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Table link copied successfully'),
-                      duration: Duration(seconds: 2),
-                    ),
-                  );
-                },
-                child: const Tooltip(
-                  message: 'Copy Table Link',
-                  child: Icon(Icons.copy_rounded, size: 16, color: Color(0xFF0F766E)),
+              const SizedBox(width: 4),
+              Tooltip(
+                message: 'View & Print QR Code',
+                child: InkWell(
+                  onTap: () => _openTableQRDialog(table),
+                  borderRadius: BorderRadius.circular(6),
+                  child: const Padding(
+                    padding: EdgeInsets.all(3),
+                    child: Icon(Icons.qr_code_2_rounded, size: 22, color: AppConstants.posGreenDark),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 6),
-              GestureDetector(
-                onTap: () => _openTableQRDialog(table),
-                child: const Tooltip(
-                  message: 'View Smart Ordering QR Code',
-                  child: Icon(Icons.qr_code_2_rounded, size: 18, color: AppConstants.posGreenDark),
-                ),
-              ),
-              const SizedBox(width: 6),
-              GestureDetector(
-                onTap: () => _openEditTableDialog(table),
-                child: const Icon(Icons.edit_outlined, size: 16, color: Color(0xFF6B7280)),
               ),
               const SizedBox(width: 4),
-              GestureDetector(
-                onTap: () => _confirmDeleteTable(table),
-                child: const Icon(Icons.delete_outline_rounded, size: 16, color: AppConstants.posRed),
+              Tooltip(
+                message: 'Edit Table',
+                child: InkWell(
+                  onTap: () => _openEditTableDialog(table),
+                  borderRadius: BorderRadius.circular(6),
+                  child: const Padding(
+                    padding: EdgeInsets.all(3),
+                    child: Icon(Icons.edit_outlined, size: 21, color: Color(0xFF4B5563)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Tooltip(
+                message: 'Delete Table',
+                child: InkWell(
+                  onTap: () => _confirmDeleteTable(table),
+                  borderRadius: BorderRadius.circular(6),
+                  child: const Padding(
+                    padding: EdgeInsets.all(3),
+                    child: Icon(Icons.delete_outline_rounded, size: 21, color: AppConstants.posRed),
+                  ),
+                ),
               ),
             ],
           ),

@@ -10,6 +10,7 @@ import '../services/cash_float_service.dart';
 import '../services/floor_table_service.dart';
 import '../services/order_service.dart';
 import '../services/receipt_service.dart';
+import '../services/settings_service.dart';
 import '../services/socket_service.dart';
 import '../utils/currency.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
@@ -138,7 +139,9 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
 
     try {
       final user = await AuthService.instance.getStoredUser();
-      final businessId = user?.businessId.trim() ?? '100';
+      final businessId = (user?.businessId != null && user!.businessId.trim().isNotEmpty)
+          ? user.businessId.trim()
+          : await SettingsService.resolveCurrentBusinessId();
 
       final res = await OrderService.instance.getOngoingSmartOrders(
         businessId: businessId,
@@ -306,7 +309,9 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
     try {
       // 1. Business ID: Current logged-in business ID
       final user = await AuthService.instance.getStoredUser();
-      final businessId = user?.businessId.trim() ?? '100';
+      final businessId = (user?.businessId != null && user!.businessId.trim().isNotEmpty)
+          ? user.businessId.trim()
+          : await SettingsService.resolveCurrentBusinessId();
 
       // 2. Fetch current Cash Register shift
       final shift = await CashFloatService.instance.fetchCurrentShift();

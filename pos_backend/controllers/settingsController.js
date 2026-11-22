@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const { resolveBusinessId, formatPrinter } = require('./printerController');
+const { resolveBusinessIdFromReq, validateBusinessId } = require('../utils/businessValidator');
 
 // GET /api/settings
 async function getSettings(req, res) {
@@ -115,7 +116,9 @@ async function syncSettings(req, res) {
                 (SELECT o.order_number FROM orders o WHERE o.table_id = t.id AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn') ORDER BY o.id DESC LIMIT 1) AS active_order_number
            FROM tables t
            JOIN floors f ON t.floor_id = f.id
-          ORDER BY t.id ASC`
+          WHERE (? IS NULL OR t.business_id = ?)
+          ORDER BY t.id ASC`,
+        [businessId, businessId]
       ),
       db.execute('SELECT * FROM payment_methods ORDER BY display_order ASC, id ASC'),
       db.execute(
@@ -165,6 +168,7 @@ async function syncSettings(req, res) {
 
     return res.status(200).json({
       success: true,
+      business_id: businessId || null,
       synced_at: new Date().toISOString(),
       settings: settingsObj,
       tax_percentage: taxPercentage,
@@ -186,8 +190,47 @@ async function syncSettings(req, res) {
   }
 }
 
+// GET /api/settings/tax
+async function getTaxSettings(req, res) {
+  try {
+    const rawBiz = resolveBusinessIdFromReq(req);
+    let businessId = null;
+    if (rawBiz) {
+      const bizValidation = await validateBusinessId(rawBiz);
+      if (!bizValidation.valid) {
+        return res.status(400).json({
+          success: false,
+          message: bizValidation.message,
+        });
+      }
+      businessId = String(bizValidation.businessId).trim();
+    }
+
+    const [rows] = await db.execute(
+      "SELECT setting_value FROM settings WHERE setting_key = 'tax_percentage' LIMIT 1"
+    );
+
+    const taxPercentage = rows.length > 0 && rows[0].setting_value !== null
+      ? parseFloat(rows[0].setting_value) || 5.0
+      : 5.0;
+
+    return res.status(200).json({
+      success: true,
+      business_id: businessId || null,
+      tax_percentage: taxPercentage,
+    });
+  } catch (error) {
+    console.error('getTaxSettings error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to retrieve tax settings.',
+    });
+  }
+}
+
 module.exports = {
   getSettings,
   updateSetting,
   syncSettings,
+  getTaxSettings,
 };

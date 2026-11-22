@@ -311,14 +311,22 @@ class _AddCustomerDialogState extends State<AddCustomerDialog> {
   // 3. PRINT QR ACTION (Smart Ordering Customer Sign-Up QR)
   // ═════════════════════════════════════════════════════════════════════════
 
-  void _handlePrintQr() {
+  void _handlePrintQr() async {
+    final bizId = await SettingsService.resolveCurrentBusinessId();
+    final baseUrl = await SettingsService.instance.getSmartOrderingBaseUrl();
+    final defaultUrl = SettingsService.buildSmartOrderingUrl(
+      baseUrl: baseUrl,
+      mode: 'signup',
+      businessId: bizId,
+    );
+
+    if (!mounted) return;
     SmartOrderQrDialog.show(
       context: context,
       title: 'Customer Signup QR Code',
       subtitle: 'Scan with mobile camera to register for Smart Ordering',
-      fetchQr: () => SettingsService.instance.getSmartOrderQR(mode: 'signup'),
-      defaultUrl: 'http://localhost:5173/?signup',
-      forcedUrl: 'http://localhost:5173/?signup',
+      fetchQr: () => SettingsService.instance.getSmartOrderQR(mode: 'signup', businessId: bizId),
+      defaultUrl: defaultUrl,
       placardTitle: 'CUSTOMER SIGN UP',
       placardSubtitle: 'Scan with your phone camera to register',
       placardType: 'SMART ORDERING SIGN UP PLACARD',

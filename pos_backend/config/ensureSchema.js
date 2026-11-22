@@ -509,6 +509,7 @@ async function ensureCustomerSchema() {
       await db.query(`
         CREATE TABLE customers (
           id            INT AUTO_INCREMENT PRIMARY KEY,
+          business_id   VARCHAR(50)  NULL,
           name          VARCHAR(150) NOT NULL,
           phone         VARCHAR(30)  NULL,
           password_hash VARCHAR(255) NULL,
@@ -518,11 +519,13 @@ async function ensureCustomerSchema() {
           created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
           updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
           KEY idx_customers_phone (phone),
-          KEY idx_customers_created_at (created_at)
+          KEY idx_customers_created_at (created_at),
+          KEY idx_customers_business_id (business_id)
         )
       `);
       console.log('🛠️  Created table customers');
     } else {
+      await ensureColumn('customers', 'business_id', 'VARCHAR(50) NULL');
       await ensureColumn('customers', 'name', 'VARCHAR(150) NOT NULL');
       await ensureColumn('customers', 'phone', 'VARCHAR(30) NULL');
       await ensureNullable('customers', 'phone', 'VARCHAR(30)');
@@ -531,8 +534,19 @@ async function ensureCustomerSchema() {
       await ensureColumn('customers', 'points', 'INT NOT NULL DEFAULT 0');
       await ensureColumn('customers', 'status', "ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active'");
       await ensureIndex('customers', 'idx_customers_phone', 'phone');
+      await ensureIndex('customers', 'idx_customers_business_id', 'business_id');
       await db.query('UPDATE customers SET credits = 0.00 WHERE credits IS NULL');
       await db.query('UPDATE customers SET points = 0 WHERE points IS NULL');
+      // Backfill missing business_id with registered admin business ID
+      const [adminBiz] = await db.execute(
+        "SELECT business_id FROM users WHERE role = 'Admin' AND business_id IS NOT NULL AND business_id != '' ORDER BY id ASC LIMIT 1"
+      );
+      if (adminBiz.length > 0 && adminBiz[0].business_id) {
+        await db.execute(
+          'UPDATE customers SET business_id = ? WHERE business_id IS NULL OR business_id = ""',
+          [String(adminBiz[0].business_id).trim()]
+        );
+      }
     }
 
     // ── Customer Credit Transactions Table (Top-Up transactions only) ──
@@ -656,6 +670,9 @@ async function ensureCustomerSchema() {
       'fk_orders_customer',
       '(customer_id) REFERENCES customers(id) ON DELETE SET NULL'
     );
+
+    // 6. Ensure composite index on orders for fast customer order history
+    await ensureIndex('orders', 'idx_orders_customer_biz_id', 'customer_id, business_id, id');
   } catch (error) {
     console.error('⚠️  ensureCustomerSchema failed:', error.message);
   }
@@ -1258,6 +1275,29 @@ async function ensureCouponSchema() {
 async function ensureStockManagementSchema() {
   try {
     if (await tableExists('products')) {
+      const [cols] = await db.execute(
+        `SELECT COUNT(*) AS cnt
+           FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE()
+            AND TABLE_NAME   = 'products'
+            AND COLUMN_NAME  = 'business_id'`
+      );
+      if ((cols[0]?.cnt || 0) === 0) {
+        const [bizRows] = await db.execute(
+          "SELECT business_id FROM terminals WHERE business_id IS NOT NULL AND business_id != '' LIMIT 1"
+        );
+        const fallbackBiz = (bizRows.length > 0 && bizRows[0].business_id)
+          ? String(bizRows[0].business_id).trim()
+          : null;
+        if (fallbackBiz) {
+          await db.query(`ALTER TABLE \`products\` ADD COLUMN \`business_id\` VARCHAR(50) NOT NULL DEFAULT '${fallbackBiz}' AFTER \`id\``);
+        } else {
+          await db.query('ALTER TABLE `products` ADD COLUMN `business_id` VARCHAR(50) NOT NULL AFTER `id`');
+        }
+        console.log('🛠️  Added column products.business_id');
+      }
+      await ensureIndex('products', 'idx_products_business_id', 'business_id');
+
       await ensureColumn(
         'products',
         'track_stock',
@@ -1584,6 +1624,7 @@ async function ensureSmartOrderAssetsSchema() {
       await db.query(`
         CREATE TABLE smart_order_images (
           id INT AUTO_INCREMENT PRIMARY KEY,
+          business_id VARCHAR(50) NULL,
           image_type ENUM('landing', 'banner', 'logo') NOT NULL,
           image_url VARCHAR(500) NOT NULL,
           title VARCHAR(255) NULL,
@@ -1591,12 +1632,14 @@ async function ensureSmartOrderAssetsSchema() {
           display_order INT DEFAULT 0,
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          KEY idx_soi_business (business_id),
           KEY idx_soi_type_active (image_type, is_active),
           KEY idx_soi_order (display_order)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
       `);
       console.log('🛠️  Created table smart_order_images');
     } else {
+      await ensureColumn('smart_order_images', 'business_id', 'VARCHAR(50) NULL');
       await ensureColumn('smart_order_images', 'image_type', "ENUM('landing', 'banner', 'logo') NOT NULL");
       await ensureColumn('smart_order_images', 'image_url', 'VARCHAR(500) NOT NULL');
       await ensureColumn('smart_order_images', 'title', 'VARCHAR(255) NULL');
@@ -1604,6 +1647,7 @@ async function ensureSmartOrderAssetsSchema() {
       await ensureColumn('smart_order_images', 'display_order', 'INT DEFAULT 0');
       await ensureColumn('smart_order_images', 'created_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP');
       await ensureColumn('smart_order_images', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
+      await ensureIndex('smart_order_images', 'idx_soi_business', 'business_id');
       await ensureIndex('smart_order_images', 'idx_soi_type_active', 'image_type, is_active');
       await ensureIndex('smart_order_images', 'idx_soi_order', 'display_order');
     }

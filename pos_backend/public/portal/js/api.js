@@ -65,6 +65,8 @@
 
     var token = Session.token();
     if (token) options.headers.Authorization = 'Bearer ' + token;
+    var user = Session.user();
+    if (user && user.business_id) options.headers['X-Business-Id'] = user.business_id;
     if (body !== undefined) options.body = JSON.stringify(body);
 
     return fetch(path, options).then(function (response) {

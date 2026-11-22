@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { resolveBusinessIdFromReq, validateBusinessId } = require('../utils/businessValidator');
 
 // ─────────────────────────────────────────
 // POST /api/categories - Add Category
@@ -59,7 +60,39 @@ async function addCategory(req, res) {
 // ─────────────────────────────────────────
 async function getCategories(req, res) {
   try {
-    const { page = 1, limit = 20, search = '', all = 'false' } = req.query;
+    const { page = 1, limit = 20, search = '', all = 'false', status = '' } = req.query;
+
+    const rawBiz = resolveBusinessIdFromReq(req);
+    let bizId = null;
+    if (rawBiz) {
+      const bizValidation = await validateBusinessId(rawBiz);
+      if (!bizValidation.valid) {
+        return res.status(400).json({
+          success: false,
+          message: bizValidation.message,
+        });
+      }
+      bizId = String(bizValidation.businessId).trim();
+    }
+
+    // If business_id is provided, scope categories exclusively to active products of that business
+    if (bizId) {
+      const [scopedRows] = await db.execute(
+        `SELECT DISTINCT c.*
+           FROM categories c
+           JOIN products p ON p.category_id = c.id
+          WHERE p.business_id = ?
+            AND p.status = 'Active'
+            ${status === 'Active' ? "AND c.status = 'Active'" : ''}
+          ORDER BY c.name ASC`,
+        [bizId]
+      );
+      return res.status(200).json({
+        success: true,
+        business_id: bizId,
+        categories: scopedRows,
+      });
+    }
 
     // If all=true, return all active/total categories for dropdown pickers
     if (all === 'true') {

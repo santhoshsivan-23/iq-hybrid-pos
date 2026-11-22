@@ -22,6 +22,7 @@ export default function LoginView({
   initialPhone = '',
   initialPassword = '',
   registrationNotice = '',
+  businessId = null,
   onLoginSuccess,
   onGoToSignUp,
   onBackToLanding,
@@ -49,9 +50,14 @@ export default function LoginView({
     setIsLoading(true);
 
     try {
+      const storedBiz = businessId
+        || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('smart_ordering_business_id') : null)
+        || (typeof localStorage !== 'undefined' ? localStorage.getItem('smart_ordering_business_id') : null);
+
       const payload = {
         phone: phone.trim(),
         password: password ? password.trim() : undefined,
+        ...(storedBiz ? { business_id: storedBiz } : {}),
       };
 
       const res = await customerLogin(payload);

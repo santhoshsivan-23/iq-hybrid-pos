@@ -10,6 +10,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 import '../constants/app_constants.dart';
 import '../models/floor_table_model.dart';
 import '../state/floor_plan_state.dart';
+import 'auth_service.dart';
+import 'business_module_service.dart';
 import 'printer_service.dart';
 
 class SettingsService {
@@ -896,11 +898,58 @@ class SettingsService {
     }
   }
 
-  /// Fetch table QR details from backend
-  Future<Map<String, dynamic>?> getTableQR(int tableId) async {
+  /// Resolves the current logged-in business ID dynamically without hardcoding.
+  static Future<String> resolveCurrentBusinessId() async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$tableId/qr');
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 10));
+      final user = await AuthService.instance.getStoredUser();
+      if (user?.businessId != null && user!.businessId.trim().isNotEmpty) {
+        return user.businessId.trim();
+      }
+    } catch (_) {}
+    try {
+      final fpBiz = FloorPlanState.instance.currentBusinessId;
+      if (fpBiz.isNotEmpty) return fpBiz.trim();
+    } catch (_) {}
+    try {
+      final bmBiz = BusinessModuleService.instance.currentConfig.businessId;
+      if (bmBiz.isNotEmpty) return bmBiz.trim();
+    } catch (_) {}
+    return '';
+  }
+
+  /// Builds a complete Smart Ordering URL with dynamic business_id integration.
+  static String buildSmartOrderingUrl({
+    String baseUrl = 'http://localhost:5173',
+    String? mode,
+    int? tableId,
+    String? businessId,
+  }) {
+    final cleanBase = baseUrl.replaceAll(RegExp(r'/+$'), '');
+    final params = <String>[];
+    if (tableId != null) {
+      params.add('tableId=$tableId');
+    } else if (mode != null && mode.isNotEmpty) {
+      params.add(mode);
+    }
+    if (businessId != null && businessId.trim().isNotEmpty) {
+      params.add('business_id=${Uri.encodeComponent(businessId.trim())}');
+    }
+    final query = params.isNotEmpty ? '?${params.join('&')}' : '';
+    return '$cleanBase/$query';
+  }
+
+  /// Fetch table QR details from backend with dynamic business_id
+  Future<Map<String, dynamic>?> getTableQR(int tableId, {String? businessId}) async {
+    try {
+      final effectiveBiz = (businessId != null && businessId.trim().isNotEmpty)
+          ? businessId.trim()
+          : await resolveCurrentBusinessId();
+      final bizParam = effectiveBiz.isNotEmpty ? '?business_id=${Uri.encodeComponent(effectiveBiz)}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$tableId/qr$bizParam');
+      final response = await client.get(uri, headers: {
+        ...AppConstants.apiHeaders,
+        if (effectiveBiz.isNotEmpty) 'X-Business-Id': effectiveBiz,
+      }).timeout(const Duration(seconds: 10));
       if (response.statusCode == 200) {
         return jsonDecode(response.body) as Map<String, dynamic>;
       }
@@ -908,11 +957,19 @@ class SettingsService {
     return null;
   }
 
-  /// Fetch Smart Ordering QR details (Takeaway or Sign Up) from backend
-  Future<Map<String, dynamic>?> getSmartOrderQR({String mode = 'takeaway'}) async {
+  /// Fetch Smart Ordering QR details (Takeaway or Sign Up) from backend with dynamic business_id
+  Future<Map<String, dynamic>?> getSmartOrderQR({String mode = 'takeaway', String? businessId}) async {
+    final effectiveBiz = (businessId != null && businessId.trim().isNotEmpty)
+        ? businessId.trim()
+        : await resolveCurrentBusinessId();
+    final bizParam = effectiveBiz.isNotEmpty ? '&business_id=${Uri.encodeComponent(effectiveBiz)}' : '';
+
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/smart-order/qr?mode=$mode');
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 4));
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/smart-order/qr?mode=$mode$bizParam');
+      final response = await client.get(uri, headers: {
+        ...AppConstants.apiHeaders,
+        if (effectiveBiz.isNotEmpty) 'X-Business-Id': effectiveBiz,
+      }).timeout(const Duration(seconds: 4));
       if (response.statusCode == 200) {
         return jsonDecode(response.body) as Map<String, dynamic>;
       }
@@ -921,8 +978,11 @@ class SettingsService {
     // Fallback to localhost:5000 if configured baseUrl is unreachable
     if (!AppConstants.baseUrl.contains('localhost:5000') && !AppConstants.baseUrl.contains('127.0.0.1:5000')) {
       try {
-        final localUri = Uri.parse('http://localhost:5000/api/smart-order/qr?mode=$mode');
-        final response = await client.get(localUri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 3));
+        final localUri = Uri.parse('http://localhost:5000/api/smart-order/qr?mode=$mode$bizParam');
+        final response = await client.get(localUri, headers: {
+          ...AppConstants.apiHeaders,
+          if (effectiveBiz.isNotEmpty) 'X-Business-Id': effectiveBiz,
+        }).timeout(const Duration(seconds: 3));
         if (response.statusCode == 200) {
           return jsonDecode(response.body) as Map<String, dynamic>;
         }

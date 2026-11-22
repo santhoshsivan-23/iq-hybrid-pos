@@ -22,6 +22,7 @@ function attachUser(req, res, next) {
         id: payload.id ?? null,
         name: payload.name ?? null,
         phone: payload.phone ?? null,
+        business_id: payload.business_id ? String(payload.business_id).trim() : null,
       };
       return next();
     }

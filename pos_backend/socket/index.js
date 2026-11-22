@@ -119,9 +119,12 @@ function init(httpServer) {
         return next(new Error('Smart Ordering & Delivery module is disabled.'));
       }
 
+      const rawBiz = auth.business_id || socket.handshake.query?.business_id || socket.handshake.headers?.['x-business-id'];
+
       // Store identity for later use in the connection handler.
       socket.data.clientType = 'table';
       socket.data.tableId = String(tableId).trim();
+      socket.data.businessId = rawBiz ? String(rawBiz).trim() : null;
       return next();
     }
 
@@ -154,7 +157,7 @@ function init(httpServer) {
 
       console.log(`📱 Smart Ordering connected on table ${tid}`);
 
-      socket.emit('connection.ready', { table_id: tid });
+      socket.emit('connection.ready', { table_id: tid, business_id: socket.data.businessId || null });
 
       socket.on('disconnect', (reason) => {
         console.log(`📱 Smart Ordering table ${tid} disconnected (${reason})`);

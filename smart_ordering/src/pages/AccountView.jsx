@@ -22,6 +22,7 @@ export default function AccountView({
   token = '',
   tableNameDisplay = '',
   tableId = null,
+  businessId = null,
   isTakeaway = false,
   onLogout,
   onUpdateCustomer,
@@ -113,10 +114,15 @@ export default function AccountView({
     setIsSaving(true);
 
     try {
+      const storedBiz = businessId
+        || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('smart_ordering_business_id') : null)
+        || (typeof localStorage !== 'undefined' ? localStorage.getItem('smart_ordering_business_id') : null);
+
       const payload = {
         customer_id: customer.id,
         name: editName.trim(),
         phone: editPhone.trim(),
+        ...(storedBiz ? { business_id: storedBiz } : {}),
       };
 
       const res = await updateCustomerProfile(payload, token);

@@ -39,7 +39,7 @@ class TableQrPdfService {
       final effectiveBiz = (table.businessId != null && table.businessId!.trim().isNotEmpty)
           ? table.businessId!.trim()
           : (businessId != null && businessId.trim().isNotEmpty ? businessId.trim() : '');
-      final bizParam = effectiveBiz.isNotEmpty ? '&businessId=$effectiveBiz' : '';
+      final bizParam = effectiveBiz.isNotEmpty ? '&business_id=$effectiveBiz' : '';
       final qrUrl = (table.qrUrl != null && table.qrUrl!.isNotEmpty)
           ? table.qrUrl!
           : '$baseUrl/?tableId=${table.id}$bizParam';
@@ -292,6 +292,7 @@ class TableQrPdfService {
     required List<TableModel> tables,
     String restaurantName = 'IQ Restaurant POS',
     String baseUrl = 'http://localhost:5173',
+    String? businessId,
   }) async {
     if (tables.isEmpty) {
       return const TableQrExportResult(error: 'No tables provided for export.');
@@ -302,6 +303,7 @@ class TableQrPdfService {
         tables: tables,
         restaurantName: restaurantName,
         baseUrl: baseUrl,
+        businessId: businessId,
       );
 
       final now = DateTime.now();

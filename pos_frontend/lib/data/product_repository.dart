@@ -283,7 +283,7 @@ class ProductRepository {
         const <CategoryModel>[];
 
     // Always fetch the complete product list from the API (no updated_since).
-    final download = await _downloadProducts();
+    final download = await _downloadProducts(businessId: businessId);
     if (download.error != null) return SyncResult.failure(download.error!);
 
     // Deduplicate by product id (preserving latest entry) so malformed
@@ -329,7 +329,7 @@ class ProductRepository {
     // download AND the local SQLite cache update succeeded. If either failed,
     // this terminal's ID stays pending in `product_sync_tracking`.
     if (wrote == true) {
-      await ProductService.instance.acknowledgeSync();
+      await ProductService.instance.acknowledgeSync(businessId: businessId);
     }
 
     return SyncResult.success(
@@ -355,7 +355,7 @@ class ProductRepository {
       return sync(businessId: businessId);
     }
 
-    final delta = await ProductService.instance.fetchSyncDelta();
+    final delta = await ProductService.instance.fetchSyncDelta(businessId: businessId);
     if (delta.unsupported) {
       return sync(businessId: businessId);
     }
@@ -429,6 +429,7 @@ class ProductRepository {
     await ProductService.instance.acknowledgeSync(
       productIds: delta.syncedProductIds,
       syncedBefore: delta.serverTime,
+      businessId: businessId,
     );
 
     return SyncResult.success(
@@ -466,7 +467,7 @@ class ProductRepository {
   /// which quietly meant a 5,000-product shop had 4,900 items that could not be
   /// found in Quick Sale at all. Paging to the end is what makes the local
   /// catalogue the complete one.
-  Future<_Download> _downloadProducts({DateTime? updatedSince}) async {
+  Future<_Download> _downloadProducts({String? businessId, DateTime? updatedSince}) async {
     final products = <ProductModel>[];
 
     for (var page = 1; page <= _maxPages; page++) {
@@ -474,6 +475,7 @@ class ProductRepository {
         page: page,
         limit: _pageSize,
         updatedSince: updatedSince,
+        businessId: businessId,
       );
 
       if (result['success'] != true) {

@@ -54,6 +54,7 @@ import TakeawayOrderSuccessView from './pages/TakeawayOrderSuccessView';
 import SignUpView from './pages/SignUpView';
 import LoginView from './pages/LoginView';
 import CartView from './pages/CartView';
+import OrdersView from './pages/OrdersView';
 
 function App() {
   // ── Takeaway Mode Detection (/?takeaway or path-based /menu, /cart) ──
@@ -124,15 +125,16 @@ function App() {
   const [businessId, setBusinessId] = useState(() => {
     if (typeof window === 'undefined') return null;
     const params = new URLSearchParams(window.location.search);
-    const paramBiz = params.get('businessId') || params.get('business_id') || params.get('bizId');
+    const paramBiz = params.get('business_id') || params.get('businessId') || params.get('bizId');
     if (paramBiz && paramBiz.trim()) {
       try {
         sessionStorage.setItem('smart_ordering_business_id', paramBiz.trim());
+        localStorage.setItem('smart_ordering_business_id', paramBiz.trim());
       } catch { }
       return paramBiz.trim();
     }
     try {
-      const saved = sessionStorage.getItem('smart_ordering_business_id');
+      const saved = sessionStorage.getItem('smart_ordering_business_id') || localStorage.getItem('smart_ordering_business_id');
       if (saved && saved.trim()) return saved.trim();
     } catch { }
     return null;
@@ -230,14 +232,14 @@ function App() {
   const [displayAssets, setDisplayAssets] = useState(null);
 
   useEffect(() => {
-    fetchDisplayAssets()
+    fetchDisplayAssets(businessId)
       .then((res) => {
         if (res && res.success) {
           setDisplayAssets(res);
         }
       })
       .catch((err) => console.warn('Could not fetch display assets:', err));
-  }, []);
+  }, [businessId]);
 
   const landingImageUrl = resolveImageUrl(displayAssets?.landing_image?.image_url) || '';
   const logoUrl = resolveImageUrl(displayAssets?.logo?.image_url) || '';
@@ -258,6 +260,9 @@ function App() {
     }
     if (pathname === '/account') {
       return 'account';
+    }
+    if (pathname === '/orders' || pathname === '/order_history') {
+      return 'orders';
     }
     if (pathname === '/login') {
       return 'login';
@@ -280,6 +285,7 @@ function App() {
     if (params.has('login')) return 'login';
     if (params.has('cart')) return 'cart';
     if (params.has('account')) return 'account';
+    if (params.has('orders')) return 'orders';
     if (params.has('takeaway') || params.get('mode') === 'takeaway') {
       try {
         const savedOrder = sessionStorage.getItem('smart_ordering_takeaway_order');
@@ -314,6 +320,9 @@ function App() {
     } else if (cleanPath === '/account' || cleanPath === 'account') {
       cleanPath = '/account';
       targetView = 'account';
+    } else if (cleanPath === '/orders' || cleanPath === 'orders' || cleanPath === '/order_history') {
+      cleanPath = '/orders';
+      targetView = 'orders';
     } else if (cleanPath === '/login' || cleanPath === 'login') {
       cleanPath = '/login';
       targetView = 'login';
@@ -334,6 +343,8 @@ function App() {
         cleanPath = '/cart';
       } else if (targetView === 'account') {
         cleanPath = '/account';
+      } else if (targetView === 'orders') {
+        cleanPath = '/orders';
       } else if (targetView === 'login') {
         cleanPath = '/login';
       } else if (targetView === 'signup') {
@@ -377,6 +388,8 @@ function App() {
         setViewMode('cart');
       } else if (pathname === '/account') {
         setViewMode('account');
+      } else if (pathname === '/orders' || pathname === '/order_history') {
+        setViewMode('orders');
       } else if (pathname === '/login') {
         setViewMode('login');
       } else if (pathname === '/signup') {
@@ -393,6 +406,10 @@ function App() {
         setViewMode('login');
       } else if (params.has('cart')) {
         setViewMode('cart');
+      } else if (params.has('account')) {
+        setViewMode('account');
+      } else if (params.has('orders')) {
+        setViewMode('orders');
       } else {
         setViewMode('landing');
       }
@@ -474,7 +491,7 @@ function App() {
   // ── Sync Settings API (Tax, Round Off, Payment Mode) ──
   const syncAppSettings = useCallback(async () => {
     try {
-      const syncData = await fetchSyncSettings();
+      const syncData = await fetchSyncSettings(businessId);
       if (syncData && syncData.success) {
         const taxPct = Number.isFinite(parseFloat(syncData.tax_percentage))
           ? parseFloat(syncData.tax_percentage)
@@ -547,7 +564,7 @@ function App() {
       console.warn('Sync settings load error:', err);
     }
     return null;
-  }, [isTakeaway]);
+  }, [isTakeaway, businessId]);
 
   // ── 6. Initial Data Loaders ────────────────────────────
 
@@ -557,7 +574,7 @@ function App() {
       try {
         await syncAppSettings();
 
-        const data = await fetchCustomerSettings();
+        const data = await fetchCustomerSettings(businessId);
         if (data && data.success) {
           setSettings((prev) => ({
             ...prev,
@@ -567,7 +584,7 @@ function App() {
           }));
         }
 
-        const taxData = await fetchTaxSettings();
+        const taxData = await fetchTaxSettings(businessId);
         if (taxData && taxData.success && taxData.tax_percentage !== undefined) {
           setSettings((prev) => ({ ...prev, tax_percentage: parseFloat(taxData.tax_percentage) || 5.0 }));
         }
@@ -576,7 +593,7 @@ function App() {
       }
     }
     loadSettings();
-  }, [syncAppSettings]);
+  }, [syncAppSettings, businessId]);
 
   // Table Information
   useEffect(() => {
@@ -613,7 +630,10 @@ function App() {
           if (data.table.business_id) {
             const tableBiz = String(data.table.business_id).trim();
             setBusinessId(tableBiz);
-            try { sessionStorage.setItem('smart_ordering_business_id', tableBiz); } catch { }
+            try {
+              sessionStorage.setItem('smart_ordering_business_id', tableBiz);
+              localStorage.setItem('smart_ordering_business_id', tableBiz);
+            } catch { }
           }
           if (data.table.status === 'Reserved' && viewModeRef.current !== 'landing' && viewModeRef.current !== 'menu') {
             setViewMode('table_reserved');
@@ -637,7 +657,7 @@ function App() {
     if (isCheckingOrderRef.current) return;
     isCheckingOrderRef.current = true;
     try {
-      const data = await fetchActiveTableOrder(tableId);
+      const data = await fetchActiveTableOrder(tableId, businessId);
       if (data && data.success && data.has_active_order && data.order) {
         setActiveOrder((prev) => {
           if (
@@ -677,7 +697,7 @@ function App() {
     } finally {
       isCheckingOrderRef.current = false;
     }
-  }, [tableId, isTakeaway]);
+  }, [tableId, isTakeaway, businessId]);
 
   useEffect(() => {
     checkActiveOrder();
@@ -727,7 +747,7 @@ function App() {
     onTableEvent('table.updated', handleTableUpdated);
     onTableEvent('kitchen_ticket_ready', handleKitchenReady);
 
-    connectTableSocket(tableId);
+    connectTableSocket(tableId, businessId);
 
     // Snapshot sync when tab/phone screen returns to foreground.
     const handleVisibilityChange = () => {
@@ -745,12 +765,12 @@ function App() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       disconnectTableSocket();
     };
-  }, [tableId, isTakeaway, settings.enable_delivery_module, checkActiveOrder]);
+  }, [tableId, isTakeaway, settings.enable_delivery_module, checkActiveOrder, businessId]);
 
   // Payment Methods (always synced exclusively from Admin Panel Smart Ordering config)
   const loadPaymentMethods = useCallback(async () => {
     try {
-      const pmData = await fetchPaymentMethods();
+      const pmData = await fetchPaymentMethods(businessId);
       if (pmData.success && Array.isArray(pmData.payment_methods)) {
         const methods = pmData.payment_methods;
         setPaymentMethods(methods);
@@ -770,13 +790,13 @@ function App() {
     } catch (err) {
       console.warn('Payment methods load error:', err);
     }
-  }, [isTakeaway]);
+  }, [isTakeaway, businessId]);
 
   // Categories & Payment Methods
   useEffect(() => {
     async function loadCatalogs() {
       try {
-        const catData = await fetchCategories();
+        const catData = await fetchCategories(businessId);
         if (catData.success && Array.isArray(catData.categories)) {
           setCategories(catData.categories);
         }
@@ -786,7 +806,7 @@ function App() {
     }
     loadCatalogs();
     loadPaymentMethods();
-  }, [loadPaymentMethods]);
+  }, [businessId, loadPaymentMethods]);
 
   // ── Load Tax, Rounding & Payment Methods via New Dedicated Cart Config API when Navigating to Cart ──
   const [isLoadingCartConfig, setIsLoadingCartConfig] = useState(false);
@@ -797,7 +817,7 @@ function App() {
     setCartConfigError(null);
 
     try {
-      const configData = await fetchCartConfig();
+      const configData = await fetchCartConfig(businessId);
 
       if (!configData) {
         throw new Error('Cart Config API returned an empty response.');
@@ -871,7 +891,7 @@ function App() {
       setIsLoadingCartConfig(false);
       return null;
     }
-  }, [isTakeaway]);
+  }, [isTakeaway, businessId]);
 
   // Load Tax, Rounding & Payment Methods via Cart Config API whenever navigating to Cart
   useEffect(() => {
@@ -886,7 +906,7 @@ function App() {
       if (pageNum === 1) setIsLoadingProducts(true);
       else setIsLoadingMore(true);
 
-      const data = await fetchProducts({ page: pageNum, limit: 20, categoryId });
+      const data = await fetchProducts({ page: pageNum, limit: 20, categoryId, businessId });
 
       if (data.success && Array.isArray(data.products)) {
         if (append) {
@@ -911,13 +931,13 @@ function App() {
       setIsLoadingProducts(false);
       setIsLoadingMore(false);
     }
-  }, []);
+  }, [businessId]);
 
   useEffect(() => {
     setPage(1);
     setHasMore(true);
     loadProducts(1, selectedCategory, false);
-  }, [selectedCategory, loadProducts]);
+  }, [selectedCategory, businessId, loadProducts]);
 
   // Real-time Product Search Handler
   useEffect(() => {
@@ -930,7 +950,7 @@ function App() {
     const timer = setTimeout(async () => {
       setIsSearching(true);
       try {
-        const data = await searchProducts(searchQuery.trim());
+        const data = await searchProducts(searchQuery.trim(), businessId);
         if (data.success && Array.isArray(data.products)) {
           setSearchResults(data.products);
         } else {
@@ -945,7 +965,7 @@ function App() {
     }, 250);
 
     return () => clearTimeout(timer);
-  }, [searchQuery]);
+  }, [searchQuery, businessId]);
 
   // Infinite Scroll Observer for 20 products
   useEffect(() => {
@@ -1188,6 +1208,7 @@ function App() {
         phone: phone.trim(),
         password: password ? password.trim() : undefined,
         name: name ? name.trim() : undefined,
+        business_id: businessId || tableInfo?.business_id || undefined,
       };
 
       const data = isRegister ? await customerRegister(payload) : await customerLogin(payload);
@@ -1354,6 +1375,7 @@ function App() {
         {/* State: Sign-Up Page (/?signup) */}
         {viewMode === 'signup' && (
           <SignUpView
+            businessId={businessId}
             onRegisterSuccess={handleRegisterSuccess}
             onGoToLogin={handleGoToLogin}
           />
@@ -1369,6 +1391,7 @@ function App() {
             initialPhone={authPrefill.phone}
             initialPassword={authPrefill.password}
             registrationNotice={authNotice}
+            businessId={businessId}
             onLoginSuccess={handleLoginSuccess}
             onGoToSignUp={handleGoToSignUp}
             onBackToLanding={() => navigateTo('/')}
@@ -1470,6 +1493,7 @@ function App() {
             token={token}
             tableNameDisplay={tableNameDisplay}
             tableId={tableId}
+            businessId={businessId}
             isTakeaway={isTakeaway}
             onLogout={handleLogout}
             onUpdateCustomer={(updated) => {
@@ -1477,6 +1501,26 @@ function App() {
               localStorage.setItem('smart_ordering_customer', JSON.stringify(updated));
             }}
             onBackToMenu={() => navigateTo('/menu')}
+          />
+        )}
+
+        {/* State 5b: Customer Order History View */}
+        {viewMode === 'orders' && (
+          <OrdersView
+            key="orders-page-view"
+            customer={customer}
+            token={token}
+            businessId={businessId}
+            tableNameDisplay={tableNameDisplay}
+            onOpenAuth={() => setShowAuthModal(true)}
+            onBackToMenu={() => navigateTo('/menu')}
+            onViewActiveOrder={(ord) => {
+              if (!isTakeaway && activeOrder && activeOrder.id === ord.id) {
+                navigateTo('/order');
+              } else {
+                navigateTo('/menu');
+              }
+            }}
           />
         )}
 
@@ -1519,6 +1563,9 @@ function App() {
               } else {
                 navigateTo('/cart');
               }
+            }}
+            onNavigateOrders={() => {
+              navigateTo('/orders');
             }}
             onNavigateAccount={() => {
               if (customer) {

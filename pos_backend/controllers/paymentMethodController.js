@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { resolveBusinessIdFromReq } = require('../utils/businessValidator');
 
 const VALID_CHANNELS = ['POS', 'Smart Ordering', 'Both'];
 
@@ -39,6 +40,7 @@ function isPermanentCashRow(row) {
 async function getPaymentMethods(req, res) {
   try {
     const { enabled_only, channel } = req.query;
+    const rawBiz = resolveBusinessIdFromReq(req);
 
     const conditions = [];
     const params = [];
@@ -74,6 +76,7 @@ async function getPaymentMethods(req, res) {
 
     return res.status(200).json({
       success: true,
+      business_id: rawBiz || null,
       payment_methods: rows,
     });
   } catch (error) {

@@ -1,6 +1,11 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const db = require('../config/db');
+const {
+  getDefaultBusinessId,
+  resolveBusinessIdFromReq,
+  validateBusinessId,
+} = require('../utils/businessValidator');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'iq_pos_smart_ordering_jwt_secret_key_2026';
 
@@ -23,12 +28,14 @@ async function getSettingValue(key, defaultValue = '') {
  */
 async function getCustomerSettings(req, res) {
   try {
+    const rawBiz = resolveBusinessIdFromReq(req);
     const registerWithPasswordVal = await getSettingValue('register_with_password', 'false');
     const smartOrderingBaseUrl = await getSettingValue('smart_ordering_base_url', 'http://localhost:5173');
     const enableDeliveryModuleVal = await getSettingValue('enable_delivery_module', 'false');
 
     return res.status(200).json({
       success: true,
+      business_id: rawBiz || null,
       register_with_password: registerWithPasswordVal === 'true' || registerWithPasswordVal === '1',
       smart_ordering_base_url: smartOrderingBaseUrl,
       enable_delivery_module: enableDeliveryModuleVal === 'true' || enableDeliveryModuleVal === '1',
@@ -67,6 +74,23 @@ async function registerCustomer(req, res) {
     const trimmedName = String(name).trim();
     const trimmedPhone = String(phone).trim();
 
+    // Dynamically resolve & validate business_id
+    const rawBiz = resolveBusinessIdFromReq(req);
+    if (!rawBiz) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business ID is required.',
+      });
+    }
+    const businessId = String(rawBiz).trim();
+    const bizValidation = await validateBusinessId(businessId);
+    if (!bizValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: bizValidation.message,
+      });
+    }
+
     // Check setting for password requirement
     const registerWithPasswordVal = await getSettingValue('register_with_password', 'false');
     const isPasswordRequired = registerWithPasswordVal === 'true' || registerWithPasswordVal === '1';
@@ -85,8 +109,11 @@ async function registerCustomer(req, res) {
       passwordHash = await bcrypt.hash(String(password).trim(), 10);
     }
 
-    // Check if phone number is already registered
-    const [existing] = await db.execute('SELECT id, name, phone FROM customers WHERE phone = ? LIMIT 1', [trimmedPhone]);
+    // Check if phone number is already registered under this business
+    const [existing] = await db.execute(
+      'SELECT id, name, phone, business_id FROM customers WHERE phone = ? AND (business_id = ? OR business_id IS NULL) LIMIT 1',
+      [trimmedPhone, businessId]
+    );
     if (existing.length > 0) {
       return res.status(409).json({
         success: false,
@@ -95,14 +122,14 @@ async function registerCustomer(req, res) {
     }
 
     const [result] = await db.execute(
-      'INSERT INTO customers (name, phone, password_hash, credits, status) VALUES (?, ?, ?, 0.00, ?)',
-      [trimmedName, trimmedPhone, passwordHash, 'Active']
+      'INSERT INTO customers (name, phone, password_hash, credits, status, business_id) VALUES (?, ?, ?, 0.00, ?, ?)',
+      [trimmedName, trimmedPhone, passwordHash, 'Active', businessId]
     );
 
     const customerId = result.insertId;
 
     const token = jwt.sign(
-      { id: customerId, name: trimmedName, phone: trimmedPhone, type: 'customer' },
+      { id: customerId, name: trimmedName, phone: trimmedPhone, business_id: businessId, type: 'customer' },
       JWT_SECRET,
       { expiresIn: '30d' }
     );
@@ -112,6 +139,7 @@ async function registerCustomer(req, res) {
       message: 'Registration successful.',
       customer: {
         id: customerId,
+        business_id: businessId,
         name: trimmedName,
         phone: trimmedPhone,
         credits: 0.0,
@@ -145,25 +173,47 @@ async function loginCustomer(req, res) {
     }
 
     const trimmedPhone = String(phone).trim();
+    const rawBiz = resolveBusinessIdFromReq(req);
+    if (!rawBiz) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business ID is required.',
+      });
+    }
+    const businessId = String(rawBiz).trim();
+    const bizValidation = await validateBusinessId(businessId);
+    if (!bizValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: bizValidation.message,
+      });
+    }
+
     const registerWithPasswordVal = await getSettingValue('register_with_password', 'false');
     const isPasswordRequired = registerWithPasswordVal === 'true' || registerWithPasswordVal === '1';
 
-    const [rows] = await db.execute(
-      'SELECT id, name, phone, password_hash, credits, points, status FROM customers WHERE phone = ? LIMIT 1',
-      [trimmedPhone]
-    );
+    let selectSql = 'SELECT id, name, phone, password_hash, credits, points, status, business_id FROM customers WHERE phone = ?';
+    const selectParams = [trimmedPhone];
+    if (businessId) {
+      selectSql += ' AND (business_id = ? OR business_id IS NULL)';
+      selectParams.push(businessId);
+    }
+    selectSql += ' LIMIT 1';
+
+    const [rows] = await db.execute(selectSql, selectParams);
 
     if (rows.length === 0) {
       // If password is not required and name is provided, auto-register
       if (!isPasswordRequired && name && String(name).trim() !== '') {
         const trimmedName = String(name).trim();
+        const effectiveBiz = businessId || (await getDefaultBusinessId());
         const [result] = await db.execute(
-          'INSERT INTO customers (name, phone, password_hash, credits, points, status) VALUES (?, ?, ?, 0.00, 0, ?)',
-          [trimmedName, trimmedPhone, null, 'Active']
+          'INSERT INTO customers (name, phone, password_hash, credits, points, status, business_id) VALUES (?, ?, ?, 0.00, 0, ?, ?)',
+          [trimmedName, trimmedPhone, null, 'Active', effectiveBiz]
         );
         const customerId = result.insertId;
         const token = jwt.sign(
-          { id: customerId, name: trimmedName, phone: trimmedPhone, type: 'customer' },
+          { id: customerId, name: trimmedName, phone: trimmedPhone, business_id: effectiveBiz, type: 'customer' },
           JWT_SECRET,
           { expiresIn: '30d' }
         );
@@ -172,6 +222,7 @@ async function loginCustomer(req, res) {
           message: 'Welcome to Smart Ordering!',
           customer: {
             id: customerId,
+            business_id: effectiveBiz,
             name: trimmedName,
             phone: trimmedPhone,
             credits: 0.0,
@@ -222,8 +273,9 @@ async function loginCustomer(req, res) {
       }
     }
 
+    const effectiveBiz = customer.business_id || businessId || (await getDefaultBusinessId());
     const token = jwt.sign(
-      { id: customer.id, name: customer.name, phone: customer.phone, type: 'customer' },
+      { id: customer.id, name: customer.name, phone: customer.phone, business_id: effectiveBiz, type: 'customer' },
       JWT_SECRET,
       { expiresIn: '30d' }
     );
@@ -233,6 +285,7 @@ async function loginCustomer(req, res) {
       message: 'Login successful.',
       customer: {
         id: customer.id,
+        business_id: effectiveBiz,
         name: customer.name,
         phone: customer.phone,
         credits: parseFloat(customer.credits || 0),
@@ -312,15 +365,23 @@ async function getAllCustomers(req, res) {
     const limit = Math.max(1, Math.min(100, parseInt(req.query.limit, 10) || 20));
     const offset = (page - 1) * limit;
     const search = String(req.query.search || '').trim();
+    const reqBiz = resolveBusinessIdFromReq(req);
 
-    let whereClause = '';
+    const conditions = [];
     const params = [];
 
+    if (reqBiz) {
+      conditions.push('(business_id = ?)');
+      params.push(String(reqBiz).trim());
+    }
+
     if (search) {
-      whereClause = 'WHERE name LIKE ? OR phone LIKE ?';
+      conditions.push('(name LIKE ? OR phone LIKE ?)');
       const wildcard = `%${search}%`;
       params.push(wildcard, wildcard);
     }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
     const [countRows] = await db.execute(
       `SELECT COUNT(*) AS total FROM customers ${whereClause}`,
@@ -329,7 +390,7 @@ async function getAllCustomers(req, res) {
     const total = countRows[0] ? countRows[0].total : 0;
 
     const [customers] = await db.execute(
-      `SELECT id, name, phone, credits, points, status, 
+      `SELECT id, business_id, name, phone, credits, points, status, 
               (password_hash IS NOT NULL AND password_hash != '') AS has_password,
               created_at, updated_at 
        FROM customers 
@@ -801,14 +862,32 @@ async function updateCustomerProfile(req, res) {
       });
     }
 
+    const rawBiz = resolveBusinessIdFromReq(req);
+    let businessId = null;
+    if (rawBiz) {
+      const bizValidation = await validateBusinessId(rawBiz);
+      if (!bizValidation.valid) {
+        return res.status(400).json({
+          success: false,
+          message: bizValidation.message,
+        });
+      }
+      businessId = String(bizValidation.businessId).trim();
+    }
+
     const trimmedName = name.trim();
     const trimmedPhone = phone.trim();
 
-    // Check if phone number is already registered to another customer
-    const [existing] = await db.execute(
-      'SELECT id FROM customers WHERE phone = ? AND id != ? LIMIT 1',
-      [trimmedPhone, customerId]
-    );
+    // Check if phone number is already registered to another customer within this business
+    let dupQuery = 'SELECT id FROM customers WHERE phone = ? AND id != ?';
+    const dupParams = [trimmedPhone, customerId];
+    if (businessId) {
+      dupQuery += ' AND (business_id = ? OR business_id IS NULL)';
+      dupParams.push(businessId);
+    }
+    dupQuery += ' LIMIT 1';
+
+    const [existing] = await db.execute(dupQuery, dupParams);
 
     if (existing.length > 0) {
       return res.status(400).json({
@@ -818,16 +897,25 @@ async function updateCustomerProfile(req, res) {
     }
 
     // Update customer in database
-    await db.execute(
-      'UPDATE customers SET name = ?, phone = ?, updated_at = NOW() WHERE id = ?',
-      [trimmedName, trimmedPhone, customerId]
-    );
+    let updateQuery = 'UPDATE customers SET name = ?, phone = ?, updated_at = NOW() WHERE id = ?';
+    const updateParams = [trimmedName, trimmedPhone, customerId];
+    if (businessId) {
+      updateQuery += ' AND (business_id = ? OR business_id IS NULL)';
+      updateParams.push(businessId);
+    }
+
+    await db.execute(updateQuery, updateParams);
 
     // Fetch updated record
-    const [rows] = await db.execute(
-      'SELECT id, name, phone, credits, points, status, created_at, updated_at FROM customers WHERE id = ? LIMIT 1',
-      [customerId]
-    );
+    let fetchQuery = 'SELECT id, name, phone, credits, points, status, business_id, created_at, updated_at FROM customers WHERE id = ?';
+    const fetchParams = [customerId];
+    if (businessId) {
+      fetchQuery += ' AND (business_id = ? OR business_id IS NULL)';
+      fetchParams.push(businessId);
+    }
+    fetchQuery += ' LIMIT 1';
+
+    const [rows] = await db.execute(fetchQuery, fetchParams);
 
     if (rows.length === 0) {
       return res.status(404).json({
@@ -840,6 +928,7 @@ async function updateCustomerProfile(req, res) {
       ...rows[0],
       credits: parseFloat(rows[0].credits || 0),
       points: parseInt(rows[0].points || 0, 10),
+      business_id: rows[0].business_id || businessId || null,
     };
 
     return res.status(200).json({
@@ -856,4 +945,175 @@ async function updateCustomerProfile(req, res) {
   }
 }
 
+/**
+ * GET /api/customer/orders
+ * Retrieve customer's order history with cursor-based infinite scrolling,
+ * search by order number / ID, and strict multi-tenant business_id isolation.
+ */
+async function getCustomerOrders(req, res) {
+  try {
+    // 1. Resolve & validate dynamic business_id first
+    const reqBiz = resolveBusinessIdFromReq(req);
+    if (!reqBiz) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business ID is required.',
+      });
+    }
+
+    const bizValidation = await validateBusinessId(reqBiz);
+    if (!bizValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: bizValidation.message,
+      });
+    }
+    const effectiveBiz = String(bizValidation.businessId).trim();
+
+    // 2. Authenticate customer
+    let customerId = req.customer?.id ? parseInt(req.customer.id, 10) : null;
+    if (!customerId && req.headers.authorization) {
+      try {
+        const [scheme, token] = req.headers.authorization.split(' ');
+        if (scheme === 'Bearer' && token) {
+          const payload = jwt.verify(token, JWT_SECRET);
+          if (payload && payload.id) {
+            customerId = parseInt(payload.id, 10);
+          }
+        }
+      } catch (_) { }
+    }
+
+    if (!customerId && req.query.customer_id) {
+      const qCustId = parseInt(req.query.customer_id, 10);
+      if (!isNaN(qCustId) && qCustId > 0) {
+        customerId = qCustId;
+      }
+    }
+
+    if (!customerId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Authentication required. Please sign in to view your orders.',
+      });
+    }
+
+    // Verify customer exists and is active
+    const [custRows] = await db.execute(
+      'SELECT id, name, phone, status, business_id FROM customers WHERE id = ? LIMIT 1',
+      [customerId]
+    );
+    if (custRows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Customer account not found.' });
+    }
+    if (custRows[0].status === 'Inactive') {
+      return res.status(403).json({ success: false, message: 'Your account is deactivated.' });
+    }
+
+    // 3. Pagination limits (default 10)
+    const limitNum = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 10));
+    const cursor = parseInt(req.query.cursor || req.query.last_id || req.query.before_id, 10);
+
+    // 4. Construct SQL conditions utilizing composite index idx_orders_customer_biz_id
+    const conditions = ['o.customer_id = ?'];
+    const params = [customerId];
+
+    if (effectiveBiz) {
+      conditions.push('o.business_id = ?');
+      params.push(String(effectiveBiz).trim());
+    }
+
+    // Direct Order Number / Order ID search filter
+    const searchRaw = req.query.search || req.query.order_number || req.query.q || '';
+    const searchTerm = String(searchRaw).trim();
+    if (searchTerm) {
+      if (/^\d+$/.test(searchTerm)) {
+        conditions.push('(o.order_number LIKE ? OR o.id = ?)');
+        params.push(`%${searchTerm}%`, parseInt(searchTerm, 10));
+      } else {
+        conditions.push('o.order_number LIKE ?');
+        params.push(`%${searchTerm}%`);
+      }
+    }
+
+    // Cursor for infinite scroll (fetching older orders)
+    if (!isNaN(cursor) && cursor > 0) {
+      conditions.push('o.id < ?');
+      params.push(cursor);
+    }
+
+    const whereSql = conditions.join(' AND ');
+    const fetchLimit = limitNum + 1;
+
+    const sql = `
+      SELECT o.id, o.order_number, o.business_id, o.order_type, o.order_status,
+             o.payment_status, o.payment_method, o.table_id, o.table_name,
+             o.subtotal, o.discount_amount, o.tax_percentage, o.tax_amount,
+             o.grand_total, o.payable_amount, o.created_at
+      FROM orders o
+      WHERE ${whereSql}
+      ORDER BY o.id DESC
+      LIMIT ${fetchLimit}
+    `;
+
+    const [rows] = await db.execute(sql, params);
+
+    const hasMore = rows.length > limitNum;
+    const orders = hasMore ? rows.slice(0, limitNum) : rows;
+    const nextCursor = (orders.length > 0 && hasMore) ? orders[orders.length - 1].id : null;
+
+    // 5. Attach order items for each retrieved order
+    if (orders.length > 0) {
+      const orderIds = orders.map((o) => o.id);
+      const placeholders = orderIds.map(() => '?').join(',');
+      const [itemRows] = await db.execute(
+        `SELECT id, order_id, product_id, product_name, quantity, price, total
+         FROM order_items
+         WHERE order_id IN (${placeholders})
+         ORDER BY id ASC`,
+        orderIds
+      );
+
+      const itemsMap = {};
+      for (const item of itemRows) {
+        if (!itemsMap[item.order_id]) itemsMap[item.order_id] = [];
+        itemsMap[item.order_id].push({
+          id: item.id,
+          product_id: item.product_id,
+          product_name: item.product_name,
+          quantity: parseInt(item.quantity, 10) || 1,
+          price: parseFloat(item.price || 0),
+          total: parseFloat(item.total || 0),
+        });
+      }
+
+      for (const ord of orders) {
+        ord.items = itemsMap[ord.id] || [];
+        ord.total_items_count = ord.items.reduce((sum, it) => sum + it.quantity, 0);
+        ord.subtotal = parseFloat(ord.subtotal || 0);
+        ord.tax_amount = parseFloat(ord.tax_amount || 0);
+        ord.discount_amount = parseFloat(ord.discount_amount || 0);
+        ord.grand_total = parseFloat(ord.grand_total || ord.payable_amount || 0);
+        ord.payable_amount = parseFloat(ord.payable_amount || ord.grand_total || 0);
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      orders,
+      count: orders.length,
+      has_more: hasMore,
+      next_cursor: nextCursor,
+      business_id: effectiveBiz,
+    });
+  } catch (error) {
+    console.error('getCustomerOrders error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to retrieve order history.',
+    });
+  }
+}
+
 module.exports.updateCustomerProfile = updateCustomerProfile;
+module.exports.getCustomerOrders = getCustomerOrders;

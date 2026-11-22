@@ -108,6 +108,7 @@ async function formatProduct(p) {
 async function getProductsByCategory(req, res) {
   try {
     const rawCategoryId = req.params.categoryId || req.query.category_id || req.query.categoryId;
+    const businessId = req.query.business_id || req.headers['x-business-id'] || req.user?.business_id || req.body?.business_id;
     const {
       page = 1,
       limit = 20,
@@ -162,6 +163,11 @@ async function getProductsByCategory(req, res) {
     const whereClauses = [];
     const queryParams = [];
 
+    if (businessId && String(businessId).trim() !== '') {
+      whereClauses.push('p.business_id = ?');
+      queryParams.push(String(businessId).trim());
+    }
+
     // Filter by category if a specific category was requested
     if (targetCategoryId !== null) {
       whereClauses.push('p.category_id = ?');
@@ -202,21 +208,33 @@ async function getProductsByCategory(req, res) {
     const totalPages = Math.ceil(total / limitNum) || 1;
 
     // Fetch all categories with product counts for client category pickers
+    const categoryCountJoin = (businessId && String(businessId).trim() !== '')
+      ? 'LEFT JOIN products p ON c.id = p.category_id AND p.business_id = ?'
+      : 'LEFT JOIN products p ON c.id = p.category_id';
+    const categoryCountParams = (businessId && String(businessId).trim() !== '')
+      ? [String(businessId).trim()]
+      : [];
+
     const [allCategoriesWithCounts] = await db.execute(`
       SELECT c.*, COUNT(p.id) AS product_count
       FROM categories c
-      LEFT JOIN products p ON c.id = p.category_id
+      ${categoryCountJoin}
       GROUP BY c.id
       ORDER BY c.name ASC
-    `);
+    `, categoryCountParams);
 
-    // Global stats
-    const [statTotalProds] = await db.execute('SELECT COUNT(*) as cnt FROM products');
+    // Dynamic stats
+    const bizWhere = (businessId && String(businessId).trim() !== '') ? ' WHERE business_id = ?' : '';
+    const bizActiveWhere = (businessId && String(businessId).trim() !== '') ? " WHERE status = 'Active' AND business_id = ?" : " WHERE status = 'Active'";
+    const bizParams = (businessId && String(businessId).trim() !== '') ? [String(businessId).trim()] : [];
+
+    const [statTotalProds] = await db.execute(`SELECT COUNT(*) as cnt FROM products${bizWhere}`, bizParams);
     const [statCategories] = await db.execute('SELECT COUNT(*) as cnt FROM categories');
-    const [statActiveItems] = await db.execute("SELECT COUNT(*) as cnt FROM products WHERE status = 'Active'");
+    const [statActiveItems] = await db.execute(`SELECT COUNT(*) as cnt FROM products${bizActiveWhere}`, bizParams);
 
     return res.status(200).json({
       success: true,
+      ...(businessId ? { business_id: String(businessId).trim() } : {}),
       selected_category: selectedCategory,
       products: formattedProducts,
       pagination: {
@@ -234,12 +252,12 @@ async function getProductsByCategory(req, res) {
       },
     });
   } catch (error) {
-    console.error('getProductsByCategory error:', error);
-    return res.status(500).json({
-      success: false,
-      message: 'Internal server error.',
-    });
-  }
+  console.error('getProductsByCategory error:', error);
+  return res.status(500).json({
+    success: false,
+    message: 'Internal server error.',
+  });
+}
 }
 
 module.exports = {

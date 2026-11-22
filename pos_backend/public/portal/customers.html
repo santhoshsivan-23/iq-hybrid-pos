@@ -154,6 +154,15 @@
             <span class="hint">The customer Web App URL encoded into Table QR codes (e.g., http://localhost:5173 or your deployed web address).</span>
           </div>
 
+          <div class="field" style="margin-bottom: 12px; margin-top: 16px;">
+            <label for="input-signup-url">Customer Registration / Signup URL</label>
+            <div style="display: flex; gap: 10px;">
+              <input type="text" id="input-signup-url" readonly style="max-width: 400px; background: #f8fafc;" />
+              <button class="btn btn-secondary" id="btn-copy-signup-url" type="button">Copy Signup Link</button>
+            </div>
+            <span class="hint">Direct link for customers to sign up under your business. Contains your dynamic business_id.</span>
+          </div>
+
           <div id="setting-feedback" class="setting-alert"></div>
         </div>
       </div>

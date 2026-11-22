@@ -2,6 +2,7 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const db = require('../config/db');
+const { resolveBusinessIdFromReq } = require('../utils/businessValidator');
 
 // Ensure uploads directory exists
 const uploadDir = path.join(__dirname, '../uploads');
@@ -156,29 +157,43 @@ async function getDisplayAssets(req, res) {
   try {
     const { type } = req.query;
     const requestedType = type ? normalizeImageType(type) : null;
+    const rawBiz = resolveBusinessIdFromReq(req);
+    const bizId = rawBiz ? String(rawBiz).trim() : null;
 
-    // 1. Fetch active Landing Image
-    const [landingRows] = await db.query(
-      `SELECT * FROM smart_order_images 
-       WHERE image_type = 'landing' AND is_active = 1 
-       ORDER BY id DESC LIMIT 1`
-    );
+    // 1. Fetch active Landing Image (scoped to business if specified)
+    const landingSql = bizId
+      ? `SELECT * FROM smart_order_images 
+         WHERE image_type = 'landing' AND is_active = 1 AND (business_id = ? OR business_id IS NULL)
+         ORDER BY (business_id = ?) DESC, id DESC LIMIT 1`
+      : `SELECT * FROM smart_order_images 
+         WHERE image_type = 'landing' AND is_active = 1 
+         ORDER BY id DESC LIMIT 1`;
+    const landingParams = bizId ? [bizId, bizId] : [];
+    const [landingRows] = await db.query(landingSql, landingParams);
     const landingImage = landingRows.length > 0 ? formatImageRow(landingRows[0], req) : null;
 
-    // 2. Fetch active Logo
-    const [logoRows] = await db.query(
-      `SELECT * FROM smart_order_images 
-       WHERE image_type = 'logo' AND is_active = 1 
-       ORDER BY id DESC LIMIT 1`
-    );
+    // 2. Fetch active Logo (scoped to business if specified)
+    const logoSql = bizId
+      ? `SELECT * FROM smart_order_images 
+         WHERE image_type = 'logo' AND is_active = 1 AND (business_id = ? OR business_id IS NULL)
+         ORDER BY (business_id = ?) DESC, id DESC LIMIT 1`
+      : `SELECT * FROM smart_order_images 
+         WHERE image_type = 'logo' AND is_active = 1 
+         ORDER BY id DESC LIMIT 1`;
+    const logoParams = bizId ? [bizId, bizId] : [];
+    const [logoRows] = await db.query(logoSql, logoParams);
     const logo = logoRows.length > 0 ? formatImageRow(logoRows[0], req) : null;
 
-    // 3. Fetch active Banner Images
-    const [bannerRows] = await db.query(
-      `SELECT * FROM smart_order_images 
-       WHERE image_type = 'banner' AND is_active = 1 
-       ORDER BY display_order ASC, id DESC`
-    );
+    // 3. Fetch active Banner Images (scoped to business if specified)
+    const bannerSql = bizId
+      ? `SELECT * FROM smart_order_images 
+         WHERE image_type = 'banner' AND is_active = 1 AND (business_id = ? OR business_id IS NULL)
+         ORDER BY (business_id = ?) DESC, display_order ASC, id DESC`
+      : `SELECT * FROM smart_order_images 
+         WHERE image_type = 'banner' AND is_active = 1 
+         ORDER BY display_order ASC, id DESC`;
+    const bannerParams = bizId ? [bizId, bizId] : [];
+    const [bannerRows] = await db.query(bannerSql, bannerParams);
     const bannerImages = bannerRows.map((r) => formatImageRow(r, req));
 
     // 4. Fetch Headline & Color configuration
@@ -202,6 +217,7 @@ async function getDisplayAssets(req, res) {
 
     return res.status(200).json({
       success: true,
+      business_id: bizId,
       landing_image: landingImage,
       logo,
       banner_images: bannerImages,
@@ -226,12 +242,19 @@ async function getAllImages(req, res) {
   try {
     const { type } = req.query;
     const requestedType = type ? normalizeImageType(type) : null;
+    const rawBiz = resolveBusinessIdFromReq(req);
+    const bizId = rawBiz ? String(rawBiz).trim() : null;
 
-    let sql = 'SELECT * FROM smart_order_images';
+    let sql = 'SELECT * FROM smart_order_images WHERE 1=1';
     const params = [];
 
+    if (bizId) {
+      sql += ' AND (business_id = ? OR business_id IS NULL)';
+      params.push(bizId);
+    }
+
     if (requestedType) {
-      sql += ' WHERE image_type = ?';
+      sql += ' AND image_type = ?';
       params.push(requestedType);
     }
 
@@ -241,6 +264,7 @@ async function getAllImages(req, res) {
 
     return res.status(200).json({
       success: true,
+      business_id: bizId,
       count: rows.length,
       images: rows.map((r) => formatImageRow(r, req)),
     });
@@ -292,22 +316,39 @@ async function uploadImage(req, res) {
     const displayOrder = parseInt(req.body.display_order, 10) || 0;
     const relativeUrl = `/uploads/${req.file.filename}`;
 
-    // Apply single-active exclusivity rules
+    const rawBiz = resolveBusinessIdFromReq(req);
+    const bizId = rawBiz ? String(rawBiz).trim() : null;
+
+    // Apply single-active exclusivity rules (scoped to business if specified)
     if (normType === 'landing') {
-      await db.query(
-        "UPDATE smart_order_images SET is_active = 0 WHERE image_type = 'landing'"
-      );
+      if (bizId) {
+        await db.query(
+          "UPDATE smart_order_images SET is_active = 0 WHERE image_type = 'landing' AND business_id = ?",
+          [bizId]
+        );
+      } else {
+        await db.query(
+          "UPDATE smart_order_images SET is_active = 0 WHERE image_type = 'landing'"
+        );
+      }
     } else if (normType === 'logo') {
-      await db.query(
-        "UPDATE smart_order_images SET is_active = 0 WHERE image_type = 'logo'"
-      );
+      if (bizId) {
+        await db.query(
+          "UPDATE smart_order_images SET is_active = 0 WHERE image_type = 'logo' AND business_id = ?",
+          [bizId]
+        );
+      } else {
+        await db.query(
+          "UPDATE smart_order_images SET is_active = 0 WHERE image_type = 'logo'"
+        );
+      }
     }
 
-    // Insert new image as active (is_active = 1)
+    // Insert new image as active (is_active = 1) with business_id
     const [result] = await db.query(
-      `INSERT INTO smart_order_images (image_type, image_url, title, is_active, display_order)
-       VALUES (?, ?, ?, 1, ?)`,
-      [normType, relativeUrl, title, displayOrder]
+      `INSERT INTO smart_order_images (business_id, image_type, image_url, title, is_active, display_order)
+       VALUES (?, ?, ?, ?, 1, ?)`,
+      [bizId, normType, relativeUrl, title, displayOrder]
     );
 
     const [newRows] = await db.query(

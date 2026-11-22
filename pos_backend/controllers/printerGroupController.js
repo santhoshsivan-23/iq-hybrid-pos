@@ -1,15 +1,17 @@
 const db = require('../config/db');
 
-async function resolveBusinessId(req) {
-  if (req.user && req.user.business_id) {
+function resolveBusinessId(req) {
+  if (req.query && req.query.business_id && String(req.query.business_id).trim()) {
+    return String(req.query.business_id).trim();
+  }
+  if (req.headers && req.headers['x-business-id'] && String(req.headers['x-business-id']).trim()) {
+    return String(req.headers['x-business-id']).trim();
+  }
+  if (req.user && req.user.business_id && String(req.user.business_id).trim()) {
     return String(req.user.business_id).trim();
   }
-  const fromParam =
-    (req.query && req.query.business_id) ||
-    (req.body && req.body.business_id) ||
-    (req.headers && req.headers['x-business-id']);
-  if (fromParam && String(fromParam).trim()) {
-    return String(fromParam).trim();
+  if (req.body && req.body.business_id && String(req.body.business_id).trim()) {
+    return String(req.body.business_id).trim();
   }
   const authHeader = (req.headers && req.headers.authorization) || '';
   if (authHeader.startsWith('Bearer ')) {
@@ -21,15 +23,7 @@ async function resolveBusinessId(req) {
       }
     } catch (_) {}
   }
-  try {
-    const [rows] = await db.execute(
-      "SELECT business_id FROM users WHERE role = 'Admin' AND business_id IS NOT NULL AND business_id != '' LIMIT 1"
-    );
-    if (rows.length > 0 && rows[0].business_id) {
-      return String(rows[0].business_id).trim();
-    }
-  } catch (_) {}
-  return '100';
+  return null;
 }
 
 function parseIdArray(raw) {
@@ -60,19 +54,18 @@ function parseIdArray(raw) {
  */
 async function getPrinterGroups(req, res) {
   try {
-    const businessId = await resolveBusinessId(req);
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'business_id is required to fetch printer groups.',
+      });
+    }
 
     let [rows] = await db.execute(
       `SELECT * FROM printer_groups WHERE business_id = ? ORDER BY id DESC`,
       [businessId]
     );
-    // Fallback for groups created under default business_id '100' before x-business-id header was sent
-    if (rows.length === 0 && businessId !== '100') {
-      const [fallbackRows] = await db.execute(
-        `SELECT * FROM printer_groups WHERE business_id = '100' ORDER BY id DESC`
-      );
-      rows = fallbackRows;
-    }
 
     // Fetch all categories and products for name lookups
     const [allCategories] = await db.execute(
@@ -82,7 +75,8 @@ async function getPrinterGroups(req, res) {
     allCategories.forEach((c) => categoryMap.set(c.id, c.name));
 
     const [allProducts] = await db.execute(
-      'SELECT id, name FROM products ORDER BY name ASC'
+      'SELECT id, name FROM products WHERE business_id = ? ORDER BY name ASC',
+      [businessId]
     );
     const productMap = new Map();
     allProducts.forEach((p) => productMap.set(p.id, p.name));
@@ -135,11 +129,17 @@ async function getPrinterGroups(req, res) {
  */
 async function getPrinterGroupById(req, res) {
   try {
-    const businessId = await resolveBusinessId(req);
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'business_id is required.',
+      });
+    }
     const { id } = req.params;
 
     const [rows] = await db.execute(
-      `SELECT * FROM printer_groups WHERE id = ? AND (business_id = ? OR business_id = '100')`,
+      `SELECT * FROM printer_groups WHERE id = ? AND business_id = ?`,
       [id, businessId]
     );
 
@@ -183,7 +183,13 @@ async function getPrinterGroupById(req, res) {
  */
 async function addPrinterGroup(req, res) {
   try {
-    const businessId = await resolveBusinessId(req);
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'business_id is required.',
+      });
+    }
 
     const { name, assignment_type, category_ids, product_ids, description } = req.body;
 
@@ -215,8 +221,8 @@ async function addPrinterGroup(req, res) {
 
     const newId = result.insertId;
     const [newRows] = await db.execute(
-      `SELECT * FROM printer_groups WHERE id = ?`,
-      [newId]
+      `SELECT * FROM printer_groups WHERE id = ? AND business_id = ?`,
+      [newId, businessId]
     );
 
     return res.status(201).json({
@@ -249,7 +255,13 @@ async function addPrinterGroup(req, res) {
  */
 async function updatePrinterGroup(req, res) {
   try {
-    const businessId = await resolveBusinessId(req);
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'business_id is required.',
+      });
+    }
     const { id } = req.params;
 
     const { name, assignment_type, category_ids, product_ids, description } = req.body;
@@ -262,14 +274,14 @@ async function updatePrinterGroup(req, res) {
     }
 
     const [existing] = await db.execute(
-      `SELECT * FROM printer_groups WHERE id = ? AND (business_id = ? OR business_id = '100')`,
+      `SELECT * FROM printer_groups WHERE id = ? AND business_id = ?`,
       [id, businessId]
     );
 
     if (existing.length === 0) {
       return res.status(404).json({
         success: false,
-        message: 'Printer group not found.',
+        message: 'Printer group not found or belongs to another business.',
       });
     }
 
@@ -290,13 +302,13 @@ async function updatePrinterGroup(req, res) {
         JSON.stringify(cleanProductIds),
         description !== undefined ? (description ? String(description).trim() : null) : existing[0].description,
         id,
-        existing[0].business_id,
+        businessId,
       ]
     );
 
     const [updatedRows] = await db.execute(
-      `SELECT * FROM printer_groups WHERE id = ?`,
-      [id]
+      `SELECT * FROM printer_groups WHERE id = ? AND business_id = ?`,
+      [id, businessId]
     );
 
     return res.status(200).json({
@@ -329,18 +341,24 @@ async function updatePrinterGroup(req, res) {
  */
 async function deletePrinterGroup(req, res) {
   try {
-    const businessId = await resolveBusinessId(req);
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'business_id is required.',
+      });
+    }
     const { id } = req.params;
 
     const [result] = await db.execute(
-      `DELETE FROM printer_groups WHERE id = ? AND (business_id = ? OR business_id = '100')`,
+      `DELETE FROM printer_groups WHERE id = ? AND business_id = ?`,
       [id, businessId]
     );
 
     if (result.affectedRows === 0) {
       return res.status(404).json({
         success: false,
-        message: 'Printer group not found.',
+        message: 'Printer group not found or belongs to another business.',
       });
     }
 

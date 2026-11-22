@@ -24,6 +24,7 @@
   var NAV = [
     { key: 'dashboard', label: 'Dashboard', href: 'dashboard.html' },
     { key: 'sales', label: 'Sales', href: 'sales.html' },
+    { key: 'reports', label: 'Reports', href: 'reports.html' },
     { key: 'analytics', label: 'Analytics Dashboard', href: 'analytics.html' },
     { key: 'business-details', label: 'Business Details', href: 'business-details.html' },
     { key: 'business-settings', label: 'Business Settings', href: 'business-settings.html' },
@@ -42,6 +43,7 @@
     { key: 'coupons', label: 'Coupon Management', href: 'coupons.html' },
     { key: 'categories', label: 'Category Management', href: 'categories.html' },
     { key: 'products', label: 'Product Inventory', href: 'products.html' },
+    { key: 'printers', label: 'Printers', href: 'printers.html' },
     { key: 'printer-groups', label: 'Printer Groups', href: 'printer-groups.html' },
     { key: 'terminals', label: 'Terminal Management', href: 'terminals.html' },
     { key: 'users', label: 'Users', href: 'users.html' },

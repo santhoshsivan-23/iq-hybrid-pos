@@ -36,7 +36,8 @@
     if (qrImage) qrImage.style.opacity = '0.35';
     if (qrUrlInput) qrUrlInput.value = 'Generating QR code…';
 
-    Portal.Api.get('/api/smart-order/qr?mode=' + encodeURIComponent(mode))
+    var bizQuery = user.business_id ? '&business_id=' + encodeURIComponent(user.business_id) : '';
+    Portal.Api.get('/api/smart-order/qr?mode=' + encodeURIComponent(mode) + bizQuery)
       .then(function (res) {
         currentQRData = res;
 
