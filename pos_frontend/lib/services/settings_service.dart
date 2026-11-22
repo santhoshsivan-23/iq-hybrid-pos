@@ -22,6 +22,14 @@ class SettingsService {
   @visibleForTesting
   http.Client client = http.Client();
 
+  Future<String> _resolveBusinessId() async {
+    return await AuthService.instance.getBusinessId() ?? '';
+  }
+
+  Future<Map<String, String>> _headers({bool isJson = false}) async {
+    return await AuthService.instance.getAuthHeaders(isJson: isJson);
+  }
+
   static const String prefTaxKey = 'configured_tax_percentage';
   static const String prefGridColumnsKey = 'configured_product_grid_columns';
   static const String prefShowProductImagesKey = 'configured_show_product_images';
@@ -284,8 +292,9 @@ class SettingsService {
       final response = await client
           .post(
             uri,
-            headers: AppConstants.jsonHeaders,
+            headers: await _headers(isJson: true),
             body: jsonEncode({
+              if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
               'setting_key': 'tax_percentage',
               'setting_value': taxPct.toString(),
             }),
@@ -379,8 +388,9 @@ class SettingsService {
       final response = await client
           .post(
             uri,
-            headers: AppConstants.jsonHeaders,
+            headers: await _headers(isJson: true),
             body: jsonEncode({
+              if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
               'settings': {
                 'round_off_enabled': enabledStr,
                 'round_off_type': type,
@@ -426,8 +436,9 @@ class SettingsService {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
       await client.post(
         uri,
-        headers: AppConstants.jsonHeaders,
+        headers: await _headers(isJson: true),
         body: jsonEncode({
+          if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
           'setting_key': 'product_grid_columns',
           'setting_value': columns.toString(),
         }),
@@ -479,8 +490,9 @@ class SettingsService {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
       await client.post(
         uri,
-        headers: AppConstants.jsonHeaders,
+        headers: await _headers(isJson: true),
         body: jsonEncode({
+          if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
           'setting_key': 'ods_card_grid_columns',
           'setting_value': columns.toString(),
         }),
@@ -531,8 +543,9 @@ class SettingsService {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
       await client.post(
         uri,
-        headers: AppConstants.jsonHeaders,
+        headers: await _headers(isJson: true),
         body: jsonEncode({
+          if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
           'setting_key': 'kds_card_grid_columns',
           'setting_value': columns.toString(),
         }),
@@ -580,8 +593,9 @@ class SettingsService {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
       await client.post(
         uri,
-        headers: AppConstants.jsonHeaders,
+        headers: await _headers(isJson: true),
         body: jsonEncode({
+          if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
           'setting_key': 'kds_orientation',
           'setting_value': orientation,
         }),
@@ -592,37 +606,17 @@ class SettingsService {
   }
 
   // ── Floor Plan Display Mode ──────────────────────────────────────
-  /// Get floor plan display mode ('fixed' or 'movable'; default 'fixed')
+  /// Get floor plan display mode (always returns 'fixed')
   Future<String> getFloorPlanMode() async {
-    // 1. Try SQLite first
-    final sqliteVal = await _getSqliteValue('floor_plan_mode');
-    if (sqliteVal != null && (sqliteVal == kFloorPlanModeFixed || sqliteVal == kFloorPlanModeMovable)) {
-      return sqliteVal;
-    }
-
-    // 2. Fallback to SharedPreferences
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final mode = prefs.getString(prefFloorPlanModeKey);
-      if (mode != null && (mode == kFloorPlanModeFixed || mode == kFloorPlanModeMovable)) {
-        return mode;
-      }
-    } catch (_) {}
-
-    return kFloorPlanModeFixed; // Default Fixed
+    return kFloorPlanModeFixed;
   }
 
-  /// Save floor plan display mode ('fixed' or 'movable') to SQLite and SharedPreferences
+  /// Save floor plan display mode (always 'fixed')
   Future<bool> setFloorPlanMode(String mode) async {
-    if (mode != kFloorPlanModeFixed && mode != kFloorPlanModeMovable) return false;
-
-    // 1. Save to SQLite
-    await _setSqliteValue('floor_plan_mode', mode);
-
-    // 2. Save to SharedPreferences
+    await _setSqliteValue('floor_plan_mode', kFloorPlanModeFixed);
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(prefFloorPlanModeKey, mode);
+      await prefs.setString(prefFloorPlanModeKey, kFloorPlanModeFixed);
     } catch (_) {}
 
     return true;
@@ -686,8 +680,9 @@ class SettingsService {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
       await client.post(
         uri,
-        headers: AppConstants.jsonHeaders,
+        headers: await _headers(isJson: true),
         body: jsonEncode({
+          if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
           'setting_key': 'show_product_images',
           'setting_value': show.toString(),
         }),
@@ -742,8 +737,9 @@ class SettingsService {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
       await client.post(
         uri,
-        headers: AppConstants.jsonHeaders,
+        headers: await _headers(isJson: true),
         body: jsonEncode({
+          if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
           'setting_key': 'view_orders_mode',
           'setting_value': mode,
         }),
@@ -861,8 +857,9 @@ class SettingsService {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
       final response = await client.post(
         uri,
-        headers: AppConstants.jsonHeaders,
+        headers: await _headers(isJson: true),
         body: jsonEncode({
+          if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
           'setting_key': 'show_print_qr_cart',
           'setting_value': enabled ? 'true' : 'false',
         }),
@@ -883,8 +880,9 @@ class SettingsService {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
       final response = await client.post(
         uri,
-        headers: AppConstants.jsonHeaders,
+        headers: await _headers(isJson: true),
         body: jsonEncode({
+          if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
           'setting_key': 'smart_ordering_base_url',
           'setting_value': url.trim(),
         }),
@@ -1170,7 +1168,9 @@ class SettingsService {
     String? channel,
   }) async {
     try {
+      final bId = await _resolveBusinessId();
       final params = <String>[
+        if (bId.isNotEmpty) 'business_id=${Uri.encodeQueryComponent(bId)}',
         if (enabledOnly) 'enabled_only=true',
         if (channel != null && channel.trim().isNotEmpty)
           'channel=${Uri.encodeQueryComponent(channel.trim())}',
@@ -1178,7 +1178,7 @@ class SettingsService {
       final query = params.isEmpty ? '' : '?${params.join('&')}';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/payment-methods$query');
       final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
+          .get(uri, headers: await _headers())
           .timeout(const Duration(seconds: 10));
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body) as Map<String, dynamic>;
@@ -1217,8 +1217,8 @@ class SettingsService {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/payment-methods/$id/toggle');
       final response = await client.put(
         uri,
-        headers: AppConstants.jsonHeaders,
-        body: jsonEncode({'is_enabled': isEnabled}),
+        headers: await _headers(isJson: true),
+        body: jsonEncode({if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(), 'is_enabled': isEnabled}),
       ).timeout(const Duration(seconds: 10));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       if (body['success'] == true) {
@@ -1297,9 +1297,11 @@ class SettingsService {
 
     // ── 1. Unified Sync Endpoint ───────────────────────────────────
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}${AppConstants.syncSettingsEndpoint}');
+      final bId = await _resolveBusinessId();
+      final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}${AppConstants.syncSettingsEndpoint}$q');
       final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
+          .get(uri, headers: await _headers())
           .timeout(const Duration(seconds: 15));
 
       if (response.statusCode == 200) {
@@ -1380,9 +1382,11 @@ class SettingsService {
     // ── 2. Fallback for legacy backends or partial test mocks ──────
     if (errors.isEmpty && (useLegacyFallback || tax == null)) {
       try {
-        final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+        final bId = await _resolveBusinessId();
+        final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
+        final uri = Uri.parse('${AppConstants.baseUrl}/api/settings$q');
         final response = await client
-            .get(uri, headers: AppConstants.apiHeaders)
+            .get(uri, headers: await _headers())
             .timeout(const Duration(seconds: 10));
 
         if (response.statusCode == 200) {
@@ -1408,9 +1412,11 @@ class SettingsService {
 
     if (errors.isEmpty && (useLegacyFallback || floors == null)) {
       try {
-        final uri = Uri.parse('${AppConstants.baseUrl}/api/floors');
+        final bId = await _resolveBusinessId();
+        final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
+        final uri = Uri.parse('${AppConstants.baseUrl}/api/floors$q');
         final response = await client
-            .get(uri, headers: AppConstants.apiHeaders)
+            .get(uri, headers: await _headers())
             .timeout(const Duration(seconds: 10));
 
         if (response.statusCode == 200) {
@@ -1434,9 +1440,11 @@ class SettingsService {
 
     if (errors.isEmpty && (useLegacyFallback || tables == null)) {
       try {
-        final uri = Uri.parse('${AppConstants.baseUrl}/api/tables');
+        final bId = await _resolveBusinessId();
+        final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
+        final uri = Uri.parse('${AppConstants.baseUrl}/api/tables$q');
         final response = await client
-            .get(uri, headers: AppConstants.apiHeaders)
+            .get(uri, headers: await _headers())
             .timeout(const Duration(seconds: 10));
 
         if (response.statusCode == 200) {
@@ -1460,9 +1468,11 @@ class SettingsService {
 
     if (errors.isEmpty && (useLegacyFallback || paymentMethods == null)) {
       try {
-        final uri = Uri.parse('${AppConstants.baseUrl}/api/payment-methods');
+        final bId = await _resolveBusinessId();
+        final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
+        final uri = Uri.parse('${AppConstants.baseUrl}/api/payment-methods$q');
         final response = await client
-            .get(uri, headers: AppConstants.apiHeaders)
+            .get(uri, headers: await _headers())
             .timeout(const Duration(seconds: 10));
 
         if (response.statusCode == 200) {

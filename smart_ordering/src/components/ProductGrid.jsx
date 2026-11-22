@@ -13,6 +13,7 @@ export default function ProductGrid({
   onOpenModifierModal,
   onOpenComboModal,
   observerTargetRef,
+  layout = 'layout_1',
 }) {
   if (isLoadingProducts && groupedProducts.length === 0) {
     return (
@@ -42,11 +43,12 @@ export default function ProductGrid({
             </div>
           )}
 
-          <div className="product-grid">
+          <div className={`product-grid ${layout === 'layout_2' ? 'layout-2-grid' : 'layout-1-list'}`}>
             {group.items.map((prod) => (
               <ProductCard
                 key={prod.id}
                 product={prod}
+                layout={layout}
                 qtyInCart={getProductCartQty(prod.id)}
                 onAddToCart={onAddToCart}
                 onUpdateCartQty={onUpdateCartQty}

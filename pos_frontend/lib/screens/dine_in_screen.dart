@@ -17,6 +17,7 @@ import '../widgets/out_of_stock_overlay.dart';
 import '../widgets/product_image.dart';
 import '../widgets/product_search_bar.dart';
 import '../services/order_service.dart';
+import '../services/product_service.dart';
 import '../services/settings_service.dart';
 import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
@@ -28,10 +29,12 @@ import '../utils/order_pricing.dart';
 import '../widgets/cart_line_total.dart';
 import '../widgets/discount_dialog.dart';
 import '../widgets/payment_method_dialog.dart';
-import '../widgets/product_sync_required_dialog.dart';
 import '../widgets/receipt_preview_dialog.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
 import '../widgets/customer_order_section.dart';
+import '../widgets/kitchen_in_dialog.dart';
+import '../widgets/order_completed_dialog.dart';
+import '../widgets/product_sync_required_dialog.dart';
 import '../widgets/smart_order_qr_dialog.dart';
 
 import '../models/product_modifier_model.dart';
@@ -209,7 +212,6 @@ class _DineInScreenState extends State<DineInScreen>
   FloorModel? _selectedFloor;
   List<TableModel> _tables = [];
   bool _isFloorPlanView = false;
-  String _floorPlanMode = SettingsService.kFloorPlanModeFixed;
 
   // Currently open cart table (null = showing table grid)
   TableModel? _cartTable;
@@ -384,7 +386,7 @@ class _DineInScreenState extends State<DineInScreen>
   /// the existing line instead of adding a duplicate row.
   @override
   void addScannedProductToCart(ProductModel product) =>
-      _onProductCardTapped(product);
+      _handleProductTap(product);
 
   @override
   TextEditingController? get scanSearchController => _searchCtrl;
@@ -594,7 +596,6 @@ class _DineInScreenState extends State<DineInScreen>
     final roundOff = await SettingsService.instance.getRoundOffSettings();
     final cols = await SettingsService.instance.getProductGridColumns();
     final showImages = await SettingsService.instance.getShowProductImages();
-    final fpMode = await SettingsService.instance.getFloorPlanMode();
     final viewPref = await SettingsService.instance.getDineInTableView();
     final showQr = await SettingsService.instance.getShowPrintQrInCart();
 
@@ -613,7 +614,6 @@ class _DineInScreenState extends State<DineInScreen>
       _gridColumns = cols;
       _showProductImages = showImages;
       _showPrintQrInCart = showQr;
-      _floorPlanMode = fpMode;
       _isFloorPlanView = (viewPref == SettingsService.kDineInViewFloorPlan);
       _floors = floors;
       if (_floors.isNotEmpty && _selectedFloor == null) {
@@ -1073,6 +1073,29 @@ class _DineInScreenState extends State<DineInScreen>
   }
 
   // ── CART OPERATIONS ──────────────────────────────────────────
+
+  Future<void> _handleProductTap(ProductModel product) async {
+    final syncStatus = await ProductService.instance.checkSyncStatus();
+    if (syncStatus.syncRequired &&
+        (syncStatus.pendingProductIds.isEmpty || syncStatus.pendingProductIds.contains(product.id))) {
+      if (!mounted) return;
+      final updated = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => ProductSyncRequiredDialog(
+          pendingCount: syncStatus.pendingCount,
+          message: 'The product "${product.name}" has been updated in the Admin Panel. Please update the product before adding it to the table.',
+          pendingProductIds: syncStatus.pendingProductIds.isNotEmpty ? syncStatus.pendingProductIds : [product.id],
+        ),
+      );
+      if (updated == true && mounted) {
+        final latest = ProductCatalog.instance.findById(product.id) ?? product;
+        _onProductCardTapped(latest);
+      }
+      return;
+    }
+    _onProductCardTapped(product);
+  }
 
   void _onProductCardTapped(ProductModel product) {
     if (product.isModifier) {
@@ -1891,267 +1914,113 @@ class _DineInScreenState extends State<DineInScreen>
       return;
     }
 
-    // Terminal-based product synchronization check before Dine-In Kitchen In
-    final syncGate = await checkProductSyncBeforeProceeding(context);
-    if (!mounted || syncGate == ProductSyncGateResult.cancelled) return;
-    if (syncGate == ProductSyncGateResult.synced) {
-      final changed = _reconcileTableCartWithCatalog(cartState);
-      if (changed) {
-        _showSnackBar(
-          'Products synchronized. Cart updated with latest prices/stock — please review and tap Kitchen In again.',
-        );
-        return;
-      }
-      if (cartState.items.isEmpty) return;
-    }
+    // 1. Immediately display the existing Send to Kitchen popup with its exact current height and width.
+    // While the API request is processing, display only a loader inside the popup.
+    final initialOrderNum = cartState.activeOrderNumber ?? 'ORD-DINEIN';
+    final initialTotal = _grandTotal;
+    final itemCount = _currentCart.fold(0, (sum, i) => sum + i.quantity);
 
-    showDialog(
+    await showKitchenInDialog(
       context: context,
-      barrierDismissible: false,
-      builder: (_) => const Center(
-        child: CircularProgressIndicator(color: AppConstants.posGreen),
-      ),
-    );
-
-    final itemsPayload = _currentCart.map((i) => i.toOrderItem()).toList();
-
-    // Saved before anything is printed, and saved in full: the delta is
-    // computed on the server from these rows, so the kitchen's next ticket is
-    // only as correct as this write.
-    final res = await OrderService.instance.placeOrder(
-      items: itemsPayload,
-      subtotal: _subtotal,
-      discountType: cartState.discountType,
-      discountValue: cartState.discountValue,
-      discountAmount: _discountAmount,
-      taxPercentage: _taxPercentage,
-      taxAmount: _taxAmount,
-      grandTotal: _grandTotal,
-      orderStatus: OrderService.statusKitchenIn,
-      orderType: OrderService.typeDineIn,
-      floorId: table.floorId,
-      floorName: table.floorName,
-      tableId: table.id,
       tableName: table.tableName,
-      pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
-      customerId: cartState.customerId,
-      customerName: cartState.customerName,
-      customerPhone: cartState.customerPhone,
-      couponId: cartState.appliedCoupon?.id,
-      couponCode: cartState.appliedCoupon?.couponCode,
-    );
-
-    if (!mounted) return;
-    Navigator.pop(context);
-
-    if (res['success'] == true) {
-      cartState.serverHadCoupon = cartState.appliedCoupon != null;
-      final savedTotal = res['grand_total'] != null
-          ? AppConstants.parseDouble(res['grand_total'])
-          : _grandTotal;
-      // Store the new order id for this table
-      cartState.activeOrderId = res['order_id'] as int?;
-      final orderNum = res['order_number'] as String? ?? 'ORD-DINEIN';
-      cartState.activeOrderNumber = res['order_number'] as String?;
-
-      // Kitchen In prints the kitchen's copy and nothing else. The customer
-      // receipt belongs to Complete — the table has not paid yet, and handing
-      // a bill to a kitchen that is still cooking is the wrong paper twice.
-      final orderId = AppConstants.parseInt(res['order_id']);
-      KitchenDeltaResult? printResult;
-      if (orderId > 0) {
-        printResult = await ReceiptService.printKitchenDelta(
-          order: {'id': orderId, 'order_number': cartState.activeOrderNumber},
-        );
-        if (!mounted) return;
-
-        // Reread rather than assume. The button must reflect what the kitchen
-        // was actually told, and only the server knows that — the print may
-        // have failed, or another terminal may have sent part of this round
-        // while the ticket was feeding.
-        await _refreshKitchenSent(table.id, orderId);
-        if (!mounted) return;
-      }
-
-      // Update the table to Reserved immediately in shared state + SQLite.
-      // No GET /api/tables needed — all other screens read FloorPlanState.
-      if (orderId > 0) {
-        await FloorPlanState.instance.onTableOrderPlaced(
-          tableId: table.id,
-          orderId: orderId,
-          orderNumber: cartState.activeOrderNumber ?? '',
-        );
-      } else {
-        // Fallback: refresh so any other terminal's snapshot is current.
-        if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
-      }
-
-      // A failure here is the one thing the cashier has to act on — the food
-      // is saved but the kitchen has no paper for it — so it is said plainly
-      // instead of being buried under the success dialog.
-      if (printResult != null &&
-          !printResult.printed &&
-          !printResult.skipped &&
-          printResult.hadWork) {
-        _showSnackBar(
-          'Order saved, but the kitchen ticket did not print. '
-          'Kitchen In is still pending — press it again.',
-          isError: true,
-        );
-      }
-
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-          title: Row(
-            children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFF7ED),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(
-                  Icons.kitchen_rounded,
-                  color: Color(0xFFF59E0B),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  'Sent to Kitchen!',
-                  style: GoogleFonts.inter(
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posTextDark,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Order: $orderNum',
-                style: GoogleFonts.inter(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 15,
-                  color: Colors.black,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Floor: ${table.floorName ?? "—"}  •  Table: ${table.tableName}',
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  color: Colors.black87,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFF7ED),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  'Status: Kitchen In',
-                  style: GoogleFonts.inter(
-                    color: const Color(0xFFD97706),
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Total: ${formatCurrency(savedTotal)}',
-                style: GoogleFonts.inter(
-                  color: AppConstants.posGreenDark,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 15,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Table is now Reserved. View in Kitchen In page.',
-                style: GoogleFonts.inter(
-                  color: Colors.black87,
-                  fontSize: 12.5,
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            ElevatedButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _closeCart();
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFF59E0B),
-              ),
-              child: Text(
-                'Done',
-                style: GoogleFonts.inter(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    } else {
-      if (res['sync_required'] == true) {
-        final gate = await checkProductSyncBeforeProceeding(
-          context,
-          forcePrompt: true,
-          pendingCount: AppConstants.parseInt(res['pending_count']),
-          message: res['message']?.toString(),
-        );
-        if (mounted && gate == ProductSyncGateResult.synced) {
-          _reconcileTableCartWithCatalog(cartState);
-          _showSnackBar(
-            'Products synchronized. Please tap Kitchen In again to continue.',
+      floorName: table.floorName,
+      initialOrderNum: initialOrderNum,
+      initialTotal: initialTotal,
+      itemCount: itemCount,
+      onSendToKitchen: () async {
+        // Sync check inside popup loading phase
+        final syncStatus = await ProductService.instance.checkSyncStatus();
+        if (syncStatus.syncRequired) {
+          throw ProductSyncRequiredException(
+            message: syncStatus.message?.isNotEmpty == true
+                ? syncStatus.message!
+                : 'Some products have been updated in the Admin Panel. Please update the product before sending to kitchen.',
+            pendingProductIds: syncStatus.pendingProductIds,
+            pendingCount: syncStatus.pendingCount,
           );
         }
-      } else if (res['register_closed'] == true) {
-        RegisterClosedDialog.handleRegisterClosedResponse(
-          context,
-          customMessage: res['message'] as String?,
+
+        final itemsPayload = _currentCart.map((i) => i.toOrderItem()).toList();
+
+        final res = await OrderService.instance.placeOrder(
+          items: itemsPayload,
+          subtotal: _subtotal,
+          discountType: cartState.discountType,
+          discountValue: cartState.discountValue,
+          discountAmount: _discountAmount,
+          taxPercentage: _taxPercentage,
+          taxAmount: _taxAmount,
+          grandTotal: _grandTotal,
+          orderStatus: OrderService.statusKitchenIn,
+          orderType: OrderService.typeDineIn,
+          floorId: table.floorId,
+          floorName: table.floorName,
+          tableId: table.id,
+          tableName: table.tableName,
+          pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
+          customerId: cartState.customerId,
+          customerName: cartState.customerName,
+          customerPhone: cartState.customerPhone,
+          couponId: cartState.appliedCoupon?.id,
+          couponCode: cartState.appliedCoupon?.couponCode,
         );
-      } else if (res['error_code'] != null) {
-        setState(() {
-          cartState.appliedCoupon = null;
-          cartState.hasLocalEdits = true;
-        });
-        await showCouponValidationPopup(
-          context,
-          title: res['title']?.toString().isNotEmpty == true
-              ? res['title'].toString()
-              : 'Unable to Apply Coupon',
-          message: res['message']?.toString().isNotEmpty == true
-              ? res['message'].toString()
-              : 'The coupon could not be applied to this order.',
-        );
-      } else {
-        _showSnackBar(
-          res['message'] ?? 'Failed to send to kitchen',
-          isError: true,
-        );
-      }
-    }
+
+        if (res['success'] == true) {
+          cartState.serverHadCoupon = cartState.appliedCoupon != null;
+          final savedTotal = res['grand_total'] != null
+              ? AppConstants.parseDouble(res['grand_total'])
+              : _grandTotal;
+          cartState.activeOrderId = res['order_id'] as int?;
+          final orderNum = res['order_number'] as String? ?? initialOrderNum;
+          cartState.activeOrderNumber = res['order_number'] as String?;
+
+          final orderId = AppConstants.parseInt(res['order_id']);
+          KitchenDeltaResult? printResult;
+          if (orderId > 0) {
+            printResult = await ReceiptService.printKitchenDelta(
+              order: {'id': orderId, 'order_number': cartState.activeOrderNumber},
+            );
+
+            await _refreshKitchenSent(table.id, orderId);
+          }
+
+          if (orderId > 0) {
+            await FloorPlanState.instance.onTableOrderPlaced(
+              tableId: table.id,
+              orderId: orderId,
+              orderNumber: cartState.activeOrderNumber ?? '',
+            );
+          } else {
+            if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
+          }
+
+          if (printResult != null &&
+              !printResult.printed &&
+              !printResult.skipped &&
+              printResult.hadWork) {
+            _showSnackBar(
+              'Order saved, but the kitchen ticket did not print. '
+              'Kitchen In is still pending — press it again.',
+              isError: true,
+            );
+          }
+
+          return {
+            'success': true,
+            'order_number': orderNum,
+            'grand_total': savedTotal,
+          };
+        } else {
+          return {
+            'success': false,
+            'message': 'Something went wrong. Please try again.',
+          };
+        }
+      },
+      onFinish: () {
+        _closeCart();
+      },
+    );
   }
 
   // ── COMPLETE ORDER ────────────────────────────────────────────
@@ -2202,53 +2071,6 @@ class _DineInScreenState extends State<DineInScreen>
     return out;
   }
 
-  /// Updates items in [cartState.items] from the newly synchronized
-  /// [ProductCatalog] (prices, names, stock). Returns true if any cart item
-  /// was removed or had its price/quantity adjusted.
-  bool _reconcileTableCartWithCatalog(_TableCartState cartState) {
-    bool changed = false;
-    final updatedCart = <_DineInCartItem>[];
-    for (final item in cartState.items) {
-      final fresh = _catalog.productById(item.product.id);
-      if (fresh == null || !fresh.isActive) {
-        changed = true;
-        continue;
-      }
-      final modSum =
-          item.selectedModifiers.fold(0.0, (s, m) => s + m.price);
-      final oldStdPrice = item.product.price + modSum;
-      final wasStdPrice = (item.customPrice - oldStdPrice).abs() < 0.005;
-      final newPrice = wasStdPrice ? (fresh.price + modSum) : item.customPrice;
-      if ((newPrice - item.customPrice).abs() >= 0.005 ||
-          fresh.name != item.product.name) {
-        changed = true;
-      }
-      int nextQty = item.quantity;
-      if (fresh.trackStock && fresh.availableQuantity < nextQty) {
-        changed = true;
-        if (fresh.availableQuantity <= 0) {
-          continue;
-        }
-        nextQty = fresh.availableQuantity;
-      }
-      updatedCart.add(
-        _DineInCartItem(
-          product: fresh,
-          quantity: nextQty,
-          customPrice: newPrice,
-          selectedModifiers: List.from(item.selectedModifiers),
-        ),
-      );
-    }
-    setState(() {
-      cartState.items
-        ..clear()
-        ..addAll(updatedCart);
-      if (changed) cartState.hasLocalEdits = true;
-    });
-    return changed;
-  }
-
   Future<void> _handleCompleteOrder() async {
     if (_cartTable == null) return;
     if (_currentCart.isEmpty) {
@@ -2260,20 +2082,9 @@ class _DineInScreenState extends State<DineInScreen>
     final cartState = _stateFor(table.id);
     if (!_revalidateTableCoupon(cartState)) return;
 
-    // Terminal-based product synchronization check before Dine-In Complete Order
-    final syncGate = await checkProductSyncBeforeProceeding(context);
-    if (!mounted || syncGate == ProductSyncGateResult.cancelled) return;
-    if (syncGate == ProductSyncGateResult.synced) {
-      final changed = _reconcileTableCartWithCatalog(cartState);
-      if (changed) {
-        _showSnackBar(
-          'Products synchronized. Cart updated with latest prices/stock — please review and tap Complete Order again.',
-        );
-        return;
-      }
-      if (cartState.items.isEmpty) return;
-    }
-
+    // 2. Immediately display the existing Select Payment Type popup.
+    // Maintain the exact existing popup height and width.
+    // Initially, display only the loader inside the popup while the required API data is loading.
     final paymentSelection = await showPaymentMethodSelectionDialog(
       context,
       orderNumber: cartState.activeOrderNumber,
@@ -2282,6 +2093,18 @@ class _DineInScreenState extends State<DineInScreen>
       customerId: cartState.customerId,
       customerName: cartState.customerName,
       customerCredits: cartState.customerCredits,
+      preLoadCheck: () async {
+        final syncStatus = await ProductService.instance.checkSyncStatus();
+        if (syncStatus.syncRequired) {
+          throw ProductSyncRequiredException(
+            message: syncStatus.message?.isNotEmpty == true
+                ? syncStatus.message!
+                : 'Some products have been updated in the Admin Panel. Please update the product before proceeding with payment.',
+            pendingProductIds: syncStatus.pendingProductIds,
+            pendingCount: syncStatus.pendingCount,
+          );
+        }
+      },
     );
     if (paymentSelection == null || !mounted) return;
     final selectedPaymentMethod = paymentSelection.paymentMethod;
@@ -2295,434 +2118,184 @@ class _DineInScreenState extends State<DineInScreen>
       return;
     }
 
-    showDialog(
+    // 3. Immediately display the existing Receipt popup with its exact height and width.
+    // Initially, show only the loader inside the popup.
+    // Do not wait for the receipt API response before displaying the popup.
+    final receiptDone = await showReceiptPreview(
       context: context,
-      barrierDismissible: false,
-      builder: (_) => const Center(
-        child: CircularProgressIndicator(color: AppConstants.posGreen),
-      ),
-    );
+      forceShowPreview: true,
+      loadReceipt: () async {
+        if (cartState.activeOrderId == null || cartState.activeOrderId! <= 0) {
+          final active = await OrderService.instance.getActiveOrderForTable(table.id);
+          if (active != null) {
+            cartState.activeOrderId = AppConstants.parseInt(active['id']);
+            cartState.activeOrderNumber = active['order_number'] as String?;
+            cartState.kitchenSent = kitchenSentFromOrder(active);
+            cartState.serverHadCoupon =
+                active['applied_coupon_id'] != null ||
+                (active['applied_coupon_code']?.toString().trim().isNotEmpty ??
+                    false);
+          }
+        }
 
-    if (cartState.activeOrderId == null || cartState.activeOrderId! <= 0) {
-      final active = await OrderService.instance.getActiveOrderForTable(table.id);
-      if (active != null) {
-        cartState.activeOrderId = AppConstants.parseInt(active['id']);
-        cartState.activeOrderNumber = active['order_number'] as String?;
-        cartState.kitchenSent = kitchenSentFromOrder(active);
-        cartState.serverHadCoupon =
-            active['applied_coupon_id'] != null ||
-            (active['applied_coupon_code']?.toString().trim().isNotEmpty ??
-                false);
-      }
-    }
+        String orderNum = cartState.activeOrderNumber ?? 'ORD-DINEIN';
+        final existingOrderId = cartState.activeOrderId;
+        int orderId = existingOrderId ?? 0;
 
-    String orderNum = cartState.activeOrderNumber ?? 'ORD-DINEIN';
-    final existingOrderId = cartState.activeOrderId;
-    int orderId = existingOrderId ?? 0;
+        // If the table was already sent to Kitchen In and has no pending unsent kitchen items:
+        final alreadySentToKitchen = (existingOrderId != null && existingOrderId > 0) &&
+            !cartState.hasPendingKitchenWork;
 
-    // If the table was already sent to Kitchen In and has no pending unsent kitchen items:
-    // Complete the order directly without re-saving as KitchenIn or reprinting the kitchen ticket.
-    final alreadySentToKitchen = (existingOrderId != null && existingOrderId > 0) && !cartState.hasPendingKitchenWork;
-
-    KitchenDeltaResult? kitchenResult;
-    Map<String, dynamic> res;
-
-    if (alreadySentToKitchen) {
-      final finalOrderId = existingOrderId;
-      ReceiptAutoPrint.instance.markAsPrinted(finalOrderId);
-
-      res = await OrderService.instance.updateOrderStatus(
-        finalOrderId,
-        OrderService.statusCompleted,
-        paymentMethod: selectedPaymentMethod,
-        splitPayments: splitPayments,
-        pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
-        discountType: cartState.discountType,
-        discountValue: cartState.discountValue,
-        couponId: cartState.appliedCoupon?.id,
-        couponCode: cartState.appliedCoupon?.couponCode,
-        removeCoupon: cartState.appliedCoupon == null && cartState.serverHadCoupon,
-        customerId: cartState.customerId,
-        customerName: cartState.customerName,
-        customerPhone: cartState.customerPhone,
-      );
-    } else {
-      // Direct checkout or table with newly added items: save changes.
-      final saveRes = await OrderService.instance.placeOrder(
-        items: _currentCart.map((i) => i.toOrderItem()).toList(),
-        subtotal: _subtotal,
-        discountType: cartState.discountType,
-        discountValue: cartState.discountValue,
-        discountAmount: _discountAmount,
-        taxPercentage: _taxPercentage,
-        taxAmount: _taxAmount,
-        grandTotal: _grandTotal,
-        orderStatus: OrderService.statusKitchenIn,
-        orderType: OrderService.typeDineIn,
-        floorId: table.floorId,
-        floorName: table.floorName,
-        tableId: table.id,
-        tableName: table.tableName,
-        pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
-        customerId: cartState.customerId,
-        customerName: cartState.customerName,
-        customerPhone: cartState.customerPhone,
-        paymentMethod: selectedPaymentMethod,
-        splitPayments: splitPayments,
-        couponId: cartState.appliedCoupon?.id,
-        couponCode: cartState.appliedCoupon?.couponCode,
-      );
-
-      if (!mounted) return;
-
-      if (saveRes['success'] != true) {
-        Navigator.pop(context);
-        if (saveRes['sync_required'] == true) {
-          final gate = await checkProductSyncBeforeProceeding(
-            context,
-            forcePrompt: true,
-            pendingCount: AppConstants.parseInt(saveRes['pending_count']),
-            message: saveRes['message']?.toString(),
+        if (!alreadySentToKitchen) {
+          // Direct checkout or table with newly added items: save changes.
+          final saveRes = await OrderService.instance.placeOrder(
+            items: _currentCart.map((i) => i.toOrderItem()).toList(),
+            subtotal: _subtotal,
+            discountType: cartState.discountType,
+            discountValue: cartState.discountValue,
+            discountAmount: _discountAmount,
+            taxPercentage: _taxPercentage,
+            taxAmount: _taxAmount,
+            grandTotal: _grandTotal,
+            orderStatus: OrderService.statusKitchenIn,
+            orderType: OrderService.typeDineIn,
+            floorId: table.floorId,
+            floorName: table.floorName,
+            tableId: table.id,
+            tableName: table.tableName,
+            pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
+            customerId: cartState.customerId,
+            customerName: cartState.customerName,
+            customerPhone: cartState.customerPhone,
+            paymentMethod: selectedPaymentMethod,
+            splitPayments: splitPayments,
+            couponId: cartState.appliedCoupon?.id,
+            couponCode: cartState.appliedCoupon?.couponCode,
           );
-          if (mounted && gate == ProductSyncGateResult.synced) {
-            _reconcileTableCartWithCatalog(cartState);
-            _showSnackBar(
-              'Products synchronized. Please tap Complete Order again to continue.',
+
+          if (saveRes['success'] != true) {
+            throw Exception(saveRes['message'] ?? 'Failed to save the order');
+          }
+
+          cartState.serverHadCoupon = cartState.appliedCoupon != null;
+          orderId = AppConstants.parseInt(saveRes['order_id']);
+          cartState.activeOrderId = orderId > 0 ? orderId : cartState.activeOrderId;
+          orderNum = saveRes['order_number'] as String? ??
+              cartState.activeOrderNumber ??
+              orderNum;
+          cartState.activeOrderNumber = orderNum;
+
+          // Print any pending unsent items for the kitchen
+          if (orderId > 0) {
+            await ReceiptService.printKitchenDelta(
+              order: {'id': orderId, 'order_number': orderNum},
             );
           }
-        } else if (saveRes['register_closed'] == true) {
-          RegisterClosedDialog.handleRegisterClosedResponse(
-            context,
-            customMessage: saveRes['message'] as String?,
-          );
-        } else if (saveRes['error_code'] != null) {
-          setState(() {
-            cartState.appliedCoupon = null;
-            cartState.hasLocalEdits = true;
-          });
-          await showCouponValidationPopup(
-            context,
-            title: saveRes['title']?.toString().isNotEmpty == true
-                ? saveRes['title'].toString()
-                : 'Unable to Apply Coupon',
-            message: saveRes['message']?.toString().isNotEmpty == true
-                ? saveRes['message'].toString()
-                : 'The coupon could not be applied to this order.',
-          );
-        } else {
-          _showSnackBar(
-            saveRes['message'] ?? 'Failed to save the order',
-            isError: true,
-          );
         }
-        return;
-      }
 
-      cartState.serverHadCoupon = cartState.appliedCoupon != null;
-      orderId = AppConstants.parseInt(saveRes['order_id']);
-      cartState.activeOrderId = orderId > 0 ? orderId : cartState.activeOrderId;
-      orderNum = saveRes['order_number'] as String? ??
-          cartState.activeOrderNumber ??
-          orderNum;
-      cartState.activeOrderNumber = orderNum;
-
-      // Print any pending unsent items for the kitchen
-      kitchenResult = orderId > 0
-          ? await ReceiptService.printKitchenDelta(
-              order: {'id': orderId, 'order_number': orderNum},
-            )
-          : null;
-      if (!mounted) return;
-
-      final finalOrderId = cartState.activeOrderId ?? orderId;
-      if (finalOrderId > 0) {
-        ReceiptAutoPrint.instance.markAsPrinted(finalOrderId);
-      }
-
-      res = await OrderService.instance.updateOrderStatus(
-        finalOrderId,
-        OrderService.statusCompleted,
-        paymentMethod: selectedPaymentMethod,
-        splitPayments: splitPayments,
-        pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
-        discountType: cartState.discountType,
-        discountValue: cartState.discountValue,
-        couponId: cartState.appliedCoupon?.id,
-        couponCode: cartState.appliedCoupon?.couponCode,
-        removeCoupon: cartState.appliedCoupon == null && cartState.serverHadCoupon,
-        customerId: cartState.customerId,
-        customerName: cartState.customerName,
-        customerPhone: cartState.customerPhone,
-      );
-    }
-
-    if (!mounted) return;
-    Navigator.pop(context);
-
-    if (kitchenResult != null &&
-        !kitchenResult.printed &&
-        !kitchenResult.skipped &&
-        kitchenResult.hadWork) {
-      _showSnackBar(
-        'The kitchen ticket for this order did not print.',
-        isError: true,
-      );
-    }
-
-    if (res['success'] == true) {
-      final finalOrderId = cartState.activeOrderId ?? orderId;
-      if (finalOrderId > 0) {
-        ReceiptAutoPrint.instance.markAsPrinted(finalOrderId);
-      }
-
-      final paidTotal = res['grand_total'] != null
-          ? AppConstants.parseDouble(res['grand_total'])
-          : _grandTotal;
-      final serverTaxAmt = res['tax_amount'] != null
-          ? AppConstants.parseDouble(res['tax_amount'])
-          : _taxAmount;
-      final serverDiscountAmt = res['discount_amount'] != null
-          ? AppConstants.parseDouble(res['discount_amount'])
-          : _discountAmount;
-      final couponDetails = res['coupon_details'] is Map
-          ? Map<String, dynamic>.from(res['coupon_details'] as Map)
-          : null;
-      final couponName = couponDetails?['coupon_name']?.toString() ??
-          cartState.appliedCoupon?.couponName;
-      final couponCode = couponDetails?['coupon_code']?.toString() ??
-          res['applied_coupon_code']?.toString() ??
-          cartState.appliedCoupon?.couponCode;
-      final couponType = couponDetails?['coupon_type']?.toString() ??
-          cartState.appliedCoupon?.couponType;
-      final couponDiscount = res['coupon_discount_amount'] != null
-          ? AppConstants.parseDouble(res['coupon_discount_amount'])
-          : (couponDetails?['actual_discount_amount'] != null
-              ? AppConstants.parseDouble(couponDetails!['actual_discount_amount'])
-              : _couponDiscountAmount);
-      final couponMode = res['coupon_deduction_mode']?.toString() ??
-          couponDetails?['deduction_mode']?.toString() ??
-          ((couponName != null || couponCode != null || couponDiscount > 0)
-              ? _pricing.deductionMode
-              : null);
-      final couponAppliedAt = couponDetails?['applied_at']?.toString();
-
-      final pricingRo = _pricing.roundOffAmount;
-      final serverRo = res['round_off_amount'] != null
-          ? AppConstants.parseDouble(res['round_off_amount'])
-          : null;
-      final finalRo = serverRo ?? (_pricing.hasRoundOff ? pricingRo : 0.0);
-
-      final serverOrigAmt = res['original_amount'] != null
-          ? AppConstants.parseDouble(res['original_amount'])
-          : null;
-      final finalOrigAmt = (serverOrigAmt != null && serverOrigAmt > 0)
-          ? serverOrigAmt
-          : (_pricing.hasRoundOff ? _pricing.originalAmount : null);
-
-      final serverPayableAmt = res['payable_amount'] != null
-          ? AppConstants.parseDouble(res['payable_amount'])
-          : null;
-      final finalPayableAmt = (serverPayableAmt != null && serverPayableAmt > 0)
-          ? serverPayableAmt
-          : (_pricing.hasRoundOff ? _pricing.payableAmount : paidTotal);
-
-      final serverRoType = res['round_off_type']?.toString();
-      final finalRoType = serverRoType ?? (_pricing.hasRoundOff ? _roundOffType : null);
-
-      // Snapshot the receipt before the per-table cart is discarded.
-      final receiptOrder = ReceiptOrder(
-        orderNumber: orderNum,
-        status: OrderService.statusCompleted,
-        subtotal: _subtotal,
-        discount: serverDiscountAmt,
-        taxAmount: serverTaxAmt,
-        taxPercentage: _taxPercentage,
-        total: paidTotal,
-        originalAmount: finalOrigAmt,
-        roundOffAmount: finalRo,
-        payableAmount: finalPayableAmt,
-        roundOffType: finalRoType,
-        createdAt: DateTime.now(),
-        orderType: OrderService.typeDineIn,
-        tableName: table.tableName,
-        pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
-        paymentMethod: selectedPaymentMethod,
-        splitPayments: splitPayments,
-        couponName: couponName,
-        couponCode: couponCode,
-        couponType: couponType,
-        couponDiscount: couponDiscount,
-        couponDeductionMode: couponMode,
-        couponAppliedAt: couponAppliedAt,
-      );
-      final receiptItems = _buildReceiptItems();
-
-      // Mark the table as Available immediately in shared state + SQLite.
-      // FloorTableService.updateTableStatus() already calls the API.
-      await FloorTableService.instance.updateTableStatus(table.id, 'Available');
-      // FloorPlanState is already updated inside updateTableStatus() above.
-      // This explicit call is a safety guard in case the service path is
-      // bypassed or the API request is in-flight.
-      await FloorPlanState.instance.onTableReleased(tableId: table.id);
-      if (!mounted) return;
-
-      // Clear cart state for this table
-      _tableCartMap.remove(table.id);
-
-      // Completing a Dine-In order is the only point where the customer
-      // receipt is printed (Kitchen In never prints it).
-      final businessName = await ReceiptService.resolveBusinessName();
-      if (!mounted) return;
-      await showReceiptPreview(
-        context: context,
-        order: receiptOrder,
-        items: receiptItems,
-        businessName: businessName,
-      );
-      if (!mounted) return;
-
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-          title: Row(
-            children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: AppConstants.posGreenLight,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(
-                  Icons.check_circle_rounded,
-                  color: AppConstants.posGreen,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  'Order Completed!',
-                  style: GoogleFonts.inter(
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posTextDark,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Order: $orderNum',
-                style: GoogleFonts.inter(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 15,
-                  color: Colors.black,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Floor: ${table.floorName ?? "—"}  •  Table: ${table.tableName}',
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  color: Colors.black87,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Payment: $selectedPaymentMethod',
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: AppConstants.posTextDark,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Total: ${formatCurrency(paidTotal)}',
-                style: GoogleFonts.inter(
-                  color: AppConstants.posGreenDark,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 15,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Table is now Available. Order moved to history.',
-                style: GoogleFonts.inter(
-                  color: Colors.black87,
-                  fontSize: 12.5,
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            ElevatedButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _closeCart();
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppConstants.posGreen,
-              ),
-              child: Text(
-                'Done',
-                style: GoogleFonts.inter(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    } else {
-      if (res['sync_required'] == true) {
-        final gate = await checkProductSyncBeforeProceeding(
-          context,
-          forcePrompt: true,
-          pendingCount: AppConstants.parseInt(res['pending_count']),
-          message: res['message']?.toString(),
-        );
-        if (mounted && gate == ProductSyncGateResult.synced) {
-          _reconcileTableCartWithCatalog(cartState);
-          _showSnackBar(
-            'Products synchronized. Please tap Complete Order again to continue.',
-          );
+        final finalOrderId = cartState.activeOrderId ?? orderId;
+        if (finalOrderId > 0) {
+          ReceiptAutoPrint.instance.markAsPrinted(finalOrderId);
         }
-      } else if (res['register_closed'] == true) {
-        RegisterClosedDialog.handleRegisterClosedResponse(
-          context,
-          customMessage: res['message'] as String?,
+
+        final businessName = await ReceiptService.resolveBusinessName();
+
+        final pricingRo = _pricing.roundOffAmount;
+        final finalRo = _pricing.hasRoundOff ? pricingRo : 0.0;
+        final finalOrigAmt = _pricing.hasRoundOff ? _pricing.originalAmount : null;
+        final finalPayableAmt =
+            _pricing.hasRoundOff ? _pricing.payableAmount : _grandTotal;
+        final finalRoType = _pricing.hasRoundOff ? _roundOffType : null;
+
+        final receiptOrder = ReceiptOrder(
+          orderNumber: orderNum,
+          status: OrderService.statusCompleted,
+          subtotal: _subtotal,
+          discount: _discountAmount,
+          taxAmount: _taxAmount,
+          taxPercentage: _taxPercentage,
+          total: _grandTotal,
+          originalAmount: finalOrigAmt,
+          roundOffAmount: finalRo,
+          payableAmount: finalPayableAmt,
+          roundOffType: finalRoType,
+          createdAt: DateTime.now(),
+          orderType: OrderService.typeDineIn,
+          tableName: table.tableName,
+          pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
+          paymentMethod: selectedPaymentMethod,
+          splitPayments: splitPayments,
+          couponName: cartState.appliedCoupon?.couponName,
+          couponCode: cartState.appliedCoupon?.couponCode,
+          couponType: cartState.appliedCoupon?.couponType,
+          couponDiscount: _couponDiscountAmount,
+          couponDeductionMode: _pricing.deductionMode,
         );
-      } else if (res['error_code'] != null) {
-        setState(() {
-          cartState.appliedCoupon = null;
-          cartState.hasLocalEdits = true;
-        });
-        await showCouponValidationPopup(
-          context,
-          title: res['title']?.toString().isNotEmpty == true
-              ? res['title'].toString()
-              : 'Unable to Apply Coupon',
-          message: res['message']?.toString().isNotEmpty == true
-              ? res['message'].toString()
-              : 'The coupon could not be applied to this order.',
+        final receiptItems = _buildReceiptItems();
+
+        return ReceiptLoadPayload(
+          order: receiptOrder,
+          items: receiptItems,
+          businessName: businessName,
         );
-      } else {
-        _showSnackBar(
-          res['message'] ?? 'Failed to complete order',
-          isError: true,
+      },
+    );
+
+    if (receiptDone != true || !mounted) return;
+
+    // 4. Dine-In – Order Completed Popup
+    // When the user clicks Done in the Receipt popup:
+    // Immediately display the existing Order Completed popup.
+    // Maintain its exact existing height and width.
+    // Initially, show only a loader while the completion API request is processing.
+    // Once the response is received successfully, display the order completion details.
+    final finalOrderId = cartState.activeOrderId ?? 0;
+    final orderNum = cartState.activeOrderNumber ?? 'ORD-DINEIN';
+    final currentFloorName = table.floorName;
+    final currentTableName = table.tableName;
+    final currentPaidTotal = _grandTotal;
+
+    await showOrderCompletedDialog(
+      context: context,
+      orderNum: orderNum,
+      tableName: currentTableName,
+      floorName: currentFloorName,
+      selectedPaymentMethod: selectedPaymentMethod,
+      initialPaidTotal: currentPaidTotal,
+      onCompleteOrder: () async {
+        final res = await OrderService.instance.updateOrderStatus(
+          finalOrderId,
+          OrderService.statusCompleted,
+          paymentMethod: selectedPaymentMethod,
+          splitPayments: splitPayments,
+          pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
+          discountType: cartState.discountType,
+          discountValue: cartState.discountValue,
+          couponId: cartState.appliedCoupon?.id,
+          couponCode: cartState.appliedCoupon?.couponCode,
+          removeCoupon: cartState.appliedCoupon == null && cartState.serverHadCoupon,
+          customerId: cartState.customerId,
+          customerName: cartState.customerName,
+          customerPhone: cartState.customerPhone,
         );
-      }
-    }
+
+        if (res['success'] == true) {
+          if (finalOrderId > 0) {
+            ReceiptAutoPrint.instance.markAsPrinted(finalOrderId);
+          }
+          // Mark the table as Available immediately in shared state + SQLite.
+          await FloorTableService.instance.updateTableStatus(table.id, 'Available');
+          await FloorPlanState.instance.onTableReleased(tableId: table.id);
+          // Clear cart state for this table
+          _tableCartMap.remove(table.id);
+        }
+
+        return res;
+      },
+      onFinish: () {
+        _closeCart();
+      },
+    );
   }
 
   // ── FILTERED PRODUCTS ────────────────────────────────────────
@@ -2992,11 +2565,9 @@ class _DineInScreenState extends State<DineInScreen>
                   // Floor Plan toggle button
                   InkWell(
                     onTap: () async {
-                      final fpMode = await SettingsService.instance.getFloorPlanMode();
                       if (!mounted) return;
                       final next = !_isFloorPlanView;
                       setState(() {
-                        _floorPlanMode = fpMode;
                         _isFloorPlanView = next;
                       });
                       await SettingsService.instance.setDineInTableView(
@@ -3185,11 +2756,9 @@ class _DineInScreenState extends State<DineInScreen>
     final occupiedCount = _tables.where((t) => t.hasActiveOrder).length;
     final reservedCount = _tables.where((t) => t.isReserved).length;
 
-    final double canvasWidth = floor.canvasWidth > 0 ? floor.canvasWidth.toDouble() : 1200.0;
     final double canvasHeight = floor.canvasHeight > 0 ? floor.canvasHeight.toDouble() : 800.0;
-    final bool isFixedMode = _floorPlanMode == SettingsService.kFloorPlanModeFixed;
 
-    // Build the table stack (shared between both modes)
+    // Build the table stack
     Widget buildTableStack(double effectiveWidth, double effectiveHeight) {
       return Container(
         width: effectiveWidth,
@@ -3325,7 +2894,7 @@ class _DineInScreenState extends State<DineInScreen>
             ),
           ),
 
-          // Canvas Workspace — Fixed or Movable
+          // Canvas Workspace — Fixed Mode
           Expanded(
             child: _tables.isEmpty
                 ? Center(
@@ -3350,31 +2919,23 @@ class _DineInScreenState extends State<DineInScreen>
                     ),
                   )
                 : ClipRect(
-                    child: isFixedMode
-                        ? LayoutBuilder(
-                            builder: (context, constraints) {
-                              final availableWidth = constraints.maxWidth;
-                              final maxBottom = _tables.fold<double>(0.0, (prev, t) {
-                                final tBottom = t.positionY + t.height;
-                                return tBottom > prev ? tBottom : prev;
-                              });
-                              final effectiveHeight = (maxBottom + 60.0).clamp(
-                                constraints.maxHeight,
-                                canvasHeight + 200.0,
-                              );
-                              return SingleChildScrollView(
-                                scrollDirection: Axis.vertical,
-                                child: buildTableStack(availableWidth, effectiveHeight),
-                              );
-                            },
-                          )
-                        : InteractiveViewer(
-                            boundaryMargin: const EdgeInsets.all(120),
-                            minScale: 0.35,
-                            maxScale: 2.5,
-                            constrained: false,
-                            child: buildTableStack(canvasWidth, canvasHeight),
-                          ),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final availableWidth = constraints.maxWidth;
+                        final maxBottom = _tables.fold<double>(0.0, (prev, t) {
+                          final tBottom = t.positionY + t.height;
+                          return tBottom > prev ? tBottom : prev;
+                        });
+                        final effectiveHeight = (maxBottom + 60.0).clamp(
+                          constraints.maxHeight,
+                          canvasHeight + 200.0,
+                        );
+                        return SingleChildScrollView(
+                          scrollDirection: Axis.vertical,
+                          child: buildTableStack(availableWidth, effectiveHeight),
+                        );
+                      },
+                    ),
                   ),
           ),
         ],
@@ -4063,7 +3624,7 @@ class _DineInScreenState extends State<DineInScreen>
     return OutOfStockOverlay(
       isOutOfStock: product.isOutOfStock,
       child: GestureDetector(
-        onTap: () => _onProductCardTapped(product),
+        onTap: () => _handleProductTap(product),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           decoration: BoxDecoration(

@@ -40,6 +40,27 @@ class AppConstants {
     'ngrok-skip-browser-warning': 'true',
   };
 
+  /// Builds request headers including auth token and mandatory business ID.
+  static Map<String, String> authedHeaders({
+    String? token,
+    String? businessId,
+    bool isJson = false,
+  }) {
+    final headers = <String, String>{
+      'ngrok-skip-browser-warning': 'true',
+    };
+    if (isJson) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (token != null && token.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $token';
+    }
+    if (businessId != null && businessId.isNotEmpty) {
+      headers['X-Business-Id'] = businessId;
+    }
+    return headers;
+  }
+
   static const String terminalsEndpoint = '/api/terminals';
   static const String sendReportEmailEndpoint = '/api/reports/send-email';
   static const String syncSettingsEndpoint = '/api/settings/sync';

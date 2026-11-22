@@ -83,20 +83,39 @@ export default function LoginView({
       style={{
         position: 'relative',
         minHeight: '100vh',
+        minHeight: '100dvh',
         width: '100%',
+        margin: 0,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
         padding: '24px 16px',
         boxSizing: 'border-box',
         backgroundImage: landingImageUrl
-          ? `url(${landingImageUrl})`
+          ? `url("${landingImageUrl}")`
           : 'linear-gradient(135deg, #064e3b 0%, #0f172a 100%)',
         backgroundSize: 'cover',
-        backgroundPosition: 'center',
+        backgroundPosition: 'center center',
         backgroundRepeat: 'no-repeat',
       }}
     >
+      {/* Explicit full-bleed background image element ensuring 100% viewport coverage */}
+      {landingImageUrl && (
+        <img
+          src={landingImageUrl}
+          alt="Login Background"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            objectPosition: 'center',
+            zIndex: 0,
+            pointerEvents: 'none',
+          }}
+        />
+      )}
       {/* Dark blur backdrop overlay */}
       <div
         style={{

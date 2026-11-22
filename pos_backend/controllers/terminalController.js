@@ -11,6 +11,11 @@ const db = require('../config/db');
 const { emitToBusiness } = require('../socket');
 const { cleanupDeletedTerminal } = require('../utils/productSyncTracker');
 
+function resolveBusinessId(req) {
+  const b = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query.business_id || req.body?.business_id;
+  return b ? String(b).trim() : null;
+}
+
 const TERMINAL_TYPES = ['Primary', 'Sub'];
 const STATUSES = ['Active', 'Inactive'];
 
@@ -66,7 +71,10 @@ function duplicateMessage(error) {
 // ─────────────────────────────────────────
 async function getTerminals(req, res) {
   try {
-    const { business_id } = req.user;
+    const business_id = resolveBusinessId(req);
+    if (!business_id) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const { status, type } = req.query;
 
     const clauses = ['t.business_id = ?'];
@@ -104,7 +112,11 @@ async function getTerminals(req, res) {
 // ─────────────────────────────────────────
 async function addTerminal(req, res) {
   try {
-    const { business_id, id: userId } = req.user;
+    const business_id = resolveBusinessId(req);
+    if (!business_id) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+    const userId = req.user?.id || null;
     const { terminal_name, terminal_code, terminal_type, status, print_receipt } = req.body;
 
     const validationError = validateTerminalInput(req.body);
@@ -173,7 +185,10 @@ async function addTerminal(req, res) {
 // ─────────────────────────────────────────
 async function updateTerminal(req, res) {
   try {
-    const { business_id } = req.user;
+    const business_id = resolveBusinessId(req);
+    if (!business_id) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const { id } = req.params;
     const { terminal_name, terminal_code, terminal_type, status, print_receipt } = req.body;
 
@@ -250,7 +265,10 @@ async function updateTerminal(req, res) {
 // ─────────────────────────────────────────
 async function updateTerminalStatus(req, res) {
   try {
-    const { business_id } = req.user;
+    const business_id = resolveBusinessId(req);
+    if (!business_id) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const { id } = req.params;
     const { status } = req.body;
 
@@ -299,7 +317,10 @@ async function updateTerminalStatus(req, res) {
  */
 async function updateTerminalPrintReceipt(req, res) {
   try {
-    const { business_id } = req.user;
+    const business_id = resolveBusinessId(req);
+    if (!business_id) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const { id } = req.params;
     const { print_receipt } = req.body;
 
@@ -358,7 +379,10 @@ async function updateTerminalPrintReceipt(req, res) {
 async function deleteTerminal(req, res) {
   let conn;
   try {
-    const { business_id } = req.user;
+    const business_id = resolveBusinessId(req);
+    if (!business_id) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const { id } = req.params;
 
       conn = await db.getConnection();

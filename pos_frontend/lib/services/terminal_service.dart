@@ -64,14 +64,16 @@ class TerminalService {
       } else {
         query = includeInactive ? '' : '?status=Active';
       }
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/terminals$query');
+      final bizId = await AuthService.instance.getBusinessId();
+      final bizParam = (bizId != null && bizId.isNotEmpty)
+          ? '${query.isEmpty ? '?' : '&'}business_id=${Uri.encodeComponent(bizId)}'
+          : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/terminals$query$bizParam');
 
+      final headers = await AuthService.instance.getAuthHeaders();
       final response = await client.get(
         uri,
-        headers: {
-          ...AppConstants.apiHeaders,
-          'Authorization': 'Bearer $token',
-        },
+        headers: headers,
       ).timeout(const Duration(seconds: 15));
 
       final body = jsonDecode(response.body) as Map<String, dynamic>;
@@ -235,17 +237,19 @@ class TerminalService {
     try {
       final token = await AuthService.instance.getToken();
       if (token != null && token.isNotEmpty) {
+        final bizId = await AuthService.instance.getBusinessId();
         final uri = Uri.parse(
             '${AppConstants.baseUrl}/api/terminals/$terminalId/print-receipt');
 
+        final headers = await AuthService.instance.getAuthHeaders(isJson: true);
         final response = await client
             .patch(
               uri,
-              headers: {
-                ...AppConstants.apiHeaders,
-                'Authorization': 'Bearer $token',
-              },
-              body: '{"print_receipt":${printReceipt ? 'true' : 'false'}}',
+              headers: headers,
+              body: jsonEncode({
+                'print_receipt': printReceipt,
+                if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
+              }),
             )
             .timeout(const Duration(seconds: 10));
 

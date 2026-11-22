@@ -11,11 +11,7 @@ class CustomerService {
   http.Client client = http.Client();
 
   Future<Map<String, String>> _headers({bool isJson = false}) async {
-    final token = await AuthService.instance.getToken();
-    return {
-      if (isJson) ...AppConstants.jsonHeaders else ...AppConstants.apiHeaders,
-      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
-    };
+    return await AuthService.instance.getAuthHeaders(isJson: isJson);
   }
 
   /// Fast lookup of customer by phone number using backend index.
@@ -26,8 +22,12 @@ class CustomerService {
       return {'success': false, 'found': false, 'message': 'Phone number is required.'};
     }
     try {
+      final bizId = await AuthService.instance.getBusinessId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/customer/lookup')
-          .replace(queryParameters: {'phone': cleanPhone});
+          .replace(queryParameters: {
+            'phone': cleanPhone,
+            if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
+          });
       final res = await client.get(uri, headers: await _headers()).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
         final body = jsonDecode(res.body) as Map<String, dynamic>;
@@ -47,12 +47,14 @@ class CustomerService {
       return {'success': false, 'message': 'Phone number is required.'};
     }
     try {
+      final bizId = await AuthService.instance.getBusinessId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/customer/add');
       final res = await client
           .post(
             uri,
             headers: await _headers(isJson: true),
             body: jsonEncode({
+              if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
               'name': cleanName.isEmpty ? 'Customer' : cleanName,
               'phone': cleanPhone,
             }),
@@ -73,12 +75,14 @@ class CustomerService {
     required String paymentMethod,
   }) async {
     try {
+      final bizId = await AuthService.instance.getBusinessId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/customer/credits/topup');
       final res = await client
           .post(
             uri,
             headers: await _headers(isJson: true),
             body: jsonEncode({
+              if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
               'customer_id': customerId,
               'amount': amount,
               'payment_method': paymentMethod,
@@ -96,7 +100,9 @@ class CustomerService {
   /// Get credit top-up transactions for a customer
   Future<Map<String, dynamic>> getCreditTransactions(int customerId) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/customer/credits/transactions/$customerId');
+      final bizId = await AuthService.instance.getBusinessId();
+      final q = (bizId != null && bizId.isNotEmpty) ? '?business_id=${Uri.encodeComponent(bizId)}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/customer/credits/transactions/$customerId$q');
       final res = await client.get(uri, headers: await _headers()).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
         final body = jsonDecode(res.body) as Map<String, dynamic>;

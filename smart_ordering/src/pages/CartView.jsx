@@ -1,21 +1,177 @@
-import React, { useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { resetPageScroll } from '../utils/scroll';
+import { fetchImageBlobUrl, fetchRecommendedProducts } from '../api/api';
 import {
   HiArrowLeft,
   HiOutlineShoppingBag,
   HiOutlineCreditCard,
   HiOutlineBanknotes,
   HiOutlineDevicePhoneMobile,
-  HiTrash,
   HiExclamationTriangle,
   HiArrowPath,
+  HiXMark,
+  HiPlus,
 } from 'react-icons/hi2';
+import { FaTrashCan, FaMinus, FaPlus } from 'react-icons/fa6';
+
+function RecommendedProductCard({ product, onAdd }) {
+  const [imgSrc, setImgSrc] = useState(null);
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    let isMounted = true;
+    if (!product.image_url) {
+      setImgError(true);
+      return;
+    }
+    setImgError(false);
+    fetchImageBlobUrl(product.image_url).then((url) => {
+      if (isMounted) {
+        if (url) {
+          setImgSrc(url);
+          setImgError(false);
+        } else {
+          setImgError(true);
+        }
+      }
+    });
+    return () => {
+      isMounted = false;
+    };
+  }, [product.image_url]);
+
+  const handleAddClick = (e) => {
+    e.stopPropagation();
+    if (onAdd) {
+      onAdd(product);
+    }
+  };
+
+  const showImage = imgSrc && !imgError;
+
+  return (
+    <div
+      style={{
+        flex: '0 0 240px',
+        width: '240px',
+        height: '92px',
+        background: '#ffffff',
+        border: '1.5px solid #e2e8f0',
+        borderRadius: '14px',
+        padding: '9px 10px',
+        display: 'flex',
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: '10px',
+        boxShadow: '0 1px 3px rgba(0, 0, 0, 0.04)',
+        boxSizing: 'border-box',
+        transition: 'transform 0.15s ease, box-shadow 0.15s ease',
+      }}
+    >
+      {/* Left side: Product Image */}
+      <div
+        style={{
+          width: '74px',
+          height: '74px',
+          minWidth: '74px',
+          borderRadius: '10px',
+          overflow: 'hidden',
+          background: '#f8fafc',
+          border: '1px solid #f1f5f9',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          position: 'relative',
+        }}
+      >
+        {showImage ? (
+          <img
+            src={imgSrc}
+            alt={product.name}
+            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+            loading="lazy"
+            onError={() => setImgError(true)}
+          />
+        ) : (
+          <HiOutlineShoppingBag size={28} style={{ color: '#94a3b8' }} />
+        )}
+      </div>
+
+      {/* Right side: Product Name, Price, and Add Button */}
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'space-between',
+          flex: 1,
+          minWidth: 0,
+          height: '74px',
+        }}
+      >
+        <div
+          title={product.name}
+          style={{
+            fontWeight: 700,
+            fontSize: '12.5px',
+            color: '#0f172a',
+            lineHeight: 1.25,
+            overflow: 'hidden',
+            display: '-webkit-box',
+            WebkitLineClamp: 2,
+            WebkitBoxOrient: 'vertical',
+          }}
+        >
+          {product.name}
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '6px',
+            marginTop: '4px',
+          }}
+        >
+          <span style={{ fontWeight: 800, fontSize: '13.5px', color: '#059669', whiteSpace: 'nowrap' }}>
+            ₹{parseFloat(product.price || 0).toFixed(2)}
+          </span>
+          <button
+            type="button"
+            onClick={handleAddClick}
+            style={{
+              background: '#ecfdf5',
+              color: '#059669',
+              border: '1.5px solid #a7f3d0',
+              borderRadius: '7px',
+              padding: '4px 9px',
+              fontSize: '11.5px',
+              fontWeight: 800,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '3px',
+              flexShrink: 0,
+              transition: 'all 0.15s ease',
+            }}
+            title={`Add ${product.name} to cart`}
+          >
+            <HiPlus size={12} />
+            <span>Add</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function CartView({
+  businessId = null,
   isTakeaway = false,
   tableNameDisplay = '',
   activeOrder,
+  customer = null,
   cart = [],
   cartSubtotal = 0,
   cartTaxAmt = 0,
@@ -37,13 +193,88 @@ export default function CartView({
   configError = null,
   onRetryConfig = null,
   onBackToMenu,
+  recommendedProducts: initialRecommendedProducts = [],
+  recommendedProductsEnabled: initialRecommendedProductsEnabled = false,
+  onAddToCart,
+  onOpenModifierModal,
+  onOpenComboModal,
 }) {
   // Enforce independent page navigation: always open from top
   useEffect(() => {
     resetPageScroll();
   }, []);
 
+  // Dedicated Recommended Products State (Fetched only inside Cart)
+  const [recProducts, setRecProducts] = useState(initialRecommendedProducts || []);
+  const [recEnabled, setRecEnabled] = useState(initialRecommendedProductsEnabled || false);
+
+  // Dedicated Cart-only API call for Recommended Products (Top 5 from last 3 days)
+  useEffect(() => {
+    let isMounted = true;
+    fetchRecommendedProducts(businessId)
+      .then((res) => {
+        if (!isMounted) return;
+        if (res && res.enabled && Array.isArray(res.products) && res.products.length > 0) {
+          setRecProducts(res.products);
+          setRecEnabled(true);
+        } else {
+          setRecProducts([]);
+          setRecEnabled(false);
+        }
+      })
+      .catch((err) => {
+        console.warn('Dedicated Cart recommended products fetch error:', err);
+        if (isMounted) {
+          setRecProducts([]);
+          setRecEnabled(false);
+        }
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [businessId]);
+
+  // Popup state for Takeaway payment method selection
+  const [showPaymentModal, setShowPaymentModal] = useState(false);
+  const [selectedMethodInModal, setSelectedMethodInModal] = useState(selectedPaymentMethod || '');
+
+  // Keep modal selection synced when selectedPaymentMethod or paymentMethods change
+  useEffect(() => {
+    if (selectedPaymentMethod) {
+      setSelectedMethodInModal(selectedPaymentMethod);
+    } else if (paymentMethods && paymentMethods.length > 0) {
+      const defaultMethod = paymentMethods[0].name;
+      setSelectedMethodInModal(defaultMethod);
+      onSelectPaymentMethod?.(defaultMethod);
+    }
+  }, [selectedPaymentMethod, paymentMethods]);
+
   const displayTotal = cartPayableAmt || cartGrandTotal;
+
+  const handlePayButtonClick = () => {
+    if (!isTakeaway) {
+      onPlaceOrder();
+      return;
+    }
+    if (!customer) {
+      // Trigger login / register modal
+      onPlaceOrder();
+      return;
+    }
+    // Open payment selection popup
+    setShowPaymentModal(true);
+  };
+
+  const handleSelectInModal = (methodName) => {
+    setSelectedMethodInModal(methodName);
+    onSelectPaymentMethod?.(methodName);
+  };
+
+  const handleConfirmPayment = () => {
+    if (!selectedMethodInModal) return;
+    onPlaceOrder(selectedMethodInModal);
+  };
 
   const renderPaymentIcon = (code = '') => {
     const c = code.toLowerCase();
@@ -374,80 +605,243 @@ export default function CartView({
                   background: '#ffffff',
                   border: '1.5px solid #e2e8f0',
                   borderRadius: '16px',
-                  padding: '16px',
-                  boxShadow: '0 2px 8px rgba(0, 0, 0, 0.04)',
+                  padding: '12px 14px',
+                  boxShadow: '0 2px 8px rgba(0, 0, 0, 0.03)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  gap: '12px',
+                  gap: '10px',
                 }}
               >
+                {/* Left Side: Product Name, Modifiers/Combos & Unit Price */}
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a', marginBottom: '3px' }}>
+                  <div style={{ fontSize: '15px', fontWeight: 700, color: '#0f172a', lineHeight: 1.3 }}>
                     {item.product_name}
                   </div>
                   {item.modifiers && item.modifiers.length > 0 && (
-                    <div style={{ fontSize: '12px', color: '#64748b', marginBottom: '2px' }}>
+                    <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
                       + {item.modifiers.map((m) => m.name).join(', ')}
                     </div>
                   )}
                   {item.product_type === 'combo' && item.combo_items && (
-                    <div style={{ fontSize: '12px', color: '#64748b', marginBottom: '2px' }}>
+                    <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
                       Combo: {item.combo_items.map((ci) => ci.name).join(', ')}
                     </div>
                   )}
-                  <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#059669', marginTop: '2px' }}>
+                  <div style={{ fontSize: '13px', fontWeight: 600, color: '#059669', marginTop: '3px' }}>
                     ₹{item.unitPrice.toFixed(2)} each
                   </div>
                 </div>
 
-                {/* Qty Counter, Delete Button & Item Total */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <div className="qty-counter">
+                {/* Mild vertical divider line on left side of + and - buttons & price controls */}
+                <div
+                  style={{
+                    width: '1px',
+                    height: '54px',
+                    background: '#e2e8f0',
+                    margin: '0 6px',
+                    flexShrink: 0,
+                  }}
+                />
+
+                {/* Right Side: Total Price & Delete icon ABOVE, + and - Stepper Pill BELOW */}
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    width: '115px',
+                    gap: '6px',
+                    flexShrink: 0,
+                  }}
+                >
+                  {/* Top Row: Total Price and Delete Icon */}
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '8px', width: '100%' }}>
+                    <span style={{ fontWeight: 800, fontSize: '14.5px', color: '#0f172a', letterSpacing: '-0.2px', lineHeight: 1 }}>
+                      ₹{item.total.toFixed(2)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateCartQty(item.cartKey, -item.quantity)}
+                      title="Remove item"
+                      style={{
+                        width: '26px',
+                        height: '26px',
+                        background: '#feecee',
+                        border: 'none',
+                        color: '#fc3842',
+                        borderRadius: '7px',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        transition: 'all 0.15s ease',
+                        padding: 0,
+                        flexShrink: 0,
+                      }}
+                    >
+                      <FaTrashCan size={12} />
+                    </button>
+                  </div>
+
+                  {/* Bottom Row: + and - buttons in rounded mint pill */}
+                  <div
+                    className="qty-counter"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      width: '100%',
+                      height: '30px',
+                      background: '#f1fcf6',
+                      border: '1.2px solid #a7f3d0',
+                      borderRadius: '9999px',
+                      padding: '2px',
+                      boxShadow: 'none',
+                      boxSizing: 'border-box',
+                    }}
+                  >
                     <button
                       type="button"
                       className="qty-btn"
                       onClick={() => onUpdateCartQty(item.cartKey, -1)}
-                      title="Decrease"
+                      title="Decrease quantity"
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        color: '#065f46',
+                        width: '24px',
+                        height: '24px',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        borderRadius: '50%',
+                        padding: 0,
+                        flexShrink: 0,
+                      }}
                     >
-                      −
+                      <FaMinus size={10} />
                     </button>
-                    <span className="qty-val" style={{ fontWeight: 800 }}>{item.quantity}</span>
+                    <span
+                      className="qty-val"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flex: 1,
+                        height: '24px',
+                        background: '#ddf9ea',
+                        borderRadius: '6px',
+                        fontWeight: 800,
+                        fontSize: '13px',
+                        color: '#065f46',
+                        textAlign: 'center',
+                        margin: '0 2px',
+                        lineHeight: 1,
+                      }}
+                    >
+                      {item.quantity}
+                    </span>
                     <button
                       type="button"
                       className="qty-btn"
                       onClick={() => onUpdateCartQty(item.cartKey, 1)}
-                      title="Increase"
+                      title="Increase quantity"
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        color: '#065f46',
+                        width: '24px',
+                        height: '24px',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        borderRadius: '50%',
+                        padding: 0,
+                        flexShrink: 0,
+                      }}
                     >
-                      +
+                      <FaPlus size={10} />
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onUpdateCartQty(item.cartKey, -item.quantity)}
-                    title="Remove item"
-                    style={{
-                      background: '#fef2f2',
-                      border: '1px solid #fee2e2',
-                      color: '#ef4444',
-                      padding: '7px',
-                      borderRadius: '8px',
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      transition: 'background 0.2s',
-                    }}
-                  >
-                    <HiTrash size={15} />
-                  </button>
-                  <span style={{ fontWeight: 800, fontSize: '15px', minWidth: '60px', textAlign: 'right', color: '#0f172a' }}>
-                    ₹{item.total.toFixed(2)}
-                  </span>
                 </div>
               </div>
             ))}
           </div>
+
+          {/* ── Recommended Products Section (Top 5 Best-Sellers from Last 3 Days) ── */}
+          {recEnabled && Array.isArray(recProducts) && recProducts.length > 0 && (
+            <div
+              className="recommended-products-section"
+              style={{
+                background: '#ffffff',
+                border: '1.5px solid #e2e8f0',
+                borderRadius: '16px',
+                padding: '12px 14px',
+                boxShadow: '0 2px 8px rgba(0, 0, 0, 0.04)',
+                maxHeight: '30vh',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'center',
+                boxSizing: 'border-box',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginBottom: '10px',
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: '13px', fontWeight: 800, color: '#0f172a', lineHeight: 1.2 }}>
+                    Recommended For You
+                  </div>
+                  <div style={{ fontSize: '11px', color: '#64748b' }}>
+                    Top 5 sellers from the last 3 days
+                  </div>
+                </div>
+                <span
+                  style={{
+                    fontSize: '10.5px',
+                    fontWeight: 700,
+                    color: '#166534',
+                    background: '#dcfce7',
+                    padding: '2px 8px',
+                    borderRadius: '999px',
+                    border: '1px solid #bbf7d0',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  Top Sellers
+                </span>
+              </div>
+
+              {/* Horizontal Scrollable Container (hidden scrollbar) */}
+              <div
+                className="recommended-products-scroll"
+                style={{
+                  display: 'flex',
+                  gap: '10px',
+                  overflowX: 'auto',
+                  paddingBottom: '2px',
+                  WebkitOverflowScrolling: 'touch',
+                  scrollbarWidth: 'none',
+                  msOverflowStyle: 'none',
+                }}
+              >
+                {recProducts.map((p) => (
+                  <RecommendedProductCard
+                    key={`rec-prod-${p.id}`}
+                    product={p}
+                    onAdd={onAddToCart}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Totals & Price Breakdown Card */}
           <div
@@ -492,58 +886,8 @@ export default function CartView({
             </div>
           </div>
 
-          {/* Payment Method Selector (Only for Takeaway orders; Dine-In orders pay at the counter/table) */}
-          {isTakeaway ? (
-            <div
-              style={{
-                background: '#ffffff',
-                border: '1.5px solid #e2e8f0',
-                borderRadius: '16px',
-                padding: '18px 20px',
-                boxShadow: '0 2px 8px rgba(0, 0, 0, 0.04)',
-              }}
-            >
-              <div style={{ fontWeight: 800, fontSize: '14px', color: '#0f172a', marginBottom: '12px' }}>
-                Select Payment Method: <span style={{ color: '#ef4444' }}>*</span>
-              </div>
-              {paymentMethods.length === 0 ? (
-                <div className="auth-alert error" style={{ fontSize: '13px' }}>
-                  ⚠️ No payment methods are currently enabled for Smart Ordering. Please contact staff.
-                </div>
-              ) : (
-                <div className="payment-methods-grid">
-                  {paymentMethods.map((pm) => {
-                    const isSelected = selectedPaymentMethod === pm.name;
-                    return (
-                      <div
-                        key={pm.id}
-                        className={`payment-method-chip ${isSelected ? 'selected' : ''}`}
-                        onClick={() => onSelectPaymentMethod(pm.name)}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '8px',
-                          cursor: 'pointer',
-                          padding: '10px 14px',
-                          borderRadius: '12px',
-                          border: isSelected ? '2px solid #10b981' : '1.5px solid #e2e8f0',
-                          background: isSelected ? '#ecfdf5' : '#ffffff',
-                          fontWeight: isSelected ? 800 : 600,
-                          transition: 'all 0.15s ease',
-                        }}
-                      >
-                        <span style={{ display: 'flex', alignItems: 'center', color: isSelected ? '#059669' : '#64748b' }}>
-                          {renderPaymentIcon(pm.code || pm.name)}
-                        </span>
-                        <span>{pm.name}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          ) : (
-            /* Dine-In Pay Later Notice */
+          {/* Dine-In Pay Later Notice (Only for Table orders; Takeaway selects payment in popup) */}
+          {!isTakeaway && (
             <div
               style={{
                 background: '#f8fafc',
@@ -593,8 +937,8 @@ export default function CartView({
           <button
             type="button"
             className="fixed-cart-action-btn animate-floating-bar"
-            disabled={cart.length === 0 || isPlacingOrder || (isTakeaway && (paymentMethods.length === 0 || !selectedPaymentMethod))}
-            onClick={onPlaceOrder}
+            disabled={cart.length === 0 || isPlacingOrder || (isTakeaway && paymentMethods.length === 0)}
+            onClick={handlePayButtonClick}
             title={isTakeaway ? 'Pay & Complete Order' : 'Place Table Order'}
           >
             {isPlacingOrder ? (
@@ -613,6 +957,238 @@ export default function CartView({
               <span>Place Table Order • ₹{displayTotal.toFixed(2)}</span>
             )}
           </button>
+        </div>,
+        document.body
+      )}
+
+      {/* ── Payment Method Selection Popup (Triggered by Pay & Complete Order) ── */}
+      {showPaymentModal && typeof document !== 'undefined' && createPortal(
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!isPlacingOrder) setShowPaymentModal(false);
+          }}
+          style={{ zIndex: 3000 }}
+        >
+          <div
+            className="modal-sheet animate-fade-in"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: '480px', width: '92%' }}
+          >
+            {/* Modal Header */}
+            <div
+              className="modal-sheet-header"
+              style={{
+                padding: '16px 20px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                borderBottom: '1px solid #e2e8f0',
+                background: '#f8fafc',
+              }}
+            >
+              <div>
+                <h3 className="modal-sheet-title" style={{ fontSize: '18px', fontWeight: 800, margin: 0, color: '#0f172a' }}>
+                  Select Payment Method
+                </h3>
+                <span style={{ fontSize: '12px', color: '#64748b', fontWeight: 600 }}>
+                  Takeaway Order · Self Pickup
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={isPlacingOrder}
+                onClick={() => setShowPaymentModal(false)}
+                aria-label="Close"
+                style={{
+                  background: '#f1f5f9',
+                  border: 'none',
+                  borderRadius: '50%',
+                  width: '32px',
+                  height: '32px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: isPlacingOrder ? 'not-allowed' : 'pointer',
+                  color: '#64748b',
+                  transition: 'background 0.15s',
+                }}
+              >
+                <HiXMark size={18} />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="modal-sheet-body" style={{ padding: '20px' }}>
+              {/* Total Payable Summary Card */}
+              <div
+                style={{
+                  background: 'linear-gradient(135deg, #f0fdf4 0%, #ecfdf5 100%)',
+                  border: '1.5px solid #a7f3d0',
+                  borderRadius: '14px',
+                  padding: '12px 16px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginBottom: '16px',
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: '11px', fontWeight: 700, color: '#065f46', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                    Total Payable Amount
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#047857' }}>
+                    {cart.reduce((s, i) => s + i.quantity, 0)} items in cart
+                  </div>
+                </div>
+                <div style={{ fontSize: '20px', fontWeight: 900, color: '#059669' }}>
+                  ₹{displayTotal.toFixed(2)}
+                </div>
+              </div>
+
+              {/* Payment Methods Grid */}
+              <div style={{ marginBottom: '8px' }}>
+                <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#0f172a', marginBottom: '10px' }}>
+                  Choose Payment Method: <span style={{ color: '#ef4444' }}>*</span>
+                </div>
+
+                {paymentMethods.length === 0 ? (
+                  <div className="auth-alert error" style={{ fontSize: '13px' }}>
+                    ⚠️ No payment methods are currently configured for this restaurant. Please contact staff.
+                  </div>
+                ) : (
+                  <div
+                    className="payment-methods-grid"
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))',
+                      gap: '10px',
+                      marginTop: '4px',
+                    }}
+                  >
+                    {paymentMethods.map((pm) => {
+                      const isSelected = selectedMethodInModal === pm.name;
+                      return (
+                        <div
+                          key={pm.id || pm.name}
+                          className={`payment-method-chip ${isSelected ? 'selected' : ''}`}
+                          onClick={() => !isPlacingOrder && handleSelectInModal(pm.name)}
+                          style={{
+                            padding: '14px 12px',
+                            cursor: isPlacingOrder ? 'not-allowed' : 'pointer',
+                            borderRadius: '12px',
+                            border: isSelected ? '2px solid #10b981' : '1.5px solid #e2e8f0',
+                            background: isSelected ? '#ecfdf5' : '#ffffff',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'center',
+                            gap: '8px',
+                            boxShadow: isSelected ? '0 4px 12px rgba(16, 185, 129, 0.18)' : 'none',
+                            transition: 'all 0.15s ease',
+                          }}
+                        >
+                          <span
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              color: isSelected ? '#059669' : '#64748b',
+                            }}
+                          >
+                            {renderPaymentIcon(pm.code || pm.name)}
+                          </span>
+                          <span style={{ fontWeight: isSelected ? 800 : 700, fontSize: '13.5px', color: isSelected ? '#065f46' : '#1e293b' }}>
+                            {pm.name}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Order Placement Error */}
+              {orderError && (
+                <div
+                  className="auth-alert error"
+                  style={{
+                    marginTop: '16px',
+                    fontSize: '13px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                  }}
+                >
+                  <HiExclamationTriangle size={18} style={{ flexShrink: 0 }} />
+                  <span>{orderError}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div
+              className="modal-sheet-footer"
+              style={{
+                padding: '14px 20px',
+                display: 'flex',
+                gap: '12px',
+                background: '#f8fafc',
+                borderTop: '1px solid #e2e8f0',
+              }}
+            >
+              <button
+                type="button"
+                disabled={isPlacingOrder}
+                onClick={() => setShowPaymentModal(false)}
+                style={{
+                  flex: 1,
+                  padding: '12px',
+                  borderRadius: '12px',
+                  border: '1.5px solid #cbd5e1',
+                  background: '#ffffff',
+                  color: '#475569',
+                  fontSize: '14px',
+                  fontWeight: 700,
+                  cursor: isPlacingOrder ? 'not-allowed' : 'pointer',
+                  transition: 'background 0.15s',
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isPlacingOrder || !selectedMethodInModal || paymentMethods.length === 0}
+                onClick={handleConfirmPayment}
+                style={{
+                  flex: 2,
+                  padding: '12px 18px',
+                  borderRadius: '12px',
+                  border: 'none',
+                  background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                  color: '#ffffff',
+                  fontSize: '14px',
+                  fontWeight: 800,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  cursor: (isPlacingOrder || !selectedMethodInModal || paymentMethods.length === 0) ? 'not-allowed' : 'pointer',
+                  opacity: (isPlacingOrder || !selectedMethodInModal || paymentMethods.length === 0) ? 0.6 : 1,
+                  boxShadow: '0 4px 14px rgba(16, 185, 129, 0.35)',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                {isPlacingOrder ? (
+                  <>
+                    <span className="spinner" style={{ width: '16px', height: '16px', borderWidth: '2px' }}></span>
+                    <span>Processing Payment…</span>
+                  </>
+                ) : (
+                  <span>Confirm & Pay • ₹{displayTotal.toFixed(2)}</span>
+                )}
+              </button>
+            </div>
+          </div>
         </div>,
         document.body
       )}

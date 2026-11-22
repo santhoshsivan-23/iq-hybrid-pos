@@ -187,6 +187,12 @@ export async function fetchCartConfig(businessId = null) {
   return apiRequest(`/api/smart-order/cart-config${query}`);
 }
 
+export async function fetchRecommendedProducts(businessId = null) {
+  const biz = businessId || getStoredBusinessId();
+  const query = biz ? `?business_id=${encodeURIComponent(biz)}` : '';
+  return apiRequest(`/api/smart-order/recommended-products${query}`);
+}
+
 export async function fetchTaxSettings(businessId = null) {
   const biz = businessId || getStoredBusinessId();
   const query = biz ? `?business_id=${encodeURIComponent(biz)}` : '';

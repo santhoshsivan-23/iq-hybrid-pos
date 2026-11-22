@@ -52,10 +52,12 @@ const {
   ensureSplitPaymentsSchema,
   ensureSmartOrderAssetsSchema,
   ensureBusinessModulesSchema,
+  ensureMandatoryBusinessIdSchema,
 } = require('./config/ensureSchema');
 const cryptoUtil = require('./utils/cryptoUtil');
 const { requireAuth } = require('./middleware/requireAuth');
 const { attachUser } = require('./middleware/attachUser');
+const { requireBusinessId } = require('./middleware/requireBusinessId');
 const { sendReportEmail } = require('./controllers/emailSenderController');
 const multer = require('multer');
 
@@ -129,43 +131,49 @@ const smartOrderRoutes = require('./routes/smartOrderRoutes');
 const categoryProductFilterRoutes = require('./routes/categoryProductFilterRoutes');
 const superAdminRoutes = require('./routes/superAdminRoutes');
 
+// Global attachUser for all /api endpoints to decode JWT if present
+app.use('/api', attachUser);
+
+// Public / Platform routes (no business_id requirement)
 app.use('/api/auth', authRoutes);
 app.use('/api/superadmin', superAdminRoutes);
-app.use('/api/categories', categoryRoutes);
-app.use('/api/products', productRoutes);
-app.use('/api/category-products', categoryProductFilterRoutes);
-app.use('/api/smart-order', attachUser, smartOrderRoutes);
-app.use('/api/upload', uploadRoutes);
-app.use('/api/settings', settingsRoutes);
-app.use('/api/orders', attachUser, orderRoutes);
-app.use('/api/floors', floorRoutes);
-app.use('/api/tables', attachUser, tableRoutes);
-app.use('/api/analytics', analyticsRoutes);
-app.use('/api/dashboard', dashboardRoutes);
-app.use('/api/account', accountRoutes);
-app.use('/api/terminals', terminalRoutes);
-app.use('/api/users', userRoutes);
-app.use('/api/kitchen-tickets', kitchenTicketRoutes);
-app.use('/api/customer', attachUser, customerRoutes);
-app.use('/api/customers', attachUser, customerRoutes);
-app.use('/api/payment-methods', paymentMethodRoutes);
+
+// POS & Restaurant Module Routes (Mandatory Business ID First Validation)
+app.use('/api/categories', requireBusinessId, categoryRoutes);
+app.use('/api/products', requireBusinessId, productRoutes);
+app.use('/api/category-products', requireBusinessId, categoryProductFilterRoutes);
+app.use('/api/smart-order', requireBusinessId, smartOrderRoutes);
+app.use('/api/upload', requireBusinessId, uploadRoutes);
+app.use('/api/settings', requireBusinessId, settingsRoutes);
+app.use('/api/orders', requireBusinessId, orderRoutes);
+app.use('/api/floors', requireBusinessId, floorRoutes);
+app.use('/api/tables', requireBusinessId, tableRoutes);
+app.use('/api/analytics', requireBusinessId, analyticsRoutes);
+app.use('/api/dashboard', requireBusinessId, dashboardRoutes);
+app.use('/api/account', requireBusinessId, accountRoutes);
+app.use('/api/terminals', requireBusinessId, terminalRoutes);
+app.use('/api/users', requireBusinessId, userRoutes);
+app.use('/api/kitchen-tickets', requireBusinessId, kitchenTicketRoutes);
+app.use('/api/customer', requireBusinessId, customerRoutes);
+app.use('/api/customers', requireBusinessId, customerRoutes);
+app.use('/api/payment-methods', requireBusinessId, paymentMethodRoutes);
 const cashFloatRoutes = require('./routes/cashFloatRoutes');
-app.use('/api/cash-float', cashFloatRoutes);
+app.use('/api/cash-float', requireBusinessId, cashFloatRoutes);
 const couponRoutes = require('./routes/couponRoutes');
-app.use('/api/coupons', couponRoutes);
+app.use('/api/coupons', requireBusinessId, couponRoutes);
 const reportRoutes = require('./routes/reportRoutes');
-app.use('/api/reports', reportRoutes);
+app.use('/api/reports', requireBusinessId, reportRoutes);
 const printerRoutes = require('./routes/printerRoutes');
-app.use('/api/printers', printerRoutes);
+app.use('/api/printers', requireBusinessId, printerRoutes);
 const printerGroupRoutes = require('./routes/printerGroupRoutes');
-app.use('/api/printer-groups', printerGroupRoutes);
+app.use('/api/printer-groups', requireBusinessId, printerGroupRoutes);
 
 // ── Report Email Sending (Protected & Multi-part upload) ──────
 const reportUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 15 * 1024 * 1024 }, // 15MB
 });
-app.post('/api/reports/send-email', attachUser, reportUpload.single('file'), sendReportEmail);
+app.post('/api/reports/send-email', requireBusinessId, reportUpload.single('file'), sendReportEmail);
 
 // ── Health check ─────────────────────────────────────
 app.get('/', (req, res) => {
@@ -236,6 +244,8 @@ server.listen(PORT, async () => {
   await ensureSmartOrderAssetsSchema();
   // Business module configuration & customer admin pos_modules schema
   await ensureBusinessModulesSchema();
+  // Mandatory multi-tenant business_id schema & VIEW
+  await ensureMandatoryBusinessIdSchema();
 });
 
 

@@ -6,6 +6,9 @@ const {
   searchSmartOrderProducts,
   getSmartOrderQR,
   getSmartOrderCartConfig,
+  getSmartOrderRecommendedProducts,
+  getSmartOrderRecommendedConfig,
+  saveSmartOrderRecommendedConfig,
 } = require('../controllers/smartOrderController');
 const {
   upload,
@@ -30,8 +33,15 @@ router.get('/products/search', searchSmartOrderProducts);
 // Smart Ordering QR code endpoint (Sign Up or Takeaway)
 router.get('/qr', getSmartOrderQR);
 
-// New Dedicated Cart Configuration endpoint: brings ONLY Round off, Payment Methods, and Tax
+// Dedicated Cart Configuration endpoint: brings Round off, Payment Methods, Tax, and Recommended Products
 router.get('/cart-config', getSmartOrderCartConfig);
+
+// Dedicated Recommended Products endpoint (Top 5 products from last 3 days sales if enabled)
+router.get('/recommended-products', getSmartOrderRecommendedProducts);
+
+// Dedicated Recommended Products Configuration endpoints (Admin Panel)
+router.get('/recommended-config', attachUser, getSmartOrderRecommendedConfig);
+router.post('/recommended-config', attachUser, saveSmartOrderRecommendedConfig);
 
 // Public Display Assets API for Customer Ordering Web App
 // Returns active landing image, active logo, active banners, and headline config

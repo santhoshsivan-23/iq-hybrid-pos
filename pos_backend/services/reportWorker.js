@@ -60,7 +60,7 @@ async function updateProgress(jobId, progress, status) {
 
 // ── Run the aggregation queries ─────────────────────────────────────
 
-async function fetchReportData(startDate, endDate) {
+async function fetchReportData(startDate, endDate, businessId) {
   const startDateTime = `${startDate} 00:00:00`;
   const endDateTime = `${endDate} 23:59:59`;
 
@@ -91,8 +91,8 @@ async function fetchReportData(startDate, endDate) {
       COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) - GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0))) ELSE 0 END), 0) as net_sales,
       COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) as total_revenue
     FROM orders
-    WHERE created_at >= ? AND created_at <= ?`,
-    [startDateTime, endDateTime]
+    WHERE business_id = ? AND created_at >= ? AND created_at <= ?`,
+    [businessId, startDateTime, endDateTime]
   );
 
   // 2–5 run in parallel
@@ -113,10 +113,7 @@ async function fetchReportData(startDate, endDate) {
                   COUNT(DISTINCT o.id) AS transaction_count,
                   COALESCE(SUM(op.amount), 0) AS total_amount
              FROM (
-               SELECT id
-                 FROM orders
-                WHERE created_at >= ? AND created_at <= ?
-                  AND order_status = 'Completed'
+               SELECT id FROM orders WHERE business_id = ? AND created_at >= ? AND created_at <= ? AND order_status = 'Completed'
              ) o
              JOIN order_payments op ON op.order_id = o.id
             GROUP BY COALESCE(NULLIF(TRIM(op.payment_method), ''), 'Cash')
@@ -129,24 +126,23 @@ async function fetchReportData(startDate, endDate) {
                   COALESCE(SUM(GREATEST(0, o.grand_total - COALESCE(o.total_refunded_amount, 0))), 0) AS total_amount
              FROM orders o
              LEFT JOIN order_payments op ON op.order_id = o.id
-            WHERE o.created_at >= ? AND o.created_at <= ?
+            WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
               AND o.order_status = 'Completed'
               AND op.id IS NULL
             GROUP BY COALESCE(NULLIF(TRIM(o.payment_method), ''), 'Cash')
          ) combined
         GROUP BY pm
         ORDER BY total_amount DESC`,
-      [startDateTime, endDateTime, startDateTime, endDateTime]
-    ),
+      [businessId, startDateTime, endDateTime, businessId, startDateTime, endDateTime]),
     db.execute(
       `SELECT
         COALESCE(order_type, 'QuickSale') as order_type,
         COUNT(*) as order_count,
         COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) as revenue
       FROM orders
-      WHERE created_at >= ? AND created_at <= ?
+      WHERE business_id = ? AND created_at >= ? AND created_at <= ?
       GROUP BY COALESCE(order_type, 'QuickSale')`,
-      [startDateTime, endDateTime]
+      [businessId, startDateTime, endDateTime]
     ),
     db.execute(
       `SELECT
@@ -155,13 +151,13 @@ async function fetchReportData(startDate, endDate) {
         COALESCE(SUM(GREATEST(0, COALESCE(oi.total, oi.quantity * oi.price) - (COALESCE(oi.refunded_quantity, 0) * oi.price))), 0) as total_sales
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
-      WHERE o.created_at >= ? AND o.created_at <= ?
+      WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
         AND o.order_status = 'Completed'
       GROUP BY oi.product_name
       HAVING total_quantity > 0
       ORDER BY total_sales DESC
       LIMIT 5`,
-      [startDateTime, endDateTime]
+      [businessId, startDateTime, endDateTime]
     ),
     db.execute(
       `SELECT
@@ -172,21 +168,21 @@ async function fetchReportData(startDate, endDate) {
       JOIN order_items oi ON o.id = oi.order_id
       LEFT JOIN products p ON oi.product_id = p.id
       LEFT JOIN categories c ON p.category_id = c.id
-      WHERE o.created_at >= ? AND o.created_at <= ?
+      WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
         AND o.order_status = 'Completed'
       GROUP BY COALESCE(c.name, 'General')
       HAVING total_sales > 0
       ORDER BY total_sales DESC
       LIMIT 5`,
-      [startDateTime, endDateTime]
+      [businessId, startDateTime, endDateTime]
     ),
     db.execute(
       `SELECT COALESCE(SUM(GREATEST(0, oi.quantity - COALESCE(oi.refunded_quantity, 0))), 0) as total_units_sold
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
-      WHERE o.created_at >= ? AND o.created_at <= ?
+      WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
         AND o.order_status = 'Completed'`,
-      [startDateTime, endDateTime]
+      [businessId, startDateTime, endDateTime]
     ),
   ]);
 
@@ -501,12 +497,16 @@ function generateAnalyticsReportFileName(startDate, endDate, now = new Date()) {
 
 // ── Main worker entry point ─────────────────────────────────────────
 
-async function processReportJob(jobId, startDate, endDate) {
+async function processReportJob(jobId, startDate, endDate, businessId = null) {
+  if (!businessId) {
+    const [jobRows] = await db.execute('SELECT business_id FROM report_jobs WHERE job_id = ?', [jobId]);
+    if (jobRows.length > 0) businessId = jobRows[0].business_id;
+  }
   try {
     await updateProgress(jobId, 10, 'PROCESSING');
 
     // 1. Fetch aggregated data
-    const data = await fetchReportData(startDate, endDate);
+    const data = await fetchReportData(startDate, endDate, businessId);
     await updateProgress(jobId, 50, 'PROCESSING');
 
     // 2. Resolve output directory

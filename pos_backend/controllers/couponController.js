@@ -14,6 +14,11 @@ const {
   validateCouponForCart,
 } = require('../utils/couponValidator');
 
+function resolveBusinessId(req) {
+  const b = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query.business_id || req.body?.business_id;
+  return b ? String(b).trim() : null;
+}
+
 async function getConfiguredTaxPercentage() {
   try {
     const [rows] = await db.execute(
@@ -185,7 +190,10 @@ function validateAndNormalizePayload(body = {}) {
  */
 async function getCoupons(req, res) {
   try {
-    const businessId = String(req.user?.business_id || '100').trim();
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const { status, coupon_type, search } = req.query;
 
     const conditions = ['business_id = ?'];
@@ -236,7 +244,10 @@ async function getCoupons(req, res) {
  */
 async function createCoupon(req, res) {
   try {
-    const businessId = String(req.user?.business_id || '100').trim();
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const validated = validateAndNormalizePayload(req.body);
     if (!validated.ok) {
       return res.status(400).json({
@@ -310,7 +321,10 @@ async function createCoupon(req, res) {
  */
 async function updateCoupon(req, res) {
   try {
-    const businessId = String(req.user?.business_id || '100').trim();
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const couponId = parseInt(req.params.id, 10);
     if (!couponId || isNaN(couponId)) {
       return res.status(400).json({ success: false, message: 'Valid coupon ID is required.' });
@@ -416,7 +430,10 @@ async function updateCoupon(req, res) {
  */
 async function updateCouponStatus(req, res) {
   try {
-    const businessId = String(req.user?.business_id || '100').trim();
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const couponId = parseInt(req.params.id, 10);
     if (!couponId || isNaN(couponId)) {
       return res.status(400).json({ success: false, message: 'Valid coupon ID is required.' });
@@ -471,7 +488,10 @@ async function updateCouponStatus(req, res) {
  */
 async function deleteCoupon(req, res) {
   try {
-    const businessId = String(req.user?.business_id || '100').trim();
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const couponId = parseInt(req.params.id, 10);
     if (!couponId || isNaN(couponId)) {
       return res.status(400).json({ success: false, message: 'Valid coupon ID is required.' });
@@ -505,7 +525,10 @@ async function deleteCoupon(req, res) {
  */
 async function getAvailableCoupons(req, res) {
   try {
-    const businessId = String(req.user?.business_id || '100').trim();
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const nowParts = getLocalDateParts(new Date());
 
     const [rows] = await db.execute(
@@ -541,7 +564,10 @@ async function getAvailableCoupons(req, res) {
  */
 async function validateCoupon(req, res) {
   try {
-    const businessId = String(req.user?.business_id || '100').trim();
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const {
       coupon_code = null,
       coupon_id = null,

@@ -25,11 +25,7 @@ class AccountService {
   http.Client client = http.Client();
 
   Future<Map<String, String>> _headers() async {
-    final token = await AuthService.instance.getToken();
-    return {
-      ...AppConstants.jsonHeaders,
-      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
-    };
+    return await AuthService.instance.getAuthHeaders(isJson: true);
   }
 
   /// Mirrors the freshly saved account into local storage so the header,

@@ -24,6 +24,11 @@ function getFormattedDisplayDate(dateStr) {
 // GET /api/analytics - Analytics Dashboard Data
 async function getAnalyticsData(req, res) {
   try {
+    const businessId = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     let { start_date, end_date } = req.query;
 
     const today = new Date();
@@ -68,8 +73,8 @@ async function getAnalyticsData(req, res) {
           END
         ), 0) as total_tax
       FROM orders
-      WHERE created_at >= ? AND created_at <= ?`,
-      [startDateTime, endDateTime]
+      WHERE business_id = ? AND created_at >= ? AND created_at <= ?`,
+      [businessId, startDateTime, endDateTime]
     );
 
     const summary = statsResult[0] || {
@@ -115,8 +120,8 @@ async function getAnalyticsData(req, res) {
         COUNT(*) as prev_total_orders,
         COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) - GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0))) ELSE 0 END), 0) as prev_total_revenue
       FROM orders
-      WHERE created_at >= ? AND created_at <= ?`,
-      [`${prevStartDate} 00:00:00`, `${prevEndDate} 23:59:59`]
+      WHERE business_id = ? AND created_at >= ? AND created_at <= ?`,
+      [businessId, `${prevStartDate} 00:00:00`, `${prevEndDate} 23:59:59`]
     );
 
     const prevSummary = prevStatsResult[0] || { prev_total_orders: 0, prev_total_revenue: 0 };
@@ -156,10 +161,10 @@ async function getAnalyticsData(req, res) {
           END
         ), 0) as tax
       FROM orders
-      WHERE created_at >= ? AND created_at <= ?
+      WHERE business_id = ? AND created_at >= ? AND created_at <= ?
       GROUP BY DATE(created_at)
       ORDER BY order_date ASC`,
-      [startDateTime, endDateTime]
+      [businessId, startDateTime, endDateTime]
     );
 
     // Map daily database rows by date key
@@ -224,13 +229,13 @@ async function getAnalyticsData(req, res) {
           COALESCE(SUM(GREATEST(0, COALESCE(oi.total, oi.quantity * oi.price) - (COALESCE(oi.refunded_quantity, 0) * oi.price))), 0) as total_sales
         FROM order_items oi
         JOIN orders o ON o.id = oi.order_id
-        WHERE o.created_at >= ? AND o.created_at <= ?
+        WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
           AND o.order_status = 'Completed'
         GROUP BY oi.product_name
         HAVING total_quantity > 0
         ORDER BY total_sales DESC
         LIMIT 5`,
-        [startDateTime, endDateTime]
+        [businessId, startDateTime, endDateTime]
       ),
       // 5. Top 5 Categories (adjusted for refunded quantities)
       db.execute(
@@ -242,13 +247,13 @@ async function getAnalyticsData(req, res) {
         JOIN order_items oi ON o.id = oi.order_id
         LEFT JOIN products p ON oi.product_id = p.id
         LEFT JOIN categories c ON p.category_id = c.id
-        WHERE o.created_at >= ? AND o.created_at <= ?
+        WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
           AND o.order_status = 'Completed'
         GROUP BY COALESCE(c.name, 'General')
         HAVING total_sales > 0
         ORDER BY total_sales DESC
         LIMIT 5`,
-        [startDateTime, endDateTime]
+        [businessId, startDateTime, endDateTime]
       ),
       // 6. Payment Method Breakdown — aggregates itemized tender from order_payments with legacy fallback
       db.execute(
@@ -263,7 +268,7 @@ async function getAnalyticsData(req, res) {
                FROM (
                  SELECT id
                    FROM orders
-                  WHERE created_at >= ? AND created_at <= ?
+                  WHERE business_id = ? AND created_at >= ? AND created_at <= ?
                     AND order_status = 'Completed'
                ) o
                JOIN order_payments op ON op.order_id = o.id
@@ -277,14 +282,14 @@ async function getAnalyticsData(req, res) {
                     COALESCE(SUM(GREATEST(0, o.grand_total - COALESCE(o.total_refunded_amount, 0))), 0) AS total_amount
                FROM orders o
                LEFT JOIN order_payments op ON op.order_id = o.id
-              WHERE o.created_at >= ? AND o.created_at <= ?
+              WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
                 AND o.order_status = 'Completed'
                 AND op.id IS NULL
               GROUP BY COALESCE(NULLIF(TRIM(o.payment_method), ''), 'Cash')
            ) combined
           GROUP BY pm
           ORDER BY total_amount DESC`,
-        [startDateTime, endDateTime, startDateTime, endDateTime]
+        [businessId, startDateTime, endDateTime, businessId, startDateTime, endDateTime]
       ),
       // 7. Order Type Breakdown — uses idx_orders_type_created
       db.execute(
@@ -293,18 +298,18 @@ async function getAnalyticsData(req, res) {
           COUNT(*) as order_count,
           COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) as revenue
         FROM orders
-        WHERE created_at >= ? AND created_at <= ?
+        WHERE business_id = ? AND created_at >= ? AND created_at <= ?
         GROUP BY COALESCE(order_type, 'QuickSale')`,
-        [startDateTime, endDateTime]
+        [businessId, startDateTime, endDateTime]
       ),
       // 8. Total Units Sold (net of refunded_quantity)
       db.execute(
         `SELECT COALESCE(SUM(GREATEST(0, oi.quantity - COALESCE(oi.refunded_quantity, 0))), 0) as total_units_sold
         FROM order_items oi
         JOIN orders o ON o.id = oi.order_id
-        WHERE o.created_at >= ? AND o.created_at <= ?
+        WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
           AND o.order_status = 'Completed'`,
-        [startDateTime, endDateTime]
+        [businessId, startDateTime, endDateTime]
       ),
     ]);
 
@@ -474,7 +479,12 @@ async function seedSampleData(req, res) {
 // GET /api/analytics/product-analysis - Product Performance Analysis
 async function getProductAnalysis(req, res) {
   try {
-    let { from_date, to_date, start_date, end_date, business_id } = req.query;
+    const businessId = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+    let { from_date, to_date, start_date, end_date } = req.query;
+    const business_id = businessId;
 
     const today = new Date();
     const effectiveToDate = to_date || end_date || formatDate(today);
@@ -499,7 +509,8 @@ async function getProductAnalysis(req, res) {
         COALESCE(p.price, 0) as selling_price
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id
-      WHERE p.status = 'Active' OR p.status IS NULL`
+      WHERE p.business_id = ? AND (p.status = 'Active' OR p.status IS NULL)`,
+      [businessId]
     );
 
     // 2. Fetch order items sold in date range for valid orders
@@ -763,7 +774,12 @@ async function getProductAnalysis(req, res) {
 // GET /api/analytics/category-analysis - Category Performance Analysis
 async function getCategoryAnalysis(req, res) {
   try {
-    let { from_date, to_date, start_date, end_date, business_id } = req.query;
+    const businessId = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+    let { from_date, to_date, start_date, end_date } = req.query;
+    const business_id = businessId;
 
     const today = new Date();
     const effectiveToDate = to_date || end_date || formatDate(today);
@@ -787,8 +803,9 @@ async function getCategoryAnalysis(req, res) {
         COALESCE(AVG(p.price), 0) as avg_catalog_price
       FROM categories c
       LEFT JOIN products p ON p.category_id = c.id AND (p.status = 'Active' OR p.status IS NULL)
-      WHERE c.status = 'Active' OR c.status IS NULL
-      GROUP BY c.id, c.name`
+      WHERE c.business_id = ? AND (c.status = 'Active' OR c.status IS NULL)
+      GROUP BY c.id, c.name`,
+      [businessId]
     );
 
     // 2. Fetch category sales from valid orders in date range
@@ -1046,6 +1063,10 @@ const path = require('path');
  */
 async function createReportJob(req, res) {
   try {
+    const businessId = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.body?.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     let { start_date, end_date } = req.body;
     if (!start_date || !end_date) {
       return res.status(400).json({
@@ -1057,9 +1078,9 @@ async function createReportJob(req, res) {
     const jobId = `RPT-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
 
     await db.execute(
-      `INSERT INTO report_jobs (job_id, start_date, end_date, status, progress)
-       VALUES (?, ?, ?, 'PENDING', 0)`,
-      [jobId, start_date, end_date]
+      `INSERT INTO report_jobs (job_id, business_id, start_date, end_date, status, progress)
+       VALUES (?, ?, ?, ?, 'PENDING', 0)`,
+      [jobId, businessId, start_date, end_date]
     );
 
     // Fire and forget — the worker runs in the background
@@ -1067,7 +1088,7 @@ async function createReportJob(req, res) {
       delete require.cache[require.resolve('../services/reportWorker')];
     } catch (_) { }
     const { processReportJob } = require('../services/reportWorker');
-    processReportJob(jobId, start_date, end_date).catch((err) => {
+    processReportJob(jobId, start_date, end_date, businessId).catch((err) => {
       console.error(`Report job ${jobId} failed:`, err.message);
     });
 
@@ -1091,13 +1112,19 @@ async function createReportJob(req, res) {
  */
 async function getLatestReportJob(req, res) {
   try {
+    const businessId = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query?.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const [rows] = await db.execute(
-      `SELECT job_id, start_date, end_date, status, progress,
+      `SELECT job_id, business_id, start_date, end_date, status, progress,
               file_name, file_path, summary_data, error_message,
               created_at, completed_at
        FROM report_jobs
+       WHERE business_id = ?
        ORDER BY created_at DESC
-       LIMIT 1`
+       LIMIT 1`,
+      [businessId]
     );
 
     if (rows.length === 0) {

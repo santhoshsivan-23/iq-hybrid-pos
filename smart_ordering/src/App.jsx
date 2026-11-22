@@ -480,6 +480,8 @@ function App() {
   });
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
   const [orderError, setOrderError] = useState('');
+  const [recommendedProducts, setRecommendedProducts] = useState([]);
+  const [recommendedProductsEnabled, setRecommendedProductsEnabled] = useState(false);
 
   const observerTarget = useRef(null);
 
@@ -1063,7 +1065,7 @@ function App() {
   const cartGrandTotal = cartTotals.payableAmount;
   const cartItemCount = cart.reduce((sum, item) => sum + item.quantity, 0);
 
-  const handlePlaceOrder = async () => {
+  const handlePlaceOrder = async (overridePaymentMethod) => {
     if (cart.length === 0) return;
     if (!customer) {
       setShowAuthModal(true);
@@ -1071,7 +1073,11 @@ function App() {
       return;
     }
 
-    const validPayment = paymentMethods.find((m) => m.name === selectedPaymentMethod);
+    const effectivePayment = (typeof overridePaymentMethod === 'string' && overridePaymentMethod.trim())
+      ? overridePaymentMethod.trim()
+      : selectedPaymentMethod;
+
+    const validPayment = paymentMethods.find((m) => m.name === effectivePayment);
     if (isTakeaway && !validPayment) {
       setOrderError(
         paymentMethods.length === 0
@@ -1079,6 +1085,10 @@ function App() {
           : 'Please select a valid payment method before placing your order.'
       );
       return;
+    }
+
+    if (effectivePayment && effectivePayment !== selectedPaymentMethod) {
+      setSelectedPaymentMethod(effectivePayment);
     }
 
     setIsPlacingOrder(true);
@@ -1104,7 +1114,7 @@ function App() {
 
       // ── Takeaway Flow: POS Quick Sale Completion ──
       if (isTakeaway) {
-        const chosenPayment = validPayment ? validPayment.name : (selectedPaymentMethod || 'Card');
+        const chosenPayment = validPayment ? validPayment.name : (effectivePayment || 'Card');
         const takeawayPayload = {
           business_id: businessId || null,
           channel: 'Smart Ordering',
@@ -1330,8 +1340,11 @@ function App() {
     return Array.from(map.values()).filter((group) => group.items.length > 0);
   })();
 
+  const isLandingView = viewMode === 'landing' || viewMode === 'table_available';
+  const isFullBleedView = isLandingView || viewMode === 'login';
+
   return (
-    <div className="app-container">
+    <div className={`app-container ${isLandingView ? 'app-container-landing' : ''} ${isFullBleedView ? 'app-container-fullbleed' : ''}`}>
       {/* ── HEADER ── */}
       {viewMode !== 'landing' && viewMode !== 'table_available' && viewMode !== 'login' && (
         <Header
@@ -1354,9 +1367,9 @@ function App() {
       )}
 
       {/* ── MAIN CONTENT ── */}
-      <main className="main-content">
-        {/* State: Landing Page (Default on fresh QR scan / unauthenticated / Table Available) */}
-        {(viewMode === 'landing' || viewMode === 'table_available') && (
+      {isLandingView ? (
+        <main className="main-content-landing">
+          {/* State: Landing Page (Default on fresh QR scan / unauthenticated / Table Available) */}
           <LandingView
             landingImageUrl={landingImageUrl}
             logoUrl={logoUrl}
@@ -1370,19 +1383,10 @@ function App() {
               }
             }}
           />
-        )}
-
-        {/* State: Sign-Up Page (/?signup) */}
-        {viewMode === 'signup' && (
-          <SignUpView
-            businessId={businessId}
-            onRegisterSuccess={handleRegisterSuccess}
-            onGoToLogin={handleGoToLogin}
-          />
-        )}
-
-        {/* State: Login Page (/?login) */}
-        {viewMode === 'login' && (
+        </main>
+      ) : viewMode === 'login' ? (
+        <main className="main-content-fullbleed">
+          {/* State: Login Page (/?login) */}
           <LoginView
             landingImageUrl={landingImageUrl}
             logoUrl={logoUrl}
@@ -1396,7 +1400,17 @@ function App() {
             onGoToSignUp={handleGoToSignUp}
             onBackToLanding={() => navigateTo('/')}
           />
-        )}
+        </main>
+      ) : (
+        <main className="main-content">
+          {/* State: Sign-Up Page (/?signup) */}
+          {viewMode === 'signup' && (
+            <SignUpView
+              businessId={businessId}
+              onRegisterSuccess={handleRegisterSuccess}
+              onGoToLogin={handleGoToLogin}
+            />
+          )}
 
         {/* State 0: No Table Specified / Base QR Scan Only Screen */}
         {viewMode === 'no_table' && !isTakeaway && <NoTableScanView />}
@@ -1458,9 +1472,11 @@ function App() {
         {viewMode === 'cart' && (
           <CartView
             key="cart-page-view"
+            businessId={businessId}
             isTakeaway={isTakeaway}
             tableNameDisplay={tableNameDisplay}
             activeOrder={activeOrder}
+            customer={customer}
             cart={cart}
             cartSubtotal={cartSubtotal}
             cartTaxAmt={cartTaxAmt}
@@ -1482,6 +1498,11 @@ function App() {
             configError={cartConfigError}
             onRetryConfig={loadCartConfig}
             onBackToMenu={() => navigateTo('/menu')}
+            recommendedProducts={recommendedProducts}
+            recommendedProductsEnabled={recommendedProductsEnabled}
+            onAddToCart={handleAddToCart}
+            onOpenModifierModal={setModifierModalItem}
+            onOpenComboModal={setComboModalItem}
           />
         )}
 
@@ -1539,6 +1560,7 @@ function App() {
           />
         )}
       </main>
+      )}
 
       {/* ── FIXED BOTTOM NAVIGATION (Menu | Cart | Account) ── */}
       {(tableId || isTakeaway) &&

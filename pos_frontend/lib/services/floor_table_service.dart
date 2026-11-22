@@ -55,9 +55,11 @@ class FloorTableService {
     }
 
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors');
+      final businessId = await _resolveBusinessId();
+      final q = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors$q');
       final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
+          .get(uri, headers: await AuthService.instance.getAuthHeaders())
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
 
@@ -101,12 +103,14 @@ class FloorTableService {
   /// notifies FloorPlanState so the Dine-In screen updates instantly.
   Future<Map<String, dynamic>> addFloor(String name) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors');
+      final businessId = await _resolveBusinessId();
+      final q = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors$q');
       final response = await client
           .post(
             uri,
-            headers: AppConstants.jsonHeaders,
-            body: jsonEncode({'name': name}),
+            headers: await AuthService.instance.getAuthHeaders(isJson: true),
+            body: jsonEncode({'name': name, if (businessId.isNotEmpty) 'business_id': businessId}),
           )
           .timeout(const Duration(seconds: 15));
 
@@ -118,7 +122,6 @@ class FloorTableService {
         await SettingsService.instance.insertFloorInSqlite(newFloor);
         await SettingsService.instance.upsertLocalFloor(newFloor);
         // New FloorTableCache.
-        final businessId = await _resolveBusinessId();
         if (businessId.isNotEmpty) {
           await FloorTableRepository.instance
               .upsertFloorsLocally(businessId, [newFloor]);
@@ -135,12 +138,14 @@ class FloorTableService {
   /// Update floor name.
   Future<Map<String, dynamic>> updateFloor(int id, String name) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/$id');
+      final businessId = await _resolveBusinessId();
+      final q = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/$id$q');
       final response = await client
           .put(
             uri,
-            headers: AppConstants.jsonHeaders,
-            body: jsonEncode({'name': name}),
+            headers: await AuthService.instance.getAuthHeaders(isJson: true),
+            body: jsonEncode({'name': name, if (businessId.isNotEmpty) 'business_id': businessId}),
           )
           .timeout(const Duration(seconds: 15));
 
@@ -150,7 +155,6 @@ class FloorTableService {
         await SettingsService.instance.updateLocalFloorName(id, name);
         // Refresh cache — cheapest correct approach since we don't have the
         // full updated floor object returned here.
-        final businessId = await _resolveBusinessId();
         if (businessId.isNotEmpty) {
           await FloorTableRepository.instance
               .upsertFloorsLocally(businessId,
@@ -167,15 +171,16 @@ class FloorTableService {
   /// Delete floor.
   Future<Map<String, dynamic>> deleteFloor(int id) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/$id');
+      final businessId = await _resolveBusinessId();
+      final q = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/$id$q');
       final response = await client
-          .delete(uri, headers: AppConstants.apiHeaders)
+          .delete(uri, headers: await AuthService.instance.getAuthHeaders())
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       if (body['success'] == true) {
         await SettingsService.instance.deleteFloorFromSqlite(id);
         await SettingsService.instance.removeLocalFloor(id);
-        final businessId = await _resolveBusinessId();
         if (businessId.isNotEmpty) {
           await FloorTableRepository.instance
               .removeFloorLocally(businessId, id);
@@ -214,10 +219,15 @@ class FloorTableService {
     }
 
     try {
-      final q = floorId != null ? '?floor_id=$floorId' : '';
+      final businessId = await _resolveBusinessId();
+      final queryParams = <String, String>{
+        if (floorId != null) 'floor_id': floorId.toString(),
+        if (businessId.isNotEmpty) 'business_id': businessId,
+      };
+      final q = queryParams.isNotEmpty ? '?${Uri(queryParameters: queryParams).query}' : '';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/tables$q');
       final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
+          .get(uri, headers: await AuthService.instance.getAuthHeaders())
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
 
@@ -260,15 +270,18 @@ class FloorTableService {
     String status = 'Available',
   }) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables');
+      final businessId = await _resolveBusinessId();
+      final q = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables$q');
       final response = await client
           .post(
             uri,
-            headers: AppConstants.jsonHeaders,
+            headers: await AuthService.instance.getAuthHeaders(isJson: true),
             body: jsonEncode({
               'floor_id': floorId,
               'table_name': tableName,
               'status': status,
+              if (businessId.isNotEmpty) 'business_id': businessId,
             }),
           )
           .timeout(const Duration(seconds: 15));
@@ -278,7 +291,6 @@ class FloorTableService {
         final newTable =
             TableModel.fromJson(body['table'] as Map<String, dynamic>);
         await SettingsService.instance.upsertLocalTable(newTable);
-        final businessId = await _resolveBusinessId();
         if (businessId.isNotEmpty) {
           await FloorTableRepository.instance
               .upsertTablesLocally(businessId, [newTable]);
@@ -298,14 +310,17 @@ class FloorTableService {
     required String tableName,
   }) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$id');
+      final businessId = await _resolveBusinessId();
+      final q = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$id$q');
       final response = await client
           .put(
             uri,
-            headers: AppConstants.jsonHeaders,
+            headers: await AuthService.instance.getAuthHeaders(isJson: true),
             body: jsonEncode({
               'floor_id': floorId,
               'table_name': tableName,
+              if (businessId.isNotEmpty) 'business_id': businessId,
             }),
           )
           .timeout(const Duration(seconds: 15));
@@ -315,7 +330,6 @@ class FloorTableService {
         final updated =
             TableModel.fromJson(body['table'] as Map<String, dynamic>);
         await SettingsService.instance.upsertLocalTable(updated);
-        final businessId = await _resolveBusinessId();
         if (businessId.isNotEmpty) {
           await FloorTableRepository.instance
               .upsertTablesLocally(businessId, [updated]);
@@ -335,13 +349,18 @@ class FloorTableService {
   Future<Map<String, dynamic>> updateTableStatus(
       int id, String status) async {
     try {
+      final businessId = await _resolveBusinessId();
+      final q = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
       final uri =
-          Uri.parse('${AppConstants.baseUrl}/api/tables/$id/status');
+          Uri.parse('${AppConstants.baseUrl}/api/tables/$id/status$q');
       final response = await client
           .put(
             uri,
-            headers: AppConstants.jsonHeaders,
-            body: jsonEncode({'status': status}),
+            headers: await AuthService.instance.getAuthHeaders(isJson: true),
+            body: jsonEncode({
+              'status': status,
+              if (businessId.isNotEmpty) 'business_id': businessId,
+            }),
           )
           .timeout(const Duration(seconds: 15));
 
@@ -362,14 +381,15 @@ class FloorTableService {
   /// Delete table.
   Future<Map<String, dynamic>> deleteTable(int id) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$id');
+      final businessId = await _resolveBusinessId();
+      final q = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$id$q');
       final response = await client
-          .delete(uri, headers: AppConstants.apiHeaders)
+          .delete(uri, headers: await AuthService.instance.getAuthHeaders())
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       if (body['success'] == true) {
         await SettingsService.instance.removeLocalTable(id);
-        final businessId = await _resolveBusinessId();
         if (businessId.isNotEmpty) {
           await FloorTableRepository.instance
               .removeTableLocally(businessId, id);
@@ -390,15 +410,18 @@ class FloorTableService {
     required List<Map<String, dynamic>> tables,
   }) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/$floorId/floor-plan');
+      final businessId = await _resolveBusinessId();
+      final q = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/$floorId/floor-plan$q');
       final response = await client
           .put(
             uri,
-            headers: AppConstants.jsonHeaders,
+            headers: await AuthService.instance.getAuthHeaders(isJson: true),
             body: jsonEncode({
               'canvas_width': canvasWidth.toInt(),
               'canvas_height': canvasHeight.toInt(),
               'tables': tables,
+              if (businessId.isNotEmpty) 'business_id': businessId,
             }),
           )
           .timeout(const Duration(seconds: 15));

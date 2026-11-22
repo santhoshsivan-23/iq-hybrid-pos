@@ -965,54 +965,1773 @@ td.actions-col {
 
 /* ── Responsive ───────────────────────────────────────── */
 
+/* ── Common Header: Mobile Only (Hidden on Desktop) ──────── */
+.common-header {
+  display: none !important;
+}
+
+.sidebar-close-btn {
+  display: none;
+}
+
+.sidebar-backdrop {
+  display: none;
+}
+
+.nav-icon {
+  font-size: 15px;
+  line-height: 1;
+  width: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* Desktop Collapsed Sidebar state */
+body.sidebar-collapsed .sidebar {
+  transform: translateX(-100%);
+  transition: transform 0.25s ease;
+}
+body.sidebar-collapsed .main {
+  margin-left: 0 !important;
+  transition: margin-left 0.25s ease;
+}
+
+/* ── Mobile Navigation Drawer & Topbar Defaults (Desktop Hidden) ── */
+.mobile-topbar {
+  display: none;
+}
+.mobile-nav-backdrop {
+  display: none;
+}
+.mobile-nav-drawer {
+  display: none;
+}
+
+/* ── Mobile & Tablet Responsive Engine (<= 860px) ────── */
 @media (max-width: 860px) {
-  .sidebar {
-    position: static;
-    width: 100%;
-    height: auto;
-    border-right: none;
-    border-bottom: 1px solid var(--border);
+  /* Common Header Mobile Styles: Fixed at Top */
+  .common-header {
+    display: flex !important;
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    width: 100% !important;
+    height: 52px !important;
+    z-index: 1000 !important;
+    margin: 0 !important;
+    border-radius: 0 !important;
+    border: none !important;
+    border-bottom: 1px solid var(--border) !important;
+    padding: 0 16px !important;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06) !important;
+    background: #ffffff !important;
+    box-sizing: border-box !important;
+    align-items: center !important;
+    justify-content: space-between !important;
   }
 
-  .shell {
-    flex-direction: column;
+  .common-header-left {
+    display: flex !important;
+    align-items: center !important;
+    flex-shrink: 0 !important;
   }
 
-  .main {
-    margin-left: 0;
-    padding: 20px 16px 40px;
+  .common-sidebar-toggle {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: 36px !important;
+    height: 36px !important;
+    padding: 0 !important;
+    background: #eff6ff !important;
+    border: 1px solid #bfdbfe !important;
+    border-radius: 8px !important;
+    color: #1d4ed8 !important;
+    font-size: 18px !important;
+    cursor: pointer !important;
+    user-select: none !important;
+  }
+
+  .common-sidebar-toggle:hover {
+    background: #dbeafe !important;
+    border-color: #93c5fd !important;
+  }
+
+  .common-header-right {
+    display: flex !important;
+    align-items: center !important;
+    flex-shrink: 0 !important;
+  }
+
+  .common-user-card {
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    padding: 4px 10px !important;
+    background: #f8fafc !important;
+    border: 1px solid #e2e8f0 !important;
+    border-radius: 20px !important;
+  }
+
+  .common-user-avatar {
+    width: 26px !important;
+    height: 26px !important;
+    border-radius: 50% !important;
+    background: #2563eb !important;
+    color: #ffffff !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    flex-shrink: 0 !important;
+  }
+
+  .common-user-name {
+    display: block !important;
+    font-size: 13px !important;
+    font-weight: 700 !important;
+    color: var(--text) !important;
+    line-height: 1 !important;
+    max-width: 140px !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+  }
+
+  /* Responsive Sidebar Drawer (Slides in when Common Header is clicked) */
+  .sidebar,
+  #sidebar-root.sidebar {
+    display: flex !important;
+    position: fixed !important;
+    top: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    width: 290px !important;
+    max-width: 86vw !important;
+    height: 100vh !important;
+    background: #ffffff !important;
+    z-index: 10000 !important;
+    transform: translateX(-100%) !important;
+    transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1) !important;
+    box-shadow: 4px 0 24px rgba(0, 0, 0, 0.18) !important;
+    overflow: hidden !important;
+  }
+
+  .sidebar.open,
+  #sidebar-root.sidebar.open {
+    transform: translateX(0) !important;
+  }
+
+  .sidebar-brand {
+    padding: 14px 16px !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    border-bottom: 1px solid var(--border-soft) !important;
+  }
+
+  .sidebar-close-btn {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: 34px !important;
+    height: 34px !important;
+    border-radius: 8px !important;
+    border: 1px solid var(--border) !important;
+    background: #f8fafc !important;
+    font-size: 20px !important;
+    line-height: 1 !important;
+    color: var(--text-med) !important;
+    cursor: pointer !important;
+    margin-left: auto !important;
+  }
+
+  .sidebar-close-btn:hover {
+    background: #f1f5f9 !important;
+    color: var(--text) !important;
   }
 
   .sidebar-nav {
-    flex-direction: row;
-    flex-wrap: wrap;
-    padding: 10px 12px;
+    padding: 12px 10px !important;
+    gap: 4px !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+  }
+
+  .nav-item {
+    min-height: 42px !important;
+    padding: 10px 12px !important;
+    border-radius: 8px !important;
+    font-size: 13.5px !important;
+    font-weight: 600 !important;
+  }
+
+  .nav-item.active {
+    background: #eff6ff !important;
+    color: #1d4ed8 !important;
+    font-weight: 700 !important;
+  }
+
+  .nav-sub-item {
+    min-height: 36px !important;
   }
 
   .sidebar-footer {
-    display: flex;
-    align-items: center;
-    gap: 10px;
+    padding: 12px 14px !important;
+    border-top: 1px solid var(--border-soft) !important;
+    background: #f8fafc !important;
   }
 
-  .session-card {
-    flex: 1;
-    margin-bottom: 0;
+  .sidebar-backdrop {
+    display: block !important;
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    background: rgba(15, 23, 42, 0.55) !important;
+    backdrop-filter: blur(2px) !important;
+    z-index: 9999 !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+    transition: opacity 0.25s ease !important;
   }
 
-  .logout-btn {
-    width: auto;
-  }
-}
-
-@media (max-width: 520px) {
-  .field-row {
-    grid-template-columns: 1fr;
+  .sidebar-backdrop.open {
+    opacity: 1 !important;
+    pointer-events: auto !important;
   }
 
+  .shell {
+    flex-direction: column !important;
+    width: 100% !important;
+    min-height: 100vh !important;
+    overflow-x: hidden !important;
+  }
+
+  .main {
+    margin-left: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    padding: 66px 14px 48px !important;
+    box-sizing: border-box !important;
+  }
+
+  /* ── Inner Pages Common Layout ── */
   .page-head {
-    flex-direction: column;
-    align-items: stretch;
+    margin-bottom: 16px !important;
+    flex-direction: column !important;
+    align-items: flex-start !important;
+  }
+
+  .page-head h2 {
+    font-size: 20px !important;
+  }
+
+  .page-head p {
+    font-size: 12.5px !important;
+  }
+
+  .field-row {
+    grid-template-columns: 1fr !important;
+  }
+
+  /* ── Module 1: Dashboard Responsive Styles ── */
+  .stat-row {
+    display: grid !important;
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 10px !important;
+    margin-bottom: 16px !important;
+  }
+
+  .stat {
+    min-width: 0 !important;
+    padding: 12px 14px !important;
+    border-radius: 10px !important;
+  }
+
+  .stat .label {
+    font-size: 11px !important;
+    margin-bottom: 4px !important;
+  }
+
+  .stat .value {
+    font-size: 20px !important;
+  }
+
+  .stat:last-child:nth-child(odd) {
+    grid-column: span 2 !important;
+  }
+
+  .module-grid {
+    grid-template-columns: 1fr !important;
+    gap: 10px !important;
+    padding: 12px !important;
+  }
+
+  .module-card {
+    padding: 14px 14px !important;
+  }
+
+  .module-title {
+    font-size: 14px !important;
+  }
+
+  .module-body {
+    font-size: 12.5px !important;
+    margin-bottom: 10px !important;
+  }
+
+  /* ── Module 2: Sales Responsive Styles ── */
+  #stats-container {
+    display: grid !important;
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 10px !important;
+    margin-bottom: 16px !important;
+  }
+
+  .stat-card-clickable {
+    padding: 10px 12px !important;
+  }
+
+  .stat-inner {
+    display: flex !important;
+    align-items: center !important;
+    gap: 10px !important;
+  }
+
+  .stat-icon-wrap {
+    width: 36px !important;
+    height: 36px !important;
+    border-radius: 8px !important;
+    font-size: 16px !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    flex-shrink: 0 !important;
+  }
+
+  .stat-lbl {
+    font-size: 11px !important;
+    font-weight: 600 !important;
+  }
+
+  .stat-val {
+    font-size: 18px !important;
+    font-weight: 800 !important;
+  }
+
+  .sales-filter-card {
+    padding: 14px !important;
+    margin-bottom: 16px !important;
+    border-radius: 12px !important;
+  }
+
+  .sales-filter-row {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 10px !important;
+  }
+
+  .sales-filter-group {
+    width: 100% !important;
+    min-width: 0 !important;
+    flex: 1 1 100% !important;
+  }
+
+  .sales-filter-group label {
+    font-size: 11.5px !important;
+    margin-bottom: 4px !important;
+  }
+
+  .sales-filter-group input,
+  .sales-filter-group select {
+    width: 100% !important;
+    height: 40px !important;
+    font-size: 13.5px !important;
+    box-sizing: border-box !important;
+  }
+
+  .sales-filter-actions {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 10px !important;
+    width: 100% !important;
+    margin-top: 4px !important;
+    flex: 1 1 100% !important;
+  }
+
+  .sales-filter-actions .btn {
+    width: 100% !important;
+    height: 40px !important;
+    justify-content: center !important;
+    text-align: center !important;
+    font-size: 13px !important;
+  }
+
+  .card-head {
+    padding: 12px 14px !important;
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: 4px !important;
+  }
+
+  .table-wrap {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    margin: 0 !important;
+    border-radius: 0 !important;
+  }
+
+  .table-wrap table {
+    min-width: 680px !important;
+  }
+
+  .table-wrap th,
+  .table-wrap td {
+    padding: 10px 12px !important;
+    font-size: 12.5px !important;
+  }
+
+  #pagination-host {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 10px !important;
+    align-items: center !important;
+    text-align: center !important;
+    padding: 12px 14px !important;
+  }
+
+  /* Sales Drawer (Full screen on mobile) */
+  .drawer-panel,
+  #sale-drawer-panel {
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: 100vh !important;
+    border-radius: 0 !important;
+  }
+
+  .drawer-head {
+    padding: 14px 16px !important;
+  }
+
+  .drawer-body {
+    padding: 14px 16px !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    max-height: calc(100vh - 130px) !important;
+  }
+
+  .drawer-foot {
+    padding: 12px 16px !important;
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 10px !important;
+  }
+
+  .drawer-foot .btn {
+    width: 100% !important;
+    height: 40px !important;
+    justify-content: center !important;
+  }
+
+  /* Sales Refund Modal */
+  .modal.modal-refund,
+  #refund-modal-panel {
+    width: 95vw !important;
+    max-width: 95vw !important;
+    max-height: 92vh !important;
+    margin: 14px auto !important;
+    display: flex !important;
+    flex-direction: column !important;
+    border-radius: 12px !important;
+  }
+
+  .refund-modal-body {
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    padding: 12px 14px !important;
+    max-height: calc(92vh - 120px) !important;
+  }
+
+  .refund-mode-group {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 8px !important;
+  }
+
+  .refund-mode-btn {
+    padding: 8px !important;
+  }
+
+  .refund-mode-btn .mode-title {
+    font-size: 12.5px !important;
+  }
+
+  .refund-mode-btn .mode-desc {
+    display: none !important;
+  }
+
+  .refund-table-wrap {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+  }
+
+  .refund-table {
+    min-width: 520px !important;
+  }
+
+  .refund-form-row {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 10px !important;
+  }
+
+  .modal-refund .modal-foot {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 10px !important;
+    padding: 12px 14px !important;
+  }
+
+  .modal-refund .modal-foot .btn {
+    width: 100% !important;
+  }
+
+  /* Confirm Refund Modal */
+  .modal.modal-confirm-refund,
+  #confirm-refund-panel {
+    width: 92vw !important;
+    max-width: 440px !important;
+    margin: 20px auto !important;
+    border-radius: 12px !important;
+  }
+
+  .confirm-refund-body {
+    padding: 14px !important;
+  }
+
+  .modal-confirm-refund .modal-foot {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 10px !important;
+    padding: 12px 14px !important;
+  }
+
+  .modal-confirm-refund .modal-foot .btn {
+    width: 100% !important;
+  }
+
+  /* ── Module 3: Reports Responsive Styles ── */
+  #btn-download-pdf {
+    width: 100% !important;
+    justify-content: center !important;
+    height: 40px !important;
+  }
+
+  .report-banner {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: 12px !important;
+    padding: 14px 16px !important;
+  }
+
+  .report-banner-badges {
+    flex-wrap: wrap !important;
+    gap: 6px !important;
+  }
+
+  .report-kpi-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 10px !important;
+    margin-bottom: 16px !important;
+  }
+
+  .report-kpi-card {
+    padding: 12px 12px !important;
+  }
+
+  .report-kpi-card .kpi-label {
+    font-size: 11px !important;
+  }
+
+  .report-kpi-card .kpi-val {
+    font-size: 18px !important;
+  }
+
+  .report-kpi-card:last-child:nth-child(odd) {
+    grid-column: span 2 !important;
+  }
+
+  .report-grid-2col {
+    display: grid !important;
+    grid-template-columns: 1fr !important;
+    gap: 12px !important;
+    margin-bottom: 16px !important;
+  }
+
+  .report-section-card {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    border-radius: 10px !important;
+  }
+
+  .report-table {
+    min-width: 480px !important;
+  }
+
+  .report-table th,
+  .report-table td {
+    padding: 8px 10px !important;
+    font-size: 12px !important;
+  }
+
+  .report-category-header {
+    padding: 10px 14px !important;
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: 4px !important;
+  }
+
+  /* ── Module 4: Analytics Dashboard Responsive Styles ── */
+  .analytics-header-controls {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    width: 100% !important;
+    gap: 10px !important;
+    margin-top: 10px !important;
+  }
+
+  .analytics-date-box {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    width: 100% !important;
+    padding: 8px 12px !important;
+    box-sizing: border-box !important;
+  }
+
+  .analytics-date-box input[type="date"] {
+    flex: 1 !important;
+    min-width: 0 !important;
+    font-size: 12px !important;
+  }
+
+  #btn-analytics-apply {
+    width: 100% !important;
+    height: 42px !important;
+    justify-content: center !important;
+    font-size: 13.5px !important;
+  }
+
+  .analytics-tab-bar {
+    display: flex !important;
+    width: 100% !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    padding: 4px !important;
+    gap: 4px !important;
+    margin-bottom: 16px !important;
+    box-sizing: border-box !important;
+  }
+
+  .analytics-tab-btn {
+    flex: 1 0 auto !important;
+    padding: 9px 12px !important;
+    font-size: 12px !important;
+    justify-content: center !important;
+    white-space: nowrap !important;
+  }
+
+  .analytics-summary-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 10px !important;
+    margin-bottom: 16px !important;
+  }
+
+  .analytics-card {
+    padding: 14px 12px !important;
+    border-radius: 12px !important;
+  }
+
+  .analytics-card-top {
+    margin-bottom: 8px !important;
+  }
+
+  .analytics-card-icon {
+    width: 36px !important;
+    height: 36px !important;
+    font-size: 16px !important;
+    border-radius: 8px !important;
+  }
+
+  .analytics-badge {
+    padding: 3px 7px !important;
+    font-size: 10px !important;
+  }
+
+  .analytics-card-lbl {
+    font-size: 10.5px !important;
+  }
+
+  .analytics-card-val {
+    font-size: 20px !important;
+  }
+
+  .analytics-tri-grid {
+    display: grid !important;
+    grid-template-columns: 1fr !important;
+    gap: 14px !important;
+    margin-bottom: 16px !important;
+  }
+
+  .chart-panel-card {
+    padding: 16px 14px !important;
+    border-radius: 14px !important;
+  }
+
+  .chart-panel-title {
+    font-size: 15px !important;
+  }
+
+  .chart-subhead-row {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: 10px !important;
+  }
+
+  .chart-nav-controls {
+    align-self: flex-end !important;
+  }
+
+  .barchart-wrap {
+    height: 180px !important;
+    padding: 10px 4px 0 !important;
+  }
+
+  .analytics-dual-grid {
+    display: grid !important;
+    grid-template-columns: 1fr !important;
+    gap: 14px !important;
+    margin-bottom: 16px !important;
+  }
+
+  /* ── Module 5: Business Details Responsive Styles ── */
+  .biz-details-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 14px 10px !important;
+    padding: 14px !important;
+  }
+
+  .biz-field:nth-child(2),
+  .biz-field:nth-child(4),
+  .biz-field:nth-child(9) {
+    grid-column: span 2 !important;
+  }
+
+  .biz-field-label {
+    font-size: 10.5px !important;
+  }
+
+  .biz-field-value {
+    font-size: 13px !important;
+    word-break: break-word !important;
+  }
+
+  .module-table-wrapper {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+  }
+
+  .module-table {
+    min-width: 580px !important;
+  }
+
+  .module-table th,
+  .module-table td {
+    padding: 12px 14px !important;
+  }
+
+  .save-bar {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 12px !important;
+    padding: 14px !important;
+  }
+
+  .save-hint {
+    font-size: 11.5px !important;
+    text-align: center !important;
+  }
+
+  #save-modules-btn {
+    width: 100% !important;
+    min-width: 0 !important;
+    height: 44px !important;
+    justify-content: center !important;
+  }
+
+  /* ── Module 6: Business Settings Responsive Styles ── */
+  .settings-tabs {
+    display: flex !important;
+    width: 100% !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    padding-bottom: 6px !important;
+    gap: 6px !important;
+    border-bottom: 2px solid var(--border-soft) !important;
+  }
+
+  .settings-tab {
+    padding: 8px 12px !important;
+    font-size: 12.5px !important;
+    white-space: nowrap !important;
+    flex-shrink: 0 !important;
+  }
+
+  .card-header {
+    padding: 12px 14px !important;
+    flex-direction: row !important;
+    align-items: center !important;
+  }
+
+  #tab-pane-tax .card,
+  #tab-pane-roundoff .card {
+    max-width: 100% !important;
+  }
+
+  #tab-pane-tax form .form-group .form-control {
+    max-width: 100% !important;
+    width: 100% !important;
+  }
+
+  #btn-save-tax,
+  #btn-save-roundoff {
+    width: 100% !important;
+    height: 44px !important;
+    justify-content: center !important;
+  }
+
+  #btn-add-payment {
+    width: 100% !important;
+    height: 42px !important;
+    justify-content: center !important;
+  }
+
+  #payments-table {
+    min-width: 620px !important;
+  }
+
+  .roundoff-grid {
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 9px !important;
+    margin: 12px 0 18px !important;
+  }
+
+  .roundoff-card {
+    padding: 10px 10px !important;
+  }
+
+  .roundoff-val {
+    font-size: 17px !important;
+  }
+
+  .roundoff-desc {
+    font-size: 10.5px !important;
+  }
+
+  .calc-preview-card {
+    max-width: 100% !important;
+    padding: 12px !important;
+  }
+
+  #payment-modal .modal {
+    width: 95vw !important;
+    max-width: 95vw !important;
+    max-height: 92vh !important;
+    margin: 14px auto !important;
+    display: flex !important;
+    flex-direction: column !important;
+    border-radius: 12px !important;
+  }
+
+  #payment-modal .modal-body {
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    padding: 14px !important;
+    max-height: calc(92vh - 120px) !important;
+  }
+
+  #payment-modal .form-group .form-control {
+    max-width: 100% !important;
+    width: 100% !important;
+    height: 40px !important;
+    box-sizing: border-box !important;
+  }
+
+  .channel-options {
+    grid-template-columns: repeat(3, 1fr) !important;
+    gap: 6px !important;
+  }
+
+  .channel-option {
+    padding: 8px 6px !important;
+  }
+
+  .channel-option .opt-title {
+    font-size: 11.5px !important;
+  }
+
+  .channel-option .opt-sub {
+    font-size: 9.5px !important;
+  }
+
+  #payment-modal .modal-foot {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 10px !important;
+    padding: 12px 14px !important;
+  }
+
+  #payment-modal .modal-foot .btn {
+    width: 100% !important;
+    height: 40px !important;
+    justify-content: center !important;
+  }
+
+  /* ── Module 7: Tables & QR Codes Responsive Styles ── */
+  #add-table-btn {
+    width: 100% !important;
+    height: 42px !important;
+    justify-content: center !important;
+  }
+
+  .floor-tabs {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    flex-wrap: nowrap !important;
+    padding-bottom: 4px !important;
+  }
+
+  .floor-tab {
+    flex-shrink: 0 !important;
+    white-space: nowrap !important;
+  }
+
+  #open-floor-plan-btn {
+    width: 100% !important;
+    justify-content: center !important;
+    height: 38px !important;
+  }
+
+  /* Table Modal (Create/Edit Table) */
+  #table-modal .modal {
+    width: 95vw !important;
+    max-width: 95vw !important;
+    max-height: 92vh !important;
+    margin: 14px auto !important;
+    display: flex !important;
+    flex-direction: column !important;
+    border-radius: 12px !important;
+  }
+
+  #table-modal .modal-body {
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    padding: 14px !important;
+    max-height: calc(92vh - 120px) !important;
+  }
+
+  #table-modal .modal-foot {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 10px !important;
+    padding: 12px 14px !important;
+  }
+
+  #table-modal .modal-foot .btn {
+    width: 100% !important;
+    height: 40px !important;
+    justify-content: center !important;
+  }
+
+  /* QR Modal (Placard & Preview) */
+  #qr-modal .modal {
+    width: 95vw !important;
+    max-width: 95vw !important;
+    max-height: 92vh !important;
+    margin: 14px auto !important;
+    display: flex !important;
+    flex-direction: column !important;
+    border-radius: 12px !important;
+  }
+
+  #qr-modal .modal-body {
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    padding: 14px !important;
+    max-height: calc(92vh - 120px) !important;
+  }
+
+  .qr-card-preview img {
+    max-width: 60vw !important;
+    max-height: 60vw !important;
+    width: auto !important;
+    height: auto !important;
+  }
+
+  .qr-url-box {
+    flex-direction: column !important;
+    gap: 8px !important;
+  }
+
+  .qr-url-box input {
+    width: 100% !important;
+    box-sizing: border-box !important;
+  }
+
+  #qr-copy-btn {
+    width: 100% !important;
+    height: 38px !important;
+  }
+
+  #qr-modal .modal-foot {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 10px !important;
+    padding: 12px 14px !important;
+  }
+
+  #qr-modal .modal-foot .btn {
+    width: 100% !important;
+    height: 40px !important;
+    justify-content: center !important;
+  }
+
+  /* Floor Plan Modal on Mobile */
+  .modal-floor-plan {
+    width: 98vw !important;
+    max-width: 98vw !important;
+    height: 94vh !important;
+    max-height: 94vh !important;
+    margin: 6px auto !important;
+    border-radius: 10px !important;
+  }
+
+  .fp-toolbar {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    flex-wrap: nowrap !important;
+    padding: 8px 10px !important;
+    gap: 8px !important;
+  }
+
+  .fp-foot {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 8px !important;
+    padding: 10px 14px !important;
+  }
+
+  .fp-foot .btn {
+    width: 100% !important;
+  }
+
+  /* ── Module 8: Smart Ordering Responsive Styles ── */
+  /* Generate QR page */
+  .business-hero-card {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    padding: 18px 16px !important;
+    gap: 12px !important;
+  }
+
+  .smart-ordering-grid {
+    grid-template-columns: 1fr !important;
+    gap: 16px !important;
+  }
+
+  .mode-select-box,
+  .qr-preview-container {
+    padding: 18px 16px !important;
+  }
+
+  .qr-card-placard {
+    max-width: 100% !important;
+    padding: 20px 16px !important;
+  }
+
+  .qr-actions-bar {
+    max-width: 100% !important;
+  }
+
+  .url-input-group {
+    flex-direction: column !important;
+    gap: 8px !important;
+  }
+
+  .url-input-group input {
+    width: 100% !important;
+    box-sizing: border-box !important;
+  }
+
+  .url-input-group button {
+    width: 100% !important;
+    height: 40px !important;
+  }
+
+  /* Banner Image page */
+  .banners-container {
+    gap: 16px !important;
+  }
+
+  .summary-grid {
+    grid-template-columns: 1fr !important;
+    gap: 10px !important;
+  }
+
+  .upload-card {
+    padding: 18px 14px !important;
+  }
+
+  .upload-grid {
+    grid-template-columns: 1fr !important;
+    gap: 16px !important;
+  }
+
+  .tabs-bar {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 10px !important;
+  }
+
+  .tabs-group {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    width: 100% !important;
+  }
+
+  .tab-btn {
+    white-space: nowrap !important;
+  }
+
+  .image-grid {
+    grid-template-columns: 1fr !important;
+    gap: 14px !important;
+  }
+
+  /* Smart Ordering Config page */
+  .config-container {
+    max-width: 100% !important;
+    gap: 16px !important;
+  }
+
+  .config-card {
+    padding: 18px 14px !important;
+  }
+
+  .config-form-section {
+    grid-template-columns: 1fr !important;
+    gap: 18px !important;
+  }
+
+  .color-picker-row {
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+  }
+
+  .palette-swatches {
+    margin-left: 0 !important;
+    width: 100% !important;
+  }
+
+  .preview-phone-card {
+    position: static !important;
+    padding: 18px 14px !important;
+  }
+
+  .config-card-actions {
+    flex-direction: column !important;
+  }
+
+  .config-card-actions button {
+    width: 100% !important;
+    height: 44px !important;
+  }
+
+  /* ── Module 9: Customers & View Credits Responsive Styles ── */
+  /* Customers page */
+  .switch-container {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: 12px !important;
+    padding: 14px !important;
+  }
+
+  .switch-info {
+    max-width: 100% !important;
+  }
+
+  .toggle-switch {
+    align-self: flex-start !important;
+  }
+
+  .field > div {
+    flex-wrap: wrap !important;
+  }
+
+  #input-base-url,
+  #input-signup-url {
+    max-width: 100% !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
+    flex: 1 1 100% !important;
+  }
+
+  #btn-save-settings,
+  #btn-copy-signup-url {
+    width: 100% !important;
+    flex: 1 1 100% !important;
+    height: 42px !important;
+    justify-content: center !important;
+  }
+
+  /* Customer Credits page */
+  .page-head-actions {
+    width: 100% !important;
+    margin-top: 6px !important;
+  }
+
+  .page-head-actions .btn {
+    width: 100% !important;
+    justify-content: center !important;
+    height: 40px !important;
+  }
+
+  .card-head > div {
+    width: 100% !important;
+    flex-wrap: wrap !important;
+  }
+
+  .card-head .search-box {
+    width: 100% !important;
+    flex: 1 1 100% !important;
+  }
+
+  .card-head .search-box input {
+    width: 100% !important;
+    box-sizing: border-box !important;
+  }
+
+  #btn-refresh {
+    width: 100% !important;
+    justify-content: center !important;
+    height: 38px !important;
+  }
+
+  #table-host {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+  }
+
+  #table-host table {
+    min-width: 580px !important;
+  }
+
+  /* ── Module 10: Coupon Management Responsive Styles ── */
+  #btn-add-coupon {
+    width: 100% !important;
+    height: 42px !important;
+    justify-content: center !important;
+  }
+
+  .toolbar-filters {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    width: 100% !important;
+    gap: 8px !important;
+  }
+
+  .toolbar-filters select.filter-select {
+    width: 100% !important;
+    min-width: 0 !important;
+    height: 38px !important;
+    box-sizing: border-box !important;
+  }
+
+  .toolbar-filters .search-box {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+  }
+
+  .toolbar-filters .search-box input {
+    width: 100% !important;
+    box-sizing: border-box !important;
+  }
+
+  #coupon-modal .modal,
+  #coupon-modal .modal.modal-wide {
+    width: 95vw !important;
+    max-width: 95vw !important;
+    max-height: 92vh !important;
+    margin: 10px auto !important;
+    border-radius: 14px !important;
+    display: flex !important;
+    flex-direction: column !important;
+  }
+
+  #coupon-modal .modal-body {
+    max-height: calc(92vh - 125px) !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    padding: 16px !important;
+  }
+
+  #coupon-modal .field-row {
+    display: grid !important;
+    grid-template-columns: 1fr !important;
+    gap: 10px !important;
+    margin-bottom: 12px !important;
+  }
+
+  #coupon-modal .code-input-wrap {
+    display: flex !important;
+    gap: 8px !important;
+    align-items: stretch !important;
+  }
+
+  #coupon-modal .code-input-wrap input {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+  }
+
+  #coupon-modal #btn-generate-code {
+    flex-shrink: 0 !important;
+    white-space: nowrap !important;
+    padding: 0 14px !important;
+  }
+
+  #coupon-modal .modal-foot {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 8px !important;
+    padding: 14px 16px !important;
+  }
+
+  #coupon-modal .modal-foot .btn {
+    width: 100% !important;
+    height: 42px !important;
+    justify-content: center !important;
+  }
+
+  /* ── Module 11: Category Management Responsive Styles ── */
+  #category-modal .modal {
+    width: 95vw !important;
+    max-width: 480px !important;
+    margin: 10px auto !important;
+    border-radius: 14px !important;
+  }
+
+  #category-modal .modal-body {
+    max-height: calc(88vh - 125px) !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    padding: 16px !important;
+  }
+
+  #category-modal .modal-foot {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 8px !important;
+    padding: 14px 16px !important;
+  }
+
+  #category-modal .modal-foot .btn {
+    width: 100% !important;
+    height: 42px !important;
+    justify-content: center !important;
+  }
+
+  /* ── Module 12: Product Inventory Responsive Styles ── */
+  .head-actions {
+    width: 100% !important;
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 8px !important;
+    margin-top: 8px !important;
+  }
+
+  .head-actions .btn {
+    width: 100% !important;
+    height: 40px !important;
+    justify-content: center !important;
+    font-size: 13px !important;
+  }
+
+  .category-filter-box {
+    width: 100% !important;
+  }
+
+  .category-filter-box #category-filter {
+    width: 100% !important;
+    box-sizing: border-box !important;
+    height: 38px !important;
+  }
+
+  .card-head div[style*="gap:10px"],
+  .card-head div[style*="gap: 10px"] {
+    flex-direction: column !important;
+    width: 100% !important;
+    gap: 8px !important;
+  }
+
+  .table-wrap {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    width: 100% !important;
+  }
+
+  .table-wrap table {
+    min-width: 760px !important;
+  }
+
+  #product-modal .modal,
+  #product-modal .modal.modal-wide {
+    width: 95vw !important;
+    max-width: 95vw !important;
+    max-height: 92vh !important;
+    margin: 10px auto !important;
+    border-radius: 14px !important;
+    display: flex !important;
+    flex-direction: column !important;
+  }
+
+  #product-modal .modal-body {
+    max-height: calc(92vh - 125px) !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    padding: 16px !important;
+  }
+
+  #product-modal .type-picker {
+    grid-template-columns: 1fr !important;
+    gap: 8px !important;
+  }
+
+  #product-fields .field-row {
+    display: grid !important;
+    grid-template-columns: 1fr !important;
+    gap: 10px !important;
+    margin-bottom: 12px !important;
+  }
+
+  .mod-row {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 8px !important;
+    padding: 10px !important;
+    background: #f8fafc !important;
+    border: 1px solid #e2e8f0 !important;
+    border-radius: 8px !important;
+    margin-bottom: 8px !important;
+  }
+
+  .mod-row input {
+    width: 100% !important;
+    box-sizing: border-box !important;
+  }
+
+  .mod-row button {
+    align-self: flex-end !important;
+  }
+
+  #product-modal .modal-foot {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 8px !important;
+    padding: 14px 16px !important;
+  }
+
+  #product-modal .modal-foot .btn {
+    width: 100% !important;
+    height: 42px !important;
+    justify-content: center !important;
+  }
+
+  #bulk-type-modal .modal {
+    width: 95vw !important;
+    max-width: 440px !important;
+    margin: 10px auto !important;
+    border-radius: 14px !important;
+  }
+
+  #bulk-modal .modal.modal-full {
+    width: 98vw !important;
+    max-width: 98vw !important;
+    height: 95vh !important;
+    max-height: 95vh !important;
+    margin: 5px auto !important;
+    display: flex !important;
+    flex-direction: column !important;
+    border-radius: 14px !important;
+    overflow: hidden !important;
+  }
+
+  #bulk-modal .bulk-body {
+    flex: 1 !important;
+    overflow-y: auto !important;
+    padding: 12px !important;
+  }
+
+  #bulk-modal .bulk-toolbar {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 8px !important;
+  }
+
+  #bulk-modal .bulk-toolbar-actions {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 8px !important;
+    width: 100% !important;
+  }
+
+  #bulk-modal .bulk-toolbar-actions .btn {
+    width: 100% !important;
+    justify-content: center !important;
+  }
+
+  #bulk-modal .bulk-rows {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    width: 100% !important;
+    padding-bottom: 10px !important;
+  }
+
+  #bulk-modal .modal-foot {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 8px !important;
+    padding: 12px 14px !important;
+  }
+
+  #bulk-modal .modal-foot .btn {
+    width: 100% !important;
+    height: 42px !important;
+    justify-content: center !important;
+  }
+
+  #bulk-validation-modal .modal {
+    width: 95vw !important;
+    max-width: 480px !important;
+    margin: 10px auto !important;
+    border-radius: 14px !important;
+  }
+
+  #bulk-validation-modal .modal-foot button {
+    width: 100% !important;
+    height: 42px !important;
+    justify-content: center !important;
+  }
+
+  /* ── Module 13: Printers Responsive Styles ── */
+  #printer-modal .modal {
+    width: 95vw !important;
+    max-width: 640px !important;
+    max-height: 92vh !important;
+    margin: 10px auto !important;
+    border-radius: 14px !important;
+    display: flex !important;
+    flex-direction: column !important;
+  }
+
+  #printer-modal .modal-body {
+    max-height: calc(92vh - 125px) !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    padding: 16px !important;
+  }
+
+  #printer-modal .field-row {
+    display: grid !important;
+    grid-template-columns: 1fr !important;
+    gap: 10px !important;
+  }
+
+  #printer-modal #network-fields {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 10px !important;
+  }
+
+  #printer-modal #network-fields .field {
+    width: 100% !important;
+    flex: none !important;
+  }
+
+  #printer-modal .checkbox-card {
+    padding: 12px 14px !important;
+  }
+
+  #printer-modal .modal-foot {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 8px !important;
+    padding: 14px 16px !important;
+  }
+
+  #printer-modal .modal-foot .btn {
+    width: 100% !important;
+    height: 42px !important;
+    justify-content: center !important;
+  }
+
+  /* ── Module 14: Printer Groups Responsive Styles ── */
+  #printer-group-modal .modal {
+    width: 95vw !important;
+    max-width: 580px !important;
+    max-height: 92vh !important;
+    margin: 10px auto !important;
+    border-radius: 14px !important;
+    display: flex !important;
+    flex-direction: column !important;
+  }
+
+  #printer-group-modal .modal-body {
+    max-height: calc(92vh - 125px) !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    padding: 16px !important;
+  }
+
+  .assignment-type-group {
+    grid-template-columns: 1fr !important;
+    gap: 8px !important;
+  }
+
+  .picker-toolbar {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 8px !important;
+  }
+
+  .picker-actions {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 6px !important;
+    width: 100% !important;
+  }
+
+  .picker-btn {
+    width: 100% !important;
+    text-align: center !important;
+    height: 32px !important;
+  }
+
+  .picker-list {
+    max-height: 200px !important;
+  }
+
+  .item-tags-cell {
+    max-width: 240px !important;
+  }
+
+  #printer-group-modal .modal-foot {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 8px !important;
+    padding: 14px 16px !important;
+  }
+
+  #printer-group-modal .modal-foot .btn {
+    width: 100% !important;
+    height: 42px !important;
+    justify-content: center !important;
+  }
+
+  /* ── Module 15: Terminal Management Responsive Styles ── */
+  #terminal-modal .modal {
+    width: 95vw !important;
+    max-width: 480px !important;
+    margin: 10px auto !important;
+    border-radius: 14px !important;
+  }
+
+  #terminal-modal .modal-body {
+    max-height: calc(88vh - 125px) !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    padding: 16px !important;
+  }
+
+  #terminal-modal .field-row {
+    display: grid !important;
+    grid-template-columns: 1fr !important;
+    gap: 10px !important;
+  }
+
+  #terminal-modal .modal-foot {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 8px !important;
+    padding: 14px 16px !important;
+  }
+
+  #terminal-modal .modal-foot .btn {
+    width: 100% !important;
+    height: 42px !important;
+    justify-content: center !important;
+  }
+
+  /* ── Module 16: Users Responsive Styles ── */
+  #user-modal .modal {
+    width: 95vw !important;
+    max-width: 480px !important;
+    margin: 10px auto !important;
+    border-radius: 14px !important;
+  }
+
+  #user-modal .modal-body {
+    max-height: calc(88vh - 125px) !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    padding: 16px !important;
+  }
+
+  #user-modal .modal-foot {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 8px !important;
+    padding: 14px 16px !important;
+  }
+
+  #user-modal .modal-foot .btn {
+    width: 100% !important;
+    height: 42px !important;
+    justify-content: center !important;
+  }
+
+  /* ── Common Pagination & Actions on Mobile ── */
+  #pagination-host {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 6px !important;
+    justify-content: center !important;
+    padding: 12px 10px !important;
+  }
+
+  .pagination-info {
+    width: 100% !important;
+    text-align: center !important;
+    margin-bottom: 6px !important;
   }
 }
 

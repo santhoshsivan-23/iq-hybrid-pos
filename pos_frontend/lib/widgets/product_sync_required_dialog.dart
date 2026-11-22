@@ -61,11 +61,13 @@ Future<ProductSyncGateResult> checkProductSyncBeforeProceeding(
 class ProductSyncRequiredDialog extends StatefulWidget {
   final int pendingCount;
   final String? message;
+  final List<int>? pendingProductIds;
 
   const ProductSyncRequiredDialog({
     super.key,
     this.pendingCount = 0,
     this.message,
+    this.pendingProductIds,
   });
 
   @override
@@ -85,7 +87,9 @@ class _ProductSyncRequiredDialogState extends State<ProductSyncRequiredDialog> {
     });
 
     // Incremental synchronization: fetches only newly added/updated products and images
-    final ok = await ProductCatalog.instance.syncPendingUpdates();
+    final ok = widget.pendingProductIds != null && widget.pendingProductIds!.isNotEmpty
+        ? await ProductCatalog.instance.syncUpdatedProducts(widget.pendingProductIds!)
+        : await ProductCatalog.instance.syncPendingUpdates();
     if (!mounted) return;
 
     if (ok) {
@@ -94,7 +98,7 @@ class _ProductSyncRequiredDialogState extends State<ProductSyncRequiredDialog> {
       setState(() {
         _syncing = false;
         _error = ProductCatalog.instance.lastError ??
-            'Failed to synchronize products. Please check your connection and try again.';
+            'Failed to synchronize product. Please check your connection and try again.';
       });
     }
   }
@@ -280,7 +284,7 @@ class _ProductSyncRequiredDialogState extends State<ProductSyncRequiredDialog> {
                               color: Colors.white,
                             ),
                       label: Text(
-                        _syncing ? 'Updating…' : 'Update Products',
+                        _syncing ? 'Updating…' : 'Update Product',
                         style: GoogleFonts.inter(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w700,

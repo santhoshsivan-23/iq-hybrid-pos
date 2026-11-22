@@ -54,7 +54,7 @@ const COMPLETED = 'Completed';
  * Order counts additionally exclude cancelled orders but keep open ones,
  * so "Total Orders" reflects everything taken in that day.
  */
-async function fetchTotals(startDateTime, endDateTime) {
+async function fetchTotals(startDateTime, endDateTime, businessId) {
   const [rows] = await db.execute(
     `SELECT
        COUNT(*)                                                                  AS total_orders,
@@ -79,8 +79,8 @@ async function fetchTotals(startDateTime, endDateTime) {
          END
        ), 0) AS total_tax
      FROM orders
-     WHERE created_at >= ? AND created_at <= ?`,
-    [COMPLETED, COMPLETED, COMPLETED, COMPLETED, COMPLETED, startDateTime, endDateTime]
+     WHERE business_id = ? AND created_at >= ? AND created_at <= ?`,
+    [COMPLETED, COMPLETED, COMPLETED, COMPLETED, COMPLETED, businessId, startDateTime, endDateTime]
   );
 
   const row = rows[0] || {};
@@ -103,7 +103,7 @@ async function fetchTotals(startDateTime, endDateTime) {
 }
 
 /** Best-selling product (by units) in a window, with its image for the UI. */
-async function fetchTopProduct(startDateTime, endDateTime) {
+async function fetchTopProduct(startDateTime, endDateTime, businessId) {
   const [rows] = await db.execute(
     `SELECT
        oi.product_name,
@@ -113,13 +113,13 @@ async function fetchTopProduct(startDateTime, endDateTime) {
      FROM order_items oi
      JOIN orders o        ON o.id = oi.order_id
      LEFT JOIN products p ON p.id = oi.product_id
-     WHERE o.created_at >= ? AND o.created_at <= ?
+     WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
        AND o.order_status = ?
      GROUP BY oi.product_name
      HAVING quantity > 0
      ORDER BY quantity DESC, revenue DESC
      LIMIT 1`,
-    [startDateTime, endDateTime, COMPLETED]
+    [businessId, startDateTime, endDateTime, COMPLETED]
   );
 
   if (rows.length === 0) return null;
@@ -139,6 +139,11 @@ async function fetchTopProduct(startDateTime, endDateTime) {
 // with the previous day's equivalents that drive the trend badges.
 async function getSummary(req, res) {
   try {
+    const businessId = req.businessId;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const day = parseDate(req.query.date);
     const dayStr = formatDate(day);
 
@@ -147,9 +152,9 @@ async function getSummary(req, res) {
     const prevDayStr = formatDate(prevDay);
 
     const [current, previous, topProduct] = await Promise.all([
-      fetchTotals(`${dayStr} 00:00:00`, `${dayStr} 23:59:59`),
-      fetchTotals(`${prevDayStr} 00:00:00`, `${prevDayStr} 23:59:59`),
-      fetchTopProduct(`${dayStr} 00:00:00`, `${dayStr} 23:59:59`),
+      fetchTotals(`${dayStr} 00:00:00`, `${dayStr} 23:59:59`, businessId),
+      fetchTotals(`${prevDayStr} 00:00:00`, `${prevDayStr} 23:59:59`, businessId),
+      fetchTopProduct(`${dayStr} 00:00:00`, `${dayStr} 23:59:59`, businessId),
     ]);
 
     // Share of gross sales given away as discount, and the blended tax rate
@@ -163,6 +168,7 @@ async function getSummary(req, res) {
 
     return res.status(200).json({
       success: true,
+      business_id: businessId,
       date: dayStr,
       summary: {
         ...current,
@@ -198,6 +204,11 @@ async function getSummary(req, res) {
 // weekly → one point per week (Mon–Sun) for the last `points` weeks.
 async function getSalesTrend(req, res) {
   try {
+    const businessId = req.businessId;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const mode = req.query.mode === 'weekly' ? 'weekly' : 'daily';
     const points = Math.min(30, Math.max(2, int(req.query.points) || 7));
     const end = parseDate(req.query.end);
@@ -246,10 +257,10 @@ async function getSalesTrend(req, res) {
          COALESCE(SUM(GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0))), 0) AS revenue,
          COALESCE(SUM(GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0))), 0) AS sales
        FROM orders
-       WHERE created_at >= ? AND created_at <= ?
+       WHERE business_id = ? AND created_at >= ? AND created_at <= ?
          AND order_status = ?
        GROUP BY DATE(created_at)`,
-      [rangeStart, rangeEnd, COMPLETED]
+      [businessId, rangeStart, rangeEnd, COMPLETED]
     );
 
     const byDate = {};
@@ -295,6 +306,7 @@ async function getSalesTrend(req, res) {
 
     return res.status(200).json({
       success: true,
+      business_id: businessId,
       mode,
       points: series.length,
       total_revenue: round2(totalRevenue),
@@ -317,6 +329,11 @@ async function getSalesTrend(req, res) {
 // period so the list can show a growth badge.
 async function getTopProducts(req, res) {
   try {
+    const businessId = req.businessId;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const limit = Math.min(20, Math.max(1, int(req.query.limit) || 5));
     const period = ['today', 'week', 'month', 'all'].includes(req.query.period)
       ? req.query.period
@@ -345,13 +362,13 @@ async function getTopProducts(req, res) {
        FROM order_items oi
        JOIN orders o        ON o.id = oi.order_id
        LEFT JOIN products p ON p.id = oi.product_id
-       WHERE o.created_at >= ? AND o.created_at <= ?
+       WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
          AND o.order_status = ?
        GROUP BY oi.product_name
        HAVING quantity > 0
        ORDER BY quantity DESC, revenue DESC
        LIMIT ${limit}`,
-      [startDateTime, endDateTime, COMPLETED]
+      [businessId, startDateTime, endDateTime, COMPLETED]
     );
 
     // Previous-period revenue for the same products, for the growth badge.
@@ -361,10 +378,10 @@ async function getTopProducts(req, res) {
          COALESCE(SUM(GREATEST(0, COALESCE(oi.total, oi.quantity * oi.price) - (COALESCE(oi.refunded_quantity, 0) * oi.price))), 0) AS revenue
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
-       WHERE o.created_at >= ? AND o.created_at <= ?
+       WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
          AND o.order_status = ?
        GROUP BY oi.product_name`,
-      [`${formatDate(prevStart)} 00:00:00`, `${formatDate(prevEnd)} 23:59:59`, COMPLETED]
+      [businessId, `${formatDate(prevStart)} 00:00:00`, `${formatDate(prevEnd)} 23:59:59`, COMPLETED]
     );
 
     const prevByName = {};
@@ -383,6 +400,7 @@ async function getTopProducts(req, res) {
 
     return res.status(200).json({
       success: true,
+      business_id: businessId,
       period,
       start_date: formatDate(start),
       end_date: formatDate(today),
@@ -403,12 +421,17 @@ async function getTopProducts(req, res) {
 // Server-side pagination: only the requested slice leaves the database.
 async function getRecentOrders(req, res) {
   try {
+    const businessId = req.businessId;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const page = Math.max(1, int(req.query.page) || 1);
     const limit = Math.min(100, Math.max(1, int(req.query.limit) || 10));
     const offset = (page - 1) * limit;
 
-    const where = [];
-    const params = [];
+    const where = ['o.business_id = ?'];
+    const params = [businessId];
 
     const status = req.query.status;
     if (status && ['Pending', 'KitchenIn', 'Completed', 'Cancelled', 'Canceled'].includes(status)) {
@@ -416,7 +439,7 @@ async function getRecentOrders(req, res) {
       params.push(status === 'Canceled' ? 'Cancelled' : status);
     }
 
-    const whereSql = where.length > 0 ? ` WHERE ${where.join(' AND ')}` : '';
+    const whereSql = ` WHERE ${where.join(' AND ')}`;
 
     const [countRows] = await db.execute(
       `SELECT COUNT(*) AS total FROM orders o${whereSql}`,
@@ -453,6 +476,7 @@ async function getRecentOrders(req, res) {
 
     return res.status(200).json({
       success: true,
+      business_id: businessId,
       orders,
       pagination: {
         total,
@@ -488,6 +512,11 @@ const CATEGORY_CHART_COLORS = [
 
 async function getCategorySales(req, res) {
   try {
+    const businessId = req.businessId;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const day = parseDate(req.query.date);
     const dayStr = formatDate(day);
     const startDateTime = `${dayStr} 00:00:00`;
@@ -504,13 +533,13 @@ async function getCategorySales(req, res) {
        JOIN orders o ON o.id = oi.order_id
        LEFT JOIN products p ON (oi.product_id IS NOT NULL AND oi.product_id = p.id) OR (oi.product_name = p.name)
        LEFT JOIN categories c ON p.category_id = c.id
-       WHERE o.created_at >= ? AND o.created_at <= ?
+       WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
          AND (o.order_status = 'Completed' OR o.payment_status = 'Paid')
          AND o.order_status NOT IN ('Cancelled', 'Canceled')
        GROUP BY COALESCE(c.id, 0), COALESCE(c.name, 'General')
        HAVING sales_amount > 0
        ORDER BY sales_amount DESC`,
-      [startDateTime, endDateTime]
+      [businessId, startDateTime, endDateTime]
     );
 
     const totalSales = rows.reduce((sum, r) => sum + num(r.sales_amount), 0);
@@ -531,6 +560,7 @@ async function getCategorySales(req, res) {
 
     return res.status(200).json({
       success: true,
+      business_id: businessId,
       date: dayStr,
       total_sales: round2(totalSales),
       categories,
@@ -543,6 +573,7 @@ async function getCategorySales(req, res) {
     });
   }
 }
+
 
 module.exports = {
   getSummary,

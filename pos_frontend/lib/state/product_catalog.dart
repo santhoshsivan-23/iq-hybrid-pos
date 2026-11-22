@@ -10,6 +10,7 @@ import '../models/product_model.dart';
 import '../services/auth_service.dart';
 import '../services/image_sync_service.dart';
 import '../services/product_lookup_service.dart';
+import '../services/product_service.dart';
 import '../services/terminal_service.dart';
 
 // ══════════════════════════════════════════════════════
@@ -155,6 +156,7 @@ class ProductCatalog extends ChangeNotifier {
   DateTime? get lastSyncedAt => _lastSyncedAt;
 
   ProductModel? productById(int id) => _byId[id];
+  ProductModel? findById(int id) => _byId[id];
 
   /// The business whose catalogue is loaded. Empty before the first load.
   String get businessId => _businessId;
@@ -273,8 +275,75 @@ class ProductCatalog extends ChangeNotifier {
   }
 
   /// Explicit alias for incremental delta synchronization (used by the
-  /// "Update Products" button when pending updates are detected).
+  /// "Update Product" button when pending updates are detected).
   Future<bool> syncPendingUpdates() => refresh(forceFull: false);
+
+  /// Synchronizes ONLY a single updated product and its image from the Admin Panel,
+  /// preserving all other locally stored products and SQLite data.
+  Future<bool> syncUpdatedProduct(int productId) => syncUpdatedProducts([productId]);
+
+  /// Synchronizes ONLY the specified updated product(s) and their images from the
+  /// Admin Panel without triggering a complete product catalogue sync,
+  /// preserving existing locally stored products and SQLite data.
+  Future<bool> syncUpdatedProducts([List<int>? productIds]) async {
+    _businessId = await resolveBusinessId();
+    final bizId = _businessId;
+
+    if (productIds != null && productIds.isNotEmpty) {
+      try {
+        final List<ProductModel> updatedProducts = [];
+        for (final id in productIds) {
+          final prod = await ProductService.instance.getProduct(id, businessId: bizId);
+          if (prod != null) {
+            updatedProducts.add(prod);
+          }
+        }
+
+        if (updatedProducts.isNotEmpty) {
+          // Sync images ONLY for these updated products into local storage
+          final existingById = {for (final p in _products) p.id: p};
+          List<ProductModel> enriched = updatedProducts;
+          try {
+            enriched = await ImageSyncService.instance.syncDeltaImages(
+              upsertedProducts: updatedProducts,
+              deletedProductIds: const [],
+              existingById: existingById,
+            );
+          } catch (e) {
+            debugPrint('Image sync error for updated products: $e');
+          }
+
+          // Upsert ONLY these updated products into local SQLite
+          await repository.saveProducts(bizId, enriched);
+
+          // Reload from SQLite cache to preserve all other products
+          final cached = await repository.loadFromCache(bizId);
+          if (cached.isNotEmpty) {
+            _publish(
+              products: cached.products,
+              categories: cached.categories,
+              syncedAt: DateTime.now(),
+            );
+          }
+
+          // Acknowledge sync on backend for these product IDs
+          await ProductService.instance.acknowledgeSync(
+            productIds: productIds,
+            businessId: bizId,
+          );
+
+          ProductLookupService.instance.clearCache();
+          notifyListeners();
+          return true;
+        }
+      } catch (e) {
+        debugPrint('syncUpdatedProducts failed: $e');
+      }
+    }
+
+    // Fallback to incremental delta sync (which also syncs only changed products and images)
+    return syncPendingUpdates();
+  }
 
   Future<bool> _sync({bool forceFull = false}) async {
     _isRefreshing = true;

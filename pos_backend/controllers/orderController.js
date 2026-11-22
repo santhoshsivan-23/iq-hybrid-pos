@@ -32,13 +32,19 @@ function attachRefundSummaries(orders) {
 }
 
 // Helper to generate unique order number (e.g. ORD-839201)
-async function generateOrderNumber(runner = db) {
+async function generateOrderNumber(runner = db, businessId = null) {
   let unique = false;
   let orderNumber = '';
 
   while (!unique) {
     const candidate = 'ORD-' + Math.floor(100000 + Math.random() * 900000);
-    const [rows] = await runner.execute('SELECT id FROM orders WHERE order_number = ?', [candidate]);
+    let sql = 'SELECT id FROM orders WHERE order_number = ?';
+    const params = [candidate];
+    if (businessId) {
+      sql += ' AND business_id = ?';
+      params.push(businessId);
+    }
+    const [rows] = await runner.execute(sql, params);
     if (rows.length === 0) {
       orderNumber = candidate;
       unique = true;
@@ -1703,14 +1709,14 @@ async function getOrders(req, res) {
 // GET /api/orders/stats - Summary Counts for Cards
 async function getOrderStats(req, res) {
   try {
-    const resolvedBizId = (req.user && req.user.business_id)
-      ? String(req.user.business_id).trim()
-      : (req.query?.business_id ? String(req.query.business_id).trim() : (req.headers && req.headers['x-business-id'] ? String(req.headers['x-business-id']).trim() : null));
+    const resolvedBizId = req.businessId || (req.user && req.user.business_id) || req.query?.business_id;
+    if (!resolvedBizId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
 
-    const hasBiz = Boolean(resolvedBizId && resolvedBizId !== 'all');
-    const where = hasBiz ? ' WHERE business_id = ?' : '';
-    const params = hasBiz ? [resolvedBizId] : [];
-    const andWhere = (extra) => hasBiz ? ` WHERE business_id = ? AND (${extra})` : ` WHERE ${extra}`;
+    const where = ' WHERE business_id = ?';
+    const params = [resolvedBizId];
+    const andWhere = (extra) => ` WHERE business_id = ? AND (${extra})`;
 
     const [allRes] = await db.execute(`SELECT COUNT(*) as cnt FROM orders${where}`, params);
     const [compRes] = await db.execute(`SELECT COUNT(*) as cnt FROM orders${andWhere('order_status = "Completed"')}`, params);
@@ -1720,6 +1726,7 @@ async function getOrderStats(req, res) {
 
     return res.status(200).json({
       success: true,
+      business_id: resolvedBizId,
       stats: {
         all: allRes[0].cnt,
         completed: compRes[0].cnt,
@@ -1740,16 +1747,13 @@ async function getOrderStats(req, res) {
 // DELETE /api/orders/cancelled - Delete all cancelled orders permanently
 async function deleteCancelledOrders(req, res) {
   try {
-    const resolvedBizId = (req.user && req.user.business_id)
-      ? String(req.user.business_id).trim()
-      : (req.query?.business_id ? String(req.query.business_id).trim() : (req.headers && req.headers['x-business-id'] ? String(req.headers['x-business-id']).trim() : null));
-
-    let sql = 'SELECT id FROM orders WHERE order_status IN ("Cancelled", "Canceled")';
-    const params = [];
-    if (resolvedBizId && resolvedBizId !== 'all') {
-      sql += ' AND business_id = ?';
-      params.push(resolvedBizId);
+    const resolvedBizId = req.businessId || (req.user && req.user.business_id) || req.query?.business_id;
+    if (!resolvedBizId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
+
+    let sql = 'SELECT id FROM orders WHERE order_status IN ("Cancelled", "Canceled") AND business_id = ?';
+    const params = [resolvedBizId];
 
     const [cancOrders] = await db.execute(sql, params);
     if (cancOrders.length === 0) {
@@ -1762,7 +1766,7 @@ async function deleteCancelledOrders(req, res) {
 
     const ids = cancOrders.map((o) => o.id);
     await db.query('DELETE FROM order_items WHERE order_id IN (?)', [ids]);
-    const [delRes] = await db.query('DELETE FROM orders WHERE id IN (?)', [ids]);
+    const [delRes] = await db.query('DELETE FROM orders WHERE id IN (?) AND business_id = ?', [ids, resolvedBizId]);
 
     return res.status(200).json({
       success: true,
@@ -1791,7 +1795,12 @@ async function deleteOrderById(req, res) {
       });
     }
 
-    const [rows] = await db.execute('SELECT * FROM orders WHERE id = ?', [orderId]);
+    const businessId = req.businessId || req.user?.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
+    const [rows] = await db.execute('SELECT * FROM orders WHERE id = ? AND business_id = ?', [orderId, businessId]);
     if (rows.length === 0) {
       return res.status(404).json({
         success: false,
@@ -1801,13 +1810,12 @@ async function deleteOrderById(req, res) {
 
     const order = rows[0];
     order.pax = parseInt(order.pax || (order.order_type === 'DineIn' ? 1 : 0), 10);
-    const businessId = req.user?.business_id || order.business_id || (await getDefaultBusinessId());
 
     conn = await db.getConnection();
     await conn.beginTransaction();
 
     // 1. Delete associated refund records (child table fk without cascade)
-    await conn.execute('DELETE FROM order_refunds WHERE order_id = ?', [orderId]);
+    await conn.execute('DELETE FROM order_refunds WHERE order_id = ? AND business_id = ?', [orderId, businessId]);
 
     // 2. Delete stock movement logs linked to this order
     await conn.execute('DELETE FROM stock_movements WHERE order_id = ?', [orderId]);
@@ -1818,13 +1826,13 @@ async function deleteOrderById(req, res) {
     // 4. Delete kitchen items and batches
     await conn.execute('DELETE FROM order_kitchen_items WHERE order_id = ?', [orderId]);
     await conn.execute('DELETE FROM kitchen_print_batches WHERE order_id = ?', [orderId]);
-    await conn.execute('DELETE FROM kitchen_tickets WHERE order_id = ?', [orderId]);
+    await conn.execute('DELETE FROM kitchen_tickets WHERE order_id = ? AND business_id = ?', [orderId, businessId]);
 
     // 5. Delete order line items
     await conn.execute('DELETE FROM order_items WHERE order_id = ?', [orderId]);
 
     // 6. Delete the order itself
-    await conn.execute('DELETE FROM orders WHERE id = ?', [orderId]);
+    await conn.execute('DELETE FROM orders WHERE id = ? AND business_id = ?', [orderId, businessId]);
 
     await conn.commit();
 
@@ -2462,7 +2470,7 @@ async function updateOrderStatus(req, res) {
               table_id: ord.table_id,
               order_status: order_status,
               payment_method: ord.payment_method,
-          split_payments: parseSplitPayments(ord.split_payments),
+              split_payments: parseSplitPayments(ord.split_payments),
             });
           }
         }
@@ -2908,12 +2916,17 @@ async function attachKitchenSentItems(orders) {
 async function getOrderById(req, res) {
   try {
     const { id } = req.params;
+    const businessId = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const [rows] = await db.execute(
       `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points
          FROM orders o
          LEFT JOIN customers c ON o.customer_id = c.id
-        WHERE o.id = ?`,
-      [id]
+        WHERE o.id = ? AND o.business_id = ?`,
+      [id, businessId]
     );
 
     if (rows.length === 0) {
@@ -2944,8 +2957,8 @@ async function getOrderById(req, res) {
 
     // Attach refund records if any
     const [refundRows] = await db.execute(
-      'SELECT * FROM order_refunds WHERE order_id = ? ORDER BY created_at DESC',
-      [id]
+      'SELECT * FROM order_refunds WHERE order_id = ? AND business_id = ? ORDER BY created_at DESC',
+      [id, businessId]
     );
     order.refunds = refundRows.map((r) => {
       let rItems = [];
@@ -3457,16 +3470,17 @@ async function getRefundableOrder(req, res) {
       return res.status(400).json({ success: false, message: 'Invalid order ID.' });
     }
 
-    const [orderRows] = await db.execute('SELECT * FROM orders WHERE id = ?', [orderId]);
+    const businessId = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
+    const [orderRows] = await db.execute('SELECT * FROM orders WHERE id = ? AND business_id = ?', [orderId, businessId]);
     if (orderRows.length === 0) {
       return res.status(404).json({ success: false, message: 'Order not found.' });
     }
 
     const order = orderRows[0];
-    const reqBizId = (req.user && req.user.business_id) || req.headers['x-business-id'] || req.query.business_id;
-    if (reqBizId && order.business_id && String(order.business_id).trim() !== String(reqBizId).trim()) {
-      return res.status(403).json({ success: false, message: 'Unauthorized: order belongs to another business.' });
-    }
     await attachCouponDetails([order]);
 
     const [items] = await db.execute(
@@ -3606,13 +3620,18 @@ async function processRefund(req, res) {
       return res.status(400).json({ success: false, message: 'Refund reason is required.' });
     }
 
+    const businessId = req.businessId || req.user?.business_id || req.headers['x-business-id'] || safeBody.business_id || req.query.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     conn = await db.getConnection();
     await conn.beginTransaction();
 
     // 1. Lock the order row
     const [orderRows] = await conn.execute(
-      'SELECT * FROM orders WHERE id = ? FOR UPDATE',
-      [orderId]
+      'SELECT * FROM orders WHERE id = ? AND business_id = ? FOR UPDATE',
+      [orderId, businessId]
     );
 
     if (orderRows.length === 0) {
@@ -3621,11 +3640,6 @@ async function processRefund(req, res) {
     }
 
     const order = orderRows[0];
-    const reqBizId = (req.user && req.user.business_id) || req.headers['x-business-id'] || safeBody.business_id || req.query.business_id;
-    if (reqBizId && order.business_id && String(order.business_id).trim() !== String(reqBizId).trim()) {
-      await conn.rollback();
-      return res.status(403).json({ success: false, message: 'Unauthorized: order belongs to another business.' });
-    }
 
     if (order.order_status !== 'Completed') {
       await conn.rollback();
@@ -3822,9 +3836,6 @@ async function processRefund(req, res) {
     const refundNumber = `RFND-${order.order_number}-${refundIdx}`;
 
     // Attribution
-    const businessId = (req.user && req.user.business_id)
-      ? String(req.user.business_id).trim()
-      : String(order.business_id || (await getDefaultBusinessId())).trim();
 
     const terminal = await resolveTerminal(terminal_id, businessId, conn);
     const termId = terminal?.id ?? (order.terminal_id || null);
@@ -4052,9 +4063,14 @@ async function getOrderRefunds(req, res) {
       return res.status(400).json({ success: false, message: 'Invalid order ID.' });
     }
 
+    const businessId = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const [rows] = await db.execute(
-      'SELECT * FROM order_refunds WHERE order_id = ? ORDER BY created_at DESC',
-      [orderId]
+      'SELECT * FROM order_refunds WHERE order_id = ? AND business_id = ? ORDER BY created_at DESC',
+      [orderId, businessId]
     );
 
     const refunds = rows.map((r) => {

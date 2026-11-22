@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
+import '../services/product_service.dart';
 import '../services/settings_service.dart';
+import '../state/product_catalog.dart';
 import '../utils/currency.dart';
 
 /// Result returned by [PaymentMethodSelectionDialog].
@@ -138,6 +140,9 @@ class _PaymentMethodSelectionDialogState
     extends State<PaymentMethodSelectionDialog> {
   bool _isLoading = true;
   String? _errorMessage;
+  bool _isSyncRequired = false;
+  List<int> _pendingProductIds = const [];
+  bool _isUpdating = false;
   List<Map<String, dynamic>> _methods = const [];
   String? _selectedName;
 
@@ -149,6 +154,37 @@ class _PaymentMethodSelectionDialogState
   void initState() {
     super.initState();
     _loadPosPaymentMethods();
+  }
+
+  Future<void> _handleUpdateProduct() async {
+    if (_isUpdating) return;
+    setState(() {
+      _isUpdating = true;
+    });
+
+    try {
+      final success = await ProductCatalog.instance.syncUpdatedProducts(_pendingProductIds);
+      if (!mounted) return;
+      if (success) {
+        setState(() {
+          _isUpdating = false;
+          _isSyncRequired = false;
+          _errorMessage = null;
+        });
+        await _loadPosPaymentMethods();
+      } else {
+        setState(() {
+          _isUpdating = false;
+          _errorMessage = 'Failed to update product. Please check your connection and try again.';
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isUpdating = false;
+        _errorMessage = 'Error updating product: $e';
+      });
+    }
   }
 
   @override
@@ -212,7 +248,40 @@ class _PaymentMethodSelectionDialogState
     setState(() {
       _isLoading = true;
       _errorMessage = null;
+      _isSyncRequired = false;
     });
+
+    if (widget.preLoadCheck != null) {
+      try {
+        await widget.preLoadCheck!();
+        if (!mounted) return;
+        _isSyncRequired = false;
+      } on ProductSyncRequiredException catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _methods = const [];
+          _selectedName = null;
+          _isLoading = false;
+          _isSyncRequired = true;
+          _pendingProductIds = e.pendingProductIds;
+          _errorMessage = e.message;
+        });
+        return;
+      } catch (e) {
+        if (!mounted) return;
+        final msg = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+        final isSync = msg.toLowerCase().contains('out of sync') ||
+            msg.toLowerCase().contains('updated in the admin panel');
+        setState(() {
+          _methods = const [];
+          _selectedName = null;
+          _isLoading = false;
+          _isSyncRequired = isSync;
+          _errorMessage = msg;
+        });
+        return;
+      }
+    }
 
     if (!forceRefresh &&
         await SettingsService.instance.hasSyncedPaymentMethods(posOnly: true)) {
@@ -728,15 +797,18 @@ class _PaymentMethodSelectionDialogState
         ),
         child: Column(
           children: [
-            const Icon(Icons.wifi_off_rounded,
-                color: Color(0xFFDC2626), size: 28),
+            Icon(
+              _isSyncRequired ? Icons.sync_rounded : Icons.wifi_off_rounded,
+              color: _isSyncRequired ? AppConstants.posGreen : const Color(0xFFDC2626),
+              size: 28,
+            ),
             const SizedBox(height: 10),
             Text(
-              'Could Not Load Payment Types',
+              _isSyncRequired ? 'Product Update Required' : 'Could Not Load Payment Types',
               style: GoogleFonts.inter(
                 fontSize: 14,
                 fontWeight: FontWeight.w700,
-                color: const Color(0xFF991B1B),
+                color: _isSyncRequired ? AppConstants.posTextDark : const Color(0xFF991B1B),
               ),
             ),
             const SizedBox(height: 6),
@@ -745,15 +817,42 @@ class _PaymentMethodSelectionDialogState
               textAlign: TextAlign.center,
               style: GoogleFonts.inter(
                 fontSize: 12.5,
-                color: const Color(0xFFB91C1C),
+                color: _isSyncRequired ? AppConstants.posTextMedium : const Color(0xFFB91C1C),
               ),
             ),
             const SizedBox(height: 12),
-            OutlinedButton.icon(
-              onPressed: () => _loadPosPaymentMethods(forceRefresh: true),
-              icon: const Icon(Icons.refresh_rounded, size: 16),
-              label: const Text('Retry'),
-            ),
+            _isSyncRequired
+                ? ElevatedButton.icon(
+                    onPressed: _isUpdating ? null : _handleUpdateProduct,
+                    icon: _isUpdating
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.sync_rounded, size: 16, color: Colors.white),
+                    label: Text(_isUpdating ? 'Updating…' : 'Update Product'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppConstants.posGreen,
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 10,
+                      ),
+                    ),
+                  )
+                : OutlinedButton.icon(
+                    onPressed: () => _loadPosPaymentMethods(forceRefresh: true),
+                    icon: const Icon(Icons.refresh_rounded, size: 16),
+                    label: const Text('Retry'),
+                  ),
           ],
         ),
       );
@@ -1235,7 +1334,7 @@ class _PaymentMethodSelectionDialogState
               Expanded(
                 flex: 3,
                 child: DropdownButtonFormField<String>(
-                  initialValue: _methods.any((m) => m['name']?.toString() == line.method)
+                  value: _methods.any((m) => m['name']?.toString() == line.method)
                       ? line.method
                       : (_methods.isNotEmpty
                           ? _methods.first['name']?.toString()

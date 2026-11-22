@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
+import 'auth_service.dart';
 
 class AnalyticsService {
   AnalyticsService._();
@@ -14,7 +15,11 @@ class AnalyticsService {
     String? endDate,
   }) async {
     try {
+      final bizId = await AuthService.instance.getBusinessId();
       final queryParams = <String>[];
+      if (bizId != null && bizId.isNotEmpty) {
+        queryParams.add('business_id=${Uri.encodeComponent(bizId)}');
+      }
       if (startDate != null && startDate.isNotEmpty) {
         queryParams.add('start_date=$startDate');
       }
@@ -25,7 +30,8 @@ class AnalyticsService {
       final queryString = queryParams.isNotEmpty ? '?${queryParams.join('&')}' : '';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics$queryString');
 
-      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final headers = await AuthService.instance.getAuthHeaders();
+      final response = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
 
       if (response.statusCode == 200) {
         return jsonDecode(response.body) as Map<String, dynamic>;
@@ -52,21 +58,25 @@ class AnalyticsService {
     String? businessId,
   }) async {
     try {
+      final bizId = (businessId != null && businessId.isNotEmpty)
+          ? businessId
+          : await AuthService.instance.getBusinessId();
       final queryParams = <String>[];
+      if (bizId != null && bizId.isNotEmpty) {
+        queryParams.add('business_id=${Uri.encodeComponent(bizId)}');
+      }
       if (fromDate != null && fromDate.isNotEmpty) {
         queryParams.add('from_date=$fromDate');
       }
       if (toDate != null && toDate.isNotEmpty) {
         queryParams.add('to_date=$toDate');
       }
-      if (businessId != null && businessId.isNotEmpty) {
-        queryParams.add('business_id=$businessId');
-      }
 
       final queryString = queryParams.isNotEmpty ? '?${queryParams.join('&')}' : '';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics/product-analysis$queryString');
 
-      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final headers = await AuthService.instance.getAuthHeaders();
+      final response = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
 
       if (response.statusCode == 200) {
         return jsonDecode(response.body) as Map<String, dynamic>;
@@ -93,21 +103,25 @@ class AnalyticsService {
     String? businessId,
   }) async {
     try {
+      final bizId = (businessId != null && businessId.isNotEmpty)
+          ? businessId
+          : await AuthService.instance.getBusinessId();
       final queryParams = <String>[];
+      if (bizId != null && bizId.isNotEmpty) {
+        queryParams.add('business_id=${Uri.encodeComponent(bizId)}');
+      }
       if (fromDate != null && fromDate.isNotEmpty) {
         queryParams.add('from_date=$fromDate');
       }
       if (toDate != null && toDate.isNotEmpty) {
         queryParams.add('to_date=$toDate');
       }
-      if (businessId != null && businessId.isNotEmpty) {
-        queryParams.add('business_id=$businessId');
-      }
 
       final queryString = queryParams.isNotEmpty ? '?${queryParams.join('&')}' : '';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics/category-analysis$queryString');
 
-      final response = await http.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final headers = await AuthService.instance.getAuthHeaders();
+      final response = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
 
       if (response.statusCode == 200) {
         return jsonDecode(response.body) as Map<String, dynamic>;
@@ -128,8 +142,17 @@ class AnalyticsService {
   /// Seed sample data if database is empty
   Future<Map<String, dynamic>> seedSampleData() async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics/seed');
-      final response = await http.post(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 30));
+      final bizId = await AuthService.instance.getBusinessId();
+      final q = (bizId != null && bizId.isNotEmpty) ? '?business_id=${Uri.encodeComponent(bizId)}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics/seed$q');
+      final headers = await AuthService.instance.getAuthHeaders(isJson: true);
+      final response = await http.post(
+        uri,
+        headers: headers,
+        body: jsonEncode({
+          if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
+        }),
+      ).timeout(const Duration(seconds: 30));
       return jsonDecode(response.body) as Map<String, dynamic>;
     } catch (e) {
       return {
@@ -147,14 +170,14 @@ class AnalyticsService {
     required String endDate,
   }) async {
     try {
+      final bizId = await AuthService.instance.getBusinessId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics/report-jobs');
+      final headers = await AuthService.instance.getAuthHeaders(isJson: true);
       final response = await http.post(
         uri,
-        headers: {
-          ...AppConstants.apiHeaders,
-          'Content-Type': 'application/json',
-        },
+        headers: headers,
         body: jsonEncode({
+          if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
           'start_date': startDate,
           'end_date': endDate,
         }),
@@ -172,10 +195,13 @@ class AnalyticsService {
   /// Poll the status of a specific report job.
   Future<Map<String, dynamic>> getReportJobStatus(String jobId) async {
     try {
+      final bizId = await AuthService.instance.getBusinessId();
+      final q = (bizId != null && bizId.isNotEmpty) ? '?business_id=${Uri.encodeComponent(bizId)}' : '';
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/analytics/report-jobs/$jobId',
+        '${AppConstants.baseUrl}/api/analytics/report-jobs/$jobId$q',
       );
-      final response = await http.get(uri, headers: AppConstants.apiHeaders)
+      final headers = await AuthService.instance.getAuthHeaders();
+      final response = await http.get(uri, headers: headers)
           .timeout(const Duration(seconds: 10));
 
       if (response.statusCode == 200) {
@@ -190,10 +216,13 @@ class AnalyticsService {
   /// Get the most recent report job (for app reopen state restoration).
   Future<Map<String, dynamic>> getLatestReportJob() async {
     try {
+      final bizId = await AuthService.instance.getBusinessId();
+      final q = (bizId != null && bizId.isNotEmpty) ? '?business_id=${Uri.encodeComponent(bizId)}' : '';
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/analytics/report-jobs/latest',
+        '${AppConstants.baseUrl}/api/analytics/report-jobs/latest$q',
       );
-      final response = await http.get(uri, headers: AppConstants.apiHeaders)
+      final headers = await AuthService.instance.getAuthHeaders();
+      final response = await http.get(uri, headers: headers)
           .timeout(const Duration(seconds: 10));
 
       if (response.statusCode == 200) {
@@ -208,10 +237,13 @@ class AnalyticsService {
   /// Download the report PDF as raw bytes.
   Future<List<int>?> downloadReportPdfBytes(String jobId) async {
     try {
+      final bizId = await AuthService.instance.getBusinessId();
+      final q = (bizId != null && bizId.isNotEmpty) ? '?business_id=${Uri.encodeComponent(bizId)}' : '';
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/analytics/report-jobs/$jobId/download',
+        '${AppConstants.baseUrl}/api/analytics/report-jobs/$jobId/download$q',
       );
-      final response = await http.get(uri, headers: AppConstants.apiHeaders)
+      final headers = await AuthService.instance.getAuthHeaders();
+      final response = await http.get(uri, headers: headers)
           .timeout(const Duration(seconds: 60));
 
       if (response.statusCode == 200) {

@@ -71,22 +71,17 @@ export default function Header({
         )}
       </div>
 
-      {/* ── RIGHT: Logged-in Customer Name & Below Headline Texts ── */}
+      {/* ── RIGHT: User Icon (navigates to Account page when clicked) ── */}
       <div className="header-right">
         {customer ? (
           <button
             className="header-profile-btn"
             onClick={onOpenAccount}
             title={`Account: ${customer.name}`}
-            style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
+            style={{ padding: '3px', borderRadius: '50%' }}
           >
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', lineHeight: 1.15 }}>
-              <span className="header-user-name" style={{ fontWeight: 800, fontSize: '13.5px' }}>
-                {customer.name}
-              </span>
-            </div>
             <div className="header-avatar-badge">
-              <HiUser size={15} />
+              <HiUser size={16} />
             </div>
           </button>
         ) : (

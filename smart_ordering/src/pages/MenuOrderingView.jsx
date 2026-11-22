@@ -34,6 +34,7 @@ export default function MenuOrderingView({
   observerTargetRef,
 }) {
   const isSearchActive = searchQuery.trim().length > 0;
+  const productLayout = config?.product_layout || 'layout_1';
 
   // ── Scroll Animation (Section 6.5) ────────────────────────
   // Smoothly hides headline texts and banner carousel when scrolling down
@@ -274,11 +275,12 @@ export default function MenuOrderingView({
               </button>
             </div>
           ) : (
-            <div className="product-grid">
+            <div className={`product-grid ${productLayout === 'layout_2' ? 'layout-2-grid' : 'layout-1-list'}`}>
               {searchResults.map((prod) => (
                 <ProductCard
                   key={prod.id}
                   product={prod}
+                  layout={productLayout}
                   qtyInCart={getProductCartQty(prod.id)}
                   onAddToCart={onAddToCart}
                   onUpdateCartQty={onUpdateCartQty}
@@ -303,6 +305,7 @@ export default function MenuOrderingView({
           onOpenModifierModal={onOpenModifierModal}
           onOpenComboModal={onOpenComboModal}
           observerTargetRef={observerTargetRef}
+          layout={productLayout}
         />
       )}
 

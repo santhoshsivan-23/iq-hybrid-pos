@@ -22,31 +22,32 @@
    * people — was already carrying meanings only its author knew.
    */
   var NAV = [
-    { key: 'dashboard', label: 'Dashboard', href: 'dashboard.html' },
-    { key: 'sales', label: 'Sales', href: 'sales.html' },
-    { key: 'reports', label: 'Reports', href: 'reports.html' },
-    { key: 'analytics', label: 'Analytics Dashboard', href: 'analytics.html' },
-    { key: 'business-details', label: 'Business Details', href: 'business-details.html' },
-    { key: 'business-settings', label: 'Business Settings', href: 'business-settings.html' },
-    { key: 'tables', label: 'Tables & QR Codes', href: 'tables.html' },
+    { key: 'dashboard', label: 'Dashboard', href: 'dashboard.html', icon: '📊' },
+    { key: 'sales', label: 'Sales', href: 'sales.html', icon: '💳' },
+    { key: 'reports', label: 'Reports', href: 'reports.html', icon: '📑' },
+    { key: 'analytics', label: 'Analytics Dashboard', href: 'analytics.html', icon: '📈' },
+    { key: 'business-details', label: 'Business Details', href: 'business-details.html', icon: '🏢' },
+    { key: 'business-settings', label: 'Business Settings', href: 'business-settings.html', icon: '⚙️' },
+    { key: 'tables', label: 'Tables & QR Codes', href: 'tables.html', icon: '🪑' },
     {
       key: 'smart-ordering',
       label: 'Smart Ordering',
+      icon: '📱',
       children: [
         { key: 'smart-ordering-qr', label: 'Generate QR', href: 'smart-ordering.html' },
         { key: 'smart-ordering-banners', label: 'Banner Image', href: 'smart-ordering-banners.html' },
         { key: 'smart-ordering-config', label: 'Smart Ordering', href: 'smart-ordering-config.html' },
       ],
     },
-    { key: 'customers', label: 'Customers', href: 'customers.html' },
-    { key: 'customer-credits', label: 'View Credits', href: 'customer-credits.html', isSubItem: true },
-    { key: 'coupons', label: 'Coupon Management', href: 'coupons.html' },
-    { key: 'categories', label: 'Category Management', href: 'categories.html' },
-    { key: 'products', label: 'Product Inventory', href: 'products.html' },
-    { key: 'printers', label: 'Printers', href: 'printers.html' },
-    { key: 'printer-groups', label: 'Printer Groups', href: 'printer-groups.html' },
-    { key: 'terminals', label: 'Terminal Management', href: 'terminals.html' },
-    { key: 'users', label: 'Users', href: 'users.html' },
+    { key: 'customers', label: 'Customers', href: 'customers.html', icon: '👥' },
+    { key: 'customer-credits', label: 'View Credits', href: 'customer-credits.html', isSubItem: true, icon: '💰' },
+    { key: 'coupons', label: 'Coupon Management', href: 'coupons.html', icon: '🏷️' },
+    { key: 'categories', label: 'Category Management', href: 'categories.html', icon: '📂' },
+    { key: 'products', label: 'Product Inventory', href: 'products.html', icon: '📦' },
+    { key: 'printers', label: 'Printers', href: 'printers.html', icon: '🖨️' },
+    { key: 'printer-groups', label: 'Printer Groups', href: 'printer-groups.html', icon: '🖨️' },
+    { key: 'terminals', label: 'Terminal Management', href: 'terminals.html', icon: '🖥️' },
+    { key: 'users', label: 'Users', href: 'users.html', icon: '👤' },
   ];
 
   /** Where an Admin belongs after signing in, and after any redirect home. */
@@ -83,6 +84,26 @@
     // Normalize legacy smart-ordering key to sub-option smart-ordering-qr
     var currentKey = (activeKey === 'smart-ordering') ? 'smart-ordering-qr' : activeKey;
 
+    // Determine current active module name and icon
+    var activeItemLabel = 'Dashboard';
+    var activeItemIcon = '📊';
+    for (var n = 0; n < NAV.length; n++) {
+      if (NAV[n].key === currentKey) {
+        activeItemLabel = NAV[n].label;
+        activeItemIcon = NAV[n].icon || '📊';
+        break;
+      }
+      if (NAV[n].children) {
+        for (var c = 0; c < NAV[n].children.length; c++) {
+          if (NAV[n].children[c].key === currentKey) {
+            activeItemLabel = NAV[n].children[c].label;
+            activeItemIcon = NAV[n].icon || '📱';
+            break;
+          }
+        }
+      }
+    }
+
     var links = NAV.map(function (item) {
       // 1. Expandable menu item with sub-sidebar children
       if (item.children && item.children.length > 0) {
@@ -100,7 +121,7 @@
         var childLinks = item.children.map(function (c) {
           var isSubActive = (c.key === currentKey);
           return (
-            '<a class="nav-sub-item' + (isSubActive ? ' active' : '') + '" href="' + c.href + '">' +
+            '<a class="nav-sub-item' + (isSubActive ? ' active' : '') + '" href="' + c.href + '" data-module-link="true">' +
               '<span class="sub-indicator">↳</span>' +
               '<span>' + escapeHtml(c.label) + '</span>' +
             '</a>'
@@ -110,7 +131,8 @@
         return (
           '<div class="nav-parent-wrapper">' +
             '<div class="nav-item nav-parent-item' + (isChildActive ? ' has-active-child' : '') + (isExpanded ? ' expanded' : '') + '" data-nav-group="' + item.key + '" role="button" tabindex="0">' +
-              '<span>' + escapeHtml(item.label) + '</span>' +
+              '<span class="nav-icon">' + item.icon + '</span>' +
+              '<span class="nav-label">' + escapeHtml(item.label) + '</span>' +
               '<span class="nav-chevron">▼</span>' +
             '</div>' +
             '<div class="nav-sub-group ' + (isExpanded ? 'expanded' : 'collapsed') + '" id="sub-group-' + item.key + '">' +
@@ -124,10 +146,12 @@
       var isSub = item.isSubItem;
       var styleAttr = isSub ? ' style="padding-left: 28px; font-size: 13px;"' : '';
       var subPrefix = isSub ? '<span style="margin-right: 6px; opacity: 0.65;">↳</span>' : '';
+      var iconHtml = (!isSub && item.icon) ? '<span class="nav-icon">' + item.icon + '</span>' : '';
       return (
         '<a class="nav-item' + (item.key === currentKey ? ' active' : '') + (isSub ? ' nav-sub-item' : '') +
-        '" href="' + item.href + '"' + styleAttr + '>' +
-        '<span>' + subPrefix + escapeHtml(item.label) + '</span>' +
+        '" href="' + item.href + '"' + styleAttr + ' data-module-link="true">' +
+        iconHtml +
+        '<span class="nav-label">' + subPrefix + escapeHtml(item.label) + '</span>' +
         '</a>'
       );
     }).join('');
@@ -136,10 +160,11 @@
     root.innerHTML =
       '<div class="sidebar-brand">' +
         '<div class="brand-mark">IQ</div>' +
-        '<div>' +
+        '<div class="sidebar-brand-meta">' +
           '<div class="title">Admin Panel</div>' +
           '<div class="subtitle">' + escapeHtml(user.company_name || 'POS Management') + '</div>' +
         '</div>' +
+        '<button class="sidebar-close-btn" id="sidebar-close-btn" type="button" aria-label="Close Navigation Sidebar">&times;</button>' +
       '</div>' +
       '<nav class="sidebar-nav">' + links + '</nav>' +
       '<div class="sidebar-footer">' +
@@ -186,6 +211,128 @@
       Session.clear();
       location.replace('index.html');
     });
+
+    // ── Common Header & Sidebar Drawer ───────────────────────
+    var main = document.querySelector('.main');
+    var commonHeader = document.getElementById('common-header');
+    if (!commonHeader && main) {
+      commonHeader = document.createElement('header');
+      commonHeader.id = 'common-header';
+      commonHeader.className = 'common-header';
+      main.insertBefore(commonHeader, main.firstChild);
+    }
+
+    if (commonHeader) {
+      commonHeader.innerHTML =
+        '<div class="common-header-left">' +
+          '<button class="common-sidebar-toggle" id="common-sidebar-toggle" type="button" aria-label="Toggle Sidebar" title="Toggle Sidebar">' +
+            '<span class="toggle-icon">☰</span>' +
+          '</button>' +
+        '</div>' +
+        '<div class="common-header-right">' +
+          '<div class="common-user-card">' +
+            '<div class="common-user-avatar" title="User Profile">' +
+              '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+                '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>' +
+                '<circle cx="12" cy="7" r="4"></circle>' +
+              '</svg>' +
+            '</div>' +
+            '<div class="common-user-name">' + escapeHtml(user.username || 'Admin') + '</div>' +
+          '</div>' +
+        '</div>';
+    }
+
+    // Sidebar Backdrop Overlay
+    var sidebarBackdrop = document.getElementById('sidebar-backdrop');
+    if (!sidebarBackdrop) {
+      sidebarBackdrop = document.createElement('div');
+      sidebarBackdrop.id = 'sidebar-backdrop';
+      sidebarBackdrop.className = 'sidebar-backdrop';
+      document.body.appendChild(sidebarBackdrop);
+    }
+
+    function openSidebar() {
+      if (root) root.classList.add('open');
+      if (sidebarBackdrop) sidebarBackdrop.classList.add('open');
+      document.body.classList.add('sidebar-mobile-open');
+      document.body.style.overflow = 'hidden';
+    }
+
+    function closeSidebar() {
+      if (root) root.classList.remove('open');
+      if (sidebarBackdrop) sidebarBackdrop.classList.remove('open');
+      document.body.classList.remove('sidebar-mobile-open');
+      document.body.style.overflow = '';
+    }
+
+    function toggleSidebar(e) {
+      if (e) e.stopPropagation();
+      if (window.innerWidth <= 860) {
+        if (root && root.classList.contains('open')) {
+          closeSidebar();
+        } else {
+          openSidebar();
+        }
+      } else {
+        var isCollapsed = document.body.classList.toggle('sidebar-collapsed');
+        if (root) root.classList.toggle('collapsed', isCollapsed);
+        try {
+          localStorage.setItem('pos_sidebar_collapsed', isCollapsed ? '1' : '0');
+        } catch (err) {}
+      }
+    }
+
+    // Wire Header Click Events to Show Sidebar
+    var toggleBtn = document.getElementById('common-sidebar-toggle');
+    if (toggleBtn) {
+      toggleBtn.onclick = toggleSidebar;
+    }
+
+    var sidebarCloseBtn = document.getElementById('sidebar-close-btn');
+    if (sidebarCloseBtn) {
+      sidebarCloseBtn.onclick = function (e) {
+        e.preventDefault();
+        closeSidebar();
+      };
+    }
+
+    if (sidebarBackdrop) {
+      sidebarBackdrop.onclick = function () {
+        closeSidebar();
+      };
+    }
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && root && root.classList.contains('open')) {
+        closeSidebar();
+      }
+    });
+
+    var commonLogoutBtn = document.getElementById('common-logout-btn');
+    if (commonLogoutBtn) {
+      commonLogoutBtn.onclick = function () {
+        Session.clear();
+        location.replace('index.html');
+      };
+    }
+
+    // When clicking any module link in the sidebar on mobile, close the drawer
+    var moduleLinks = root.querySelectorAll('a[data-module-link="true"]');
+    for (var k = 0; k < moduleLinks.length; k++) {
+      moduleLinks[k].addEventListener('click', function () {
+        if (window.innerWidth <= 860) {
+          closeSidebar();
+        }
+      });
+    }
+
+    // Restore desktop collapsed state if previously set
+    try {
+      if (window.innerWidth > 860 && localStorage.getItem('pos_sidebar_collapsed') === '1') {
+        document.body.classList.add('sidebar-collapsed');
+        if (root) root.classList.add('collapsed');
+      }
+    } catch (err) {}
   }
 
   /** Guard, then draw the shell. Returns the signed-in user, or null if redirecting. */

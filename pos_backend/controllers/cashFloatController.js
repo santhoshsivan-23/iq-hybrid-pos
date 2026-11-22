@@ -6,8 +6,14 @@ const round2 = (num) => Math.round((Number(num || 0) + Number.EPSILON) * 100) / 
 // In-memory cache for fast, zero-query shift checks: Map<businessId, { shiftId: number, status: 'Open', updatedAt: number }>
 const activeShiftCache = new Map();
 
+function resolveBusinessId(req) {
+  const b = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query.business_id || req.body?.business_id;
+  return b ? String(b).trim() : null;
+}
+
 function getActiveShiftFromCache(businessId) {
-  const key = String(businessId || '100').trim();
+  if (!businessId) return null;
+  const key = String(businessId).trim();
   const entry = activeShiftCache.get(key);
   if (entry && entry.status === 'Open' && entry.shiftId > 0) {
     return entry.shiftId;
@@ -16,7 +22,8 @@ function getActiveShiftFromCache(businessId) {
 }
 
 function setActiveShiftInCache(businessId, shiftId) {
-  const key = String(businessId || '100').trim();
+  if (!businessId) return;
+  const key = String(businessId).trim();
   if (shiftId && Number(shiftId) > 0) {
     activeShiftCache.set(key, { shiftId: Number(shiftId), status: 'Open', updatedAt: Date.now() });
   } else {
@@ -31,7 +38,7 @@ function setActiveShiftInCache(businessId, shiftId) {
  */
 function buildShiftScope(shift, options = {}) {
   const shiftId = shift.id;
-  const businessId = shift.business_id || '100';
+  const businessId = String(shift.business_id || '').trim();
   const openedAt = shift.opened_at;
   const isClosed = shift.status === 'Closed' && shift.closed_at != null;
 
@@ -803,7 +810,10 @@ function mergeRefundBreakdowns(breakdowns) {
  */
 async function getCashFloatStatus(req, res) {
   try {
-    const businessId = req.user?.business_id || '100';
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
 
     // 1. Find the Primary Terminal for this business
     const [primaryRows] = await db.execute(
@@ -858,7 +868,10 @@ async function getCashFloatStatus(req, res) {
  */
 async function getCurrentShift(req, res) {
   try {
-    const businessId = req.user?.business_id || '100';
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
 
     const [shiftRows] = await db.execute(
       `SELECT * FROM cash_shifts 
@@ -943,7 +956,10 @@ async function getCurrentShift(req, res) {
  * - Broadcasts `cash_float:opened` via socket.
  */
 async function openShift(req, res) {
-  const businessId = req.user?.business_id || '100';
+  const businessId = resolveBusinessId(req);
+  if (!businessId) {
+    return res.status(400).json({ success: false, message: 'Business ID is required.' });
+  }
   const userId = req.user?.id;
   const username = req.user?.username || 'Cashier';
   const { terminal_id, opening_float = 0, opening_notes, denominations } = req.body || {};
@@ -1115,7 +1131,10 @@ async function openShift(req, res) {
  * - No Sale (Drawer kick audit)
  */
 async function addTransaction(req, res) {
-  const businessId = req.user?.business_id || '100';
+  const businessId = resolveBusinessId(req);
+  if (!businessId) {
+    return res.status(400).json({ success: false, message: 'Business ID is required.' });
+  }
   const userId = req.user?.id;
   const username = req.user?.username || 'Cashier';
   const { shift_id, terminal_id, transaction_type, amount = 0, reason, notes } = req.body || {};
@@ -1393,7 +1412,10 @@ function formatUncompletedOrdersMessage(summary) {
  */
 async function getUncompletedOrders(req, res) {
   try {
-    const businessId = String(req.user?.business_id || '100').trim();
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const summary = await queryUncompletedOrdersSummary(db, businessId);
     return res.status(200).json({
       success: true,
@@ -1420,7 +1442,10 @@ async function getUncompletedOrders(req, res) {
  * - Broadcasts `cash_float:closed` via socket.
  */
 async function closeShift(req, res) {
-  const businessId = String(req.user?.business_id || '100').trim();
+  const businessId = resolveBusinessId(req);
+  if (!businessId) {
+    return res.status(400).json({ success: false, message: 'Business ID is required.' });
+  }
   const userId = req.user?.id;
   const username = req.user?.username || 'Cashier';
   const { shift_id, terminal_id, actual_cash, denominations_json, closing_notes } = req.body || {};
@@ -1663,7 +1688,10 @@ async function closeShift(req, res) {
  */
 async function getShiftsHistory(req, res) {
   try {
-    const businessId = req.user?.business_id || '100';
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const { startDate, endDate, status, terminalId, page = 1, limit = 20 } = req.query;
 
     let sql = 'SELECT * FROM cash_shifts WHERE business_id = ?';
@@ -1727,7 +1755,10 @@ async function getShiftsHistory(req, res) {
  */
 async function getShiftDetails(req, res) {
   try {
-    const businessId = req.user?.business_id || '100';
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const { id } = req.params;
     const selectedTerminal = await resolveReportTerminal(businessId, req.query.terminalId);
 
@@ -1861,7 +1892,10 @@ async function getShiftDetails(req, res) {
  */
 async function getShiftSummary(req, res) {
   try {
-    const businessId = req.user?.business_id || '100';
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const { id } = req.params;
     const selectedTerminal = await resolveReportTerminal(businessId, req.query.terminalId);
 
@@ -1964,7 +1998,10 @@ async function getShiftSummary(req, res) {
  */
 async function getDailyConsolidated(req, res) {
   try {
-    const businessId = req.user?.business_id || '100';
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const { date, startDate, endDate } = req.query;
 
     const now = new Date();
@@ -2093,7 +2130,10 @@ async function getDailyConsolidated(req, res) {
  */
 async function getTerminalShiftReport(req, res) {
   try {
-    const businessId = req.user?.business_id || '100';
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const { date, startDate, endDate, terminalId } = req.query;
 
     const now = new Date();

@@ -18,20 +18,42 @@ export default function LandingView({
       style={{
         position: 'relative',
         minHeight: '100vh',
+        minHeight: '100dvh',
         width: '100%',
+        margin: 0,
+        padding: 0,
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
         backgroundImage: landingImageUrl
-          ? `url(${landingImageUrl})`
+          ? `url("${landingImageUrl}")`
           : 'linear-gradient(135deg, #064e3b 0%, #0f172a 100%)',
         backgroundSize: 'cover',
-        backgroundPosition: 'center',
+        backgroundPosition: 'center center',
         backgroundRepeat: 'no-repeat',
         color: '#ffffff',
         overflow: 'hidden',
       }}
     >
+      {/* Explicit full-bleed background image element ensuring 100% viewport coverage with zero gaps */}
+      {landingImageUrl && (
+        <img
+          src={landingImageUrl}
+          alt="Landing Hero"
+          className="landing-bg-img"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            objectPosition: 'center',
+            zIndex: 0,
+            pointerEvents: 'none',
+          }}
+        />
+      )}
+
       {/* Dark gradient backdrop overlay for contrast */}
       <div
         style={{
@@ -52,41 +74,52 @@ export default function LandingView({
           flexDirection: 'column',
           justifyContent: 'space-between',
           minHeight: '100vh',
+          minHeight: '100dvh',
           padding: '0 24px 44px',
           boxSizing: 'border-box',
         }}
       >
-        {/* ── Business Logo at top with ~20% top spacing (no container if no logo) ── */}
-        {logoUrl ? (
-          <div
-            className="landing-logo-container"
-            style={{
-              width: '100%',
-              display: 'flex',
-              justifyContent: 'center',
-              alignItems: 'center',
-              paddingTop: '20vh',
-            }}
-          >
-            <img
-              src={logoUrl}
-              alt="Restaurant Logo"
-              className="landing-logo-img"
+        {/* ── Top 20% Reserved Section & Business Logo (immediately below/within top 20%) ── */}
+        <div
+          className="landing-top-reserved"
+          style={{
+            height: '20vh',
+            display: 'flex',
+            alignItems: 'flex-end',
+            justifyContent: 'center',
+            width: '100%',
+          }}
+        >
+          {logoUrl ? (
+            <div
+              className="landing-logo-container"
               style={{
-                maxHeight: '65px',
-                maxWidth: '190px',
-                objectFit: 'contain',
-                borderRadius: '16px',
-                padding: '6px 14px',
-                background: 'rgba(255, 255, 255, 0.95)',
-                boxShadow: '0 8px 24px rgba(0, 0, 0, 0.22)',
-                backdropFilter: 'blur(8px)',
-                border: '1.5px solid rgba(255, 255, 255, 0.8)',
-                display: 'inline-block',
+                width: '100%',
+                display: 'flex',
+                justifyContent: 'center',
+                alignItems: 'center',
               }}
-            />
-          </div>
-        ) : null}
+            >
+              <img
+                src={logoUrl}
+                alt="Restaurant Logo"
+                className="landing-logo-img"
+                style={{
+                  maxHeight: '75px',
+                  maxWidth: 'min(240px, 75vw)',
+                  objectFit: 'contain',
+                  borderRadius: '20px',
+                  padding: '6px 16px',
+                  background: 'rgba(255, 255, 255, 0.95)',
+                  boxShadow: '0 8px 24px rgba(0, 0, 0, 0.22)',
+                  backdropFilter: 'blur(8px)',
+                  border: '1.5px solid rgba(255, 255, 255, 0.8)',
+                  display: 'inline-block',
+                }}
+              />
+            </div>
+          ) : null}
+        </div>
 
         {/* ── Center & Bottom Section: Mode Info & Start Order ── */}
         <div style={{ maxWidth: '440px', margin: '0 auto', width: '100%', textAlign: 'center' }}>

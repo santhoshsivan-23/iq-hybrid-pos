@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../models/category_model.dart';
+import 'auth_service.dart';
 
 class CategoryService {
   CategoryService._();
@@ -12,6 +13,10 @@ class CategoryService {
   @visibleForTesting
   http.Client client = http.Client();
 
+  Future<String> _resolveBusinessId() async {
+    return await AuthService.instance.getBusinessId() ?? '';
+  }
+
   // ── Get Categories (Paginated, 40 per page default) ──
   Future<Map<String, dynamic>> getCategories({
     int page = 1,
@@ -20,11 +25,14 @@ class CategoryService {
     bool all = false,
   }) async {
     try {
+      final bizId = await _resolveBusinessId();
+      final bizParam = bizId.isNotEmpty ? '&business_id=${Uri.encodeComponent(bizId)}' : '';
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/categories?page=$page&limit=$limit&search=${Uri.encodeComponent(search)}&all=$all',
+        '${AppConstants.baseUrl}/api/categories?page=$page&limit=$limit&search=${Uri.encodeComponent(search)}&all=$all$bizParam',
       );
 
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final headers = await AuthService.instance.getAuthHeaders();
+      final response = await client.get(uri, headers: headers).timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
 
       if (body['success'] == true) {
@@ -60,12 +68,15 @@ class CategoryService {
     String status = 'Active',
   }) async {
     try {
+      final bizId = await _resolveBusinessId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/categories');
+      final headers = await AuthService.instance.getAuthHeaders(isJson: true);
       final response = await client
           .post(
             uri,
-            headers: AppConstants.jsonHeaders,
+            headers: headers,
             body: jsonEncode({
+              if (bizId.isNotEmpty) 'business_id': bizId,
               'name': name,
               'description': description,
               'status': status,
@@ -91,12 +102,15 @@ class CategoryService {
     String status = 'Active',
   }) async {
     try {
+      final bizId = await _resolveBusinessId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/categories/$id');
+      final headers = await AuthService.instance.getAuthHeaders(isJson: true);
       final response = await client
           .put(
             uri,
-            headers: AppConstants.jsonHeaders,
+            headers: headers,
             body: jsonEncode({
+              if (bizId.isNotEmpty) 'business_id': bizId,
               'name': name,
               'description': description,
               'status': status,
@@ -117,8 +131,11 @@ class CategoryService {
   // ── Delete Category ──
   Future<Map<String, dynamic>> deleteCategory(int id) async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/categories/$id');
-      final response = await client.delete(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final bizId = await _resolveBusinessId();
+      final bizParam = bizId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bizId)}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/categories/$id$bizParam');
+      final headers = await AuthService.instance.getAuthHeaders();
+      final response = await client.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
     } catch (e) {

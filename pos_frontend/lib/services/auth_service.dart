@@ -168,6 +168,29 @@ class AuthService {
     return UserModel.fromJsonString(json);
   }
 
+  /// Returns the current business ID from the stored session user, or null if not logged in.
+  Future<String?> getBusinessId() async {
+    final user = await getStoredUser();
+    final biz = user?.businessId.trim();
+    return (biz != null && biz.isNotEmpty) ? biz : null;
+  }
+
+  /// Builds API headers populated with session Token and X-Business-Id.
+  Future<Map<String, String>> getAuthHeaders({bool isJson = false}) async {
+    final token = await getToken();
+    final bizId = await getBusinessId();
+    final headers = <String, String>{
+      ...(isJson ? AppConstants.jsonHeaders : AppConstants.apiHeaders),
+    };
+    if (token != null && token.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $token';
+    }
+    if (bizId != null && bizId.isNotEmpty) {
+      headers['X-Business-Id'] = bizId;
+    }
+    return headers;
+  }
+
   /// Clears active session credentials while retaining business identity and
   /// locally stored license expiration date for offline and startup checks.
   Future<void> logout() async {

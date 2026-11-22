@@ -121,16 +121,22 @@ function formatImageRow(row, req) {
 /**
  * Helper to fetch current headline & color config from settings table
  */
-async function fetchHeadlineConfig() {
-  const [rows] = await db.query(
-    `SELECT setting_key, setting_value FROM settings 
+async function fetchHeadlineConfig(businessId = null) {
+  let sql = `SELECT setting_key, setting_value FROM settings 
      WHERE setting_key IN (
        'smart_order_heading_1', 
        'smart_order_color_1', 
        'smart_order_heading_2', 
-       'smart_order_color_2'
-     )`
-  );
+       'smart_order_color_2',
+       'smart_order_product_layout'
+     )`;
+  const params = [];
+  if (businessId) {
+    sql += ' AND business_id = ?';
+    params.push(businessId);
+  }
+
+  const [rows] = await db.query(sql, params);
 
   const map = {};
   for (const r of rows) {
@@ -142,6 +148,7 @@ async function fetchHeadlineConfig() {
     color_1: map['smart_order_color_1'] || '#111827',
     heading_2: map['smart_order_heading_2'] !== undefined ? map['smart_order_heading_2'] : 'Great Mood',
     color_2: map['smart_order_color_2'] || '#16a34a',
+    product_layout: map['smart_order_product_layout'] === 'layout_2' ? 'layout_2' : 'layout_1',
   };
 }
 
@@ -197,7 +204,7 @@ async function getDisplayAssets(req, res) {
     const bannerImages = bannerRows.map((r) => formatImageRow(r, req));
 
     // 4. Fetch Headline & Color configuration
-    const config = await fetchHeadlineConfig();
+    const config = await fetchHeadlineConfig(bizId);
 
     // If caller filtered by a specific type (e.g. ?type=banner or ?type=landing)
     let images = [];
@@ -564,11 +571,13 @@ async function deleteImage(req, res) {
 
 /**
  * GET /api/smart-order/config
- * Public/Admin API to fetch Headline texts and color codes.
+ * Public/Admin API to fetch Headline texts, color codes, and product layout.
  */
 async function getConfig(req, res) {
   try {
-    const config = await fetchHeadlineConfig();
+    const rawBiz = req.businessId || resolveBusinessIdFromReq(req);
+    const businessId = rawBiz ? String(rawBiz).trim() : null;
+    const config = await fetchHeadlineConfig(businessId);
     return res.status(200).json({
       success: true,
       config,
@@ -584,13 +593,15 @@ async function getConfig(req, res) {
 
 /**
  * POST /api/smart-order/config
- * Admin API to update Headline texts and color codes.
- * Body: { heading_1, color_1, heading_2, color_2 }
+ * Admin API to update Headline texts, color codes, and product layout.
+ * Body: { heading_1, color_1, heading_2, color_2, product_layout }
  */
 async function saveConfig(req, res) {
   try {
+    const rawBiz = req.businessId || resolveBusinessIdFromReq(req);
+    const businessId = rawBiz ? String(rawBiz).trim() : '988';
     const body = req.body.config || req.body;
-    const { heading_1, color_1, heading_2, color_2 } = body;
+    const { heading_1, color_1, heading_2, color_2, product_layout } = body;
 
     const updates = [];
 
@@ -616,16 +627,21 @@ async function saveConfig(req, res) {
       updates.push({ key: 'smart_order_color_2', val: validColor });
     }
 
+    if (product_layout !== undefined) {
+      const validLayout = String(product_layout).trim().toLowerCase() === 'layout_2' ? 'layout_2' : 'layout_1';
+      updates.push({ key: 'smart_order_product_layout', val: validLayout });
+    }
+
     for (const u of updates) {
       await db.execute(
-        `INSERT INTO settings (setting_key, setting_value)
-         VALUES (?, ?)
+        `INSERT INTO settings (business_id, setting_key, setting_value)
+         VALUES (?, ?, ?)
          ON DUPLICATE KEY UPDATE setting_value = ?`,
-        [u.key, u.val, u.val]
+        [businessId, u.key, u.val, u.val]
       );
     }
 
-    const currentConfig = await fetchHeadlineConfig();
+    const currentConfig = await fetchHeadlineConfig(businessId);
 
     return res.status(200).json({
       success: true,

@@ -69,7 +69,8 @@ async function getPrinterGroups(req, res) {
 
     // Fetch all categories and products for name lookups
     const [allCategories] = await db.execute(
-      'SELECT id, name FROM categories ORDER BY name ASC'
+      'SELECT id, name FROM categories WHERE business_id = ? ORDER BY name ASC',
+      [businessId]
     );
     const categoryMap = new Map();
     allCategories.forEach((c) => categoryMap.set(c.id, c.name));

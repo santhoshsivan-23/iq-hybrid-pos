@@ -29,26 +29,22 @@ class CouponService {
   http.Client client = http.Client();
 
   Future<Map<String, String>> _authedApiHeaders() async {
-    final token = await AuthService.instance.getToken();
-    return {
-      ...AppConstants.apiHeaders,
-      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
-    };
+    return await AuthService.instance.getAuthHeaders();
   }
 
   Future<Map<String, String>> _authedJsonHeaders() async {
-    final token = await AuthService.instance.getToken();
-    return {
-      ...AppConstants.jsonHeaders,
-      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
-    };
+    return await AuthService.instance.getAuthHeaders(isJson: true);
   }
 
   /// Fetches all currently Active, in-date, in-time, and in-stock coupons
   /// for the logged-in business.
   Future<CouponFetchResult> fetchAvailableCoupons() async {
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/coupons/available');
+      final bizId = await AuthService.instance.getBusinessId();
+      final q = (bizId != null && bizId.isNotEmpty)
+          ? '?business_id=${Uri.encodeComponent(bizId)}'
+          : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/coupons/available$q');
       final response = await client
           .get(uri, headers: await _authedApiHeaders())
           .timeout(const Duration(seconds: 15));
@@ -98,8 +94,10 @@ class CouponService {
     required double taxPercentage,
   }) async {
     try {
+      final bizId = await AuthService.instance.getBusinessId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/coupons/validate');
       final payload = <String, dynamic>{
+        if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
         if (couponCode != null && couponCode.trim().isNotEmpty)
           'coupon_code': CouponModel.normalizeCouponCode(couponCode),
         if (couponId != null && couponId > 0) 'coupon_id': couponId,

@@ -5,16 +5,19 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../constants/app_constants.dart';
 import '../models/cash_shift_model.dart';
+import '../models/receipt_model.dart';
 import '../services/auth_service.dart';
 import '../services/cash_float_service.dart';
 import '../services/floor_table_service.dart';
 import '../services/order_service.dart';
+import '../services/product_service.dart';
+import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
 import '../services/settings_service.dart';
 import '../services/socket_service.dart';
-import '../utils/currency.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
 import '../widgets/payment_method_dialog.dart';
+import '../widgets/receipt_preview_dialog.dart';
 import '../widgets/smooth_sliding_toggle.dart';
 
 /// Available tabs on the Smart Ordering screen.
@@ -206,6 +209,16 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
       customerId: customerId,
       customerName: customerName,
       customerCredits: customerCredits,
+      preLoadCheck: () async {
+        final syncStatus = await ProductService.instance.checkSyncStatus();
+        if (syncStatus.syncRequired) {
+          throw Exception(
+            syncStatus.message?.isNotEmpty == true
+                ? syncStatus.message!
+                : 'Products are out of sync. Please synchronize from Catalog.',
+          );
+        }
+      },
     );
 
     if (selection == null || !mounted) return;
@@ -221,24 +234,32 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
 
     setState(() => _completingIds.add(orderId));
 
-    try {
-      final res = await OrderService.instance.updateOrderStatus(
-        orderId,
-        OrderService.statusCompleted,
-        paymentMethod: selectedPaymentMethod,
-        splitPayments: splitPayments,
-      );
+    // 6.2 Receipt Popup
+    // After selecting the payment method and confirming completion, immediately display the existing Receipt popup.
+    // Show only a loader while the receipt/payment API is processing.
+    // Once the response is received, display the receipt details inside the same popup.
+    final receiptDone = await showReceiptPreview(
+      context: context,
+      forceShowPreview: true,
+      loadReceipt: () async {
+        final res = await OrderService.instance.updateOrderStatus(
+          orderId,
+          OrderService.statusCompleted,
+          paymentMethod: selectedPaymentMethod,
+          splitPayments: splitPayments,
+        );
 
-      if (!mounted) return;
+        if (res['success'] != true) {
+          throw Exception(res['message'] as String? ?? 'Failed to complete order.');
+        }
 
-      if (res['success'] == true) {
         // Free the table so it appears green/available immediately
         if (tableId != null) {
           await FloorTableService.instance.updateTableStatus(tableId, 'Available');
         }
-        if (!mounted) return;
 
-        // Print customer receipt upon completion with selected payment method
+        ReceiptAutoPrint.instance.markAsPrinted(orderId);
+
         final completedOrder = Map<String, dynamic>.from(order)
           ..['payment_method'] = selectedPaymentMethod
           ..['order_status'] = OrderService.statusCompleted;
@@ -246,41 +267,31 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
           completedOrder['split_payments'] = splitPayments;
         }
 
-        try {
-          await ReceiptService.printOrderReceipt(
-            context: context,
-            order: completedOrder,
-          );
-        } catch (_) {}
+        final full = await ReceiptService.fetchFullOrder(completedOrder);
+        final resolvedName = await ReceiptService.resolveBusinessName();
 
-        if (!mounted) return;
+        return ReceiptLoadPayload(
+          order: ReceiptOrder.fromOrderMap(full),
+          items: ReceiptData.itemsFromOrderMap(full),
+          businessName: resolvedName,
+        );
+      },
+    );
 
-        _showSnackBar('Order $orderNum completed successfully ($selectedPaymentMethod).');
-        // Remove from ongoing orders
-        setState(() {
-          _ongoingOrders.removeWhere(
-            (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == orderId,
-          );
-          _expandedOrderIds.remove(orderId);
-        });
-      } else {
-        if (res['register_closed'] == true) {
-          RegisterClosedDialog.handleRegisterClosedResponse(
-            context,
-            customMessage: res['message'] as String?,
-          );
-        } else {
-          _showSnackBar(res['message'] as String? ?? 'Failed to complete order.', isError: true);
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        _showSnackBar('Error completing order: $e', isError: true);
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _completingIds.remove(orderId));
-      }
+    if (!mounted) return;
+
+    if (receiptDone == true) {
+      _showSnackBar('Order $orderNum completed successfully ($selectedPaymentMethod).');
+      // Remove from ongoing orders
+      setState(() {
+        _ongoingOrders.removeWhere(
+          (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == orderId,
+        );
+        _completingIds.remove(orderId);
+        _expandedOrderIds.remove(orderId);
+      });
+    } else {
+      setState(() => _completingIds.remove(orderId));
     }
   }
 

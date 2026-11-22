@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { HiPlus, HiMinus } from 'react-icons/hi2';
 import { fetchImageBlobUrl } from '../api/api';
 
 function getDishIcon(name = '', type = '') {
@@ -27,6 +28,7 @@ export default function ProductCard({
   onUpdateCartQty,
   onOpenModifierModal,
   onOpenComboModal,
+  layout = 'layout_1',
 }) {
   const [imgSrc, setImgSrc] = useState(null);
   const [imgError, setImgError] = useState(false);
@@ -68,6 +70,115 @@ export default function ProductCard({
 
   const showImage = imgSrc && !imgError;
 
+  // ── LAYOUT 2: Modern 2 in a Row Grid Design ──
+  if (layout === 'layout_2') {
+    return (
+      <div className="product-card layout-2">
+        {/* TOP: Image box with floating Veg/Type indicators */}
+        <div className="product-img-frame-v2">
+          {showImage ? (
+            <img
+              src={imgSrc}
+              alt={product.name}
+              className="product-img-v2"
+              loading="lazy"
+              onError={() => setImgError(true)}
+            />
+          ) : (
+            <div className="product-img-fallback-v2">
+              <span className="product-fallback-emoji-v2">
+                {getDishIcon(product.name, product.product_type)}
+              </span>
+            </div>
+          )}
+
+          {/* Floating Veg / Non-Veg badge on top-left */}
+          <span
+            className={`diet-dot-floating ${isVeg ? 'veg' : 'non-veg'}`}
+            title={isVeg ? 'Vegetarian' : 'Non-Vegetarian'}
+          >
+            <span className="diet-dot-inner" />
+          </span>
+
+          {/* Type Badge Tagged on Image Corner */}
+          {isModifier && <span className="product-type-badge-sm modifier">Custom</span>}
+          {isCombo && <span className="product-type-badge-sm combo">Combo</span>}
+        </div>
+
+        {/* MIDDLE & BOTTOM: Product Information & Action Footer */}
+        <div className="product-body-v2">
+          <div>
+            <h4 className="product-name-v2" title={product.name}>
+              {product.name}
+            </h4>
+
+            {product.subtitle && product.subtitle.trim() && (
+              <p className="product-subtitle-v2" title={product.subtitle}>
+                {product.subtitle}
+              </p>
+            )}
+          </div>
+
+          {/* Price & Add Button Row */}
+          <div className="product-footer-v2">
+            <div className="product-price-v2">
+              ₹{parseFloat(product.price || 0).toFixed(2)}
+            </div>
+
+            <div className="product-action-btn-wrap">
+              {isModifier ? (
+                <button
+                  type="button"
+                  className={`btn-add-item-v2 ${qtyInCart > 0 ? 'added' : ''}`}
+                  onClick={() => onOpenModifierModal(product)}
+                >
+                  {qtyInCart > 0 ? `Custom (${qtyInCart})` : 'Custom +'}
+                </button>
+              ) : isCombo ? (
+                <button
+                  type="button"
+                  className={`btn-add-item-v2 ${qtyInCart > 0 ? 'added' : ''}`}
+                  onClick={() => onOpenComboModal(product)}
+                >
+                  {qtyInCart > 0 ? `Combo (${qtyInCart})` : 'Combo +'}
+                </button>
+              ) : qtyInCart > 0 ? (
+                <div className="qty-counter">
+                  <button
+                    type="button"
+                    className="qty-btn"
+                    onClick={() => onUpdateCartQty(`${product.id}__item`, -1)}
+                    aria-label="Decrease quantity"
+                  >
+                    <HiMinus size={13} />
+                  </button>
+                  <span className="qty-val">{qtyInCart}</span>
+                  <button
+                    type="button"
+                    className="qty-btn"
+                    onClick={() => onUpdateCartQty(`${product.id}__item`, 1)}
+                    aria-label="Increase quantity"
+                  >
+                    <HiPlus size={13} />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-add-item-v2"
+                  onClick={() => onAddToCart(product)}
+                >
+                  + Add
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ── LAYOUT 1 (Default): Standard Horizontal Card ──
   return (
     <div className="product-card">
       {/* ── LEFT: Product Image & Fallback ── */}
@@ -143,19 +254,21 @@ export default function ProductCard({
             ) : qtyInCart > 0 ? (
               <div className="qty-counter">
                 <button
+                  type="button"
                   className="qty-btn"
                   onClick={() => onUpdateCartQty(`${product.id}__item`, -1)}
                   aria-label="Decrease quantity"
                 >
-                  −
+                  <HiMinus size={13} />
                 </button>
                 <span className="qty-val">{qtyInCart}</span>
                 <button
+                  type="button"
                   className="qty-btn"
                   onClick={() => onUpdateCartQty(`${product.id}__item`, 1)}
                   aria-label="Increase quantity"
                 >
-                  +
+                  <HiPlus size={13} />
                 </button>
               </div>
             ) : (

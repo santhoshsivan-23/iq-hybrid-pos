@@ -1760,6 +1760,86 @@ async function ensureBusinessModulesSchema() {
   }
 }
 
+/**
+ * Ensures mandatory business_id columns, indexes, and VIEW for complete multi-tenant isolation.
+ * 1. categories.business_id + idx_categories_biz
+ * 2. floors.business_id + idx_floors_biz
+ * 3. settings.business_id + idx_settings_biz (business_id, setting_key)
+ * 4. payment_methods.business_id + idx_payment_methods_biz
+ * 5. VIEW businesses over users
+ */
+async function ensureMandatoryBusinessIdSchema() {
+  try {
+    const [adminRows] = await db.query(
+      "SELECT business_id FROM users WHERE role = 'Admin' AND business_id IS NOT NULL AND business_id != '' ORDER BY id ASC LIMIT 1"
+    );
+    const fallbackBizId = (adminRows.length > 0 && adminRows[0].business_id)
+      ? String(adminRows[0].business_id).trim()
+      : '100';
+
+    // 1. categories table
+    const catAdded = await ensureColumn('categories', 'business_id', `VARCHAR(50) NOT NULL DEFAULT '${fallbackBizId}'`);
+    if (catAdded) {
+      await db.query(`UPDATE categories SET business_id = ? WHERE business_id IS NULL OR business_id = ''`, [fallbackBizId]);
+    }
+    await ensureIndex('categories', 'idx_categories_biz', 'business_id');
+
+    // 2. floors table
+    const floorAdded = await ensureColumn('floors', 'business_id', `VARCHAR(50) NOT NULL DEFAULT '${fallbackBizId}'`);
+    if (floorAdded) {
+      await db.query(`UPDATE floors SET business_id = ? WHERE business_id IS NULL OR business_id = ''`, [fallbackBizId]);
+    }
+    await ensureIndex('floors', 'idx_floors_biz', 'business_id');
+
+    // 3. settings table
+    const settingsAdded = await ensureColumn('settings', 'business_id', `VARCHAR(50) NOT NULL DEFAULT '${fallbackBizId}'`);
+    if (settingsAdded) {
+      await db.query(`UPDATE settings SET business_id = ? WHERE business_id IS NULL OR business_id = ''`, [fallbackBizId]);
+    }
+    await ensureIndex('settings', 'idx_settings_biz', 'business_id, setting_key');
+
+    // 4. payment_methods table
+    const pmAdded = await ensureColumn('payment_methods', 'business_id', `VARCHAR(50) NOT NULL DEFAULT '${fallbackBizId}'`);
+    if (pmAdded) {
+      await db.query(`UPDATE payment_methods SET business_id = ? WHERE business_id IS NULL OR business_id = ''`, [fallbackBizId]);
+    }
+    await ensureIndex('payment_methods', 'idx_payment_methods_biz', 'business_id');
+
+    // 5. customer_credit_transactions table
+    const cctAdded = await ensureColumn('customer_credit_transactions', 'business_id', `VARCHAR(50) NOT NULL DEFAULT '${fallbackBizId}'`);
+    if (cctAdded) {
+      await db.query(`
+        UPDATE customer_credit_transactions t 
+        JOIN customers c ON c.id = t.customer_id 
+        SET t.business_id = COALESCE(NULLIF(TRIM(c.business_id), ''), ?)
+        WHERE t.business_id IS NULL OR t.business_id = ''
+      `, [fallbackBizId]);
+    }
+    await ensureIndex('customer_credit_transactions', 'idx_cct_biz', 'business_id');
+
+    // 6. Ensure indexes on existing business_id columns across tables
+    await ensureIndex('users', 'idx_users_business', 'business_id');
+    await ensureIndex('orders', 'idx_orders_business_id', 'business_id');
+    await ensureIndex('coupons', 'idx_coupons_business_id', 'business_id');
+    await ensureIndex('terminals', 'idx_terminals_business_id', 'business_id');
+    await ensureIndex('cash_shifts', 'idx_cash_shifts_business_id', 'business_id');
+    await ensureIndex('cash_float_transactions', 'idx_cft_business_id', 'business_id');
+    await ensureIndex('order_refunds', 'idx_order_refunds_business_id', 'business_id');
+    await ensureIndex('kitchen_tickets', 'idx_kitchen_tickets_business_id', 'business_id');
+
+    // 7. Create or replace VIEW businesses for efficient business lookup
+    await db.query(`
+      CREATE OR REPLACE VIEW businesses AS 
+      SELECT id, business_id, company_name, owner_name, email, phone, status, created_at, expiration_date 
+      FROM users 
+      WHERE business_id IS NOT NULL AND business_id != ''
+    `);
+    console.log('🛠️  Ensured VIEW businesses and mandatory business_id columns/indexes');
+  } catch (error) {
+    console.error('⚠️  ensureMandatoryBusinessIdSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -1786,6 +1866,7 @@ module.exports = {
   ensureSplitPaymentsSchema,
   ensureSmartOrderAssetsSchema,
   ensureBusinessModulesSchema,
+  ensureMandatoryBusinessIdSchema,
 };
 
 

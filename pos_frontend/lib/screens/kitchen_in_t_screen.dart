@@ -4,13 +4,16 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/business_module_config.dart';
+import '../models/receipt_model.dart';
 import '../services/business_module_service.dart';
 import '../services/order_service.dart';
+import '../services/product_service.dart';
+import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
-import '../utils/currency.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
 import '../widgets/payment_method_dialog.dart';
+import '../widgets/receipt_preview_dialog.dart';
 import 'kitchen_mode_screen.dart';
 import 'ods_screen.dart';
 
@@ -303,6 +306,16 @@ class KitchenInTScreenState extends State<KitchenInTScreen> {
       customerId: customerId,
       customerName: customerName,
       customerCredits: customerCredits,
+      preLoadCheck: () async {
+        final syncStatus = await ProductService.instance.checkSyncStatus();
+        if (syncStatus.syncRequired) {
+          throw Exception(
+            syncStatus.message?.isNotEmpty == true
+                ? syncStatus.message!
+                : 'Products are out of sync. Please synchronize from Catalog.',
+          );
+        }
+      },
     );
     if (selection == null || !mounted) return;
     final selectedPaymentMethod = selection.paymentMethod;
@@ -317,51 +330,62 @@ class KitchenInTScreenState extends State<KitchenInTScreen> {
 
     setState(() => _busyIds.add(orderId));
 
-    final res = await OrderService.instance.updateOrderStatus(
-      orderId,
-      OrderService.statusCompleted,
-      paymentMethod: selectedPaymentMethod,
-      splitPayments: splitPayments,
+    // 6.2 Receipt Popup
+    // After selecting the payment method and confirming completion, immediately display the existing Receipt popup.
+    // Show only a loader while the receipt/payment API is processing.
+    // Once the response is received, display the receipt details inside the same popup.
+    final receiptDone = await showReceiptPreview(
+      context: context,
+      forceShowPreview: true,
+      loadReceipt: () async {
+        final res = await OrderService.instance.updateOrderStatus(
+          orderId,
+          OrderService.statusCompleted,
+          paymentMethod: selectedPaymentMethod,
+          splitPayments: splitPayments,
+        );
+
+        if (res['success'] != true) {
+          throw Exception(res['message'] as String? ?? 'Could not complete the order.');
+        }
+
+        final completedOrder = Map<String, dynamic>.from(order)
+          ..['payment_method'] = selectedPaymentMethod
+          ..['order_status'] = OrderService.statusCompleted;
+        if (splitPayments != null && splitPayments.isNotEmpty) {
+          completedOrder['split_payments'] = splitPayments;
+        }
+
+        // Print kitchen ticket if not claimed/printed yet (Case 4: Complete without Kitchen In)
+        await ReceiptService.printKitchenTicket(order: completedOrder);
+
+        ReceiptAutoPrint.instance.markAsPrinted(orderId);
+
+        final full = await ReceiptService.fetchFullOrder(completedOrder);
+        final resolvedName = await ReceiptService.resolveBusinessName();
+
+        return ReceiptLoadPayload(
+          order: ReceiptOrder.fromOrderMap(full),
+          items: ReceiptData.itemsFromOrderMap(full),
+          businessName: resolvedName,
+        );
+      },
     );
 
     if (!mounted) return;
 
-    if (res['success'] != true) {
+    if (receiptDone == true) {
+      setState(() {
+        _orders.removeWhere(
+          (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == orderId,
+        );
+        _finishWrite(orderId);
+        _expandedOrderIds.remove(orderId);
+      });
+      _showSnackBar('Order completed ($selectedPaymentMethod) and receipt printed.');
+    } else {
       setState(() => _finishWrite(orderId));
-      if (res['register_closed'] == true) {
-        RegisterClosedDialog.handleRegisterClosedResponse(
-          context,
-          customMessage: res['message'] as String?,
-        );
-      } else {
-        _showSnackBar(
-          res['message'] as String? ?? 'Could not complete the order.',
-          isError: true,
-        );
-      }
-      return;
     }
-
-    // Print kitchen ticket if not claimed/printed yet (Case 4: Complete without Kitchen In)
-    final completedOrder = Map<String, dynamic>.from(order)
-      ..['payment_method'] = selectedPaymentMethod
-      ..['order_status'] = OrderService.statusCompleted;
-    if (splitPayments != null && splitPayments.isNotEmpty) {
-      completedOrder['split_payments'] = splitPayments;
-    }
-    await ReceiptService.printKitchenTicket(order: completedOrder);
-    if (!mounted) return;
-    await ReceiptService.printOrderReceipt(context: context, order: completedOrder);
-    if (!mounted) return;
-
-    setState(() {
-      _orders.removeWhere(
-        (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == orderId,
-      );
-      _finishWrite(orderId);
-      _expandedOrderIds.remove(orderId);
-    });
-    _showSnackBar('Order completed ($selectedPaymentMethod) and receipt printed.');
   }
 
   /// Marks the kitchen-display ticket for a KitchenIn Quick Sale as Ready.

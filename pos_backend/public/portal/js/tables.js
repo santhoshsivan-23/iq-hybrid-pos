@@ -1053,9 +1053,13 @@
       fpSaveBtn.disabled = true;
       fpSaveBtn.textContent = 'Saving…';
 
+      var user = Portal.Session.user();
+      var bizId = user && user.business_id ? user.business_id : '';
+
       var payload = {
         canvas_width: fpState.canvasWidth,
         canvas_height: fpState.canvasHeight,
+        business_id: bizId,
         tables: fpState.tables.map(function (t) {
           return {
             id: t.id,
@@ -1068,7 +1072,8 @@
         }),
       };
 
-      Api.put('/api/floors/' + fpState.currentFloorId + '/floor-plan', payload)
+      var query = bizId ? '?business_id=' + encodeURIComponent(bizId) : '';
+      Api.put('/api/floors/' + fpState.currentFloorId + '/floor-plan' + query, payload)
         .then(function () {
           toast('Floor plan layout saved successfully.');
 

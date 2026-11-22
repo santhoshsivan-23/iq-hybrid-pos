@@ -6,6 +6,7 @@ import {
   HiOutlineDevicePhoneMobile,
   HiOutlineShoppingBag,
 } from 'react-icons/hi2';
+import { FaTrashCan, FaMinus, FaPlus } from 'react-icons/fa6';
 
 export default function CartDrawer({
   isTakeaway = false,
@@ -107,35 +108,172 @@ export default function CartDrawer({
               {/* Cart Items */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                 {cart.map((item) => (
-                  <div key={item.cartKey} className="order-item-row">
-                    <div>
-                      <div className="order-item-name">{item.product_name}</div>
+                  <div
+                    key={item.cartKey}
+                    style={{
+                      background: '#ffffff',
+                      border: '1.5px solid #e2e8f0',
+                      borderRadius: '16px',
+                      padding: '12px 14px',
+                      boxShadow: '0 2px 8px rgba(0, 0, 0, 0.03)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '12px',
+                    }}
+                  >
+                    {/* Left Side: Product Name, Modifiers/Combos & Unit Price */}
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="order-item-name" style={{ fontSize: '15px', fontWeight: 700, color: '#0f172a', lineHeight: 1.3 }}>
+                        {item.product_name}
+                      </div>
                       {item.modifiers && item.modifiers.length > 0 && (
-                        <div className="order-item-meta">
+                        <div className="order-item-meta" style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
                           + {item.modifiers.map((m) => m.name).join(', ')}
                         </div>
                       )}
                       {item.product_type === 'combo' && item.combo_items && (
-                        <div className="order-item-meta">
+                        <div className="order-item-meta" style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
                           Combo: {item.combo_items.map((ci) => ci.name).join(', ')}
                         </div>
                       )}
-                      <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--primary-hover)', marginTop: '2px' }}>
+                      <div style={{ fontSize: '13px', fontWeight: 600, color: '#059669', marginTop: '3px' }}>
                         ₹{item.unitPrice.toFixed(2)} each
                       </div>
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <div className="qty-counter">
-                        <button className="qty-btn" onClick={() => onUpdateCartQty(item.cartKey, -1)}>
-                          −
-                        </button>
-                        <span className="qty-val">{item.quantity}</span>
-                        <button className="qty-btn" onClick={() => onUpdateCartQty(item.cartKey, 1)}>
-                          +
+                    {/* Mild vertical divider line on left side of + and - buttons & price controls */}
+                    <div
+                      style={{
+                        width: '1px',
+                        height: '54px',
+                        background: '#e2e8f0',
+                        margin: '0 6px',
+                        flexShrink: 0,
+                      }}
+                    />
+
+                    {/* Right Side: Total Price & Delete icon ABOVE, + and - Stepper Pill BELOW */}
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        width: '115px',
+                        gap: '6px',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {/* Top Row: Total Price and Delete Icon */}
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '8px', width: '100%' }}>
+                        <span style={{ fontWeight: 800, fontSize: '14.5px', color: '#0f172a', letterSpacing: '-0.2px', lineHeight: 1 }}>
+                          ₹{item.total.toFixed(2)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onUpdateCartQty(item.cartKey, -item.quantity)}
+                          title="Remove item"
+                          style={{
+                            width: '26px',
+                            height: '26px',
+                            background: '#feecee',
+                            border: 'none',
+                            color: '#fc3842',
+                            borderRadius: '7px',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            transition: 'all 0.15s ease',
+                            padding: 0,
+                            flexShrink: 0,
+                          }}
+                        >
+                          <FaTrashCan size={12} />
                         </button>
                       </div>
-                      <span style={{ fontWeight: 800, fontSize: '14px' }}>₹{item.total.toFixed(2)}</span>
+
+                      {/* Bottom Row: + and - buttons in rounded mint pill */}
+                      <div
+                        className="qty-counter"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          width: '100%',
+                          height: '30px',
+                          background: '#f1fcf6',
+                          border: '1.2px solid #a7f3d0',
+                          borderRadius: '9999px',
+                          padding: '2px',
+                          boxShadow: 'none',
+                          boxSizing: 'border-box',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          className="qty-btn"
+                          onClick={() => onUpdateCartQty(item.cartKey, -1)}
+                          title="Decrease quantity"
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            color: '#065f46',
+                            width: '24px',
+                            height: '24px',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            borderRadius: '50%',
+                            padding: 0,
+                            flexShrink: 0,
+                          }}
+                        >
+                          <FaMinus size={10} />
+                        </button>
+                        <span
+                          className="qty-val"
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flex: 1,
+                            height: '24px',
+                            background: '#ddf9ea',
+                            borderRadius: '6px',
+                            fontWeight: 800,
+                            fontSize: '13px',
+                            color: '#065f46',
+                            textAlign: 'center',
+                            margin: '0 2px',
+                            lineHeight: 1,
+                          }}
+                        >
+                          {item.quantity}
+                        </span>
+                        <button
+                          type="button"
+                          className="qty-btn"
+                          onClick={() => onUpdateCartQty(item.cartKey, 1)}
+                          title="Increase quantity"
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            color: '#065f46',
+                            width: '24px',
+                            height: '24px',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            borderRadius: '50%',
+                            padding: 0,
+                            flexShrink: 0,
+                          }}
+                        >
+                          <FaPlus size={10} />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -170,39 +308,6 @@ export default function CartDrawer({
                   <span>₹{displayTotal.toFixed(2)}</span>
                 </div>
               </div>
-
-              {/* PAYMENT METHOD SELECTION (Only for Takeaway) */}
-              {isTakeaway && (
-                <div style={{ marginTop: '20px' }}>
-                  <div style={{ fontWeight: 700, fontSize: '14px', color: 'var(--text-main)', marginBottom: '8px' }}>
-                    Select Payment Method:
-                  </div>
-                  {paymentMethods.length === 0 ? (
-                    <div className="auth-alert error" style={{ marginTop: '8px' }}>
-                      ⚠️ No payment methods are currently enabled for Smart Ordering. Please contact restaurant staff.
-                    </div>
-                  ) : (
-                    <div className="payment-methods-grid">
-                      {paymentMethods.map((pm) => {
-                        const isSelected = selectedPaymentMethod === pm.name;
-                        return (
-                          <div
-                            key={pm.id}
-                            className={`payment-method-chip ${isSelected ? 'selected' : ''}`}
-                            onClick={() => onSelectPaymentMethod(pm.name)}
-                            style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}
-                          >
-                            <span style={{ display: 'flex', alignItems: 'center', color: isSelected ? 'var(--primary)' : 'var(--text-muted)' }}>
-                              {renderPaymentIcon(pm.code || pm.name)}
-                            </span>
-                            <span>{pm.name}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
           )}
         </div>
@@ -210,14 +315,14 @@ export default function CartDrawer({
         <div className="modal-sheet-footer">
           <button
             className="submit-btn"
-            disabled={cart.length === 0 || isPlacingOrder || (isTakeaway && (paymentMethods.length === 0 || !selectedPaymentMethod))}
+            disabled={cart.length === 0 || isPlacingOrder || (isTakeaway && paymentMethods.length === 0)}
             onClick={onPlaceOrder}
             style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
           >
             {isPlacingOrder ? (
               <>
                 <span className="spinner"></span>
-                <span>{isTakeaway ? 'Completing Card Payment…' : 'Sending Order to Kitchen…'}</span>
+                <span>{isTakeaway ? 'Completing Payment…' : 'Sending Order to Kitchen…'}</span>
               </>
             ) : isTakeaway ? (
               <>

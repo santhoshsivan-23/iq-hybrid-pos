@@ -190,13 +190,15 @@ async function markProductUpdatedForAllTerminals(
 }
 
 /**
- * Check whether a specific terminal has any pending product updates.
+ * Check whether a specific terminal or business has any pending product updates.
  */
 async function getPendingSyncForTerminal(terminalId, businessId = null, runner = db) {
   const tid = parseTerminalId(terminalId);
-  if (!tid) {
+  const bId = await resolveBusinessIdForTerminal(tid, businessId, runner);
+  if (!bId) {
     return {
-      terminal_id: null,
+      terminal_id: tid,
+      business_id: null,
       sync_required: false,
       pending_count: 0,
       pending_product_ids: [],
@@ -204,16 +206,29 @@ async function getPendingSyncForTerminal(terminalId, businessId = null, runner =
   }
 
   try {
-    const bId = await resolveBusinessIdForTerminal(tid, businessId, runner);
-    const [rows] = await runner.execute(
-      `SELECT product_id, change_type
-         FROM product_sync_tracking
-        WHERE business_id = ?
-          AND terminal_id = ?
-          AND sync_status = 'pending'
-        ORDER BY updated_at DESC, product_id ASC`,
-      [bId, tid]
-    );
+    let rows;
+    if (tid) {
+      const [r] = await runner.execute(
+        `SELECT product_id, change_type
+           FROM product_sync_tracking
+          WHERE business_id = ?
+            AND terminal_id = ?
+            AND sync_status = 'pending'
+          ORDER BY updated_at DESC, product_id ASC`,
+        [bId, tid]
+      );
+      rows = r;
+    } else {
+      const [r] = await runner.execute(
+        `SELECT DISTINCT product_id, change_type
+           FROM product_sync_tracking
+          WHERE business_id = ?
+            AND sync_status = 'pending'
+          ORDER BY updated_at DESC, product_id ASC`,
+        [bId]
+      );
+      rows = r;
+    }
 
     const productIds = rows
       .map((r) => parseInt(r.product_id, 10))
@@ -230,6 +245,7 @@ async function getPendingSyncForTerminal(terminalId, businessId = null, runner =
     console.error('⚠️  getPendingSyncForTerminal failed:', error.message);
     return {
       terminal_id: tid,
+      business_id: bId,
       sync_required: false,
       pending_count: 0,
       pending_product_ids: [],
@@ -239,13 +255,14 @@ async function getPendingSyncForTerminal(terminalId, businessId = null, runner =
 
 /**
  * Return the pending incremental delta (upsert IDs vs deleted IDs + server
- * snapshot timestamp) for one terminal.
+ * snapshot timestamp) for one terminal or business.
  */
 async function getPendingDeltaForTerminal(terminalId, businessId = null, runner = db) {
   const tid = parseTerminalId(terminalId);
-  if (!tid) {
+  const bId = await resolveBusinessIdForTerminal(tid, businessId, runner);
+  if (!bId) {
     return {
-      terminal_id: null,
+      terminal_id: tid,
       business_id: null,
       server_time: null,
       upsert_product_ids: [],
@@ -254,21 +271,34 @@ async function getPendingDeltaForTerminal(terminalId, businessId = null, runner 
     };
   }
 
-  const bId = await resolveBusinessIdForTerminal(tid, businessId, runner);
   const [timeRows] = await runner.execute(
     "SELECT DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s') AS server_time"
   );
   const serverTime = timeRows[0]?.server_time || null;
 
-  const [rows] = await runner.execute(
-    `SELECT product_id, change_type
-       FROM product_sync_tracking
-      WHERE business_id = ?
-        AND terminal_id = ?
-        AND sync_status = 'pending'
-      ORDER BY updated_at ASC, product_id ASC`,
-    [bId, tid]
-  );
+  let rows;
+  if (tid) {
+    const [r] = await runner.execute(
+      `SELECT product_id, change_type
+         FROM product_sync_tracking
+        WHERE business_id = ?
+          AND terminal_id = ?
+          AND sync_status = 'pending'
+        ORDER BY updated_at ASC, product_id ASC`,
+      [bId, tid]
+    );
+    rows = r;
+  } else {
+    const [r] = await runner.execute(
+      `SELECT DISTINCT product_id, change_type
+         FROM product_sync_tracking
+        WHERE business_id = ?
+          AND sync_status = 'pending'
+        ORDER BY updated_at ASC, product_id ASC`,
+      [bId]
+    );
+    rows = r;
+  }
 
   const upsertIds = [];
   const deletedIds = [];
@@ -296,8 +326,8 @@ async function getPendingDeltaForTerminal(terminalId, businessId = null, runner 
 }
 
 /**
- * Remove ONLY this terminal's pending rows from `product_sync_tracking` after
- * the terminal confirms both the Product API fetch AND its local SQLite update
+ * Remove pending rows from `product_sync_tracking` after
+ * the client confirms both the Product API fetch AND its local SQLite update
  * succeeded. Other terminals' pending rows (and any newer updates arriving
  * after `syncedBefore`) remain untouched.
  */
@@ -307,9 +337,6 @@ async function acknowledgeTerminalSync(
   { productIds = null, syncedBefore = null } = {}
 ) {
   const tid = parseTerminalId(terminalId);
-  if (!tid) {
-    return { success: false, message: 'Valid terminal_id is required.', cleared_count: 0 };
-  }
 
   let conn;
   try {
@@ -317,8 +344,17 @@ async function acknowledgeTerminalSync(
     await conn.beginTransaction();
 
     const bId = await resolveBusinessIdForTerminal(tid, businessId, conn);
-    const clauses = ['business_id = ?', 'terminal_id = ?'];
-    const params = [bId, tid];
+    if (!bId) {
+      await conn.rollback();
+      return { success: false, message: 'Valid terminal_id or business_id is required.', cleared_count: 0 };
+    }
+
+    const clauses = ['business_id = ?'];
+    const params = [bId];
+    if (tid) {
+      clauses.push('terminal_id = ?');
+      params.push(tid);
+    }
 
     if (Array.isArray(productIds) && productIds.length > 0) {
       const cleanIds = productIds

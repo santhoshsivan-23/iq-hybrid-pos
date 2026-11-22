@@ -12,6 +12,51 @@
 }
 
 /* ══════════════════════════════════════════════════════════
+   FULL-BLEED LANDING & AUTH LAYOUT (Zero extra spaces)
+   ══════════════════════════════════════════════════════════ */
+.app-container.app-container-landing,
+.app-container.app-container-fullbleed {
+  padding-bottom: 0 !important;
+  background: #0f172a !important;
+  min-height: 100vh !important;
+  min-height: 100dvh !important;
+  width: 100% !important;
+  margin: 0 !important;
+  padding-top: 0 !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+  overflow-x: hidden;
+}
+
+.main-content-landing,
+.main-content-fullbleed {
+  flex: 1;
+  max-width: 100% !important;
+  width: 100% !important;
+  min-height: 100vh !important;
+  min-height: 100dvh !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  display: flex;
+  flex-direction: column;
+}
+
+.landing-screen-wrapper {
+  position: relative;
+  min-height: 100vh;
+  min-height: 100dvh;
+  width: 100% !important;
+  max-width: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+/* ══════════════════════════════════════════════════════════
    1. APP HEADER (Smart Ordering · Table 9)
    ══════════════════════════════════════════════════════════ */
 
@@ -720,6 +765,182 @@
   gap: 14px;
 }
 
+/* ── Product Grid: Layout 2 (2 in a Row Neat Design) ── */
+.product-grid.layout-2-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+
+@media (min-width: 640px) {
+  .product-grid.layout-2-grid {
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 16px;
+  }
+}
+
+/* Vertical 2-Grid Product Card */
+.product-card.layout-2 {
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 10px;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+              box-shadow 0.2s ease,
+              border-color 0.2s ease;
+  position: relative;
+  overflow: hidden;
+  height: 100%;
+  box-sizing: border-box;
+}
+
+.product-card.layout-2:hover {
+  border-color: var(--primary-border);
+  box-shadow: 0 10px 24px -4px rgba(15, 23, 42, 0.08), 0 4px 8px -2px rgba(16, 185, 129, 0.06);
+  transform: translateY(-2px);
+}
+
+.product-img-frame-v2 {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  max-height: 145px;
+  border-radius: 12px;
+  overflow: hidden;
+  position: relative;
+  background: #f8fafc;
+  border: 1px solid #f1f5f9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.product-img-v2 {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.3s ease;
+}
+
+.product-card.layout-2:hover .product-img-v2 {
+  transform: scale(1.04);
+}
+
+.product-img-fallback-v2 {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
+}
+
+.product-fallback-emoji-v2 {
+  font-size: 38px;
+  user-select: none;
+}
+
+.diet-dot-floating {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.94);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
+  z-index: 2;
+}
+
+.diet-dot-floating.veg {
+  border: 1.5px solid #16a34a;
+}
+
+.diet-dot-floating.non-veg {
+  border: 1.5px solid #dc2626;
+}
+
+.product-body-v2 {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  justify-content: space-between;
+  margin-top: 8px;
+}
+
+.product-name-v2 {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.3;
+  margin: 0 0 3px 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-height: 35px;
+}
+
+.product-subtitle-v2 {
+  font-size: 11.5px;
+  color: #64748b;
+  margin: 0 0 6px 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.3;
+}
+
+.product-footer-v2 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px dashed #f1f5f9;
+}
+
+.product-price-v2 {
+  font-size: 14px;
+  font-weight: 800;
+  color: #0f172a;
+  white-space: nowrap;
+}
+
+.btn-add-item-v2 {
+  padding: 5px 12px;
+  background: var(--primary-light);
+  border: 1.5px solid var(--primary-border);
+  border-radius: 8px;
+  color: var(--primary-hover);
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+  user-select: none;
+}
+
+.btn-add-item-v2:hover {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+.btn-add-item-v2.added {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
 /* Horizontal Modern Product Card */
 .product-card {
   background: white;
@@ -943,7 +1164,7 @@
 }
 
 .qty-counter {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   background: var(--primary-light);
   border: 1.5px solid var(--primary-border);
@@ -961,10 +1182,11 @@
   background: transparent;
   border: none;
   font-weight: 800;
-  font-size: 15px;
+  font-size: 14px;
   color: #065f46;
   cursor: pointer;
-  transition: background 0.15s ease;
+  user-select: none;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 
 .qty-btn:hover {
@@ -973,11 +1195,15 @@
 }
 
 .qty-val {
-  padding: 0 6px;
+  min-width: 24px;
+  text-align: center;
+  padding: 0 4px;
   font-family: var(--font-display);
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 800;
   color: #065f46;
+  line-height: 1;
+  user-select: none;
 }
 
 .infinite-loader {
@@ -2118,5 +2344,17 @@
   font-size: 12.5px;
   font-weight: 500;
 }
+
+/* Hide scrollbar in Recommended Products while keeping swipe / scroll functionality */
+.recommended-products-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.recommended-products-scroll::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
 
 

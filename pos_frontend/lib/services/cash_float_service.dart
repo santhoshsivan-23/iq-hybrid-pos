@@ -65,11 +65,11 @@ class CashFloatService {
   }
 
   Future<Map<String, String>> _headers({bool json = false}) async {
-    final token = await AuthService.instance.getToken();
-    return {
-      ...(json ? AppConstants.jsonHeaders : AppConstants.apiHeaders),
-      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
-    };
+    return await AuthService.instance.getAuthHeaders(isJson: json);
+  }
+
+  Future<String> _resolveBusinessId() async {
+    return await AuthService.instance.getBusinessId() ?? '';
   }
 
   /// Fast status check called at login / terminal selection.
@@ -77,7 +77,11 @@ class CashFloatService {
     try {
       isLoading.value = true;
       final headers = await _headers();
-      final termQuery = terminalId != null ? '?terminal_id=$terminalId' : '';
+      final bizId = await _resolveBusinessId();
+      final qParams = <String>[];
+      if (bizId.isNotEmpty) qParams.add('business_id=${Uri.encodeComponent(bizId)}');
+      if (terminalId != null) qParams.add('terminal_id=$terminalId');
+      final termQuery = qParams.isNotEmpty ? '?${qParams.join('&')}' : '';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/status$termQuery');
 
       final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 10));
@@ -128,7 +132,9 @@ class CashFloatService {
   Future<CashShiftModel?> fetchCurrentShift() async {
     try {
       final headers = await _headers();
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/current');
+      final bizId = await _resolveBusinessId();
+      final q = bizId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bizId)}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/current$q');
 
       final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 10));
       if (res.statusCode < 200 || res.statusCode >= 300) {
@@ -173,7 +179,9 @@ class CashFloatService {
       final headers = await _headers(json: true);
       final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/open');
 
+      final bizId = await _resolveBusinessId();
       final body = jsonEncode({
+        if (bizId.isNotEmpty) 'business_id': bizId,
         'terminal_id': terminalId,
         'opening_float': openingFloat,
         if (notes != null && notes.isNotEmpty) 'opening_notes': notes,
@@ -248,7 +256,9 @@ class CashFloatService {
       final active = currentShift.value;
       final termId = TerminalService.instance.current?.id ?? active?.terminalId ?? 1;
 
+      final bizId = await _resolveBusinessId();
       final body = jsonEncode({
+        if (bizId.isNotEmpty) 'business_id': bizId,
         'shift_id': active?.id,
         'terminal_id': termId,
         'transaction_type': type,
@@ -302,7 +312,9 @@ class CashFloatService {
   Future<UncompletedOrdersSummary?> fetchUncompletedOrders() async {
     try {
       final headers = await _headers();
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/uncompleted-orders');
+      final bizId = await _resolveBusinessId();
+      final q = bizId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bizId)}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/uncompleted-orders$q');
       final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 10));
       if (res.statusCode < 200 || res.statusCode >= 300) {
         return null;
@@ -340,7 +352,9 @@ class CashFloatService {
       final active = currentShift.value;
       final termId = TerminalService.instance.current?.id ?? active?.terminalId;
 
+      final bizId = await _resolveBusinessId();
       final body = jsonEncode({
+        if (bizId.isNotEmpty) 'business_id': bizId,
         'shift_id': active?.id,
         'terminal_id': termId,
         'actual_cash': actualCash,
@@ -414,8 +428,13 @@ class CashFloatService {
   Future<Map<String, dynamic>?> fetchShiftSummary(int shiftId, {int? terminalId}) async {
     try {
       final headers = await _headers();
+      final bizId = await _resolveBusinessId();
+      final qParams = <String, String>{
+        if (terminalId != null) 'terminalId': terminalId.toString(),
+        if (bizId.isNotEmpty) 'business_id': bizId,
+      };
       final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/summary/$shiftId')
-          .replace(queryParameters: terminalId != null ? {'terminalId': terminalId.toString()} : null);
+          .replace(queryParameters: qParams.isNotEmpty ? qParams : null);
 
       final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 10));
       final data = jsonDecode(res.body) as Map<String, dynamic>;
@@ -434,8 +453,13 @@ class CashFloatService {
   Future<Map<String, dynamic>?> fetchShiftDetails(int shiftId, {int? terminalId}) async {
     try {
       final headers = await _headers();
+      final bizId = await _resolveBusinessId();
+      final qParams = <String, String>{
+        if (terminalId != null) 'terminalId': terminalId.toString(),
+        if (bizId.isNotEmpty) 'business_id': bizId,
+      };
       final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/shifts/$shiftId')
-          .replace(queryParameters: terminalId != null ? {'terminalId': terminalId.toString()} : null);
+          .replace(queryParameters: qParams.isNotEmpty ? qParams : null);
 
       final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 15));
       final data = jsonDecode(res.body) as Map<String, dynamic>;
@@ -461,7 +485,9 @@ class CashFloatService {
   }) async {
     try {
       final headers = await _headers();
+      final bizId = await _resolveBusinessId();
       final queryParams = <String, String>{
+        if (bizId.isNotEmpty) 'business_id': bizId,
         'page': page.toString(),
         'limit': limit.toString(),
         if (startDate != null && startDate.isNotEmpty) 'startDate': startDate,
@@ -507,7 +533,9 @@ class CashFloatService {
       final localDate =
           '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
 
+      final bizId = await _resolveBusinessId();
       final queryParams = <String, String>{
+        if (bizId.isNotEmpty) 'business_id': bizId,
         if (date != null && date.isNotEmpty) 'date': date,
         if (startDate != null && startDate.isNotEmpty) 'startDate': startDate,
         if (endDate != null && endDate.isNotEmpty) 'endDate': endDate,
@@ -540,7 +568,9 @@ class CashFloatService {
       final localDate =
           '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
 
+      final bizId = await _resolveBusinessId();
       final queryParams = <String, String>{
+        if (bizId.isNotEmpty) 'business_id': bizId,
         if (date != null && date.isNotEmpty) 'date': date,
         if (startDate != null && startDate.isNotEmpty) 'startDate': startDate,
         if (endDate != null && endDate.isNotEmpty) 'endDate': endDate,

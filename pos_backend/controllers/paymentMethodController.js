@@ -40,10 +40,17 @@ function isPermanentCashRow(row) {
 async function getPaymentMethods(req, res) {
   try {
     const { enabled_only, channel } = req.query;
-    const rawBiz = resolveBusinessIdFromReq(req);
+    const businessId = req.businessId || resolveBusinessIdFromReq(req);
 
-    const conditions = [];
-    const params = [];
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business ID is required.',
+      });
+    }
+
+    const conditions = ['business_id = ?'];
+    const params = [businessId];
 
     if (enabled_only === 'true' || enabled_only === '1') {
       conditions.push('is_enabled = 1');
@@ -66,17 +73,14 @@ async function getPaymentMethods(req, res) {
       }
     }
 
-    let sql = 'SELECT * FROM payment_methods';
-    if (conditions.length > 0) {
-      sql += ' WHERE ' + conditions.join(' AND ');
-    }
+    let sql = 'SELECT * FROM payment_methods WHERE ' + conditions.join(' AND ');
     sql += ' ORDER BY display_order ASC, id ASC';
 
     const [rows] = await db.execute(sql, params);
 
     return res.status(200).json({
       success: true,
-      business_id: rawBiz || null,
+      business_id: businessId,
       payment_methods: rows,
     });
   } catch (error) {
@@ -94,6 +98,14 @@ async function getPaymentMethods(req, res) {
  */
 async function addPaymentMethod(req, res) {
   try {
+    const businessId = req.businessId || resolveBusinessIdFromReq(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business ID is required.',
+      });
+    }
+
     const {
       name,
       code,
@@ -135,8 +147,8 @@ async function addPaymentMethod(req, res) {
     }
 
     const [existing] = await db.execute(
-      'SELECT id FROM payment_methods WHERE LOWER(name) = LOWER(?) OR LOWER(code) = LOWER(?) LIMIT 1',
-      [trimmedName, cleanCode]
+      'SELECT id FROM payment_methods WHERE business_id = ? AND (LOWER(name) = LOWER(?) OR LOWER(code) = LOWER(?)) LIMIT 1',
+      [businessId, trimmedName, cleanCode]
     );
 
     if (existing.length > 0) {
@@ -147,13 +159,13 @@ async function addPaymentMethod(req, res) {
     }
 
     const [result] = await db.execute(
-      'INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent) VALUES (?, ?, ?, ?, ?, 0)',
-      [trimmedName, cleanCode, enabledVal, orderVal, normalizedChannel]
+      'INSERT INTO payment_methods (business_id, name, code, is_enabled, display_order, available_in, is_permanent) VALUES (?, ?, ?, ?, ?, ?, 0)',
+      [businessId, trimmedName, cleanCode, enabledVal, orderVal, normalizedChannel]
     );
 
     const [newRow] = await db.execute(
-      'SELECT * FROM payment_methods WHERE id = ?',
-      [result.insertId]
+      'SELECT * FROM payment_methods WHERE id = ? AND business_id = ?',
+      [result.insertId, businessId]
     );
 
     return res.status(201).json({
@@ -176,10 +188,18 @@ async function addPaymentMethod(req, res) {
  */
 async function updatePaymentMethod(req, res) {
   try {
+    const businessId = req.businessId || resolveBusinessIdFromReq(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business ID is required.',
+      });
+    }
+
     const { id } = req.params;
     const { name, code, is_enabled, display_order, available_in } = req.body;
 
-    const [existing] = await db.execute('SELECT * FROM payment_methods WHERE id = ?', [id]);
+    const [existing] = await db.execute('SELECT * FROM payment_methods WHERE id = ? AND business_id = ?', [id, businessId]);
     if (existing.length === 0) {
       return res.status(404).json({ success: false, message: 'Payment method not found.' });
     }
@@ -230,8 +250,8 @@ async function updatePaymentMethod(req, res) {
     }
 
     const [conflicts] = await db.execute(
-      'SELECT id FROM payment_methods WHERE (LOWER(name) = LOWER(?) OR LOWER(code) = LOWER(?)) AND id <> ? LIMIT 1',
-      [updatedName, updatedCode, id]
+      'SELECT id FROM payment_methods WHERE business_id = ? AND (LOWER(name) = LOWER(?) OR LOWER(code) = LOWER(?)) AND id <> ? LIMIT 1',
+      [businessId, updatedName, updatedCode, id]
     );
     if (conflicts.length > 0) {
       return res.status(409).json({
@@ -246,7 +266,7 @@ async function updatePaymentMethod(req, res) {
       : current.display_order;
 
     await db.execute(
-      'UPDATE payment_methods SET name = ?, code = ?, is_enabled = ?, display_order = ?, available_in = ? WHERE id = ?',
+      'UPDATE payment_methods SET name = ?, code = ?, is_enabled = ?, display_order = ?, available_in = ? WHERE id = ? AND business_id = ?',
       [
         permanentCash ? 'Cash' : updatedName,
         permanentCash ? 'cash' : updatedCode,
@@ -254,10 +274,11 @@ async function updatePaymentMethod(req, res) {
         updatedOrder,
         updatedAvailableIn,
         id,
+        businessId,
       ]
     );
 
-    const [updatedRow] = await db.execute('SELECT * FROM payment_methods WHERE id = ?', [id]);
+    const [updatedRow] = await db.execute('SELECT * FROM payment_methods WHERE id = ? AND business_id = ?', [id, businessId]);
 
     return res.status(200).json({
       success: true,
@@ -279,10 +300,18 @@ async function updatePaymentMethod(req, res) {
  */
 async function togglePaymentMethod(req, res) {
   try {
+    const businessId = req.businessId || resolveBusinessIdFromReq(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business ID is required.',
+      });
+    }
+
     const { id } = req.params;
     const { is_enabled } = req.body;
 
-    const [existing] = await db.execute('SELECT * FROM payment_methods WHERE id = ?', [id]);
+    const [existing] = await db.execute('SELECT * FROM payment_methods WHERE id = ? AND business_id = ?', [id, businessId]);
     if (existing.length === 0) {
       return res.status(404).json({ success: false, message: 'Payment method not found.' });
     }
@@ -294,8 +323,8 @@ async function togglePaymentMethod(req, res) {
       nextState = existing[0].is_enabled === 1 ? 0 : 1;
     }
 
-    await db.execute('UPDATE payment_methods SET is_enabled = ? WHERE id = ?', [nextState, id]);
-    const [updatedRow] = await db.execute('SELECT * FROM payment_methods WHERE id = ?', [id]);
+    await db.execute('UPDATE payment_methods SET is_enabled = ? WHERE id = ? AND business_id = ?', [nextState, id, businessId]);
+    const [updatedRow] = await db.execute('SELECT * FROM payment_methods WHERE id = ? AND business_id = ?', [id, businessId]);
 
     return res.status(200).json({
       success: true,
@@ -317,9 +346,17 @@ async function togglePaymentMethod(req, res) {
  */
 async function deletePaymentMethod(req, res) {
   try {
+    const businessId = req.businessId || resolveBusinessIdFromReq(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business ID is required.',
+      });
+    }
+
     const { id } = req.params;
 
-    const [existing] = await db.execute('SELECT * FROM payment_methods WHERE id = ?', [id]);
+    const [existing] = await db.execute('SELECT * FROM payment_methods WHERE id = ? AND business_id = ?', [id, businessId]);
     if (existing.length === 0) {
       return res.status(404).json({ success: false, message: 'Payment method not found.' });
     }
@@ -331,7 +368,7 @@ async function deletePaymentMethod(req, res) {
       });
     }
 
-    await db.execute('DELETE FROM payment_methods WHERE id = ?', [id]);
+    await db.execute('DELETE FROM payment_methods WHERE id = ? AND business_id = ?', [id, businessId]);
 
     return res.status(200).json({
       success: true,

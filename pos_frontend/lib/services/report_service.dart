@@ -24,11 +24,7 @@ class ReportService {
   }
 
   Future<Map<String, String>> _headers() async {
-    final token = await AuthService.instance.getToken();
-    return {
-      ...AppConstants.apiHeaders,
-      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
-    };
+    return await AuthService.instance.getAuthHeaders();
   }
 
   Future<Map<String, dynamic>> _get(
@@ -38,8 +34,13 @@ class ReportService {
   }) async {
     try {
       final headers = await _headers();
+      final bizId = await AuthService.instance.getBusinessId();
+      final effectiveParams = <String, String>{
+        if (queryParameters != null) ...queryParameters,
+        if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
+      };
       final uri = Uri.parse('${AppConstants.baseUrl}$path')
-          .replace(queryParameters: queryParameters);
+          .replace(queryParameters: effectiveParams.isNotEmpty ? effectiveParams : null);
 
       final res = await client
           .get(uri, headers: headers)

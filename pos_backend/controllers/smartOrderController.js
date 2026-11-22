@@ -295,6 +295,267 @@ async function getSmartOrderQR(req, res) {
 }
 
 /**
+ * Helper to fetch Top 5 best-selling active products for a business from last 3 days.
+ * Excludes Cancelled/Voided orders and refunded quantities.
+ * Strictly filtered by business_id.
+ */
+async function getTopSellingProductsLast3Days(businessId, limit = 5) {
+  const limitNum = Math.max(1, Math.min(20, parseInt(limit, 10) || 5));
+  const sql = `
+    SELECT 
+      p.id, 
+      p.name, 
+      p.price, 
+      p.image_url, 
+      p.product_type, 
+      p.category_id, 
+      p.status, 
+      p.stock,
+      p.stock_status,
+      p.track_stock,
+      p.brand,
+      p.subtitle,
+      c.name AS category_name,
+      SUM(oi.quantity - COALESCE(oi.refunded_quantity, 0)) AS total_sold_qty
+    FROM order_items oi
+    INNER JOIN orders o ON oi.order_id = o.id
+    INNER JOIN products p ON oi.product_id = p.id AND p.business_id = o.business_id
+    LEFT JOIN categories c ON p.category_id = c.id
+    WHERE o.business_id = ?
+      AND o.order_status NOT IN ('Cancelled', 'Voided')
+      AND (o.payment_status IS NULL OR o.payment_status != 'Cancelled')
+      AND o.created_at >= DATE_SUB(NOW(), INTERVAL 3 DAY)
+      AND p.status = 'Active'
+    GROUP BY 
+      p.id, 
+      p.name, 
+      p.price, 
+      p.image_url, 
+      p.product_type, 
+      p.category_id, 
+      p.status, 
+      p.stock,
+      p.stock_status,
+      p.track_stock,
+      p.brand,
+      p.subtitle,
+      c.name
+    HAVING total_sold_qty > 0
+    ORDER BY total_sold_qty DESC, p.id ASC
+    LIMIT ${limitNum}
+  `;
+
+  const [products] = await db.execute(sql, [businessId]);
+
+  // Attach modifiers / combos if any
+  for (const prod of products) {
+    prod.price = parseFloat(prod.price || 0);
+    prod.total_sold_qty = parseInt(prod.total_sold_qty, 10) || 0;
+
+    if (prod.product_type === 'modifier') {
+      const [modifiers] = await db.execute(
+        'SELECT id, name, price FROM product_modifiers WHERE product_id = ? ORDER BY id ASC',
+        [prod.id]
+      );
+      prod.modifiers = modifiers.map((m) => ({
+        id: m.id,
+        name: m.name,
+        price: parseFloat(m.price || 0),
+      }));
+    } else {
+      prod.modifiers = [];
+    }
+
+    if (prod.product_type === 'combo') {
+      const [comboItems] = await db.execute(
+        `SELECT ci.id, ci.item_product_id, p.name, p.price
+         FROM combo_items ci
+         JOIN products p ON ci.item_product_id = p.id
+         WHERE ci.combo_id = ?
+         ORDER BY ci.id ASC`,
+        [prod.id]
+      );
+      prod.combo_items = comboItems.map((ci) => ({
+        id: ci.id,
+        item_product_id: ci.item_product_id,
+        name: ci.name,
+        price: parseFloat(ci.price || 0),
+      }));
+    } else {
+      prod.combo_items = [];
+    }
+  }
+
+  return products;
+}
+
+/**
+ * GET /api/smart-order/recommended-products
+ * Dedicated NEW endpoint specifically for the Smart Ordering Cart.
+ * Called only when customer views the cart to display recommended products
+ * above the bill breakdown.
+ * If disabled (default), returns { success: true, enabled: false, products: [] }.
+ * If enabled, returns Top 5 best-selling products from the last 3 days for that business_id.
+ */
+async function getSmartOrderRecommendedProducts(req, res) {
+  try {
+    const rawBiz = resolveBusinessIdFromReq(req);
+    if (!rawBiz) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business ID is required.',
+      });
+    }
+
+    const bizValidation = await validateBusinessId(rawBiz);
+    if (!bizValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: bizValidation.message,
+      });
+    }
+    const businessId = String(bizValidation.businessId).trim();
+
+    // Check setting: smart_order_recommended_products_enabled (default OFF)
+    const [settingRows] = await db.execute(
+      "SELECT setting_value FROM settings WHERE business_id = ? AND setting_key = 'smart_order_recommended_products_enabled' LIMIT 1",
+      [businessId]
+    );
+
+    const isEnabled = settingRows.length > 0 && (
+      settingRows[0].setting_value === '1' ||
+      settingRows[0].setting_value === 'true' ||
+      settingRows[0].setting_value === 'on'
+    );
+
+    // If disabled (default), return enabled: false with empty list
+    if (!isEnabled) {
+      return res.status(200).json({
+        success: true,
+        business_id: businessId,
+        enabled: false,
+        message: 'Recommended products is disabled.',
+        products: [],
+      });
+    }
+
+    // If enabled, calculate top 5 best-selling products from the last 3 days
+    const products = await getTopSellingProductsLast3Days(businessId, 5);
+
+    return res.status(200).json({
+      success: true,
+      business_id: businessId,
+      enabled: true,
+      count: products.length,
+      products,
+    });
+  } catch (error) {
+    console.error('getSmartOrderRecommendedProducts error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to retrieve recommended products.',
+    });
+  }
+}
+
+/**
+ * GET /api/smart-order/recommended-config
+ * Dedicated Admin Panel API to fetch current Recommended Products configuration and live Top 5 preview.
+ */
+async function getSmartOrderRecommendedConfig(req, res) {
+  try {
+    const rawBiz = req.businessId || resolveBusinessIdFromReq(req);
+    if (!rawBiz) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business ID is required.',
+      });
+    }
+    const businessId = String(rawBiz).trim();
+
+    const [settingRows] = await db.execute(
+      "SELECT setting_value FROM settings WHERE business_id = ? AND setting_key = 'smart_order_recommended_products_enabled' LIMIT 1",
+      [businessId]
+    );
+
+    const isEnabled = settingRows.length > 0 && (
+      settingRows[0].setting_value === '1' ||
+      settingRows[0].setting_value === 'true' ||
+      settingRows[0].setting_value === 'on'
+    );
+
+    // Fetch live top 5 products from last 3 days for Admin Panel preview
+    const topProducts = await getTopSellingProductsLast3Days(businessId, 5);
+
+    return res.status(200).json({
+      success: true,
+      business_id: businessId,
+      enabled: isEnabled,
+      products: topProducts,
+    });
+  } catch (error) {
+    console.error('getSmartOrderRecommendedConfig error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to fetch recommended products configuration.',
+    });
+  }
+}
+
+/**
+ * POST /api/smart-order/recommended-config
+ * Dedicated Admin Panel API to enable or disable Recommended Products in settings table.
+ * Body: { enabled: boolean }
+ */
+async function saveSmartOrderRecommendedConfig(req, res) {
+  try {
+    const rawBiz = req.businessId || resolveBusinessIdFromReq(req);
+    if (!rawBiz) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business ID is required.',
+      });
+    }
+    const businessId = String(rawBiz).trim();
+
+    const isEnabled = Boolean(
+      req.body.enabled === true ||
+      req.body.enabled === 'true' ||
+      req.body.enabled === '1' ||
+      req.body.enabled === 1 ||
+      req.body.enabled === 'on'
+    );
+
+    const settingVal = isEnabled ? '1' : '0';
+
+    await db.execute(
+      `INSERT INTO settings (business_id, setting_key, setting_value)
+       VALUES (?, 'smart_order_recommended_products_enabled', ?)
+       ON DUPLICATE KEY UPDATE setting_value = ?`,
+      [businessId, settingVal, settingVal]
+    );
+
+    const topProducts = await getTopSellingProductsLast3Days(businessId, 5);
+
+    return res.status(200).json({
+      success: true,
+      message: isEnabled
+        ? 'Recommended Products enabled successfully.'
+        : 'Recommended Products disabled successfully.',
+      business_id: businessId,
+      enabled: isEnabled,
+      products: topProducts,
+    });
+  } catch (error) {
+    console.error('saveSmartOrderRecommendedConfig error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to save recommended products configuration.',
+    });
+  }
+}
+
+/**
  * GET /api/smart-order/cart-config
  * Dedicated lightweight endpoint bringing ONLY:
  * 1. Round off configuration (round_off_enabled, round_off_type, round_off_value)
@@ -325,10 +586,12 @@ async function getSmartOrderCartConfig(req, res) {
       [paymentMethodRows],
     ] = await Promise.all([
       db.execute(
-        "SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('tax_percentage', 'round_off_enabled', 'round_off_type', 'round_off_value')"
+        "SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('tax_percentage', 'round_off_enabled', 'round_off_type', 'round_off_value') AND business_id = ?",
+        [businessId]
       ),
       db.execute(
-        "SELECT id, name, code, is_enabled, available_in, display_order FROM payment_methods WHERE (is_enabled = 1 OR is_enabled = '1' OR is_enabled = true) AND (LOWER(available_in) IN ('smart ordering', 'smart_ordering', 'both') OR available_in IS NULL) ORDER BY display_order ASC, id ASC"
+        "SELECT id, name, code, is_enabled, available_in, display_order FROM payment_methods WHERE (is_enabled = 1 OR is_enabled = '1' OR is_enabled = true) AND (LOWER(available_in) IN ('smart ordering', 'smart_ordering', 'both') OR available_in IS NULL) AND business_id = ? ORDER BY display_order ASC, id ASC",
+        [businessId]
       ),
     ]);
 
@@ -372,4 +635,8 @@ module.exports = {
   searchSmartOrderProducts,
   getSmartOrderQR,
   getSmartOrderCartConfig,
+  getSmartOrderRecommendedProducts,
+  getSmartOrderRecommendedConfig,
+  saveSmartOrderRecommendedConfig,
+  getTopSellingProductsLast3Days,
 };

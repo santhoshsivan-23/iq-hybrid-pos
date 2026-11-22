@@ -489,20 +489,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
   // ── LAN PRINTER SERVER SYNC & PERSISTENCE ────────────────────
 
   Future<Map<String, String>> _authHeaders({bool json = false}) async {
-    final headers = Map<String, String>.from(
-      json ? AppConstants.jsonHeaders : AppConstants.apiHeaders,
-    );
-    try {
-      final token = await AuthService.instance.getToken();
-      if (token != null && token.isNotEmpty) {
-        headers['Authorization'] = 'Bearer $token';
-      }
-      final user = await AuthService.instance.getStoredUser();
-      if (user != null && user.businessId.isNotEmpty) {
-        headers['x-business-id'] = user.businessId;
-      }
-    } catch (_) {}
-    return headers;
+    return await AuthService.instance.getAuthHeaders(isJson: json);
   }
 
   Future<void> _syncLanPrinterToServer(PrinterSettings printer) async {

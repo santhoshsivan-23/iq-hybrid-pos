@@ -91,18 +91,19 @@ class ReportEmailService {
 
     // 2. Resolve business ID and auth session
     String resolvedBizId = businessId?.trim() ?? '';
-    String? authToken;
-
     try {
-      final user = await AuthService.instance.getStoredUser();
-      if (resolvedBizId.isEmpty && user != null && user.businessId.isNotEmpty) {
-        resolvedBizId = user.businessId.trim();
+      if (resolvedBizId.isEmpty) {
+        final b = await AuthService.instance.getBusinessId();
+        if (b != null && b.isNotEmpty) {
+          resolvedBizId = b;
+        }
       }
-      authToken = await AuthService.instance.getToken();
     } catch (_) {}
 
     if (resolvedBizId.isEmpty) {
-      resolvedBizId = '100'; // Fallback default
+      return const ReportEmailResult.failure(
+        'Business ID is missing from current session. Please sign in again.',
+      );
     }
 
     // 3. Prepare Multipart Request
@@ -112,10 +113,9 @@ class ReportEmailService {
       final request = http.MultipartRequest('POST', uri);
 
       // Headers
-      request.headers.addAll(AppConstants.apiHeaders);
-      if (authToken != null && authToken.isNotEmpty) {
-        request.headers['Authorization'] = 'Bearer $authToken';
-      }
+      final authHeaders = await AuthService.instance.getAuthHeaders();
+      request.headers.addAll(authHeaders);
+      request.headers['X-Business-Id'] = resolvedBizId;
 
       // Fields
       request.fields['business_id'] = resolvedBizId;

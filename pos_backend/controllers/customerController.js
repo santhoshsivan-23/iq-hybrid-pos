@@ -365,15 +365,14 @@ async function getAllCustomers(req, res) {
     const limit = Math.max(1, Math.min(100, parseInt(req.query.limit, 10) || 20));
     const offset = (page - 1) * limit;
     const search = String(req.query.search || '').trim();
-    const reqBiz = resolveBusinessIdFromReq(req);
+    const reqBiz = req.businessId || resolveBusinessIdFromReq(req);
 
-    const conditions = [];
-    const params = [];
-
-    if (reqBiz) {
-      conditions.push('(business_id = ?)');
-      params.push(String(reqBiz).trim());
+    if (!reqBiz) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
+
+    const conditions = ['business_id = ?'];
+    const params = [String(reqBiz).trim()];
 
     if (search) {
       conditions.push('(name LIKE ? OR phone LIKE ?)');
@@ -381,7 +380,7 @@ async function getAllCustomers(req, res) {
       params.push(wildcard, wildcard);
     }
 
-    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const whereClause = `WHERE ${conditions.join(' AND ')}`;
 
     const [countRows] = await db.execute(
       `SELECT COUNT(*) AS total FROM customers ${whereClause}`,
@@ -434,12 +433,17 @@ async function deleteCustomer(req, res) {
       return res.status(400).json({ success: false, message: 'Invalid customer ID.' });
     }
 
-    const [existing] = await db.execute('SELECT id FROM customers WHERE id = ?', [customerId]);
+    const reqBiz = req.businessId || resolveBusinessIdFromReq(req);
+    if (!reqBiz) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
+    const [existing] = await db.execute('SELECT id FROM customers WHERE id = ? AND business_id = ?', [customerId, reqBiz]);
     if (existing.length === 0) {
       return res.status(404).json({ success: false, message: 'Customer not found.' });
     }
 
-    await db.execute('DELETE FROM customers WHERE id = ?', [customerId]);
+    await db.execute('DELETE FROM customers WHERE id = ? AND business_id = ?', [customerId, reqBiz]);
 
     return res.status(200).json({
       success: true,
@@ -466,10 +470,15 @@ async function lookupCustomerByPhone(req, res) {
       return res.status(400).json({ success: false, message: 'Phone number is required.' });
     }
 
-    // 1. Search customers table using index idx_customers_phone
+    const reqBiz = req.businessId || resolveBusinessIdFromReq(req);
+    if (!reqBiz) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
+    // Search customers table using phone and business_id
     const [rows] = await db.execute(
-      'SELECT id, name, phone, credits, points, status FROM customers WHERE phone = ? LIMIT 1',
-      [phone]
+      'SELECT id, business_id, name, phone, credits, points, status FROM customers WHERE phone = ? AND business_id = ? LIMIT 1',
+      [phone, reqBiz]
     );
 
     if (rows.length > 0) {
@@ -511,13 +520,18 @@ async function addCustomer(req, res) {
     const cleanPhone = String(rawPhone).trim();
     const cleanName = (rawName && String(rawName).trim()) ? String(rawName).trim() : 'Customer';
 
+    const reqBiz = req.businessId || resolveBusinessIdFromReq(req);
+    if (!reqBiz) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const [existing] = await db.execute(
-      'SELECT id, name, phone, credits, points, status FROM customers WHERE phone = ? LIMIT 1',
-      [cleanPhone]
+      'SELECT id, business_id, name, phone, credits, points, status FROM customers WHERE phone = ? AND business_id = ? LIMIT 1',
+      [cleanPhone, reqBiz]
     );
     if (existing.length > 0) {
       if (cleanName && cleanName !== 'Customer' && existing[0].name !== cleanName) {
-        await db.execute('UPDATE customers SET name = ? WHERE id = ?', [cleanName, existing[0].id]);
+        await db.execute('UPDATE customers SET name = ? WHERE id = ? AND business_id = ?', [cleanName, existing[0].id, reqBiz]);
         existing[0].name = cleanName;
       }
       return res.status(200).json({
@@ -532,8 +546,8 @@ async function addCustomer(req, res) {
     }
 
     const [result] = await db.execute(
-      'INSERT INTO customers (name, phone, credits, points, status) VALUES (?, ?, 0.00, 0, ?)',
-      [cleanName, cleanPhone, 'Active']
+      'INSERT INTO customers (name, phone, credits, points, status, business_id) VALUES (?, ?, 0.00, 0, ?, ?)',
+      [cleanName, cleanPhone, 'Active', reqBiz]
     );
 
     return res.status(201).json({
@@ -541,6 +555,7 @@ async function addCustomer(req, res) {
       message: 'Customer added successfully.',
       customer: {
         id: result.insertId,
+        business_id: reqBiz,
         name: cleanName,
         phone: cleanPhone,
         credits: 0.0,
@@ -557,13 +572,6 @@ async function addCustomer(req, res) {
 /**
  * POST /api/customer/credits/topup
  * Top up customer credits and record in customer_credit_transactions table.
- *
- * Stores:
- * - Transaction ID (id / transaction_id)
- * - Customer ID (Foreign Key)
- * - Credit Top-Up Amount (amount / topup_amount)
- * - Payment Method
- * - Created Date and Time (created_at)
  */
 async function topupCustomerCredits(req, res) {
   let conn;
@@ -585,13 +593,18 @@ async function topupCustomerCredits(req, res) {
       return res.status(400).json({ success: false, message: 'Payment method is required.' });
     }
 
+    const reqBiz = req.businessId || resolveBusinessIdFromReq(req);
+    if (!reqBiz) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     conn = await db.getConnection();
     await conn.beginTransaction();
 
-    // 1. Verify customer exists
+    // 1. Verify customer exists and belongs to this business
     const [custRows] = await conn.execute(
-      'SELECT id, name, phone, credits, points, status FROM customers WHERE id = ? FOR UPDATE',
-      [targetCustomerId]
+      'SELECT id, business_id, name, phone, credits, points, status FROM customers WHERE id = ? AND business_id = ? FOR UPDATE',
+      [targetCustomerId, reqBiz]
     );
 
     if (custRows.length === 0) {
@@ -608,18 +621,18 @@ async function topupCustomerCredits(req, res) {
     const currentBalance = parseFloat(customer.credits || 0);
     const newBalance = parseFloat((currentBalance + topupAmount).toFixed(2));
 
-    // 2. Insert into customer_credit_transactions (stores only credit top-ups)
+    // 2. Insert into customer_credit_transactions with business_id
     const [txResult] = await conn.execute(
       `INSERT INTO customer_credit_transactions 
-       (customer_id, amount, payment_method) 
-       VALUES (?, ?, ?)`,
-      [targetCustomerId, topupAmount, paymentMethod]
+       (customer_id, business_id, amount, payment_method) 
+       VALUES (?, ?, ?, ?)`,
+      [targetCustomerId, reqBiz, topupAmount, paymentMethod]
     );
 
     // 3. Update customer's available credit balance
     await conn.execute(
-      'UPDATE customers SET credits = ? WHERE id = ?',
-      [newBalance, targetCustomerId]
+      'UPDATE customers SET credits = ? WHERE id = ? AND business_id = ?',
+      [newBalance, targetCustomerId, reqBiz]
     );
 
     await conn.commit();
@@ -631,6 +644,7 @@ async function topupCustomerCredits(req, res) {
         id: txResult.insertId,
         transaction_id: txResult.insertId,
         customer_id: targetCustomerId,
+        business_id: reqBiz,
         amount: topupAmount,
         topup_amount: topupAmount,
         payment_method: paymentMethod,
@@ -638,6 +652,7 @@ async function topupCustomerCredits(req, res) {
       },
       customer: {
         id: targetCustomerId,
+        business_id: reqBiz,
         name: customer.name,
         phone: customer.phone,
         credits: newBalance,
@@ -667,9 +682,14 @@ async function getCustomerCreditTransactions(req, res) {
       return res.status(400).json({ success: false, message: 'Valid customer ID is required.' });
     }
 
+    const reqBiz = req.businessId || resolveBusinessIdFromReq(req);
+    if (!reqBiz) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const [custRows] = await db.execute(
-      'SELECT id, name, phone, credits, points, status FROM customers WHERE id = ? LIMIT 1',
-      [customerId]
+      'SELECT id, business_id, name, phone, credits, points, status FROM customers WHERE id = ? AND business_id = ? LIMIT 1',
+      [customerId, reqBiz]
     );
 
     if (custRows.length === 0) {
@@ -677,18 +697,19 @@ async function getCustomerCreditTransactions(req, res) {
     }
 
     const [transactions] = await db.execute(
-      `SELECT id, id AS transaction_id, customer_id, amount, amount AS topup_amount, 
+      `SELECT id, id AS transaction_id, customer_id, business_id, amount, amount AS topup_amount, 
               payment_method, created_at 
        FROM customer_credit_transactions 
-       WHERE customer_id = ? 
+       WHERE customer_id = ? AND business_id = ? 
        ORDER BY created_at DESC, id DESC`,
-      [customerId]
+      [customerId, reqBiz]
     );
 
     return res.status(200).json({
       success: true,
       customer: {
         id: custRows[0].id,
+        business_id: custRows[0].business_id,
         name: custRows[0].name,
         phone: custRows[0].phone,
         credits: parseFloat(custRows[0].credits || 0),
@@ -698,6 +719,7 @@ async function getCustomerCreditTransactions(req, res) {
         id: t.id,
         transaction_id: t.transaction_id,
         customer_id: t.customer_id,
+        business_id: t.business_id,
         amount: parseFloat(t.amount || 0),
         topup_amount: parseFloat(t.topup_amount || 0),
         payment_method: t.payment_method,
@@ -714,7 +736,6 @@ async function getCustomerCreditTransactions(req, res) {
  * GET /api/customers/credits/transactions
  * GET /api/customer/credits/transactions
  * Admin endpoint: List customer credit top-up transactions with server-side pagination and search.
- * Only displays credit top-up records, not regular order payments or credit deductions.
  */
 async function getAllCreditTransactions(req, res) {
   try {
@@ -722,9 +743,14 @@ async function getAllCreditTransactions(req, res) {
     const limit = Math.max(1, Math.min(100, parseInt(req.query.limit, 10) || 20));
     const offset = (page - 1) * limit;
     const search = String(req.query.search || '').trim();
+    const reqBiz = req.businessId || resolveBusinessIdFromReq(req);
 
-    let whereConditions = [];
-    const params = [];
+    if (!reqBiz) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
+    let whereConditions = ['t.business_id = ?'];
+    const params = [String(reqBiz).trim()];
 
     if (search) {
       whereConditions.push('(c.name LIKE ? OR c.phone LIKE ? OR t.payment_method LIKE ?)');
@@ -732,7 +758,7 @@ async function getAllCreditTransactions(req, res) {
       params.push(wildcard, wildcard, wildcard);
     }
 
-    const whereClause = whereConditions.length > 0 ? `WHERE ${whereConditions.join(' AND ')}` : '';
+    const whereClause = `WHERE ${whereConditions.join(' AND ')}`;
 
     const [countRows] = await db.execute(
       `SELECT COUNT(*) AS total, COALESCE(SUM(t.amount), 0) AS total_amount
@@ -748,6 +774,7 @@ async function getAllCreditTransactions(req, res) {
       `SELECT t.id,
               t.id AS transaction_id,
               t.customer_id,
+              t.business_id,
               t.amount AS credit_amount,
               t.amount,
               t.payment_method,
@@ -770,6 +797,7 @@ async function getAllCreditTransactions(req, res) {
         id: t.id,
         transaction_id: t.id,
         customer_id: t.customer_id,
+        business_id: t.business_id,
         customer_name: t.customer_name,
         customer_phone: t.customer_phone,
         credit_amount: parseFloat(t.amount || 0),

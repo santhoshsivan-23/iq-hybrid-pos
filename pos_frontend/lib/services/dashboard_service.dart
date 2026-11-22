@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../models/dashboard_model.dart';
+import 'auth_service.dart';
 
 /// Raised when a dashboard endpoint is unreachable or answers with an error.
 ///
@@ -36,13 +37,19 @@ class DashboardService {
   http.Client client = http.Client();
 
   Future<Map<String, dynamic>> _get(String path, Map<String, String> query) async {
+    final bizId = await AuthService.instance.getBusinessId();
+    final effectiveQuery = <String, String>{
+      ...query,
+      if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
+    };
     final uri = Uri.parse('${AppConstants.baseUrl}$path').replace(
-      queryParameters: query.isEmpty ? null : query,
+      queryParameters: effectiveQuery.isEmpty ? null : effectiveQuery,
     );
 
     late final http.Response response;
     try {
-      response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(_timeout);
+      final headers = await AuthService.instance.getAuthHeaders();
+      response = await client.get(uri, headers: headers).timeout(_timeout);
     } catch (e) {
       throw DashboardException('Could not reach the server. Check your connection.');
     }

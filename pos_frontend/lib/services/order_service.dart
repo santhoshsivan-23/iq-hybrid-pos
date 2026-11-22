@@ -40,11 +40,7 @@ class OrderService {
   /// an order cannot claim to have been rung up by someone else. It stays
   /// optional: the order still saves without a token, just unattributed.
   Future<Map<String, String>> _authedJsonHeaders() async {
-    final token = await AuthService.instance.getToken();
-    return {
-      ...AppConstants.jsonHeaders,
-      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
-    };
+    return await AuthService.instance.getAuthHeaders(isJson: true);
   }
 
   // ── Valid statuses ────────────────────────────────────────────
@@ -83,9 +79,7 @@ class OrderService {
   /// Falls back to the old constant rather than an empty string when no user is
   /// stored, so a session-less caller behaves exactly as it did before.
   Future<String> _resolveBusinessId() async {
-    final user = await AuthService.instance.getStoredUser();
-    final id = user?.businessId.trim() ?? '';
-    return id.isEmpty ? '100' : id;
+    return await AuthService.instance.getBusinessId() ?? '';
   }
 
   Future<Map<String, dynamic>> placeOrder({
@@ -247,8 +241,10 @@ class OrderService {
   /// falls back to the list row when it is unavailable.
   Future<Map<String, dynamic>> getOrderById(int orderId) async {
     try {
-      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId');
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final bId = await _resolveBusinessId();
+      final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
+      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId$q');
+      final response = await client.get(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
       final body     = jsonDecode(response.body) as Map<String, dynamic>;
       if (body['success'] == true && body['order'] is Map) {
         final orderMap = Map<String, dynamic>.from(body['order'] as Map);
@@ -269,17 +265,15 @@ class OrderService {
 
   /// Headers with optional Bearer token for authenticated GET/DELETE calls.
   Future<Map<String, String>> _authedApiHeaders() async {
-    final token = await AuthService.instance.getToken();
-    return {
-      ...AppConstants.apiHeaders,
-      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
-    };
+    return await AuthService.instance.getAuthHeaders();
   }
 
   /// Get order with refundable items, remaining quantities, and refund history.
   Future<Map<String, dynamic>> getRefundableOrder(int orderId) async {
     try {
-      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/refundable');
+      final bId = await _resolveBusinessId();
+      final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
+      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/refundable$q');
       final response = await client.get(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
       final body     = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
@@ -305,7 +299,9 @@ class OrderService {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/refund');
       final resolvedTerminalId =
           terminalId ?? TerminalService.instance.current?.id;
+      final bId = await _resolveBusinessId();
       final payload = <String, dynamic>{
+        if (bId.isNotEmpty) 'business_id': bId,
         'refund_type': refundType,
         'items': items,
         'refund_reason': refundReason,
@@ -440,10 +436,17 @@ class OrderService {
   /// second copy of an order the kitchen made twice.
   Future<bool> claimKitchenPrint(int orderId) async {
     try {
+      final bId = await _resolveBusinessId();
       final uri =
           Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/kitchen-print');
       final response = await client
-          .post(uri, headers: AppConstants.jsonHeaders)
+          .post(
+            uri,
+            headers: await _authedJsonHeaders(),
+            body: jsonEncode({
+              if (bId.isNotEmpty) 'business_id': bId,
+            }),
+          )
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       return body['claimed'] == true;
@@ -481,6 +484,7 @@ class OrderService {
             uri,
             headers: await _authedJsonHeaders(),
             body: jsonEncode({
+              if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
               'terminal_id': TerminalService.instance.current?.id,
             }),
           )
@@ -520,8 +524,8 @@ class OrderService {
       final response = await client
           .post(
             uri,
-            headers: AppConstants.jsonHeaders,
-            body: jsonEncode({'printed': printed}),
+            headers: await _authedJsonHeaders(),
+            body: jsonEncode({if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(), 'printed': printed}),
           )
           .timeout(const Duration(seconds: 15));
 
@@ -541,10 +545,12 @@ class OrderService {
   Future<KitchenDelta> getKitchenPending(int orderId) async {
     if (orderId <= 0) return KitchenDelta.empty;
     try {
+      final bId = await _resolveBusinessId();
+      final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
       final uri = Uri.parse(
-          '${AppConstants.baseUrl}/api/orders/$orderId/kitchen-pending');
+          '${AppConstants.baseUrl}/api/orders/$orderId/kitchen-pending$q');
       final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
+          .get(uri, headers: await _authedApiHeaders())
           .timeout(const Duration(seconds: 15));
 
       final body = jsonDecode(response.body) as Map<String, dynamic>;
@@ -564,10 +570,12 @@ class OrderService {
   Future<Map<String, int>?> getKitchenSentQuantities(int orderId) async {
     if (orderId <= 0) return null;
     try {
+      final bId = await _resolveBusinessId();
+      final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
       final uri = Uri.parse(
-          '${AppConstants.baseUrl}/api/orders/$orderId/kitchen-pending');
+          '${AppConstants.baseUrl}/api/orders/$orderId/kitchen-pending$q');
       final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
+          .get(uri, headers: await _authedApiHeaders())
           .timeout(const Duration(seconds: 15));
 
       final body = jsonDecode(response.body) as Map<String, dynamic>;
@@ -615,6 +623,7 @@ class OrderService {
             uri,
             headers: await _authedJsonHeaders(),
             body: jsonEncode({
+              if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
               'order_status': newStatus,
               if (pax != null && pax > 0) 'pax': pax,
               if (activeShiftId != null && activeShiftId > 0)

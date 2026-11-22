@@ -23,6 +23,7 @@ function resolveOriginTerminalId(req) {
  * Returns null when absent so functions can validate or resolve appropriately.
  */
 function resolveExplicitBusinessId(req) {
+  if (req.businessId) return String(req.businessId).trim();
   if (req.query && req.query.business_id) return String(req.query.business_id).trim();
   if (req.headers && req.headers['x-business-id']) return String(req.headers['x-business-id']).trim();
   if (req.user && req.user.business_id) return String(req.user.business_id).trim();
@@ -153,9 +154,9 @@ async function ensureSkuIndex() {
     if (dupes.length > 0) {
       console.error(
         `Cannot make SKUs unique: ${dupes.length} SKU(s) are used by more than ` +
-          `one product (${dupes.map((d) => d.sku).slice(0, 5).join(', ')}). ` +
-          'Scanning one of those will resolve to whichever row the database ' +
-          'returns first. Give each product its own SKU to fix this.'
+        `one product (${dupes.map((d) => d.sku).slice(0, 5).join(', ')}). ` +
+        'Scanning one of those will resolve to whichever row the database ' +
+        'returns first. Give each product its own SKU to fix this.'
       );
       await ensureIndex(PLAIN, `CREATE INDEX ${PLAIN} ON products (sku)`);
       return;
@@ -519,7 +520,7 @@ async function addProduct(req, res) {
           }],
         });
       }
-    } catch (_) {}
+    } catch (_) { }
 
     return res.status(201).json({
       success: true,
@@ -1012,7 +1013,7 @@ async function updateProduct(req, res) {
             stock_status: formattedProduct.stock_status,
           }],
         });
-      } catch (_) {}
+      } catch (_) { }
     }
 
     return res.status(200).json({
@@ -1070,7 +1071,7 @@ async function deleteProduct(req, res) {
           product_id: parseInt(id, 10),
           ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
         });
-      } catch (_) {}
+      } catch (_) { }
     }
 
     return res.status(200).json({
@@ -1163,7 +1164,7 @@ async function updateStockStatus(req, res) {
             stock_status: stock_status,
           }],
         });
-      } catch (_) {}
+      } catch (_) { }
     }
 
     return res.status(200).json({
@@ -1249,7 +1250,7 @@ async function adjustStock(req, res) {
               stock_status: 'InStock',
             }],
           });
-        } catch (_) {}
+        } catch (_) { }
       }
 
       return res.status(200).json({
@@ -1319,7 +1320,7 @@ async function adjustStock(req, res) {
             stock_status: newStockStatus,
           }],
         });
-      } catch (_) {}
+      } catch (_) { }
     }
 
     const [updatedRows] = await db.execute(
@@ -1350,24 +1351,25 @@ async function getProductSyncStatus(req, res) {
   try {
     const rawTermId = req.query.terminal_id ?? req.headers['x-terminal-id'];
     const tid = parseTerminalId(rawTermId);
-    if (!tid) {
+    const explicitBizId = resolveExplicitBusinessId(req);
+
+    if (!tid && !explicitBizId) {
       return res.status(400).json({
         success: false,
-        message: 'Valid terminal_id is required.',
+        message: 'Valid terminal_id or business_id is required.',
       });
     }
-
-    const explicitBizId = resolveExplicitBusinessId(req);
 
     const status = await getPendingSyncForTerminal(tid, explicitBizId);
     return res.status(200).json({
       success: true,
       terminal_id: tid,
+      business_id: status.business_id || explicitBizId,
       sync_required: status.sync_required,
       pending_count: status.pending_count,
       pending_product_ids: status.pending_product_ids,
       message: status.sync_required
-        ? 'Some products have been updated in the Admin Panel. Please synchronize the latest product information before proceeding with payment.'
+        ? 'Some products have been updated in the Admin Panel. Please synchronize the latest product information before proceeding.'
         : 'Products are up to date.',
     });
   } catch (error) {
@@ -1384,14 +1386,14 @@ async function getProductSyncDelta(req, res) {
   try {
     const rawTermId = req.query.terminal_id ?? req.headers['x-terminal-id'];
     const tid = parseTerminalId(rawTermId);
-    if (!tid) {
+    const explicitBizId = resolveExplicitBusinessId(req);
+
+    if (!tid && !explicitBizId) {
       return res.status(400).json({
         success: false,
-        message: 'Valid terminal_id is required.',
+        message: 'Valid terminal_id or business_id is required.',
       });
     }
-
-    const explicitBizId = resolveExplicitBusinessId(req);
 
     const delta = await getPendingDeltaForTerminal(tid, explicitBizId);
 
@@ -1469,16 +1471,15 @@ async function acknowledgeProductSync(req, res) {
   try {
     const rawTermId = req.body?.terminal_id ?? req.query.terminal_id ?? req.headers['x-terminal-id'];
     const tid = parseTerminalId(rawTermId);
-    if (!tid) {
+    const explicitBizId = resolveExplicitBusinessId(req);
+
+    if (!tid && !explicitBizId) {
       return res.status(400).json({
         success: false,
-        message: 'Valid terminal_id is required.',
+        message: 'Valid terminal_id or business_id is required.',
       });
     }
 
-    const explicitBizId = (req.user && req.user.business_id)
-      ? String(req.user.business_id).trim()
-      : (req.body?.business_id ? String(req.body.business_id).trim() : null);
     const productIds = Array.isArray(req.body?.product_ids) ? req.body.product_ids : null;
     const syncedBefore = req.body?.synced_before || null;
 
@@ -1496,14 +1497,15 @@ async function acknowledgeProductSync(req, res) {
     return res.status(200).json({
       success: true,
       terminal_id: tid,
+      business_id: result.business_id,
       cleared_count: result.cleared_count,
       sync_required: false,
       message: 'Terminal product synchronization confirmed.',
     });
   } catch (error) {
-    console.error('acknowledgeProductSync error:', error);
-    return res.status(500).json({ success: false, message: 'Internal server error.' });
-  }
+  console.error('acknowledgeProductSync error:', error);
+  return res.status(500).json({ success: false, message: 'Internal server error.' });
+}
 }
 
 module.exports = {

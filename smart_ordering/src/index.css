@@ -80,6 +80,13 @@ html {
   overflow-y: scroll;
 }
 
+html:has(.landing-screen-wrapper),
+html:has(.main-content-landing),
+html:has(.app-container-landing) {
+  scrollbar-gutter: auto;
+  overflow-y: auto;
+}
+
 body {
   font-family: var(--font-sans);
   background-color: var(--bg-main);

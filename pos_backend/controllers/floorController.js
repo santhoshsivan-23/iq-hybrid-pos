@@ -3,6 +3,7 @@ const db = require('../config/db');
 // POST /api/floors - Add Floor
 async function addFloor(req, res) {
   try {
+    const businessId = req.businessId || req.query.business_id || req.body?.business_id || req.headers['x-business-id'];
     const { name } = req.body;
     if (!name || String(name).trim() === '') {
       return res.status(400).json({
@@ -13,10 +14,10 @@ async function addFloor(req, res) {
 
     const trimmedName = String(name).trim();
 
-    // Check duplicate
+    // Check duplicate within this business
     const [existing] = await db.execute(
-      'SELECT id FROM floors WHERE LOWER(name) = LOWER(?)',
-      [trimmedName]
+      'SELECT id FROM floors WHERE LOWER(name) = LOWER(?) AND business_id = ?',
+      [trimmedName, businessId]
     );
 
     if (existing.length > 0) {
@@ -26,9 +27,15 @@ async function addFloor(req, res) {
       });
     }
 
-    const [result] = await db.execute('INSERT INTO floors (name) VALUES (?)', [trimmedName]);
+    const [result] = await db.execute(
+      'INSERT INTO floors (name, business_id) VALUES (?, ?)',
+      [trimmedName, businessId]
+    );
 
-    const [newFloor] = await db.execute('SELECT * FROM floors WHERE id = ?', [result.insertId]);
+    const [newFloor] = await db.execute(
+      'SELECT * FROM floors WHERE id = ? AND business_id = ?',
+      [result.insertId, businessId]
+    );
 
     return res.status(201).json({
       success: true,
@@ -47,16 +54,20 @@ async function addFloor(req, res) {
 // GET /api/floors - List Floors with Table Count
 async function getFloors(req, res) {
   try {
+    const businessId = req.businessId || req.query.business_id || req.headers['x-business-id'];
     const [floors] = await db.execute(
       `SELECT f.*, COUNT(t.id) AS table_count 
        FROM floors f 
-       LEFT JOIN tables t ON f.id = t.floor_id 
+       LEFT JOIN tables t ON f.id = t.floor_id AND t.business_id = f.business_id
+       WHERE f.business_id = ?
        GROUP BY f.id 
-       ORDER BY f.id ASC`
+       ORDER BY f.id ASC`,
+      [businessId]
     );
 
     return res.status(200).json({
       success: true,
+      business_id: businessId,
       floors,
     });
   } catch (error) {
@@ -71,6 +82,7 @@ async function getFloors(req, res) {
 // PUT /api/floors/:id - Edit Floor
 async function updateFloor(req, res) {
   try {
+    const businessId = req.businessId || req.query.business_id || req.body?.business_id || req.headers['x-business-id'];
     const { id } = req.params;
     const { name } = req.body;
 
@@ -83,9 +95,20 @@ async function updateFloor(req, res) {
 
     const trimmedName = String(name).trim();
 
+    const [existing] = await db.execute(
+      'SELECT id FROM floors WHERE id = ? AND business_id = ?',
+      [id, businessId]
+    );
+    if (existing.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Floor not found.',
+      });
+    }
+
     const [duplicate] = await db.execute(
-      'SELECT id FROM floors WHERE LOWER(name) = LOWER(?) AND id != ?',
-      [trimmedName, id]
+      'SELECT id FROM floors WHERE LOWER(name) = LOWER(?) AND id != ? AND business_id = ?',
+      [trimmedName, id, businessId]
     );
 
     if (duplicate.length > 0) {
@@ -95,9 +118,15 @@ async function updateFloor(req, res) {
       });
     }
 
-    await db.execute('UPDATE floors SET name = ? WHERE id = ?', [trimmedName, id]);
+    await db.execute(
+      'UPDATE floors SET name = ? WHERE id = ? AND business_id = ?',
+      [trimmedName, id, businessId]
+    );
 
-    const [updated] = await db.execute('SELECT * FROM floors WHERE id = ?', [id]);
+    const [updated] = await db.execute(
+      'SELECT * FROM floors WHERE id = ? AND business_id = ?',
+      [id, businessId]
+    );
 
     return res.status(200).json({
       success: true,
@@ -116,9 +145,13 @@ async function updateFloor(req, res) {
 // DELETE /api/floors/:id - Delete Floor
 async function deleteFloor(req, res) {
   try {
+    const businessId = req.businessId || req.query.business_id || req.headers['x-business-id'];
     const { id } = req.params;
 
-    const [existing] = await db.execute('SELECT id FROM floors WHERE id = ?', [id]);
+    const [existing] = await db.execute(
+      'SELECT id FROM floors WHERE id = ? AND business_id = ?',
+      [id, businessId]
+    );
     if (existing.length === 0) {
       return res.status(404).json({
         success: false,
@@ -126,7 +159,7 @@ async function deleteFloor(req, res) {
       });
     }
 
-    await db.execute('DELETE FROM floors WHERE id = ?', [id]);
+    await db.execute('DELETE FROM floors WHERE id = ? AND business_id = ?', [id, businessId]);
 
     return res.status(200).json({
       success: true,
@@ -145,6 +178,7 @@ async function deleteFloor(req, res) {
 async function saveFloorPlanLayout(req, res) {
   let connection;
   try {
+    const businessId = req.businessId || req.query.business_id || req.body?.business_id || req.headers['x-business-id'];
     const { id } = req.params;
     const floorId = parseInt(id, 10);
     if (isNaN(floorId)) {
@@ -157,8 +191,11 @@ async function saveFloorPlanLayout(req, res) {
       return res.status(400).json({ success: false, message: 'tables must be an array.' });
     }
 
-    // Check floor exists
-    const [floorRows] = await db.execute('SELECT id FROM floors WHERE id = ?', [floorId]);
+    // Check floor exists for this business
+    const [floorRows] = await db.execute(
+      'SELECT id FROM floors WHERE id = ? AND business_id = ?',
+      [floorId, businessId]
+    );
     if (floorRows.length === 0) {
       return res.status(404).json({ success: false, message: 'Floor not found.' });
     }
@@ -172,8 +209,8 @@ async function saveFloorPlanLayout(req, res) {
       const ch = parseInt(canvas_height, 10);
       if (!isNaN(cw) && !isNaN(ch) && cw > 0 && ch > 0) {
         await connection.execute(
-          'UPDATE floors SET canvas_width = ?, canvas_height = ? WHERE id = ?',
-          [cw, ch, floorId]
+          'UPDATE floors SET canvas_width = ?, canvas_height = ? WHERE id = ? AND business_id = ?',
+          [cw, ch, floorId, businessId]
         );
       }
     }
@@ -193,16 +230,14 @@ async function saveFloorPlanLayout(req, res) {
       await connection.execute(
         `UPDATE tables 
          SET shape = ?, position_x = ?, position_y = ?, width = ?, height = ? 
-         WHERE id = ? AND floor_id = ?`,
-        [shape, posX, posY, width, height, tableId, floorId]
+         WHERE id = ? AND floor_id = ? AND business_id = ?`,
+        [shape, posX, posY, width, height, tableId, floorId, businessId]
       );
     }
 
     await connection.commit();
     connection.release();
     connection = null;
-
-    // Strict Requirement: ZERO Socket.IO emission here! Floor plan updates are strictly manual via POS Settings.
 
     return res.status(200).json({
       success: true,

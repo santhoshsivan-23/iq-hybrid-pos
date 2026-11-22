@@ -19,15 +19,18 @@ import '../widgets/out_of_stock_overlay.dart';
 import '../widgets/product_image.dart';
 import '../widgets/product_search_bar.dart';
 import '../services/order_service.dart';
+import '../services/product_service.dart';
 import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
 import '../models/receipt_model.dart';
 import '../widgets/receipt_preview_dialog.dart';
 import '../widgets/discount_dialog.dart';
 import '../widgets/payment_method_dialog.dart';
-import '../widgets/product_sync_required_dialog.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
 import '../widgets/customer_order_section.dart';
+import '../widgets/order_completed_dialog.dart';
+import '../widgets/product_sync_required_dialog.dart';
+import '../widgets/quick_sale_dialogs.dart';
 import '../widgets/smart_order_qr_dialog.dart';
 
 // ══════════════════════════════════════════════════════
@@ -179,7 +182,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   /// scan of the same item raises the quantity on the existing line.
   @override
   void addScannedProductToCart(ProductModel product) =>
-      _onProductCardTapped(product);
+      _handleProductTap(product);
 
   @override
   TextEditingController? get scanSearchController => _searchCtrl;
@@ -316,6 +319,29 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   }
 
   // ── CART OPERATIONS ─────────────────────────────────────────
+
+  Future<void> _handleProductTap(ProductModel product) async {
+    final syncStatus = await ProductService.instance.checkSyncStatus();
+    if (syncStatus.syncRequired &&
+        (syncStatus.pendingProductIds.isEmpty || syncStatus.pendingProductIds.contains(product.id))) {
+      if (!mounted) return;
+      final updated = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => ProductSyncRequiredDialog(
+          pendingCount: syncStatus.pendingCount,
+          message: 'The product "${product.name}" has been updated in the Admin Panel. Please update the product before adding it to the cart.',
+          pendingProductIds: syncStatus.pendingProductIds.isNotEmpty ? syncStatus.pendingProductIds : [product.id],
+        ),
+      );
+      if (updated == true && mounted) {
+        final latest = ProductCatalog.instance.findById(product.id) ?? product;
+        _onProductCardTapped(latest);
+      }
+      return;
+    }
+    _onProductCardTapped(product);
+  }
 
   void _onProductCardTapped(ProductModel product) {
     if (product.isModifier) {
@@ -1239,7 +1265,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     return OutOfStockOverlay(
       isOutOfStock: product.isOutOfStock,
       child: GestureDetector(
-        onTap: () => _onProductCardTapped(product),
+        onTap: () => _handleProductTap(product),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           decoration: BoxDecoration(
@@ -2436,176 +2462,6 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
   // ── HANDLE PLACE ORDER (Saves order to backend) ───────────────
 
-  /// Asks whether the order should be parked as Pending or completed now.
-  ///
-  ///  • Pending  → saved only, no receipt is printed.
-  ///  • Complete → saved and the receipt goes to every enabled printer.
-  ///
-  /// Pending orders are printed later, when they are completed from
-  /// Sales History.
-  Future<String?> _askPlaceOrderMode() {
-    return showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: AppConstants.posGreenLight,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Icon(
-                Icons.receipt_long_rounded,
-                color: AppConstants.posGreen,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                'Place Order',
-                style: GoogleFonts.inter(
-                  fontWeight: FontWeight.w700,
-                  color: AppConstants.posTextDark,
-                ),
-              ),
-            ),
-          ],
-        ),
-        content: SizedBox(
-          width: 340,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Grand Total: ${formatCurrency(_grandTotal)}',
-                style: GoogleFonts.inter(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 15,
-                  color: AppConstants.posGreen,
-                ),
-              ),
-              const SizedBox(height: 14),
-
-              // Pending Order — save only, no printing
-              GestureDetector(
-                onTap: () => Navigator.pop(ctx, 'pending'),
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 12,
-                    horizontal: 14,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFEFF6FF),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: const Color(0xFF3B82F6).withValues(alpha: 0.3),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.pending_actions_rounded,
-                        color: Color(0xFF3B82F6),
-                        size: 20,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Pending Order',
-                              style: GoogleFonts.inter(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13.5,
-                                color: const Color(0xFF1D4ED8),
-                              ),
-                            ),
-                            Text(
-                              'Save only — no receipt printed.',
-                              style: GoogleFonts.inter(
-                                fontSize: 11.5,
-                                color: AppConstants.posTextMedium,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-
-              // Complete Order — save and print
-              GestureDetector(
-                onTap: () => Navigator.pop(ctx, 'complete'),
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 12,
-                    horizontal: 14,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppConstants.posGreen,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.check_circle_rounded,
-                        color: Colors.white,
-                        size: 20,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Complete Order',
-                              style: GoogleFonts.inter(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13.5,
-                                color: Colors.white,
-                              ),
-                            ),
-                            Text(
-                              'Complete and print the receipt.',
-                              style: GoogleFonts.inter(
-                                fontSize: 11.5,
-                                color: Colors.white70,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(
-              'Cancel',
-              style: GoogleFonts.inter(color: AppConstants.posTextMedium),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   /// Snapshots the cart into printable receipt lines.
   ///
   /// Combo components and modifiers are named exactly as they are stored in
@@ -2651,116 +2507,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     return out;
   }
 
-  /// Updates items in [_cart] from the newly synchronized [ProductCatalog].
-  /// Returns true if any cart item was removed or had its price/quantity changed.
-  bool _reconcileCartWithCatalog() {
-    bool changed = false;
-    final updatedCart = <_CartItem>[];
-    for (final item in _cart) {
-      final fresh = _catalog.productById(item.product.id);
-      if (fresh == null || !fresh.isActive) {
-        changed = true;
-        continue;
-      }
-      final modSum =
-          item.selectedModifiers.fold(0.0, (s, m) => s + m.price);
-      final oldStdPrice = item.product.isCombo
-          ? item.product.price
-          : (item.product.price + modSum);
-      final wasStdPrice = (item.customPrice - oldStdPrice).abs() < 0.005;
-      final newStdPrice =
-          fresh.isCombo ? fresh.price : (fresh.price + modSum);
-      final newPrice = wasStdPrice ? newStdPrice : item.customPrice;
-      if ((newPrice - item.customPrice).abs() >= 0.005 ||
-          fresh.name != item.product.name) {
-        changed = true;
-      }
-      int nextQty = item.quantity;
-      if (fresh.trackStock && fresh.availableQuantity < nextQty) {
-        changed = true;
-        if (fresh.availableQuantity <= 0) {
-          continue;
-        }
-        nextQty = fresh.availableQuantity;
-      }
-      updatedCart.add(
-        _CartItem(
-          product: fresh,
-          quantity: nextQty,
-          customPrice: newPrice,
-          selectedModifiers: List.from(item.selectedModifiers),
-        ),
-      );
-    }
-    setState(() {
-      _cart
-        ..clear()
-        ..addAll(updatedCart);
-    });
-    return changed;
-  }
-
-  Future<void> _handlePlaceOrder() async {
-    if (_cart.isEmpty) return;
-    if (!_revalidateAppliedCoupon()) return;
-
-    // Terminal-based product synchronization check before Quick Sale
-    // Pending Order or Complete Order.
-    final syncGate = await checkProductSyncBeforeProceeding(context);
-    if (!mounted || syncGate == ProductSyncGateResult.cancelled) return;
-    if (syncGate == ProductSyncGateResult.synced) {
-      final changed = _reconcileCartWithCatalog();
-      if (changed) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Products synchronized. Cart updated with latest prices/stock — please review and proceed again.',
-            ),
-            backgroundColor: AppConstants.posGreenDark,
-          ),
-        );
-        return;
-      }
-      if (_cart.isEmpty) return;
-    }
-
-    final mode = await _askPlaceOrderMode();
-    if (mode == null || !mounted) return;
-    final isComplete = mode == 'complete';
-
-    String selectedPaymentMethod = 'Cash';
-    List<Map<String, dynamic>>? splitPayments;
-    if (isComplete) {
-      final chosen = await showPaymentMethodSelectionDialog(
-        context,
-        subtitle: 'Quick Sale · Complete Order',
-        grandTotal: _grandTotal,
-        customerId: _customerId,
-        customerName: _customerName,
-        customerCredits: _customerCredits,
-      );
-      if (chosen == null || !mounted) return;
-      selectedPaymentMethod = chosen.paymentMethod;
-      splitPayments = chosen.splitPayments;
-    }
-
-    // Subterminal cash gating check before initiating transaction
-    if (!RegisterClosedDialog.checkCanTransact(
-      context: context,
-      paymentMethod: selectedPaymentMethod,
-    )) {
-      return;
-    }
-
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const Center(
-        child: CircularProgressIndicator(color: AppConstants.posGreen),
-      ),
-    );
-
-    final itemsPayload = _cart.map((i) {
+  List<Map<String, dynamic>> _buildItemsPayload() {
+    return _cart.map((i) {
       String formattedName = i.product.name;
       if (i.product.isCombo && i.product.comboItems.isNotEmpty) {
         final comboSubItems = i.product.comboItems
@@ -2784,141 +2532,219 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         'price': i.unitPrice,
       };
     }).toList();
+  }
 
-    final res = await OrderService.instance.placeOrder(
-      items: itemsPayload,
-      subtotal: _subtotal,
-      discountType: _discountType,
-      discountValue: _discountValue,
-      discountAmount: _discountAmount,
-      taxPercentage: _taxPercentage,
-      taxAmount: _taxAmount,
+  void _clearCartState() {
+    setState(() {
+      _cart.clear();
+      _discountType = 'none';
+      _discountValue = 0.0;
+      _appliedCoupon = null;
+      _customerId = null;
+      _customerName = null;
+      _customerPhone = null;
+      _customerCredits = null;
+      _customerPoints = null;
+      _currentOrderNumber = null;
+    });
+  }
+
+  Future<void> _handlePlaceOrder() async {
+    if (_cart.isEmpty) return;
+    if (!_revalidateAppliedCoupon()) return;
+
+    // 5. Quick Sale – Place Order Popup
+    // Immediately display the existing Place Order popup with its exact height and width.
+    // Initially, show only a loader inside the popup while the API request is processing.
+    // Once the response is received, display the available options: Pending Order, Complete Order
+    final mode = await showQuickSalePlaceOrderDialog(
+      context: context,
       grandTotal: _grandTotal,
-      orderStatus: isComplete
-          ? OrderService.statusCompleted
-          : OrderService.statusPending,
-      orderType: OrderService.typeQuickSale,
+      onPreCheck: () async {
+        final syncStatus = await ProductService.instance.checkSyncStatus();
+        if (syncStatus.syncRequired) {
+          throw ProductSyncRequiredException(
+            message: syncStatus.message?.isNotEmpty == true
+                ? syncStatus.message!
+                : 'Some products have been updated in the Admin Panel. Please update product before placing order.',
+            pendingProductIds: syncStatus.pendingProductIds,
+            pendingCount: syncStatus.pendingCount,
+          );
+        }
+      },
+    );
+    if (mode == null || !mounted) return;
+
+    // 5.1 Quick Sale – Pending Order
+    // When the user clicks Pending Order:
+    // Immediately display the existing Order Saved as Pending popup.
+    // Maintain its exact existing dimensions.
+    // Show only a loader while the pending order API request is processing.
+    // Once the response is received, display the pending order confirmation details.
+    if (mode == 'pending') {
+      await showQuickSalePendingOrderDialog(
+        context: context,
+        initialGrandTotal: _grandTotal,
+        onSavePending: () async {
+          final itemsPayload = _buildItemsPayload();
+          final res = await OrderService.instance.placeOrder(
+            items: itemsPayload,
+            subtotal: _subtotal,
+            discountType: _discountType,
+            discountValue: _discountValue,
+            discountAmount: _discountAmount,
+            taxPercentage: _taxPercentage,
+            taxAmount: _taxAmount,
+            grandTotal: _grandTotal,
+            orderStatus: OrderService.statusPending,
+            orderType: OrderService.typeQuickSale,
+            customerId: _customerId,
+            customerName: _customerName,
+            customerPhone: _customerPhone,
+            couponId: _appliedCoupon?.id,
+            couponCode: _appliedCoupon?.couponCode,
+          );
+          return res;
+        },
+        onFinish: () {
+          _clearCartState();
+        },
+      );
+      return;
+    }
+
+    // 5.2 Quick Sale – Complete Order and Payment Selection
+    // When the user clicks Complete Order:
+    // Immediately display the existing Select Payment Type popup.
+    // Maintain the exact existing height and width.
+    // Show only a loader while the required API data is loading.
+    // Once the response is received, display the payment methods and required details.
+    final chosen = await showPaymentMethodSelectionDialog(
+      context,
+      subtitle: 'Quick Sale · Complete Order',
+      grandTotal: _grandTotal,
       customerId: _customerId,
       customerName: _customerName,
-      customerPhone: _customerPhone,
-      paymentMethod: selectedPaymentMethod,
-      splitPayments: splitPayments,
-      couponId: _appliedCoupon?.id,
-      couponCode: _appliedCoupon?.couponCode,
+      customerCredits: _customerCredits,
+      preLoadCheck: () async {
+        final syncStatus = await ProductService.instance.checkSyncStatus();
+        if (syncStatus.syncRequired) {
+          throw ProductSyncRequiredException(
+            message: syncStatus.message?.isNotEmpty == true
+                ? syncStatus.message!
+                : 'Some products have been updated in the Admin Panel. Please update product before proceeding with payment.',
+            pendingProductIds: syncStatus.pendingProductIds,
+            pendingCount: syncStatus.pendingCount,
+          );
+        }
+      },
     );
+    if (chosen == null || !mounted) return;
+    final selectedPaymentMethod = chosen.paymentMethod;
+    final splitPayments = chosen.splitPayments;
 
-    if (!mounted) return;
-    Navigator.pop(context);
+    // Subterminal cash gating check before initiating transaction
+    if (!RegisterClosedDialog.checkCanTransact(
+      context: context,
+      paymentMethod: selectedPaymentMethod,
+    )) {
+      return;
+    }
 
-    if (res['success'] == true) {
-      final orderNum = res['order_number'] as String? ?? 'ORD-0000';
-      final paidTotal = res['grand_total'] != null
-          ? AppConstants.parseDouble(res['grand_total'])
-          : _grandTotal;
-      final serverTaxAmt = res['tax_amount'] != null
-          ? AppConstants.parseDouble(res['tax_amount'])
-          : _taxAmount;
-      final serverDiscountAmt = res['discount_amount'] != null
-          ? AppConstants.parseDouble(res['discount_amount'])
-          : _discountAmount;
-      final couponDetails = res['coupon_details'] is Map
-          ? Map<String, dynamic>.from(res['coupon_details'] as Map)
-          : null;
-      final couponName =
-          couponDetails?['coupon_name']?.toString() ?? _appliedCoupon?.couponName;
-      final couponCode = couponDetails?['coupon_code']?.toString() ??
-          res['applied_coupon_code']?.toString() ??
-          _appliedCoupon?.couponCode;
-      final couponType =
-          couponDetails?['coupon_type']?.toString() ?? _appliedCoupon?.couponType;
-      final couponDiscount = res['coupon_discount_amount'] != null
-          ? AppConstants.parseDouble(res['coupon_discount_amount'])
-          : (couponDetails?['actual_discount_amount'] != null
-              ? AppConstants.parseDouble(couponDetails!['actual_discount_amount'])
-              : _couponDiscountAmount);
-      final couponMode = res['coupon_deduction_mode']?.toString() ??
-          couponDetails?['deduction_mode']?.toString() ??
-          ((couponName != null || couponCode != null || couponDiscount > 0)
-              ? _pricing.deductionMode
-              : null);
-      final couponAppliedAt = couponDetails?['applied_at']?.toString();
+    // 5.3 Quick Sale – Receipt Popup
+    // After selecting the payment method and clicking Complete:
+    // Immediately display the existing Receipt popup.
+    // Initially, show only a loader inside the popup.
+    // Once the receipt API response is received, display the receipt details.
+    // If the API fails, display an appropriate error message.
+    // Preserve existing receipt printing functionality.
+    String? completedOrderNumber;
+    double? completedGrandTotal;
 
-      final pricingRo = _pricing.roundOffAmount;
-      final serverRo = res['round_off_amount'] != null
-          ? AppConstants.parseDouble(res['round_off_amount'])
-          : null;
-      final finalRo = serverRo ?? (_pricing.hasRoundOff ? pricingRo : 0.0);
+    final receiptDone = await showReceiptPreview(
+      context: context,
+      forceShowPreview: true,
+      loadReceipt: () async {
+        final itemsPayload = _buildItemsPayload();
+        final res = await OrderService.instance.placeOrder(
+          items: itemsPayload,
+          subtotal: _subtotal,
+          discountType: _discountType,
+          discountValue: _discountValue,
+          discountAmount: _discountAmount,
+          taxPercentage: _taxPercentage,
+          taxAmount: _taxAmount,
+          grandTotal: _grandTotal,
+          orderStatus: OrderService.statusCompleted,
+          orderType: OrderService.typeQuickSale,
+          customerId: _customerId,
+          customerName: _customerName,
+          customerPhone: _customerPhone,
+          paymentMethod: selectedPaymentMethod,
+          splitPayments: splitPayments,
+          couponId: _appliedCoupon?.id,
+          couponCode: _appliedCoupon?.couponCode,
+        );
 
-      final serverOrigAmt = res['original_amount'] != null
-          ? AppConstants.parseDouble(res['original_amount'])
-          : null;
-      final finalOrigAmt = (serverOrigAmt != null && serverOrigAmt > 0)
-          ? serverOrigAmt
-          : (_pricing.hasRoundOff ? _pricing.originalAmount : null);
+        if (res['success'] != true) {
+          throw Exception(res['message'] ?? 'Failed to place order');
+        }
 
-      final serverPayableAmt = res['payable_amount'] != null
-          ? AppConstants.parseDouble(res['payable_amount'])
-          : null;
-      final finalPayableAmt = (serverPayableAmt != null && serverPayableAmt > 0)
-          ? serverPayableAmt
-          : (_pricing.hasRoundOff ? _pricing.payableAmount : paidTotal);
+        final orderNum = res['order_number'] as String? ?? 'ORD-0000';
+        final paidTotal = res['grand_total'] != null
+            ? AppConstants.parseDouble(res['grand_total'])
+            : _grandTotal;
+        final serverTaxAmt = res['tax_amount'] != null
+            ? AppConstants.parseDouble(res['tax_amount'])
+            : _taxAmount;
+        final serverDiscountAmt = res['discount_amount'] != null
+            ? AppConstants.parseDouble(res['discount_amount'])
+            : _discountAmount;
+        final couponDetails = res['coupon_details'] is Map
+            ? Map<String, dynamic>.from(res['coupon_details'] as Map)
+            : null;
+        final couponName =
+            couponDetails?['coupon_name']?.toString() ?? _appliedCoupon?.couponName;
+        final couponCode = couponDetails?['coupon_code']?.toString() ??
+            res['applied_coupon_code']?.toString() ??
+            _appliedCoupon?.couponCode;
+        final couponType =
+            couponDetails?['coupon_type']?.toString() ?? _appliedCoupon?.couponType;
+        final couponDiscount = res['coupon_discount_amount'] != null
+            ? AppConstants.parseDouble(res['coupon_discount_amount'])
+            : (couponDetails?['actual_discount_amount'] != null
+                ? AppConstants.parseDouble(couponDetails!['actual_discount_amount'])
+                : _couponDiscountAmount);
+        final couponMode = res['coupon_deduction_mode']?.toString() ??
+            couponDetails?['deduction_mode']?.toString() ??
+            ((couponName != null || couponCode != null || couponDiscount > 0)
+                ? _pricing.deductionMode
+                : null);
+        final couponAppliedAt = couponDetails?['applied_at']?.toString();
 
-      final serverRoType = res['round_off_type']?.toString();
-      final finalRoType = serverRoType ?? (_pricing.hasRoundOff ? _roundOffType : null);
+        final pricingRo = _pricing.roundOffAmount;
+        final serverRo = res['round_off_amount'] != null
+            ? AppConstants.parseDouble(res['round_off_amount'])
+            : null;
+        final finalRo = serverRo ?? (_pricing.hasRoundOff ? pricingRo : 0.0);
 
-      // Snapshot the receipt before the cart is cleared.
-      final receiptOrder = ReceiptOrder(
-        orderNumber: orderNum,
-        status: isComplete
-            ? OrderService.statusCompleted
-            : OrderService.statusPending,
-        subtotal: _subtotal,
-        discount: serverDiscountAmt,
-        taxAmount: serverTaxAmt,
-        taxPercentage: _taxPercentage,
-        total: paidTotal,
-        originalAmount: finalOrigAmt,
-        roundOffAmount: finalRo,
-        payableAmount: finalPayableAmt,
-        roundOffType: finalRoType,
-        createdAt: DateTime.now(),
-        orderType: OrderService.typeQuickSale,
-        customerName: _customerName,
-        customerPhone: _customerPhone,
-        paymentMethod: isComplete ? selectedPaymentMethod : null,
-        splitPayments: isComplete ? splitPayments : null,
-        couponName: couponName,
-        couponCode: couponCode,
-        couponType: couponType,
-        couponDiscount: couponDiscount,
-        couponDeductionMode: couponMode,
-        couponAppliedAt: couponAppliedAt,
-      );
-      final receiptItems = _buildReceiptItems();
+        final serverOrigAmt = res['original_amount'] != null
+            ? AppConstants.parseDouble(res['original_amount'])
+            : null;
+        final finalOrigAmt = (serverOrigAmt != null && serverOrigAmt > 0)
+            ? serverOrigAmt
+            : (_pricing.hasRoundOff ? _pricing.originalAmount : null);
 
-      setState(() {
-        _cart.clear();
-        _discountType = 'none';
-        _discountValue = 0.0;
-        _appliedCoupon = null;
-        _customerId = null;
-        _customerName = null;
-        _customerPhone = null;
-        _customerCredits = null;
-        _customerPoints = null;
-        _currentOrderNumber = null;
-      });
+        final serverPayableAmt = res['payable_amount'] != null
+            ? AppConstants.parseDouble(res['payable_amount'])
+            : null;
+        final finalPayableAmt = (serverPayableAmt != null && serverPayableAmt > 0)
+            ? serverPayableAmt
+            : (_pricing.hasRoundOff ? _pricing.payableAmount : paidTotal);
 
-      // Only a completed order prints. Pending orders are printed later,
-      // when they are completed from Sales History.
-      if (isComplete) {
-        // Complete puts out both copies — the kitchen ticket for the pass and
-        // the order receipt for the customer. Without the first one the kitchen
-        // never sees an order the customer has already been charged for.
-        //
-        // Claim-guarded inside printKitchenTicket, so a Quick Sale the Kitchen
-        // In (T) board already sent through does not produce a second ticket;
-        // that is what makes calling it unconditionally safe here.
+        final serverRoType = res['round_off_type']?.toString();
+        final finalRoType = serverRoType ?? (_pricing.hasRoundOff ? _roundOffType : null);
+
         final completedId = AppConstants.parseInt(res['order_id']);
         if (completedId > 0) {
           ReceiptAutoPrint.instance.markAsPrinted(completedId);
@@ -2933,168 +2759,73 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
             fullOrderMap['items'] = itemsPayload;
           }
           await ReceiptService.printKitchenTicket(order: fullOrderMap);
-          if (!mounted) return;
         }
 
         final businessName = await ReceiptService.resolveBusinessName();
-        if (!mounted) return;
-        await showReceiptPreview(
-          context: context,
+
+        completedOrderNumber = orderNum;
+        completedGrandTotal = paidTotal;
+
+        final receiptOrder = ReceiptOrder(
+          orderNumber: orderNum,
+          status: OrderService.statusCompleted,
+          subtotal: _subtotal,
+          discount: serverDiscountAmt,
+          taxAmount: serverTaxAmt,
+          taxPercentage: _taxPercentage,
+          total: paidTotal,
+          originalAmount: finalOrigAmt,
+          roundOffAmount: finalRo,
+          payableAmount: finalPayableAmt,
+          roundOffType: finalRoType,
+          createdAt: DateTime.now(),
+          orderType: OrderService.typeQuickSale,
+          customerName: _customerName,
+          customerPhone: _customerPhone,
+          paymentMethod: selectedPaymentMethod,
+          splitPayments: splitPayments,
+          couponName: couponName,
+          couponCode: couponCode,
+          couponType: couponType,
+          couponDiscount: couponDiscount,
+          couponDeductionMode: couponMode,
+          couponAppliedAt: couponAppliedAt,
+        );
+        final receiptItems = _buildReceiptItems();
+
+        return ReceiptLoadPayload(
           order: receiptOrder,
           items: receiptItems,
           businessName: businessName,
         );
-        if (!mounted) return;
-      }
+      },
+    );
 
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-          title: Row(
-            children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: AppConstants.posGreenLight,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(
-                  Icons.check_circle_rounded,
-                  color: AppConstants.posGreen,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  isComplete ? 'Order Completed!' : 'Order Saved as Pending',
-                  style: GoogleFonts.inter(
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posTextDark,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Order Number: $orderNum',
-                style: GoogleFonts.inter(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 15,
-                  color: Colors.black,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Type: Quick Sale  •  Status: ${isComplete ? 'Completed' : 'Pending'}',
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  color: Colors.black87,
-                ),
-              ),
-              if (isComplete) ...[
-                const SizedBox(height: 4),
-                Text(
-                  'Payment: $selectedPaymentMethod',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: AppConstants.posTextDark,
-                  ),
-                ),
-              ],
-              const SizedBox(height: 8),
-              Text(
-                'Grand Total: ${formatCurrency(paidTotal)}',
-                style: GoogleFonts.inter(
-                  color: AppConstants.posGreenDark,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 16,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                isComplete
-                    ? 'Order saved. Kitchen ticket and order receipt sent to the printer.'
-                    : 'Order saved as pending. The receipt prints when you complete it from Sales History.',
-                style: GoogleFonts.inter(
-                  color: Colors.black87,
-                  fontSize: 12.5,
-                  height: 1.4,
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            ElevatedButton(
-              onPressed: () => Navigator.pop(ctx),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppConstants.posGreen,
-              ),
-              child: Text(
-                'Done',
-                style: GoogleFonts.inter(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    } else {
-      if (res['sync_required'] == true) {
-        final gate = await checkProductSyncBeforeProceeding(
-          context,
-          forcePrompt: true,
-          pendingCount: AppConstants.parseInt(res['pending_count']),
-          message: res['message']?.toString(),
-        );
-        if (mounted && gate == ProductSyncGateResult.synced) {
-          _reconcileCartWithCatalog();
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Products synchronized. Please tap Proceed to Payment again to continue.',
-              ),
-              backgroundColor: AppConstants.posGreenDark,
-            ),
-          );
-        }
-      } else if (res['register_closed'] == true) {
-        RegisterClosedDialog.handleRegisterClosedResponse(
-          context,
-          customMessage: res['message'] as String?,
-        );
-      } else if (res['error_code'] != null) {
-        setState(() => _appliedCoupon = null);
-        await showCouponValidationPopup(
-          context,
-          title: res['title']?.toString().isNotEmpty == true
-              ? res['title'].toString()
-              : 'Unable to Apply Coupon',
-          message: res['message']?.toString().isNotEmpty == true
-              ? res['message'].toString()
-              : 'The coupon could not be applied to this order.',
-        );
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(res['message'] ?? 'Failed to place order'),
-            backgroundColor: AppConstants.posRed,
-          ),
-        );
-      }
-    }
+    if (receiptDone != true || !mounted) return;
+
+    // 5.4 Quick Sale – Order Completed Popup
+    // When the user clicks Done in the Receipt popup:
+    // Immediately display the existing Order Completed popup.
+    // Show only a loader while the order completion API is processing.
+    // Once the response is received, display the order completion details.
+    // Handle API failures with an appropriate error message.
+    await showOrderCompletedDialog(
+      context: context,
+      orderNum: completedOrderNumber ?? 'ORD-0000',
+      orderType: 'Quick Sale',
+      selectedPaymentMethod: selectedPaymentMethod,
+      initialPaidTotal: completedGrandTotal ?? _grandTotal,
+      onCompleteOrder: () async {
+        return {
+          'success': true,
+          'order_number': completedOrderNumber,
+          'grand_total': completedGrandTotal ?? _grandTotal,
+        };
+      },
+      onFinish: () {
+        _clearCartState();
+      },
+    );
   }
 }
 

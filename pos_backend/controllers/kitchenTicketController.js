@@ -198,16 +198,22 @@ async function createTicketForOrder({
  */
 async function getKitchenTickets(req, res) {
   try {
+    const businessId = req.businessId || (req.user && req.user.business_id) || req.query.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const { status = '', order_type = '' } = req.query;
 
     const VALID_TICKET_STATUSES = ['KitchenIn', 'Ready', 'Closed'];
     const VALID_TYPES = ['DineIn', 'QuickSale'];
 
     const where = [
+      'kt.business_id = ?',
       'kt.kitchen_ticket_status <> \'Closed\'',
       'o.order_status NOT IN (\'Cancelled\', \'Canceled\')',
     ];
-    const params = [];
+    const params = [businessId];
 
     if (status && VALID_TICKET_STATUSES.includes(status)) {
       where.push('kt.kitchen_ticket_status = ?');
@@ -286,6 +292,11 @@ async function getKitchenTickets(req, res) {
  */
 async function markTicketReady(req, res) {
   try {
+    const businessId = req.businessId || (req.user && req.user.business_id) || req.query.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const ticketId = safeInt(req.params.id);
     if (!ticketId) {
       return res.status(400).json({ success: false, message: 'Invalid ticket id.' });
@@ -305,8 +316,8 @@ async function markTicketReady(req, res) {
        FROM kitchen_tickets kt
        LEFT JOIN orders o ON o.id = kt.order_id
        LEFT JOIN customers c ON c.id = o.customer_id
-       WHERE kt.id = ?`,
-      [ticketId]
+       WHERE kt.id = ? AND kt.business_id = ?`,
+      [ticketId, businessId]
     );
 
     if (rows.length === 0) {
@@ -320,8 +331,8 @@ async function markTicketReady(req, res) {
     }
 
     await db.execute(
-      "UPDATE kitchen_tickets SET kitchen_ticket_status = 'Ready' WHERE id = ?",
-      [ticketId]
+      "UPDATE kitchen_tickets SET kitchen_ticket_status = 'Ready' WHERE id = ? AND business_id = ?",
+      [ticketId, businessId]
     );
 
     const readyPayload = {
@@ -364,6 +375,11 @@ async function markTicketReady(req, res) {
  */
 async function closeTicket(req, res) {
   try {
+    const businessId = req.businessId || (req.user && req.user.business_id) || req.query.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const ticketId = safeInt(req.params.id);
     if (!ticketId) {
       return res.status(400).json({ success: false, message: 'Invalid ticket id.' });
@@ -383,8 +399,8 @@ async function closeTicket(req, res) {
        FROM kitchen_tickets kt
        LEFT JOIN orders o ON o.id = kt.order_id
        LEFT JOIN customers c ON c.id = o.customer_id
-       WHERE kt.id = ?`,
-      [ticketId]
+       WHERE kt.id = ? AND kt.business_id = ?`,
+      [ticketId, businessId]
     );
 
     if (rows.length === 0) {
@@ -404,8 +420,8 @@ async function closeTicket(req, res) {
     }
 
     await db.execute(
-      "UPDATE kitchen_tickets SET kitchen_ticket_status = 'Closed' WHERE id = ?",
-      [ticketId]
+      "UPDATE kitchen_tickets SET kitchen_ticket_status = 'Closed' WHERE id = ? AND business_id = ?",
+      [ticketId, businessId]
     );
 
     const closedPayload = {

@@ -116,14 +116,14 @@ class BusinessModuleService {
       final hasToken = token != null && token.isNotEmpty;
       if (!hasToken && businessId.isEmpty) return null;
 
-      final queryParam = hasToken ? '' : '?business_id=${Uri.encodeComponent(businessId)}';
+      final queryParam = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
       final uri =
           Uri.parse('${AppConstants.baseUrl}${AppConstants.accountModulesEndpoint}$queryParam');
 
       final headers = <String, String>{
         ...AppConstants.apiHeaders,
         if (hasToken) 'Authorization': 'Bearer $token',
-        if (!hasToken && businessId.isNotEmpty) 'X-Business-Id': businessId,
+        if (businessId.isNotEmpty) 'X-Business-Id': businessId,
       };
 
       final response = await client.get(

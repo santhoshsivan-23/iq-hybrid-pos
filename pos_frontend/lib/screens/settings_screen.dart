@@ -190,7 +190,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   FloorModel? _selectedFpFloor;
   DateTime? _floorPlanLastUpdatedAt;
   _CardFeedback? _fpFeedback;
-  String _floorPlanMode = SettingsService.kFloorPlanModeFixed;
 
   // ── Card 3: Tax percentage ──────────────────────────────
   bool _isLoadingTax = true;
@@ -484,7 +483,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadFloors() async {
     setState(() => _isLoadingFloors = true);
     final res = await FloorTableService.instance.getFloors();
-    final fpMode = await SettingsService.instance.getFloorPlanMode();
     if (!mounted) return;
 
     final loaded = res['success'] == true ? res['floors'] as List<FloorModel> : <FloorModel>[];
@@ -501,7 +499,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {
       _floors = loaded;
       _selectedFloor = nextSelection;
-      _floorPlanMode = fpMode;
       if (_selectedFpFloor == null && loaded.isNotEmpty) {
         _selectedFpFloor = loaded.first;
       }
@@ -3258,94 +3255,106 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _buildTableTile(TableModel table) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: table.isAvailable ? const Color(0xFFECFDF5) : const Color(0xFFFFF7ED),
+    return Material(
+      color: table.isAvailable ? const Color(0xFFECFDF5) : const Color(0xFFFFF7ED),
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        onTap: () => _openTableQRDialog(table),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: table.isAvailable ? const Color(0xFF10B981) : const Color(0xFFF97316),
-          width: 1.5,
+        hoverColor: (table.isAvailable ? const Color(0xFF10B981) : const Color(0xFFF97316)).withValues(alpha: 0.08),
+        splashColor: (table.isAvailable ? const Color(0xFF10B981) : const Color(0xFFF97316)).withValues(alpha: 0.16),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: table.isAvailable ? const Color(0xFF10B981) : const Color(0xFFF97316),
+              width: 1.5,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Tooltip(
+                      message: 'Click to open Table – Smart Ordering',
+                      child: Text(
+                        table.tableName,
+                        style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 14, color: AppConstants.posTextDark),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Tooltip(
+                    message: 'View & Print QR Code',
+                    child: InkWell(
+                      onTap: () => _openTableQRDialog(table),
+                      borderRadius: BorderRadius.circular(6),
+                      child: const Padding(
+                        padding: EdgeInsets.all(3),
+                        child: Icon(Icons.qr_code_2_rounded, size: 22, color: AppConstants.posGreenDark),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Tooltip(
+                    message: 'Edit Table',
+                    child: InkWell(
+                      onTap: () => _openEditTableDialog(table),
+                      borderRadius: BorderRadius.circular(6),
+                      child: const Padding(
+                        padding: EdgeInsets.all(3),
+                        child: Icon(Icons.edit_outlined, size: 21, color: Color(0xFF4B5563)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Tooltip(
+                    message: 'Delete Table',
+                    child: InkWell(
+                      onTap: () => _confirmDeleteTable(table),
+                      borderRadius: BorderRadius.circular(6),
+                      child: const Padding(
+                        padding: EdgeInsets.all(3),
+                        child: Icon(Icons.delete_outline_rounded, size: 21, color: AppConstants.posRed),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const Spacer(),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: table.isAvailable ? AppConstants.posGreen : const Color(0xFFF97316),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        table.status,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.white),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    '#${table.id}',
+                    style: GoogleFonts.robotoMono(fontSize: 10, fontWeight: FontWeight.w600, color: AppConstants.posTextMedium),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  table.tableName,
-                  style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 14, color: AppConstants.posTextDark),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 4),
-              Tooltip(
-                message: 'View & Print QR Code',
-                child: InkWell(
-                  onTap: () => _openTableQRDialog(table),
-                  borderRadius: BorderRadius.circular(6),
-                  child: const Padding(
-                    padding: EdgeInsets.all(3),
-                    child: Icon(Icons.qr_code_2_rounded, size: 22, color: AppConstants.posGreenDark),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Tooltip(
-                message: 'Edit Table',
-                child: InkWell(
-                  onTap: () => _openEditTableDialog(table),
-                  borderRadius: BorderRadius.circular(6),
-                  child: const Padding(
-                    padding: EdgeInsets.all(3),
-                    child: Icon(Icons.edit_outlined, size: 21, color: Color(0xFF4B5563)),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Tooltip(
-                message: 'Delete Table',
-                child: InkWell(
-                  onTap: () => _confirmDeleteTable(table),
-                  borderRadius: BorderRadius.circular(6),
-                  child: const Padding(
-                    padding: EdgeInsets.all(3),
-                    child: Icon(Icons.delete_outline_rounded, size: 21, color: AppConstants.posRed),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const Spacer(),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Flexible(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: table.isAvailable ? AppConstants.posGreen : const Color(0xFFF97316),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    table.status,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.white),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Text(
-                '#${table.id}',
-                style: GoogleFonts.robotoMono(fontSize: 10, fontWeight: FontWeight.w600, color: AppConstants.posTextMedium),
-              ),
-            ],
-          ),
-        ],
       ),
     );
   }
@@ -3556,10 +3565,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 20),
 
-          // ── Floor Plan Display Mode Selector ──────────────────
-          _buildFloorPlanModeSelector(),
-          const SizedBox(height: 20),
-
           // Floor selector tabs
           if (_floors.isNotEmpty) ...[
             Row(
@@ -3623,145 +3628,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _buildFloorPlanModeSelector() {
-    final isFixed = _floorPlanMode == SettingsService.kFloorPlanModeFixed;
-    final isMovable = _floorPlanMode == SettingsService.kFloorPlanModeMovable;
-
-    Widget modeOption({
-      required String label,
-      required String description,
-      required IconData icon,
-      required bool selected,
-      required VoidCallback onTap,
-    }) {
-      return Expanded(
-        child: GestureDetector(
-          onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: selected ? const Color(0xFFF0FDF4) : const Color(0xFFF9FAFB),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: selected ? AppConstants.posGreen : const Color(0xFFE5E7EB),
-                width: selected ? 2.0 : 1.0,
-              ),
-              boxShadow: selected
-                  ? [BoxShadow(color: AppConstants.posGreen.withValues(alpha: 0.12), blurRadius: 8, offset: const Offset(0, 2))]
-                  : [],
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    color: selected ? AppConstants.posGreen : const Color(0xFFE5E7EB),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(icon, size: 18, color: selected ? Colors.white : const Color(0xFF9CA3AF)),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Text(
-                            label,
-                            style: GoogleFonts.inter(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              color: selected ? AppConstants.posGreen : AppConstants.posTextDark,
-                            ),
-                          ),
-                          if (selected) ...[
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: AppConstants.posGreen,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(
-                                'Active',
-                                style: GoogleFonts.inter(fontSize: 9.5, fontWeight: FontWeight.w700, color: Colors.white),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        description,
-                        style: GoogleFonts.inter(fontSize: 11, color: AppConstants.posTextMedium, height: 1.3),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Icon(
-                  selected ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded,
-                  size: 20,
-                  color: selected ? AppConstants.posGreen : const Color(0xFF9CA3AF),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Floor Plan Display Mode',
-          style: GoogleFonts.inter(
-            fontSize: 13,
-            fontWeight: FontWeight.w700,
-            color: AppConstants.posTextDark,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          'Choose how the floor plan canvas behaves in the Dine-In screen.',
-          style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
-        ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            modeOption(
-              label: 'Fixed Mode',
-              description: 'Scroll up, down, left, and right to view the entire floor plan. Canvas is not draggable.',
-              icon: Icons.lock_outline_rounded,
-              selected: isFixed,
-              onTap: () async {
-                if (isFixed) return;
-                final ok = await SettingsService.instance.setFloorPlanMode(SettingsService.kFloorPlanModeFixed);
-                if (ok && mounted) setState(() => _floorPlanMode = SettingsService.kFloorPlanModeFixed);
-              },
-            ),
-            const SizedBox(width: 12),
-            modeOption(
-              label: 'Movable Mode',
-              description: 'Entire floor plan block is draggable and zoomable as one unit.',
-              icon: Icons.open_with_rounded,
-              selected: isMovable,
-              onTap: () async {
-                if (isMovable) return;
-                final ok = await SettingsService.instance.setFloorPlanMode(SettingsService.kFloorPlanModeMovable);
-                if (ok && mounted) setState(() => _floorPlanMode = SettingsService.kFloorPlanModeMovable);
-              },
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
   Widget _buildFloorPlanPreviewWorkspace(FloorModel? floor, List<TableModel> tables) {
     if (floor == null) {
       return Container(
@@ -3815,9 +3681,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     final double canvasWidth = floor.canvasWidth > 0 ? floor.canvasWidth.toDouble() : 1200.0;
     final double canvasHeight = floor.canvasHeight > 0 ? floor.canvasHeight.toDouble() : 800.0;
-    final bool isFixedMode = _floorPlanMode == SettingsService.kFloorPlanModeFixed;
 
-    // Build the inner table stack (shared between both modes)
+    // Build the inner table stack
     Widget buildTableStack(double effectiveWidth, double effectiveHeight) {
       return Container(
         width: effectiveWidth,
@@ -3899,52 +3764,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 const Spacer(),
-                Icon(
-                  isFixedMode ? Icons.lock_outline_rounded : Icons.pinch_rounded,
+                const Icon(
+                  Icons.lock_outline_rounded,
                   size: 16,
-                  color: const Color(0xFF64748B),
+                  color: Color(0xFF64748B),
                 ),
                 const SizedBox(width: 4),
                 Text(
-                  isFixedMode
-                      ? 'Fixed Canvas: Scroll vertically and horizontally to view full floor plan'
-                      : 'Interactive Canvas: Scroll or drag to pan · Pinch to zoom',
+                  'Fixed Canvas: Scroll vertically and horizontally to view full floor plan',
                   style: GoogleFonts.inter(fontSize: 11.5, color: const Color(0xFF64748B)),
                 ),
               ],
             ),
           ),
 
-          // Viewport — Fixed or Movable
+          // Viewport — Fixed Mode
           SizedBox(
             height: 520,
             width: double.infinity,
             child: ClipRect(
-              child: isFixedMode
-                  ? LayoutBuilder(
-                      builder: (context, constraints) {
-                        final maxRight = tables.fold<double>(0.0, (prev, t) {
-                          final tRight = t.positionX + t.width;
-                          return tRight > prev ? tRight : prev;
-                        });
-                        final maxBottom = tables.fold<double>(0.0, (prev, t) {
-                          final tBottom = t.positionY + t.height;
-                          return tBottom > prev ? tBottom : prev;
-                        });
-                        final double effectiveWidth = math.max(canvasWidth, maxRight + 80.0);
-                        final double effectiveHeight = math.max(canvasHeight, maxBottom + 80.0);
-                        return _FixedModeFloorPlanViewport(
-                          child: buildTableStack(effectiveWidth, effectiveHeight),
-                        );
-                      },
-                    )
-                  : InteractiveViewer(
-                      boundaryMargin: const EdgeInsets.all(100),
-                      minScale: 0.35,
-                      maxScale: 2.5,
-                      constrained: false,
-                      child: buildTableStack(canvasWidth, canvasHeight),
-                    ),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final maxRight = tables.fold<double>(0.0, (prev, t) {
+                    final tRight = t.positionX + t.width;
+                    return tRight > prev ? tRight : prev;
+                  });
+                  final maxBottom = tables.fold<double>(0.0, (prev, t) {
+                    final tBottom = t.positionY + t.height;
+                    return tBottom > prev ? tBottom : prev;
+                  });
+                  final double effectiveWidth = math.max(canvasWidth, maxRight + 80.0);
+                  final double effectiveHeight = math.max(canvasHeight, maxBottom + 80.0);
+                  return _FixedModeFloorPlanViewport(
+                    child: buildTableStack(effectiveWidth, effectiveHeight),
+                  );
+                },
+              ),
             ),
           ),
         ],
@@ -3966,32 +3821,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ? const Color(0xFFF8FAFC)
             : const Color(0xFFF0FDF4));
 
-    return Container(
-      decoration: BoxDecoration(
-        color: statusBg,
-        shape: isCircle ? BoxShape.circle : BoxShape.rectangle,
-        borderRadius: isCircle ? null : BorderRadius.circular(12),
-        border: Border.all(color: statusColor, width: 2),
-        boxShadow: [
-          BoxShadow(
-            color: statusColor.withValues(alpha: 0.15),
-            blurRadius: 6,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-          child: Text(
-            table.tableName,
-            textAlign: TextAlign.center,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: GoogleFonts.inter(
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
-              color: AppConstants.posTextDark,
+    return Material(
+      color: Colors.transparent,
+      shape: isCircle ? const CircleBorder() : RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: InkWell(
+        onTap: () => _openTableQRDialog(table),
+        customBorder: isCircle ? const CircleBorder() : RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        hoverColor: statusColor.withValues(alpha: 0.1),
+        splashColor: statusColor.withValues(alpha: 0.2),
+        child: Tooltip(
+          message: 'Click to open Table – Smart Ordering',
+          child: Container(
+            decoration: BoxDecoration(
+              color: statusBg,
+              shape: isCircle ? BoxShape.circle : BoxShape.rectangle,
+              borderRadius: isCircle ? null : BorderRadius.circular(12),
+              border: Border.all(color: statusColor, width: 2),
+              boxShadow: [
+                BoxShadow(
+                  color: statusColor.withValues(alpha: 0.15),
+                  blurRadius: 6,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: Text(
+                  table.tableName,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+              ),
             ),
           ),
         ),

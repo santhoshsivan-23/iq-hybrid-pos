@@ -28,6 +28,24 @@ class ProductSyncStatus {
       : this(syncRequired: false, reachable: reachable);
 }
 
+/// Thrown when an ordering or payment action detects updated products in the
+/// Admin Panel via `checkSyncStatus`. Carries the pending product IDs so the POS
+/// can synchronize only those specific products and their images.
+class ProductSyncRequiredException implements Exception {
+  final String message;
+  final List<int> pendingProductIds;
+  final int pendingCount;
+
+  ProductSyncRequiredException({
+    required this.message,
+    this.pendingProductIds = const [],
+    this.pendingCount = 1,
+  });
+
+  @override
+  String toString() => message;
+}
+
 /// Result of `GET /api/products/sync-delta?terminal_id=<id>` containing ONLY
 /// newly added, modified, and deleted products pending for this terminal.
 class ProductSyncDelta {
@@ -187,22 +205,26 @@ class ProductService {
     }
   }
 
-  /// Checks `product_sync_tracking` on the backend for this terminal before
+  /// Checks `product_sync_tracking` on the backend for this terminal/business before
   /// proceeding to payment (Dine-In Kitchen In / Complete Order, Quick Sale
   /// Pending Order / Complete Order).
   Future<ProductSyncStatus> checkSyncStatus({int? terminalId, String? businessId}) async {
     final tid = terminalId ?? TerminalService.instance.current?.id;
-    if (tid == null || tid <= 0) {
+    final effectiveBizId = await _resolveBusinessId(businessId);
+    if ((tid == null || tid <= 0) && effectiveBizId.isEmpty) {
       return const ProductSyncStatus.notRequired();
     }
-    final effectiveBizId = await _resolveBusinessId(businessId);
 
     try {
-      final bizParam = effectiveBizId.isNotEmpty
-          ? '&business_id=${Uri.encodeComponent(effectiveBizId)}'
-          : '';
+      final queryParams = <String>[];
+      if (tid != null && tid > 0) {
+        queryParams.add('terminal_id=$tid');
+      }
+      if (effectiveBizId.isNotEmpty) {
+        queryParams.add('business_id=${Uri.encodeComponent(effectiveBizId)}');
+      }
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/products/sync-status?terminal_id=$tid$bizParam',
+        '${AppConstants.baseUrl}/api/products/sync-status?${queryParams.join('&')}',
       );
       final response = await client
           .get(uri, headers: await _buildHeaders(terminalId: tid, businessId: effectiveBizId))
@@ -236,21 +258,48 @@ class ProductService {
     }
   }
 
+  /// Fetches a single product by ID from `GET /api/products/:id`.
+  Future<ProductModel?> getProduct(int id, {String? businessId}) async {
+    final effectiveBizId = await _resolveBusinessId(businessId);
+    try {
+      final bizParam = effectiveBizId.isNotEmpty
+          ? '?business_id=${Uri.encodeComponent(effectiveBizId)}'
+          : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/products/$id$bizParam');
+      final tid = TerminalService.instance.current?.id;
+      final response = await client
+          .get(uri, headers: await _buildHeaders(terminalId: tid, businessId: effectiveBizId))
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode != 200) return null;
+      final body = jsonDecode(response.body);
+      final productMap = (body is Map && body['product'] is Map)
+          ? body['product']
+          : (body is Map && body['data'] is Map ? body['data'] : null);
+      if (body is Map && body['success'] == true && productMap is Map) {
+        return ProductModel.fromJson(Map<String, dynamic>.from(productMap));
+      }
+      return null;
+    } catch (e) {
+      debugPrint('Error fetching product $id: $e');
+      return null;
+    }
+  }
+
   /// Fetches ONLY newly added, updated, and deleted products pending for this
   /// terminal from `GET /api/products/sync-delta?terminal_id=<id>`.
   Future<ProductSyncDelta> fetchSyncDelta({int? terminalId, String? businessId}) async {
     final tid = terminalId ?? TerminalService.instance.current?.id;
-    if (tid == null || tid <= 0) {
+    final effectiveBizId = await _resolveBusinessId(businessId);
+    if ((tid == null || tid <= 0) && effectiveBizId.isEmpty) {
       return const ProductSyncDelta.unsupported();
     }
-    final effectiveBizId = await _resolveBusinessId(businessId);
 
     try {
-      final bizParam = effectiveBizId.isNotEmpty
-          ? '&business_id=${Uri.encodeComponent(effectiveBizId)}'
-          : '';
+      final queryParams = <String>[];
+      if (tid != null && tid > 0) queryParams.add('terminal_id=$tid');
+      if (effectiveBizId.isNotEmpty) queryParams.add('business_id=${Uri.encodeComponent(effectiveBizId)}');
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/products/sync-delta?terminal_id=$tid$bizParam',
+        '${AppConstants.baseUrl}/api/products/sync-delta?${queryParams.join('&')}',
       );
       final response = await client
           .get(uri, headers: await _buildHeaders(terminalId: tid, businessId: effectiveBizId))
@@ -317,8 +366,8 @@ class ProductService {
     String? syncedBefore,
   }) async {
     final tid = terminalId ?? TerminalService.instance.current?.id;
-    if (tid == null || tid <= 0) return true;
     final effectiveBizId = await _resolveBusinessId(businessId);
+    if ((tid == null || tid <= 0) && effectiveBizId.isEmpty) return true;
 
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/products/sync-ack');
@@ -327,7 +376,7 @@ class ProductService {
             uri,
             headers: await _buildHeaders(json: true, terminalId: tid, businessId: effectiveBizId),
             body: jsonEncode({
-              'terminal_id': tid,
+              if (tid != null && tid > 0) 'terminal_id': tid,
               if (effectiveBizId.isNotEmpty) 'business_id': effectiveBizId,
               if (productIds != null && productIds.isNotEmpty)
                 'product_ids': productIds,
