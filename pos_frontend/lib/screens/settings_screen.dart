@@ -17,6 +17,7 @@ import '../services/receipt_service.dart';
 import '../services/settings_service.dart';
 import '../services/table_qr_pdf_service.dart';
 import '../services/report_email_service.dart';
+import '../widgets/smart_order_qr_dialog.dart';
 import '../state/floor_plan_state.dart';
 import '../utils/order_pricing.dart';
 import 'app_restart_loading_screen.dart';
@@ -999,11 +1000,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 height: 180,
                                 fit: BoxFit.contain,
                               )
-                            : Container(
-                                width: 180,
-                                height: 180,
-                                color: const Color(0xFFF3F4F6),
-                                child: const Center(child: Icon(Icons.qr_code_rounded, size: 90, color: AppConstants.posGreenDark)),
+                            : QrCodeView(
+                                data: qrUrl,
+                                size: 180,
                               ),
                   ),
                   const SizedBox(height: 14),

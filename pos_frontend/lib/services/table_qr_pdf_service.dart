@@ -197,14 +197,6 @@ class TableQrPdfService {
                       color: PdfColors.teal900,
                     ),
                   ),
-                  pw.SizedBox(height: 4),
-                  pw.Text(
-                    qrUrl,
-                    style: const pw.TextStyle(
-                      fontSize: 10,
-                      color: PdfColors.grey600,
-                    ),
-                  ),
                 ],
               ),
 

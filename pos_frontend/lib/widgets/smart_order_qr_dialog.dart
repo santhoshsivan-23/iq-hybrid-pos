@@ -328,55 +328,6 @@ class _SmartOrderQrDialogState extends State<SmartOrderQrDialog> {
                         ),
                 ),
                 const SizedBox(height: 16),
-
-                // Link Display & Copy
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF9FAFB),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: const Color(0xFFE5E7EB)),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          qrUrl,
-                          style: GoogleFonts.robotoMono(
-                            fontSize: 11.5,
-                            color: AppConstants.posTextDark,
-                            fontWeight: FontWeight.w500,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      InkWell(
-                        onTap: () {
-                          Clipboard.setData(ClipboardData(text: qrUrl));
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Link copied to clipboard!'),
-                              duration: Duration(seconds: 2),
-                            ),
-                          );
-                        },
-                        borderRadius: BorderRadius.circular(6),
-                        child: Container(
-                          padding: const EdgeInsets.all(5),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: AppConstants.posBorderMedium),
-                          ),
-                          child: const Icon(Icons.copy_rounded, size: 15, color: AppConstants.posGreenDark),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 10),
                 Text(
                   widget.infoText ??
                       'Customers can scan this QR code with their mobile device to view the menu and place orders.',
