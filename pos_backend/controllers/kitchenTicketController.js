@@ -198,7 +198,7 @@ async function createTicketForOrder({
  */
 async function getKitchenTickets(req, res) {
   try {
-    const businessId = req.businessId || (req.user && req.user.business_id) || req.query.business_id;
+    const businessId = req.businessId || (req.user && req.user.business_id) || req.query.business_id || req.body?.business_id;
     if (!businessId) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
@@ -292,7 +292,7 @@ async function getKitchenTickets(req, res) {
  */
 async function markTicketReady(req, res) {
   try {
-    const businessId = req.businessId || (req.user && req.user.business_id) || req.query.business_id;
+    const businessId = req.businessId || (req.user && req.user.business_id) || req.query.business_id || req.body?.business_id;
     if (!businessId) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
@@ -375,7 +375,7 @@ async function markTicketReady(req, res) {
  */
 async function closeTicket(req, res) {
   try {
-    const businessId = req.businessId || (req.user && req.user.business_id) || req.query.business_id;
+    const businessId = req.businessId || (req.user && req.user.business_id) || req.query.business_id || req.body?.business_id;
     if (!businessId) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }

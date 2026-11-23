@@ -188,6 +188,7 @@ Future<void> _pumpScreen(WidgetTester tester, Widget widget) async {
 
 void main() {
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     _requestedQueries = [];
     _statusWrites = [];
     final client = _createMockClient();

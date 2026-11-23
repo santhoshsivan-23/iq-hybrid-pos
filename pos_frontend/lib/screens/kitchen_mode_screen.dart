@@ -123,10 +123,12 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     if (showSpinner) setState(() => _isLoading = true);
 
     try {
+      final currentBiz = await SettingsService.resolveCurrentBusinessId();
+
       // Kitchen Mode fetches all non-closed tickets (KitchenIn + Ready)
       final results = await Future.wait([
-        OrderService.instance.getKitchenTickets(orderType: 'DineIn'),
-        OrderService.instance.getKitchenTickets(orderType: 'QuickSale'),
+        OrderService.instance.getKitchenTickets(orderType: 'DineIn', businessId: currentBiz),
+        OrderService.instance.getKitchenTickets(orderType: 'QuickSale', businessId: currentBiz),
       ]);
 
       if (!mounted) return;
@@ -234,7 +236,8 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
       }
     });
 
-    final res = await OrderService.instance.markTicketReady(ticketId);
+    final bizId = ticket['business_id']?.toString();
+    final res = await OrderService.instance.markTicketReady(ticketId, businessId: bizId);
     if (!mounted) return;
 
     if (res['success'] != true) {
@@ -280,7 +283,8 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
       );
     });
 
-    final res = await OrderService.instance.closeTicket(ticketId);
+    final bizId = ticket['business_id']?.toString();
+    final res = await OrderService.instance.closeTicket(ticketId, businessId: bizId);
     if (!mounted) return;
 
     if (res['success'] != true) {

@@ -79,6 +79,10 @@ class OrderService {
   /// Falls back to the old constant rather than an empty string when no user is
   /// stored, so a session-less caller behaves exactly as it did before.
   Future<String> _resolveBusinessId() async {
+    try {
+      final biz = await SettingsService.resolveCurrentBusinessId();
+      if (biz.isNotEmpty) return biz;
+    } catch (_) {}
     return await AuthService.instance.getBusinessId() ?? '';
   }
 
@@ -671,12 +675,19 @@ class OrderService {
   ///
   /// [status]    Optional: 'KitchenIn' | 'Ready'
   /// [orderType] Optional: 'DineIn' | 'QuickSale'
+  /// [businessId] Optional override; if omitted or empty, resolves dynamically.
   Future<Map<String, dynamic>> getKitchenTickets({
     String status    = '',
     String orderType = '',
+    String? businessId,
   }) async {
     try {
+      final effectiveBizId = (businessId != null && businessId.trim().isNotEmpty)
+          ? businessId.trim()
+          : await _resolveBusinessId();
+
       final qParams = <String>[
+        if (effectiveBizId.isNotEmpty) 'business_id=${Uri.encodeComponent(effectiveBizId)}',
         if (status.isNotEmpty)    'status=$status',
         if (orderType.isNotEmpty) 'order_type=$orderType',
       ];
@@ -684,8 +695,12 @@ class OrderService {
         '${AppConstants.baseUrl}/api/kitchen-tickets'
         '${qParams.isNotEmpty ? '?${qParams.join('&')}' : ''}',
       );
+      final headers = await _authedApiHeaders();
+      if (effectiveBizId.isNotEmpty) {
+        headers['X-Business-Id'] = effectiveBizId;
+      }
       final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
+          .get(uri, headers: headers)
           .timeout(const Duration(seconds: 15));
       return jsonDecode(response.body) as Map<String, dynamic>;
     } catch (e) {
@@ -700,13 +715,27 @@ class OrderService {
   /// Advances a kitchen ticket from KitchenIn → Ready.
   ///
   /// Does NOT change the POS order_status.
-  Future<Map<String, dynamic>> markTicketReady(int ticketId) async {
+  Future<Map<String, dynamic>> markTicketReady(int ticketId, {String? businessId}) async {
     try {
+      final effectiveBizId = (businessId != null && businessId.trim().isNotEmpty)
+          ? businessId.trim()
+          : await _resolveBusinessId();
+      final qParam = effectiveBizId.isNotEmpty ? '?business_id=${Uri.encodeComponent(effectiveBizId)}' : '';
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/kitchen-tickets/$ticketId/ready',
+        '${AppConstants.baseUrl}/api/kitchen-tickets/$ticketId/ready$qParam',
       );
+      final headers = await _authedJsonHeaders();
+      if (effectiveBizId.isNotEmpty) {
+        headers['X-Business-Id'] = effectiveBizId;
+      }
       final response = await client
-          .post(uri, headers: AppConstants.jsonHeaders)
+          .post(
+            uri,
+            headers: headers,
+            body: jsonEncode({
+              if (effectiveBizId.isNotEmpty) 'business_id': effectiveBizId,
+            }),
+          )
           .timeout(const Duration(seconds: 15));
       return jsonDecode(response.body) as Map<String, dynamic>;
     } catch (e) {
@@ -720,13 +749,27 @@ class OrderService {
   /// Closes a kitchen ticket (any → Closed). Removes it from KDS/ODS.
   ///
   /// Does NOT change the POS order_status, payment status, or table status.
-  Future<Map<String, dynamic>> closeTicket(int ticketId) async {
+  Future<Map<String, dynamic>> closeTicket(int ticketId, {String? businessId}) async {
     try {
+      final effectiveBizId = (businessId != null && businessId.trim().isNotEmpty)
+          ? businessId.trim()
+          : await _resolveBusinessId();
+      final qParam = effectiveBizId.isNotEmpty ? '?business_id=${Uri.encodeComponent(effectiveBizId)}' : '';
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/kitchen-tickets/$ticketId/close',
+        '${AppConstants.baseUrl}/api/kitchen-tickets/$ticketId/close$qParam',
       );
+      final headers = await _authedJsonHeaders();
+      if (effectiveBizId.isNotEmpty) {
+        headers['X-Business-Id'] = effectiveBizId;
+      }
       final response = await client
-          .post(uri, headers: AppConstants.jsonHeaders)
+          .post(
+            uri,
+            headers: headers,
+            body: jsonEncode({
+              if (effectiveBizId.isNotEmpty) 'business_id': effectiveBizId,
+            }),
+          )
           .timeout(const Duration(seconds: 15));
       return jsonDecode(response.body) as Map<String, dynamic>;
     } catch (e) {
