@@ -6,6 +6,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:qr/qr.dart';
 
 import '../constants/app_constants.dart';
+import '../services/business_module_service.dart';
 import '../services/printer_service.dart';
 import '../services/receipt_service.dart';
 
@@ -356,31 +357,32 @@ class _SmartOrderQrDialogState extends State<SmartOrderQrDialog> {
             style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
           ),
         ),
-        ElevatedButton.icon(
-          onPressed: _isPrinting
-              ? null
-              : () {
-                  final url = _loadedUrl ?? widget.defaultUrl;
-                  _handlePrint(url, _loadedQrDataUrl);
-                },
-          icon: _isPrinting
-              ? const SizedBox(
-                  width: 15,
-                  height: 15,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                )
-              : const Icon(Icons.print_rounded, size: 16, color: Colors.white),
-          label: Text(
-            _isPrinting ? 'Printing...' : 'Print QR Playcard',
-            style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white),
+        if (BusinessModuleService.instance.isSmartOrderingEnabled())
+          ElevatedButton.icon(
+            onPressed: _isPrinting
+                ? null
+                : () {
+                    final url = _loadedUrl ?? widget.defaultUrl;
+                    _handlePrint(url, _loadedQrDataUrl);
+                  },
+            icon: _isPrinting
+                ? const SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  )
+                : const Icon(Icons.print_rounded, size: 16, color: Colors.white),
+            label: Text(
+              _isPrinting ? 'Printing...' : 'Print QR Playcard',
+              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF0F766E),
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
           ),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFF0F766E),
-            elevation: 0,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          ),
-        ),
       ],
     );
   }

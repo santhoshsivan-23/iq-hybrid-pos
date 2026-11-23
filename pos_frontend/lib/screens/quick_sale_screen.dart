@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
+import '../services/business_module_service.dart';
 import '../models/category_model.dart';
 import '../models/coupon_model.dart';
 import '../models/product_model.dart';
@@ -1801,7 +1802,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                   ),
                 ),
                 const Spacer(),
-                if (_showPrintQrInCart)
+                if (_showPrintQrInCart && BusinessModuleService.instance.isSmartOrderingEnabled())
                   Tooltip(
                     message: 'Print Takeaway QR Code',
                     child: InkWell(
@@ -1823,7 +1824,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                     ),
                   ),
                 if (_cart.isNotEmpty) ...[
-                  if (_showPrintQrInCart) const SizedBox(width: 8),
+                  if (_showPrintQrInCart && BusinessModuleService.instance.isSmartOrderingEnabled()) const SizedBox(width: 8),
                   InkWell(
                     onTap: _voidQuickSaleOrder,
                     borderRadius: BorderRadius.circular(6),

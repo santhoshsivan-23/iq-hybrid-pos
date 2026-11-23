@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../constants/app_constants.dart';
+import '../services/business_module_service.dart';
 import '../services/customer_service.dart';
 import '../services/settings_service.dart';
 import '../utils/currency.dart';
@@ -57,7 +58,7 @@ class CustomerDetailsDialog extends StatefulWidget {
 class _CustomerDetailsDialogState extends State<CustomerDetailsDialog> {
   late double _credits;
   late int _points;
-  bool _showPrintQr = false;
+  bool _showPrintQr = true;
 
   @override
   void initState() {
@@ -207,7 +208,7 @@ class _CustomerDetailsDialogState extends State<CustomerDetailsDialog> {
                       ],
                     ),
                   ),
-                  if (_showPrintQr)
+                  if (_showPrintQr && BusinessModuleService.instance.isSmartOrderingEnabled())
                     IconButton(
                       icon: const Icon(Icons.qr_code_2_rounded, size: 22, color: AppConstants.posGreenDark),
                       tooltip: 'Customer Signup QR Code',

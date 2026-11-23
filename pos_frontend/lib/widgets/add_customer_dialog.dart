@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../constants/app_constants.dart';
+import '../services/business_module_service.dart';
 import '../services/customer_service.dart';
 import '../services/settings_service.dart';
 import 'smart_order_qr_dialog.dart';
@@ -90,8 +91,8 @@ class _AddCustomerDialogState extends State<AddCustomerDialog> {
   // General error state
   String? _errorMessage;
 
-  // Print QR icon visibility from Settings -> Smart Ordering
-  bool _showPrintQr = false;
+  // Print QR icon visibility from Settings -> Smart Ordering (defaults to true)
+  bool _showPrintQr = true;
 
   @override
   void initState() {
@@ -497,8 +498,8 @@ class _AddCustomerDialogState extends State<AddCustomerDialog> {
                       ),
                     ),
 
-                    // Print QR icon (controlled by Settings -> Smart Ordering toggle)
-                    if (_showPrintQr) ...[
+                    // Print QR icon (controlled by Settings -> Smart Ordering toggle and module enabled)
+                    if (_showPrintQr && BusinessModuleService.instance.isSmartOrderingEnabled()) ...[
                       Tooltip(
                         message: 'Print Customer Signup QR Code',
                         child: Material(

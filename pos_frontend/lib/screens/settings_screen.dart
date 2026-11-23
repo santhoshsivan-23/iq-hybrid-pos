@@ -1051,11 +1051,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                       ),
                     ),
-                    // Right corner: Print QR
-                    ElevatedButton.icon(
-                      onPressed: isPrinting
-                          ? null
-                          : () async {
+                    // Right corner: Print QR (visible only when Smart Ordering module is enabled)
+                    if (BusinessModuleService.instance.isSmartOrderingEnabled())
+                      ElevatedButton.icon(
+                        onPressed: isPrinting
+                            ? null
+                            : () async {
                               setDialogState(() => isPrinting = true);
                               try {
                                 Uint8List? qrImageBytes;
@@ -3254,11 +3255,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _buildTableTile(TableModel table) {
+    final isSmartOrdering = BusinessModuleService.instance.isSmartOrderingEnabled();
     return Material(
       color: table.isAvailable ? const Color(0xFFECFDF5) : const Color(0xFFFFF7ED),
       borderRadius: BorderRadius.circular(12),
       child: InkWell(
-        onTap: () => _openTableQRDialog(table),
+        onTap: isSmartOrdering ? () => _openTableQRDialog(table) : null,
         borderRadius: BorderRadius.circular(12),
         hoverColor: (table.isAvailable ? const Color(0xFF10B981) : const Color(0xFFF97316)).withValues(alpha: 0.08),
         splashColor: (table.isAvailable ? const Color(0xFF10B981) : const Color(0xFFF97316)).withValues(alpha: 0.16),
@@ -3278,7 +3280,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 children: [
                   Expanded(
                     child: Tooltip(
-                      message: 'Click to open Table – Smart Ordering',
+                      message: isSmartOrdering
+                          ? 'Click to open Table – Smart Ordering'
+                          : table.tableName,
                       child: Text(
                         table.tableName,
                         style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 14, color: AppConstants.posTextDark),
@@ -3287,18 +3291,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 4),
-                  Tooltip(
-                    message: 'View & Print QR Code',
-                    child: InkWell(
-                      onTap: () => _openTableQRDialog(table),
-                      borderRadius: BorderRadius.circular(6),
-                      child: const Padding(
-                        padding: EdgeInsets.all(3),
-                        child: Icon(Icons.qr_code_2_rounded, size: 22, color: AppConstants.posGreenDark),
+                  if (isSmartOrdering) ...[
+                    const SizedBox(width: 4),
+                    Tooltip(
+                      message: 'View & Print QR Code',
+                      child: InkWell(
+                        onTap: () => _openTableQRDialog(table),
+                        borderRadius: BorderRadius.circular(6),
+                        child: const Padding(
+                          padding: EdgeInsets.all(3),
+                          child: Icon(Icons.qr_code_2_rounded, size: 22, color: AppConstants.posGreenDark),
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                   const SizedBox(width: 4),
                   Tooltip(
                     message: 'Edit Table',
@@ -3820,16 +3826,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ? const Color(0xFFF8FAFC)
             : const Color(0xFFF0FDF4));
 
+    final isSmartOrdering = BusinessModuleService.instance.isSmartOrderingEnabled();
     return Material(
       color: Colors.transparent,
       shape: isCircle ? const CircleBorder() : RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: InkWell(
-        onTap: () => _openTableQRDialog(table),
+        onTap: isSmartOrdering ? () => _openTableQRDialog(table) : null,
         customBorder: isCircle ? const CircleBorder() : RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         hoverColor: statusColor.withValues(alpha: 0.1),
         splashColor: statusColor.withValues(alpha: 0.2),
         child: Tooltip(
-          message: 'Click to open Table – Smart Ordering',
+          message: isSmartOrdering
+              ? 'Click to open Table – Smart Ordering'
+              : table.tableName,
           child: Container(
             decoration: BoxDecoration(
               color: statusBg,

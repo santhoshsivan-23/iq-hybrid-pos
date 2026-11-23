@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
+import '../services/business_module_service.dart';
 import '../models/category_model.dart';
 import '../models/coupon_model.dart';
 import '../models/floor_table_model.dart';
@@ -4061,7 +4062,7 @@ class _DineInScreenState extends State<DineInScreen>
                     ],
                   ),
                 ),
-                if (_showPrintQrInCart)
+                if (_showPrintQrInCart && BusinessModuleService.instance.isSmartOrderingEnabled())
                   Tooltip(
                     message: 'Print Smart Ordering QR Code',
                     child: InkWell(
@@ -4083,7 +4084,7 @@ class _DineInScreenState extends State<DineInScreen>
                     ),
                   ),
                 if (_currentCart.isNotEmpty || cartState.isMovedToKitchenIn) ...[
-                  if (_showPrintQrInCart) const SizedBox(width: 8),
+                  if (_showPrintQrInCart && BusinessModuleService.instance.isSmartOrderingEnabled()) const SizedBox(width: 8),
                   InkWell(
                     onTap: () => _voidDineInOrder(table, cartState),
                     borderRadius: BorderRadius.circular(6),

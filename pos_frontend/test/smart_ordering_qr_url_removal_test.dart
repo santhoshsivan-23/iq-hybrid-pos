@@ -5,16 +5,29 @@ import 'package:google_fonts/google_fonts.dart';
 
 import 'package:flutter_frontend/models/floor_table_model.dart';
 import 'package:flutter_frontend/printing/esc_pos.dart';
+import 'package:flutter_frontend/services/business_module_service.dart';
+import 'package:flutter_frontend/services/settings_service.dart';
 import 'package:flutter_frontend/services/table_qr_pdf_service.dart';
 import 'package:flutter_frontend/widgets/smart_order_qr_dialog.dart';
 
+const testUrl = 'https://smart-ordering.example.com/menu?tableId=12&business_id=988';
+
 void main() {
-  setUp(() {
+  setUp(() async {
     GoogleFonts.config.allowRuntimeFetching = false;
+    final resolvedBiz = await SettingsService.resolveCurrentBusinessId();
+    final correctBusinessId = resolvedBiz.isNotEmpty
+        ? resolvedBiz
+        : (Uri.tryParse(testUrl)?.queryParameters['business_id'] ?? BusinessModuleService.instance.currentConfig.businessId);
+
+    BusinessModuleService.instance.configNotifier.value =
+        BusinessModuleService.instance.currentConfig.copyWith(
+      businessId: correctBusinessId,
+      moduleSmartOrdering: true,
+    );
   });
 
   group('Smart Ordering URL Removal Tests', () {
-    const testUrl = 'https://smart-ordering.example.com/menu?tableId=12&business_id=988';
 
     testWidgets('SmartOrderQrDialog displays QR code and instructions but NO URL or copy button', (tester) async {
       await tester.pumpWidget(
