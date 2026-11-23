@@ -127,36 +127,9 @@ export default function MenuOrderingView({
     );
   }
 
-  // ── Scroll Animation (Section 6.5) ────────────────────────
-  // Smoothly hides headline texts and banner carousel when scrolling down
-  const [isScrolled, setIsScrolled] = useState(false);
-
-  // Enforce independent page navigation: always open from top with expanded hero
+  // Enforce independent page navigation: always open from top
   useEffect(() => {
     resetPageScroll();
-    setIsScrolled(false);
-  }, []);
-
-  useEffect(() => {
-    let ticking = false;
-
-    const handleScroll = () => {
-      if (!ticking) {
-        window.requestAnimationFrame(() => {
-          const scrollY = window.scrollY || document.documentElement.scrollTop || 0;
-          if (scrollY > 45) {
-            setIsScrolled(true);
-          } else if (scrollY < 15) {
-            setIsScrolled(false);
-          }
-          ticking = false;
-        });
-        ticking = true;
-      }
-    };
-
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
   return (
@@ -183,80 +156,15 @@ export default function MenuOrderingView({
         </div>
       )}
 
-      {/* ── COLLAPSIBLE TOP SECTION: HEADLINE & BANNER CAROUSEL ── */}
-      {/* Section 6.5: When customer scrolls down, smoothly hides using animation */}
-      {((config?.heading_1 || config?.heading_2) || (banners && banners.length > 0)) && (
-        <div
-          className={`collapsible-hero-section ${isScrolled ? 'collapsed' : 'expanded'}`}
-          style={{
-            overflow: 'hidden',
-            transition: 'max-height 0.4s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease, transform 0.35s ease, margin 0.35s ease',
-            maxHeight: isScrolled ? '0px' : '550px',
-            opacity: isScrolled ? 0 : 1,
-            transform: isScrolled ? 'translateY(-18px)' : 'translateY(0)',
-            marginBottom: isScrolled ? '0px' : '16px',
-            pointerEvents: isScrolled ? 'none' : 'auto',
-          }}
-        >
-          {/* 6.1 Configured Text Display (Only shown when configured) */}
-          {(config?.heading_1 || config?.heading_2) && (
-            <div className="menu-headline-wrapper" style={{ marginBottom: '14px', lineHeight: 1.15 }}>
-              {config?.heading_1 && (
-                <span
-                  className="menu-headline-1"
-                  style={{
-                    display: 'block',
-                    fontSize: '30px',
-                    fontWeight: 900,
-                    letterSpacing: '-0.6px',
-                    color: config?.color_1 || '#111827',
-                    transition: 'color 0.2s ease',
-                  }}
-                >
-                  {config.heading_1}
-                </span>
-              )}
-              {config?.heading_2 && (
-                <span
-                  className="menu-headline-2"
-                  style={{
-                    display: 'block',
-                    fontSize: '30px',
-                    fontWeight: 900,
-                    letterSpacing: '-0.6px',
-                    color: config?.color_2 || '#16a34a',
-                    transition: 'color 0.2s ease',
-                  }}
-                >
-                  {config.heading_2}
-                </span>
-              )}
-            </div>
-          )}
-
-          {/* 6.2 Banner Image Carousel */}
-          {banners && banners.length > 0 && (
-            <div style={{ marginBottom: '14px' }}>
-              <BannerCarousel banners={banners} />
-            </div>
-          )}
+      {/* 6. UPLOADED BANNER CAROUSEL (Only rendered if business has active uploaded banners; no dummy promo banner or static headings) */}
+      {banners && banners.length > 0 && (
+        <div className="menu-banner-carousel-wrapper" style={{ marginBottom: '12px' }}>
+          <BannerCarousel banners={banners} />
         </div>
       )}
 
       {/* ── STICKY SEARCH & CATEGORY BAR ── */}
-      <div
-        className="sticky-menu-controls"
-        style={{
-          position: 'sticky',
-          top: 'var(--app-header-height, 56px)',
-          zIndex: 15,
-          background: 'var(--bg-glass, rgba(248, 250, 252, 0.98))',
-          backdropFilter: 'blur(10px)',
-          paddingTop: '6px',
-          paddingBottom: '6px',
-          marginBottom: '14px',
-        }}
-      >
+      <div className="sticky-menu-controls">
         {/* Product Search Bar */}
         <div style={{ position: 'relative', display: 'flex', alignItems: 'center', marginBottom: '10px' }}>
           <HiMagnifyingGlass

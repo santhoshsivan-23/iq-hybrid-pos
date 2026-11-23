@@ -24,51 +24,51 @@ export default function CurrentOrderView({
         </div>
 
         {/* Live Order Timeline */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#f8fafc', border: '1px solid var(--border)', borderRadius: '12px', padding: '12px 16px', margin: '14px 0 20px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 700, color: '#065f46' }}>
-            <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#10b981' }}></span>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#f8fafc', border: '1px solid var(--border)', borderRadius: '10px', padding: '8px 12px', margin: '8px 0 12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 700, color: '#065f46' }}>
+            <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#10b981' }}></span>
             <span>Order Sent</span>
           </div>
-          <span style={{ color: 'var(--border)', fontSize: '16px' }}>➔</span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 700, color: isKitchenIn ? '#b45309' : 'var(--text-muted)' }}>
-            <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: isKitchenIn ? '#f59e0b' : '#cbd5e1' }}></span>
+          <span style={{ color: 'var(--border)', fontSize: '13px' }}>➔</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 700, color: isKitchenIn ? '#b45309' : 'var(--text-muted)' }}>
+            <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: isKitchenIn ? '#f59e0b' : '#cbd5e1' }}></span>
             <span>Kitchen Preparing</span>
           </div>
-          <span style={{ color: 'var(--border)', fontSize: '16px' }}>➔</span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 700, color: isCompleted ? '#065f46' : 'var(--text-muted)' }}>
-            <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: isCompleted ? '#10b981' : '#cbd5e1' }}></span>
+          <span style={{ color: 'var(--border)', fontSize: '13px' }}>➔</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 700, color: isCompleted ? '#065f46' : 'var(--text-muted)' }}>
+            <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: isCompleted ? '#10b981' : '#cbd5e1' }}></span>
             <span>Served</span>
           </div>
         </div>
 
-        {/* Items List (e.g. Pizza × 10, Burger × 2) */}
-        <div className="order-items-list">
+        {/* Neat & Compact Items List with Max-Height Scrolling */}
+        <div className="order-items-scroll-box">
           {activeOrder.items && activeOrder.items.length > 0 ? (
             activeOrder.items.map((item, idx) => (
-              <div key={idx} className="order-item-row">
-                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>
-                  <span className="order-item-qty">× {item.quantity}</span>
-                  <div>
-                    <div className="order-item-name">{item.product_name}</div>
+              <div key={idx} className="order-item-row compact">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: 1 }}>
+                  <span className="order-item-qty compact">×{item.quantity}</span>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div className="order-item-name compact">{item.product_name}</div>
                     {item.price && (
-                      <div className="order-item-meta">₹{parseFloat(item.price).toFixed(2)} each</div>
+                      <div className="order-item-meta compact">₹{parseFloat(item.price).toFixed(2)} each</div>
                     )}
                   </div>
                 </div>
-                <div className="order-item-price">
+                <div className="order-item-price compact">
                   ₹{parseFloat(item.total || item.price * item.quantity).toFixed(2)}
                 </div>
               </div>
             ))
           ) : (
-            <div style={{ color: 'var(--text-muted)', fontSize: '13.5px', textAlign: 'center', padding: '20px' }}>
+            <div style={{ color: 'var(--text-muted)', fontSize: '13px', textAlign: 'center', padding: '14px' }}>
               Order placed. Kitchen is preparing your dishes.
             </div>
           )}
         </div>
 
-        {/* Totals Summary */}
-        <div className="current-order-totals">
+        {/* Compact Totals Summary */}
+        <div className="current-order-totals compact">
           <div className="order-total-row">
             <span>Subtotal</span>
             <span>₹{parseFloat(activeOrder.subtotal || 0).toFixed(2)}</span>
@@ -98,15 +98,15 @@ export default function CurrentOrderView({
         </div>
 
         {/* Status Indicator */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '20px' }}>
-          <span style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--text-muted)' }}>Status:</span>
-          <span className="status-badge-lg processing">
-            <span className="spinner-primary" style={{ width: '14px', height: '14px', borderWidth: '2px' }}></span>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '12px' }}>
+          <span style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--text-muted)' }}>Status:</span>
+          <span className="status-badge-lg processing compact">
+            <span className="spinner-primary" style={{ width: '12px', height: '12px', borderWidth: '2px' }}></span>
             <span>{activeOrder.order_status === 'KitchenIn' ? 'Processing' : activeOrder.order_status}</span>
           </span>
         </div>
 
-        {/* CONTINUE ORDERING BUTTON */}
+        {/* CONTINUE ORDERING BUTTON (Reduced, sleek & compact) */}
         <button
           className="btn-continue-ordering"
           onClick={onContinueOrdering}

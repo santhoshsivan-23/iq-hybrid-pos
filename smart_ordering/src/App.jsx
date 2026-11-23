@@ -1449,7 +1449,7 @@ function App() {
           />
         </main>
       ) : (
-        <main className="main-content">
+        <main className={`main-content ${(viewMode === 'menu' || viewMode === 'menu_continue') ? 'menu-main-content' : ''}`}>
           {/* State: Sign-Up Page (/?signup) */}
           {viewMode === 'signup' && (
             <SignUpView

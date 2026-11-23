@@ -144,9 +144,9 @@ async function fetchHeadlineConfig(businessId = null) {
   }
 
   return {
-    heading_1: map['smart_order_heading_1'] !== undefined ? map['smart_order_heading_1'] : 'Good Food,',
+    heading_1: map['smart_order_heading_1'] || '',
     color_1: map['smart_order_color_1'] || '#111827',
-    heading_2: map['smart_order_heading_2'] !== undefined ? map['smart_order_heading_2'] : 'Great Mood',
+    heading_2: map['smart_order_heading_2'] || '',
     color_2: map['smart_order_color_2'] || '#16a34a',
     product_layout: map['smart_order_product_layout'] === 'layout_2' ? 'layout_2' : 'layout_1',
   };
