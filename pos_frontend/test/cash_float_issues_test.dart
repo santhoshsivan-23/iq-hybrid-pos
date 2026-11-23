@@ -1930,7 +1930,7 @@ void main() {
     expect(tabBarLeft - screenLeft, closeTo(24.0, 1.0));
     final firstTabBoxLeft = tester.getTopLeft(find.byType(Tab).first).dx;
     expect(firstTabBoxLeft - screenLeft, closeTo(42.0, 1.0));
-    final firstTabLeft = tester.getTopLeft(find.text('Shift History')).dx;
+    final firstTabLeft = tester.getTopLeft(find.text('Active Shift')).dx;
     expect(firstTabLeft - screenLeft, lessThan(75.0));
 
     // Verify styled AppDropdown popups replaced native DropdownButton in Shift History

@@ -32,11 +32,13 @@ enum ShiftQuickRange {
 class CashShiftsScreen extends StatefulWidget {
   final VoidCallback? onMenuToggle;
   final bool showDrawerPill;
+  final int initialTabIndex;
 
   const CashShiftsScreen({
     super.key,
     this.onMenuToggle,
     this.showDrawerPill = true,
+    this.initialTabIndex = 1,
   });
 
   @override
@@ -46,6 +48,11 @@ class CashShiftsScreen extends StatefulWidget {
 class _CashShiftsScreenState extends State<CashShiftsScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
+  int _lastTabIndex = 1;
+
+  // ── Tab 0: Active Shift State ──
+  bool _isLoadingActiveShift = false;
+  CashShiftModel? _activeShift;
 
   // ── Tab 1: Shift History State ──
   bool _isLoadingHistory = false;
@@ -82,37 +89,64 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
-    _loadTerminals();
-    _fetchShiftsHistory();
-    _fetchDailyConsolidated();
-    _fetchTerminalShiftReport();
+    _lastTabIndex = widget.initialTabIndex;
+    _tabController = TabController(
+      length: 4,
+      vsync: this,
+      initialIndex: widget.initialTabIndex,
+    );
+    _tabController.addListener(_handleTabSelection);
 
-    // Real-time listener: refresh Shift History and reports when shifts are opened, closed, or updated
+    _loadTerminals();
+    if (widget.initialTabIndex == 0) {
+      _fetchActiveShift();
+    } else {
+      _fetchShiftsHistory();
+    }
+
+    // Real-time listener: refresh current tab when shifts are opened, closed, or updated
     _cashFloatSub = SocketService.instance.onCashFloatEvent.listen((event) {
       final ev = event['event']?.toString();
       if (ev == 'closed' || ev == 'opened' || ev == 'transaction') {
         if (mounted) {
-          _fetchShiftsHistory();
-          _fetchDailyConsolidated();
-          _fetchTerminalShiftReport();
+          if (_tabController.index == 0) {
+            _fetchActiveShift();
+          } else if (_tabController.index == 1) {
+            _fetchShiftsHistory();
+          } else if (_tabController.index == 2) {
+            _fetchDailyConsolidated();
+          } else if (_tabController.index == 3) {
+            _fetchTerminalShiftReport();
+          }
         }
       }
     });
-
-    CashFloatService.instance.currentShift.addListener(_onActiveShiftChanged);
   }
 
-  void _onActiveShiftChanged() {
-    if (mounted) {
-      _fetchShiftsHistory();
+  void _handleTabSelection() {
+    if (_tabController.index != _lastTabIndex) {
+      _lastTabIndex = _tabController.index;
+      if (_lastTabIndex == 0) {
+        _fetchActiveShift();
+      } else if (_lastTabIndex == 1) {
+        // Return to default today's shifts view
+        _startDate = DateTime.now();
+        _endDate = DateTime.now();
+        _selectedQuickRange = ShiftQuickRange.today;
+        _selectedStatus = 'All';
+        _fetchShiftsHistory();
+      } else if (_lastTabIndex == 2) {
+        if (_dailySummary == null) _fetchDailyConsolidated();
+      } else if (_lastTabIndex == 3) {
+        if (_terminalReports.isEmpty) _fetchTerminalShiftReport();
+      }
     }
   }
 
   @override
   void dispose() {
     _cashFloatSub?.cancel();
-    CashFloatService.instance.currentShift.removeListener(_onActiveShiftChanged);
+    _tabController.removeListener(_handleTabSelection);
     _tabController.dispose();
     super.dispose();
   }
@@ -176,12 +210,31 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
   //  DATA FETCHING
   // ══════════════════════════════════════════════════════
 
-  Future<void> _fetchShiftsHistory() async {
-    if (!mounted) return;
-    setState(() => _isLoadingHistory = true);
+  /// Retrieves and displays only the latest currently open shift across terminals.
+  /// Does not filter by today's date, allowing active shifts from previous days to show.
+  Future<void> _fetchActiveShift() async {
+    if (!mounted || _isLoadingActiveShift) return;
+    setState(() => _isLoadingActiveShift = true);
 
-    // 1. Fetch current active shift directly to guarantee live drawer calculation & presence
-    final activeShift = await CashFloatService.instance.fetchCurrentShift();
+    try {
+      final shift = await CashFloatService.instance.fetchCurrentShift();
+      if (!mounted) return;
+      setState(() {
+        _isLoadingActiveShift = false;
+        _activeShift = (shift != null && shift.isOpen) ? shift : null;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() => _isLoadingActiveShift = false);
+      }
+    }
+  }
+
+  /// Retrieves shift history for the selected date range and filters.
+  /// By default, filters by Today's date without injecting older active shifts.
+  Future<void> _fetchShiftsHistory() async {
+    if (!mounted || _isLoadingHistory) return;
+    setState(() => _isLoadingHistory = true);
 
     final startStr = _formatDate(_startDate);
     final endStr = _formatDate(_endDate);
@@ -209,52 +262,7 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
       totalCount = AppConstants.parseInt(res['total'], fetchedShifts.length);
     }
 
-    // 2. Fallback: If no shifts found for default 'Today' filter and no active shift,
-    // fetch the latest shifts of all time so the screen displays the latest relevant shift!
-    if (fetchedShifts.isEmpty &&
-        activeShift == null &&
-        _selectedQuickRange == ShiftQuickRange.today &&
-        _selectedStatus == 'All') {
-      final fallbackRes = await CashFloatService.instance.fetchShifts(
-        terminalId: _selectedTerminalId,
-        status: null,
-        includeActive: true,
-        page: 1,
-        limit: 10,
-      );
-      if (fallbackRes['success'] == true) {
-        final rawFallback = fallbackRes['shifts'];
-        if (rawFallback is List) {
-          final List<CashShiftModel> fallbackList =
-              rawFallback.whereType<CashShiftModel>().toList();
-          if (fallbackList.isNotEmpty) {
-            fetchedShifts = fallbackList;
-            totalCount = AppConstants.parseInt(fallbackRes['total'], fetchedShifts.length);
-            _startDate = fallbackList.first.openedAt;
-            _selectedQuickRange = null; // Custom Range displaying the active/latest period
-          }
-        }
-      }
-    }
-
-    // 3. Ensure active shift is prioritized and placed at index 0 if valid for filter
-    if (activeShift != null && activeShift.isOpen) {
-      final terminalMatches = _selectedTerminalId == null ||
-          activeShift.terminalId == _selectedTerminalId;
-      final statusMatches = _selectedStatus == 'All' || _selectedStatus == 'Open';
-
-      if (terminalMatches && statusMatches) {
-        final existingIdx = fetchedShifts.indexWhere((s) => s.id == activeShift.id);
-        if (existingIdx >= 0) {
-          fetchedShifts[existingIdx] = activeShift;
-        } else {
-          fetchedShifts.insert(0, activeShift);
-          totalCount += 1;
-        }
-      }
-    }
-
-    // 4. Stable sort: Active shift always first, then descending by id
+    // Sort: open shifts for this date range first, then descending by id
     fetchedShifts.sort((a, b) {
       if (a.isOpen && !b.isOpen) return -1;
       if (!a.isOpen && b.isOpen) return 1;
@@ -563,6 +571,7 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
             child: TabBarView(
               controller: _tabController,
               children: [
+                _buildActiveShiftTab(),
                 _buildShiftHistoryTab(),
                 _buildDailyConsolidatedTab(),
                 _buildTerminalShiftReportTab(),
@@ -683,6 +692,17 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                Icon(Icons.radio_button_checked_rounded, size: 18),
+                SizedBox(width: 8),
+                Text('Active Shift'),
+              ],
+            ),
+          ),
+          Tab(
+            height: 48,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
                 Icon(Icons.history_rounded, size: 18),
                 SizedBox(width: 8),
                 Text('Shift History'),
@@ -709,6 +729,96 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
                 SizedBox(width: 8),
                 Text('Terminal Shift Report'),
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ══════════════════════════════════════════════════════
+  //  TAB 0: ACTIVE SHIFT
+  // ══════════════════════════════════════════════════════
+
+  Widget _buildActiveShiftTab() {
+    return Column(
+      children: [
+        _buildActiveShiftHeaderBar(),
+        Expanded(
+          child: _isLoadingActiveShift
+              ? const Center(child: CircularProgressIndicator(color: AppConstants.posGreen))
+              : _activeShift == null
+                  ? _buildEmptyState('No active cash register shift is currently open.')
+                  : ListView(
+                      padding: const EdgeInsets.all(24),
+                      children: [
+                        _buildShiftCard(_activeShift!),
+                      ],
+                    ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildActiveShiftHeaderBar() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(24, 14, 24, 16),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(bottom: BorderSide(color: Color(0xFFE5E7EB))),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFEF3C7),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xFFFDE68A)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: const BoxDecoration(
+                    color: Color(0xFFD97706),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  _activeShift != null
+                      ? 'Live Active Shift: Shift #${_activeShift!.shiftNumber}'
+                      : 'No Active Shift Open',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: const Color(0xFFB45309),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Spacer(),
+          SizedBox(
+            height: 42,
+            child: OutlinedButton.icon(
+              onPressed: _fetchActiveShift,
+              icon: const Icon(Icons.refresh_rounded, size: 17),
+              label: Text(
+                'Refresh',
+                style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppConstants.posGreenDark,
+                backgroundColor: AppConstants.posGreenLight,
+                side: const BorderSide(color: AppConstants.posGreenBorder),
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
             ),
           ),
         ],
