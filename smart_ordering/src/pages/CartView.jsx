@@ -15,6 +15,17 @@ import {
 } from 'react-icons/hi2';
 import { FaTrashCan, FaMinus, FaPlus } from 'react-icons/fa6';
 
+function formatModifiers(mods) {
+  if (!mods || mods.length === 0) return '';
+  const countMap = new Map();
+  for (const m of mods) {
+    countMap.set(m.name, (countMap.get(m.name) || 0) + 1);
+  }
+  return Array.from(countMap.entries())
+    .map(([name, count]) => (count > 1 ? `${name} (x${count})` : name))
+    .join(', ');
+}
+
 function RecommendedProductCard({ product, onAdd }) {
   const [imgSrc, setImgSrc] = useState(null);
   const [imgError, setImgError] = useState(false);
@@ -446,94 +457,66 @@ export default function CartView({
             <HiExclamationTriangle size={34} color="#dc2626" />
           </div>
 
-          <h3 style={{ fontSize: '19px', fontWeight: 800, color: '#0f172a', marginBottom: '8px' }}>
-            Unable to Load Checkout Settings
+          <h3 style={{ fontSize: '20px', fontWeight: 800, color: '#0f172a', marginBottom: '8px' }}>
+            Network Error
           </h3>
 
-          <p style={{ fontSize: '14px', color: '#64748b', lineHeight: 1.5, maxWidth: '440px', margin: '0 auto 18px' }}>
-            Something went wrong while retrieving your order tax, rounding, and payment configurations. To prevent incorrect billing calculations, checkout cannot proceed until these are loaded.
+          <p style={{ fontSize: '14.5px', color: '#64748b', lineHeight: 1.5, maxWidth: '440px', margin: '0 auto 24px' }}>
+            Unable to connect to the restaurant server. Please check your internet connection and try again.
           </p>
 
-          {/* Actual API & Error Details Box */}
-          <div
-            style={{
-              background: '#f8fafc',
-              border: '1px solid #e2e8f0',
-              borderRadius: '12px',
-              padding: '12px 16px',
-              textAlign: 'left',
-              maxWidth: '460px',
-              margin: '0 auto 24px',
-              fontSize: '13px',
-            }}
-          >
-            <div style={{ fontWeight: 800, color: '#b91c1c', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-              <span>Failed API:</span>
-              <code style={{ background: '#fee2e2', color: '#991b1b', padding: '2px 8px', borderRadius: '4px', fontSize: '12px', fontWeight: 700 }}>
-                {configError.api || 'Cart Config API (/api/smart-order/cart-config)'}
-              </code>
-            </div>
-            <div style={{ color: '#475569', wordBreak: 'break-word', marginTop: '4px', lineHeight: 1.4 }}>
-              <span style={{ fontWeight: 700 }}>Error Message:</span>{' '}
-              <span style={{ color: '#0f172a', fontWeight: 600 }}>
-                {typeof configError === 'string' ? configError : (configError.message || 'Unknown server error')}
-              </span>
-            </div>
-          </div>
-
-          {/* Actions: Go Back to Menu & Try Again */}
+          {/* Actions: Try Again & Go Back to Menu */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxWidth: '340px', margin: '0 auto' }}>
-            <button
-              type="button"
-              onClick={onBackToMenu}
-              className="submit-btn"
-              style={{
-                width: '100%',
-                minHeight: '48px',
-                padding: '12px 20px',
-                borderRadius: '14px',
-                fontSize: '15px',
-                fontWeight: 700,
-                background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                color: '#ffffff',
-                border: 'none',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                boxShadow: '0 4px 14px rgba(16, 185, 129, 0.3)',
-              }}
-            >
-              <HiArrowLeft size={18} />
-              <span>Go Back to Menu</span>
-            </button>
-
             {onRetryConfig && (
               <button
                 type="button"
                 onClick={onRetryConfig}
+                className="submit-btn"
                 style={{
                   width: '100%',
-                  minHeight: '44px',
-                  padding: '10px 20px',
+                  minHeight: '48px',
+                  padding: '12px 20px',
                   borderRadius: '14px',
-                  fontSize: '14px',
+                  fontSize: '15px',
                   fontWeight: 700,
-                  background: '#f1f5f9',
-                  color: '#334155',
-                  border: '1.5px solid #cbd5e1',
+                  background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                  color: '#ffffff',
+                  border: 'none',
                   cursor: 'pointer',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   gap: '8px',
+                  boxShadow: '0 4px 14px rgba(16, 185, 129, 0.3)',
                 }}
               >
-                <HiArrowPath size={16} />
                 <span>Try Again</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={onBackToMenu}
+              style={{
+                width: '100%',
+                minHeight: '44px',
+                padding: '10px 20px',
+                borderRadius: '14px',
+                fontSize: '14px',
+                fontWeight: 700,
+                background: '#f1f5f9',
+                color: '#334155',
+                border: '1.5px solid #cbd5e1',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '8px',
+              }}
+            >
+              <HiArrowLeft size={18} />
+              <span>Go Back to Menu</span>
+            </button>
           </div>
         </div>
       ) : (
@@ -620,7 +603,7 @@ export default function CartView({
                   </div>
                   {item.modifiers && item.modifiers.length > 0 && (
                     <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
-                      + {item.modifiers.map((m) => m.name).join(', ')}
+                      + {formatModifiers(item.modifiers)}
                     </div>
                   )}
                   {item.product_type === 'combo' && item.combo_items && (
@@ -1129,9 +1112,9 @@ export default function CartView({
             <div
               className="modal-sheet-footer"
               style={{
-                padding: '14px 20px',
+                padding: '10px 18px',
                 display: 'flex',
-                gap: '12px',
+                gap: '10px',
                 background: '#f8fafc',
                 borderTop: '1px solid #e2e8f0',
               }}
@@ -1142,12 +1125,12 @@ export default function CartView({
                 onClick={() => setShowPaymentModal(false)}
                 style={{
                   flex: 1,
-                  padding: '12px',
-                  borderRadius: '12px',
+                  padding: '9px 12px',
+                  borderRadius: '10px',
                   border: '1.5px solid #cbd5e1',
                   background: '#ffffff',
                   color: '#475569',
-                  fontSize: '14px',
+                  fontSize: '13.5px',
                   fontWeight: 700,
                   cursor: isPlacingOrder ? 'not-allowed' : 'pointer',
                   transition: 'background 0.15s',
@@ -1161,12 +1144,12 @@ export default function CartView({
                 onClick={handleConfirmPayment}
                 style={{
                   flex: 2,
-                  padding: '12px 18px',
-                  borderRadius: '12px',
+                  padding: '9px 16px',
+                  borderRadius: '10px',
                   border: 'none',
                   background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
                   color: '#ffffff',
-                  fontSize: '14px',
+                  fontSize: '13.5px',
                   fontWeight: 800,
                   display: 'flex',
                   alignItems: 'center',

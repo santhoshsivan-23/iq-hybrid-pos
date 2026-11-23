@@ -120,12 +120,46 @@ export default function ProductCard({
           </div>
 
           {/* Price & Add Button Row */}
-          <div className="product-footer-v2">
-            <div className="product-price-v2">
+          <div
+            className="product-footer-v2"
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              width: '100%',
+              gap: '6px',
+              marginTop: 'auto',
+              paddingTop: '8px',
+              borderTop: '1px dashed #f1f5f9',
+              boxSizing: 'border-box',
+            }}
+          >
+            <div
+              className="product-price-v2"
+              style={{
+                textAlign: 'left',
+                marginRight: 'auto',
+                flexShrink: 0,
+                whiteSpace: 'nowrap',
+                fontWeight: 800,
+                fontSize: '14px',
+                color: '#0f172a',
+              }}
+            >
               ₹{parseFloat(product.price || 0).toFixed(2)}
             </div>
 
-            <div className="product-action-btn-wrap">
+            <div
+              className="product-action-btn-wrap"
+              style={{
+                marginLeft: 'auto',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'flex-end',
+                flexShrink: 0,
+              }}
+            >
               {isModifier ? (
                 <button
                   type="button"
@@ -143,23 +177,43 @@ export default function ProductCard({
                   {qtyInCart > 0 ? `Combo (${qtyInCart})` : 'Combo +'}
                 </button>
               ) : qtyInCart > 0 ? (
-                <div className="qty-counter">
+                <div
+                  className="qty-counter"
+                  style={{
+                    height: '28px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                  }}
+                >
                   <button
                     type="button"
                     className="qty-btn"
                     onClick={() => onUpdateCartQty(`${product.id}__item`, -1)}
                     aria-label="Decrease quantity"
+                    style={{ width: '24px', height: '24px', padding: 0 }}
                   >
-                    <HiMinus size={13} />
+                    <HiMinus size={11} />
                   </button>
-                  <span className="qty-val">{qtyInCart}</span>
+                  <span
+                    className="qty-val"
+                    style={{
+                      minWidth: '22px',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      textAlign: 'center',
+                      lineHeight: '24px',
+                    }}
+                  >
+                    {qtyInCart}
+                  </span>
                   <button
                     type="button"
                     className="qty-btn"
                     onClick={() => onUpdateCartQty(`${product.id}__item`, 1)}
                     aria-label="Increase quantity"
+                    style={{ width: '24px', height: '24px', padding: 0 }}
                   >
-                    <HiPlus size={13} />
+                    <HiPlus size={11} />
                   </button>
                 </div>
               ) : (

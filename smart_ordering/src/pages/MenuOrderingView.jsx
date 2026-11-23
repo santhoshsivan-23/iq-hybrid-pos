@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { HiMagnifyingGlass, HiXMark } from 'react-icons/hi2';
+import { HiMagnifyingGlass, HiXMark, HiShoppingCart, HiExclamationTriangle } from 'react-icons/hi2';
 import { resetPageScroll } from '../utils/scroll';
 import CategoryBar from '../components/CategoryBar';
 import ProductGrid from '../components/ProductGrid';
@@ -32,9 +32,100 @@ export default function MenuOrderingView({
   cartTotal = 0,
   onViewCart,
   observerTargetRef,
+  menuError = '',
+  onRetryMenu,
 }) {
   const isSearchActive = searchQuery.trim().length > 0;
   const productLayout = config?.product_layout || 'layout_1';
+
+  // ── Initial Loading State: ONLY show loader (no search, no categories, no banners) ──
+  if (isLoadingProducts && groupedProducts.length === 0 && !menuError) {
+    return (
+      <div
+        className="animate-fade-in menu-loading-container"
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          minHeight: '65vh',
+          textAlign: 'center',
+          padding: '60px 20px',
+        }}
+      >
+        <div className="spinner-primary" style={{ width: '42px', height: '42px', borderWidth: '3.5px' }}></div>
+        <p style={{ marginTop: '16px', fontSize: '15px', fontWeight: 600, color: 'var(--text-muted, #64748b)' }}>
+          Loading menu…
+        </p>
+      </div>
+    );
+  }
+
+  // ── Network / Server Error State: Show dedicated Network Error screen ──
+  if (menuError && groupedProducts.length === 0) {
+    return (
+      <div
+        className="animate-fade-in menu-error-container"
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          minHeight: '65vh',
+          textAlign: 'center',
+          padding: '40px 24px',
+          maxWidth: '460px',
+          margin: '0 auto',
+        }}
+      >
+        <div
+          style={{
+            width: '64px',
+            height: '64px',
+            borderRadius: '50%',
+            background: '#fef2f2',
+            border: '1.5px solid #fee2e2',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: '#dc2626',
+            marginBottom: '16px',
+          }}
+        >
+          <HiExclamationTriangle size={34} />
+        </div>
+
+        <h3 style={{ fontSize: '20px', fontWeight: 800, color: '#0f172a', marginBottom: '8px' }}>
+          Network Error
+        </h3>
+
+        <p style={{ fontSize: '14.5px', color: '#64748b', lineHeight: 1.5, marginBottom: '22px' }}>
+          Unable to connect to the restaurant server. Please check your internet connection and try again.
+        </p>
+
+        {onRetryMenu && (
+          <button
+            type="button"
+            onClick={onRetryMenu}
+            className="submit-btn"
+            style={{
+              padding: '12px 28px',
+              borderRadius: '12px',
+              fontWeight: 700,
+              fontSize: '14.5px',
+              background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+              color: '#ffffff',
+              border: 'none',
+              cursor: 'pointer',
+              boxShadow: '0 4px 14px rgba(16, 185, 129, 0.3)',
+            }}
+          >
+            Try Again
+          </button>
+        )}
+      </div>
+    );
+  }
 
   // ── Scroll Animation (Section 6.5) ────────────────────────
   // Smoothly hides headline texts and banner carousel when scrolling down
@@ -94,62 +185,72 @@ export default function MenuOrderingView({
 
       {/* ── COLLAPSIBLE TOP SECTION: HEADLINE & BANNER CAROUSEL ── */}
       {/* Section 6.5: When customer scrolls down, smoothly hides using animation */}
-      <div
-        className={`collapsible-hero-section ${isScrolled ? 'collapsed' : 'expanded'}`}
-        style={{
-          overflow: 'hidden',
-          transition: 'max-height 0.4s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease, transform 0.35s ease, margin 0.35s ease',
-          maxHeight: isScrolled ? '0px' : '550px',
-          opacity: isScrolled ? 0 : 1,
-          transform: isScrolled ? 'translateY(-18px)' : 'translateY(0)',
-          marginBottom: isScrolled ? '0px' : '16px',
-          pointerEvents: isScrolled ? 'none' : 'auto',
-        }}
-      >
-        {/* 6.1 Configured Text Display (Good Food, Great Mood) */}
-        <div className="menu-headline-wrapper" style={{ marginBottom: '14px', lineHeight: 1.15 }}>
-          <span
-            className="menu-headline-1"
-            style={{
-              display: 'block',
-              fontSize: '30px',
-              fontWeight: 900,
-              letterSpacing: '-0.6px',
-              color: config?.color_1 || '#111827',
-              transition: 'color 0.2s ease',
-            }}
-          >
-            {config?.heading_1 || 'Good Food,'}
-          </span>
-          <span
-            className="menu-headline-2"
-            style={{
-              display: 'block',
-              fontSize: '30px',
-              fontWeight: 900,
-              letterSpacing: '-0.6px',
-              color: config?.color_2 || '#16a34a',
-              transition: 'color 0.2s ease',
-            }}
-          >
-            {config?.heading_2 || 'Great Mood'}
-          </span>
-        </div>
+      {((config?.heading_1 || config?.heading_2) || (banners && banners.length > 0)) && (
+        <div
+          className={`collapsible-hero-section ${isScrolled ? 'collapsed' : 'expanded'}`}
+          style={{
+            overflow: 'hidden',
+            transition: 'max-height 0.4s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease, transform 0.35s ease, margin 0.35s ease',
+            maxHeight: isScrolled ? '0px' : '550px',
+            opacity: isScrolled ? 0 : 1,
+            transform: isScrolled ? 'translateY(-18px)' : 'translateY(0)',
+            marginBottom: isScrolled ? '0px' : '16px',
+            pointerEvents: isScrolled ? 'none' : 'auto',
+          }}
+        >
+          {/* 6.1 Configured Text Display (Only shown when configured) */}
+          {(config?.heading_1 || config?.heading_2) && (
+            <div className="menu-headline-wrapper" style={{ marginBottom: '14px', lineHeight: 1.15 }}>
+              {config?.heading_1 && (
+                <span
+                  className="menu-headline-1"
+                  style={{
+                    display: 'block',
+                    fontSize: '30px',
+                    fontWeight: 900,
+                    letterSpacing: '-0.6px',
+                    color: config?.color_1 || '#111827',
+                    transition: 'color 0.2s ease',
+                  }}
+                >
+                  {config.heading_1}
+                </span>
+              )}
+              {config?.heading_2 && (
+                <span
+                  className="menu-headline-2"
+                  style={{
+                    display: 'block',
+                    fontSize: '30px',
+                    fontWeight: 900,
+                    letterSpacing: '-0.6px',
+                    color: config?.color_2 || '#16a34a',
+                    transition: 'color 0.2s ease',
+                  }}
+                >
+                  {config.heading_2}
+                </span>
+              )}
+            </div>
+          )}
 
-        {/* 6.2 Banner Image Carousel */}
-        <div style={{ marginBottom: '14px' }}>
-          <BannerCarousel banners={banners} />
+          {/* 6.2 Banner Image Carousel */}
+          {banners && banners.length > 0 && (
+            <div style={{ marginBottom: '14px' }}>
+              <BannerCarousel banners={banners} />
+            </div>
+          )}
         </div>
-      </div>
+      )}
 
       {/* ── STICKY SEARCH & CATEGORY BAR ── */}
       <div
         className="sticky-menu-controls"
         style={{
           position: 'sticky',
-          top: '56px',
+          top: 'var(--app-header-height, 56px)',
           zIndex: 15,
-          background: 'var(--bg-glass, rgba(248, 250, 252, 0.95))',
+          background: 'var(--bg-glass, rgba(248, 250, 252, 0.98))',
           backdropFilter: 'blur(10px)',
           paddingTop: '6px',
           paddingBottom: '6px',
@@ -309,37 +410,20 @@ export default function MenuOrderingView({
         />
       )}
 
-      {/* Floating View Cart bar fixed above bottom nav (Portaled directly to document.body to stay fixed to viewport even when scrolling) */}
+      {/* Floating View Cart rounded icon fixed at right bottom above bottom nav */}
       {cartCount > 0 && onViewCart && typeof document !== 'undefined' && createPortal(
-        <div className="floating-cart-wrapper">
+        <div className="floating-cart-icon-wrapper">
           <button
             type="button"
-            className="floating-cart-btn animate-floating-bar"
+            className="floating-cart-round-btn animate-floating-bar"
             onClick={onViewCart}
-            title="View Cart & Checkout"
+            title={`View Cart (${cartCount} ${cartCount === 1 ? 'item' : 'items'})`}
+            aria-label="View Cart"
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <span
-                style={{
-                  background: 'rgba(255, 255, 255, 0.25)',
-                  borderRadius: '8px',
-                  padding: '3px 9px',
-                  fontSize: '12.5px',
-                  fontWeight: 800,
-                  letterSpacing: '0.3px',
-                }}
-              >
-                {cartCount} {cartCount === 1 ? 'item' : 'items'}
-              </span>
-              <span style={{ fontSize: '15.5px', fontWeight: 800 }}>
-                ₹{Number(cartTotal).toFixed(2)}
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '14px', fontWeight: 800 }}>
-              <span>View Cart</span>
-              <span style={{ fontSize: '16px' }}>→</span>
-            </div>
+            <HiShoppingCart size={19} />
+            <span className="floating-cart-round-badge">
+              {cartCount}
+            </span>
           </button>
         </div>,
         document.body

@@ -443,6 +443,7 @@ export default function OrdersView({
             const items = order.items || [];
             const displayItems = isExpanded ? items : items.slice(0, 3);
             const isTakeawayOrder = order.order_type === 'takeaway' || (!order.table_id && !order.table_name);
+            const isKitchenIn = String(order.order_status || '').toLowerCase().replace(/[\s_-]+/g, '') === 'kitchenin';
 
             return (
               <div key={order.id} className="order-history-card">
@@ -529,7 +530,7 @@ export default function OrdersView({
                 {/* 3. Card Footer & Totals */}
                 <div className="order-card-footer">
                   <div className="order-card-payment-info">
-                    {order.payment_method && (
+                    {!isKitchenIn && order.payment_method && (
                       <div className="order-pay-method">
                         <HiCreditCard size={14} color="#64748b" />
                         <span>{order.payment_method}</span>

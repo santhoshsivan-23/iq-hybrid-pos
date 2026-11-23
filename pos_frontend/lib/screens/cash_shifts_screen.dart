@@ -6,6 +6,7 @@ import '../models/cash_shift_model.dart';
 import '../models/terminal_model.dart';
 import '../services/cash_float_service.dart';
 import '../services/receipt_service.dart';
+import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
 import '../utils/currency.dart';
 import '../widgets/app_dropdown.dart';
@@ -76,6 +77,7 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
   List<dynamic> _selectedTerminalTransactions = [];
   List<dynamic> _selectedTerminalOrders = [];
   List<dynamic> _selectedTerminalRefunds = [];
+  StreamSubscription? _cashFloatSub;
 
   @override
   void initState() {
@@ -85,10 +87,32 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
     _fetchShiftsHistory();
     _fetchDailyConsolidated();
     _fetchTerminalShiftReport();
+
+    // Real-time listener: refresh Shift History and reports when shifts are opened, closed, or updated
+    _cashFloatSub = SocketService.instance.onCashFloatEvent.listen((event) {
+      final ev = event['event']?.toString();
+      if (ev == 'closed' || ev == 'opened' || ev == 'transaction') {
+        if (mounted) {
+          _fetchShiftsHistory();
+          _fetchDailyConsolidated();
+          _fetchTerminalShiftReport();
+        }
+      }
+    });
+
+    CashFloatService.instance.currentShift.addListener(_onActiveShiftChanged);
+  }
+
+  void _onActiveShiftChanged() {
+    if (mounted) {
+      _fetchShiftsHistory();
+    }
   }
 
   @override
   void dispose() {
+    _cashFloatSub?.cancel();
+    CashFloatService.instance.currentShift.removeListener(_onActiveShiftChanged);
     _tabController.dispose();
     super.dispose();
   }
@@ -156,6 +180,9 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
     if (!mounted) return;
     setState(() => _isLoadingHistory = true);
 
+    // 1. Fetch current active shift directly to guarantee live drawer calculation & presence
+    final activeShift = await CashFloatService.instance.fetchCurrentShift();
+
     final startStr = _formatDate(_startDate);
     final endStr = _formatDate(_endDate);
 
@@ -164,23 +191,80 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
       endDate: endStr,
       terminalId: _selectedTerminalId,
       status: _selectedStatus == 'All' ? null : _selectedStatus,
+      includeActive: true,
       page: 1,
       limit: 100,
     );
 
     if (!mounted) return;
+
+    List<CashShiftModel> fetchedShifts = <CashShiftModel>[];
+    int totalCount = 0;
+
+    if (res['success'] == true) {
+      final rawShifts = res['shifts'];
+      if (rawShifts is List) {
+        fetchedShifts = rawShifts.whereType<CashShiftModel>().toList();
+      }
+      totalCount = AppConstants.parseInt(res['total'], fetchedShifts.length);
+    }
+
+    // 2. Fallback: If no shifts found for default 'Today' filter and no active shift,
+    // fetch the latest shifts of all time so the screen displays the latest relevant shift!
+    if (fetchedShifts.isEmpty &&
+        activeShift == null &&
+        _selectedQuickRange == ShiftQuickRange.today &&
+        _selectedStatus == 'All') {
+      final fallbackRes = await CashFloatService.instance.fetchShifts(
+        terminalId: _selectedTerminalId,
+        status: null,
+        includeActive: true,
+        page: 1,
+        limit: 10,
+      );
+      if (fallbackRes['success'] == true) {
+        final rawFallback = fallbackRes['shifts'];
+        if (rawFallback is List) {
+          final List<CashShiftModel> fallbackList =
+              rawFallback.whereType<CashShiftModel>().toList();
+          if (fallbackList.isNotEmpty) {
+            fetchedShifts = fallbackList;
+            totalCount = AppConstants.parseInt(fallbackRes['total'], fetchedShifts.length);
+            _startDate = fallbackList.first.openedAt;
+            _selectedQuickRange = null; // Custom Range displaying the active/latest period
+          }
+        }
+      }
+    }
+
+    // 3. Ensure active shift is prioritized and placed at index 0 if valid for filter
+    if (activeShift != null && activeShift.isOpen) {
+      final terminalMatches = _selectedTerminalId == null ||
+          activeShift.terminalId == _selectedTerminalId;
+      final statusMatches = _selectedStatus == 'All' || _selectedStatus == 'Open';
+
+      if (terminalMatches && statusMatches) {
+        final existingIdx = fetchedShifts.indexWhere((s) => s.id == activeShift.id);
+        if (existingIdx >= 0) {
+          fetchedShifts[existingIdx] = activeShift;
+        } else {
+          fetchedShifts.insert(0, activeShift);
+          totalCount += 1;
+        }
+      }
+    }
+
+    // 4. Stable sort: Active shift always first, then descending by id
+    fetchedShifts.sort((a, b) {
+      if (a.isOpen && !b.isOpen) return -1;
+      if (!a.isOpen && b.isOpen) return 1;
+      return b.id.compareTo(a.id);
+    });
+
     setState(() {
       _isLoadingHistory = false;
-      if (res['success'] == true) {
-        final rawShifts = res['shifts'];
-        _shifts = rawShifts is List<CashShiftModel>
-            ? rawShifts
-            : (rawShifts is List ? rawShifts.whereType<CashShiftModel>().toList() : []);
-        _totalShiftsCount = AppConstants.parseInt(res['total'], _shifts.length);
-      } else {
-        _shifts = [];
-        _totalShiftsCount = 0;
-      }
+      _shifts = fetchedShifts;
+      _totalShiftsCount = totalCount;
     });
   }
 

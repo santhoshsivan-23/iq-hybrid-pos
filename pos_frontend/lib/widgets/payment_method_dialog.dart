@@ -70,6 +70,7 @@ Future<PaymentSelectionResult?> showPaymentMethodSelectionDialog(
   int? customerId,
   String? customerName,
   double? customerCredits,
+  Future<void> Function()? preLoadCheck,
 }) {
   return showDialog<PaymentSelectionResult>(
     context: context,
@@ -81,6 +82,7 @@ Future<PaymentSelectionResult?> showPaymentMethodSelectionDialog(
       customerId: customerId,
       customerName: customerName,
       customerCredits: customerCredits,
+      preLoadCheck: preLoadCheck,
     ),
   );
 }
@@ -120,6 +122,7 @@ class PaymentMethodSelectionDialog extends StatefulWidget {
   final int? customerId;
   final String? customerName;
   final double? customerCredits;
+  final Future<void> Function()? preLoadCheck;
 
   const PaymentMethodSelectionDialog({
     super.key,
@@ -129,6 +132,7 @@ class PaymentMethodSelectionDialog extends StatefulWidget {
     this.customerId,
     this.customerName,
     this.customerCredits,
+    this.preLoadCheck,
   });
 
   @override

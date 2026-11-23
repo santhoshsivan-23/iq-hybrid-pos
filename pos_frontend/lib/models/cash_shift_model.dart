@@ -156,8 +156,9 @@ class CashShiftModel {
     this.zReportRevenue,
   });
 
-  bool get isOpen => status == 'Open';
-  bool get isClosed => status == 'Closed';
+  bool get isOpen =>
+      status.toLowerCase() == 'open' || status.toLowerCase() == 'active';
+  bool get isClosed => status.toLowerCase() == 'closed';
 
   bool get isBalanced => discrepancy != null && discrepancy!.abs() <= 0.005;
   bool get isOver => discrepancy != null && discrepancy! > 0.005;

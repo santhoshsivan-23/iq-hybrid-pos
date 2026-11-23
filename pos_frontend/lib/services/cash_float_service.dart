@@ -482,6 +482,7 @@ class CashFloatService {
     int? terminalId,
     int page = 1,
     int limit = 20,
+    bool includeActive = true,
   }) async {
     try {
       final headers = await _headers();
@@ -494,6 +495,7 @@ class CashFloatService {
         if (endDate != null && endDate.isNotEmpty) 'endDate': endDate,
         if (status != null && status.isNotEmpty && status != 'All') 'status': status,
         if (terminalId != null) 'terminalId': terminalId.toString(),
+        if (includeActive) 'include_active': 'true',
       };
 
       final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/shifts')

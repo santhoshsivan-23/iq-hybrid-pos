@@ -229,13 +229,25 @@ function App() {
   const [activeOrder, setActiveOrder] = useState(null);
 
   // ── Smart Ordering Asset Management & Headline Config ──
-  const [displayAssets, setDisplayAssets] = useState(null);
+  const [displayAssets, setDisplayAssets] = useState(() => {
+    try {
+      const storedBiz = getStoredBusinessId();
+      const cached = sessionStorage.getItem(`smart_ordering_display_assets_${businessId || storedBiz || 'default'}`);
+      return cached ? JSON.parse(cached) : null;
+    } catch {
+      return null;
+    }
+  });
 
   useEffect(() => {
     fetchDisplayAssets(businessId)
       .then((res) => {
         if (res && res.success) {
           setDisplayAssets(res);
+          try {
+            const storedBiz = getStoredBusinessId();
+            sessionStorage.setItem(`smart_ordering_display_assets_${businessId || storedBiz || 'default'}`, JSON.stringify(res));
+          } catch { }
         }
       })
       .catch((err) => console.warn('Could not fetch display assets:', err));
@@ -424,8 +436,9 @@ function App() {
   const [products, setProducts] = useState([]);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
-  const [isLoadingProducts, setIsLoadingProducts] = useState(false);
+  const [isLoadingProducts, setIsLoadingProducts] = useState(true);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [menuError, setMenuError] = useState('');
 
   // Search State
   const [searchQuery, setSearchQuery] = useState('');
@@ -905,12 +918,17 @@ function App() {
   // Products Loader (20 per load)
   const loadProducts = useCallback(async (pageNum = 1, categoryId = 'all', append = false) => {
     try {
-      if (pageNum === 1) setIsLoadingProducts(true);
-      else setIsLoadingMore(true);
+      if (pageNum === 1) {
+        setIsLoadingProducts(true);
+        setMenuError('');
+      } else {
+        setIsLoadingMore(true);
+      }
 
       const data = await fetchProducts({ page: pageNum, limit: 20, categoryId, businessId });
 
-      if (data.success && Array.isArray(data.products)) {
+      if (data && data.success && Array.isArray(data.products)) {
+        setMenuError('');
         if (append) {
           setProducts((prev) => {
             const existingIds = new Set(prev.map((p) => p.id));
@@ -924,16 +942,38 @@ function App() {
         const totalPages = data.pagination ? data.pagination.totalPages : 1;
         setHasMore(pageNum < totalPages);
       } else {
-        if (!append) setProducts([]);
+        if (!append) {
+          setProducts([]);
+          setMenuError('Network error connecting to restaurant server. Please check your connection and try again.');
+        }
         setHasMore(false);
       }
     } catch (err) {
       console.error('Products load error:', err);
+      if (!append) {
+        setProducts([]);
+        setMenuError('Network error connecting to restaurant server. Please check your connection and try again.');
+      }
     } finally {
       setIsLoadingProducts(false);
       setIsLoadingMore(false);
     }
   }, [businessId]);
+
+  const handleRetryMenu = useCallback(() => {
+    setMenuError('');
+    setIsLoadingProducts(true);
+    loadProducts(1, selectedCategory, false);
+    if (!categories || categories.length === 0) {
+      fetchCategories(businessId)
+        .then((catData) => {
+          if (catData?.success && Array.isArray(catData.categories)) {
+            setCategories(catData.categories);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [selectedCategory, businessId, loadProducts, categories]);
 
   useEffect(() => {
     setPage(1);
@@ -1098,7 +1138,14 @@ function App() {
       const orderItemsPayload = cart.map((item) => {
         let displayName = item.product_name;
         if (item.modifiers && item.modifiers.length > 0) {
-          displayName += ` (${item.modifiers.map((m) => m.name).join(', ')})`;
+          const countMap = new Map();
+          for (const m of item.modifiers) {
+            countMap.set(m.name, (countMap.get(m.name) || 0) + 1);
+          }
+          const modText = Array.from(countMap.entries())
+            .map(([name, count]) => (count > 1 ? `${name} (x${count})` : name))
+            .join(', ');
+          displayName += ` (${modText})`;
         } else if (item.product_type === 'combo' && item.combo_items && item.combo_items.length > 0) {
           displayName += ` [Combo: ${item.combo_items.map((ci) => ci.name).join(', ')}]`;
         }
@@ -1146,7 +1193,7 @@ function App() {
           } catch { }
           setViewMode('takeaway_success');
         } else {
-          setOrderError(data.message || 'Failed to place takeaway order.');
+          setOrderError('Network error connecting to restaurant server. Please check your connection and try again.');
         }
         return;
       }
@@ -1182,11 +1229,11 @@ function App() {
         setActiveOrder(data.order);
         setViewMode('current_order');
       } else {
-        setOrderError(data.message || 'Failed to place order.');
+        setOrderError('Network error connecting to restaurant server. Please check your connection and try again.');
       }
     } catch (err) {
       console.error('Order placement error:', err);
-      setOrderError('Network error connecting to restaurant server.');
+      setOrderError('Network error connecting to restaurant server. Please check your connection and try again.');
     } finally {
       setIsPlacingOrder(false);
     }
@@ -1465,6 +1512,8 @@ function App() {
             cartTotal={cartGrandTotal}
             onViewCart={() => navigateTo('/cart')}
             observerTargetRef={observerTarget}
+            menuError={menuError}
+            onRetryMenu={handleRetryMenu}
           />
         )}
 

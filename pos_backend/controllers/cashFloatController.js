@@ -1692,19 +1692,39 @@ async function getShiftsHistory(req, res) {
     if (!businessId) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
-    const { startDate, endDate, status, terminalId, page = 1, limit = 20 } = req.query;
+    const { startDate, endDate, status, terminalId, page = 1, limit = 20, include_active = 'true' } = req.query;
 
     let sql = 'SELECT * FROM cash_shifts WHERE business_id = ?';
     const params = [businessId];
 
-    if (startDate) {
-      sql += ' AND opened_at >= ?';
-      params.push(`${startDate} 00:00:00`);
+    const shouldIncludeActive = String(include_active) !== 'false' && (!status || status === 'All' || status === 'Open');
+
+    if (startDate && endDate) {
+      if (shouldIncludeActive) {
+        sql += ' AND (((opened_at >= ? AND opened_at <= ?) OR (closed_at >= ? AND closed_at <= ?)) OR status = \'Open\')';
+        params.push(`${startDate} 00:00:00`, `${endDate} 23:59:59`, `${startDate} 00:00:00`, `${endDate} 23:59:59`);
+      } else {
+        sql += ' AND ((opened_at >= ? AND opened_at <= ?) OR (closed_at >= ? AND closed_at <= ?))';
+        params.push(`${startDate} 00:00:00`, `${endDate} 23:59:59`, `${startDate} 00:00:00`, `${endDate} 23:59:59`);
+      }
+    } else if (startDate) {
+      if (shouldIncludeActive) {
+        sql += ' AND (opened_at >= ? OR closed_at >= ? OR status = \'Open\')';
+        params.push(`${startDate} 00:00:00`, `${startDate} 00:00:00`);
+      } else {
+        sql += ' AND (opened_at >= ? OR closed_at >= ?)';
+        params.push(`${startDate} 00:00:00`, `${startDate} 00:00:00`);
+      }
+    } else if (endDate) {
+      if (shouldIncludeActive) {
+        sql += ' AND (opened_at <= ? OR closed_at <= ? OR status = \'Open\')';
+        params.push(`${endDate} 23:59:59`, `${endDate} 23:59:59`);
+      } else {
+        sql += ' AND (opened_at <= ? OR closed_at <= ?)';
+        params.push(`${endDate} 23:59:59`, `${endDate} 23:59:59`);
+      }
     }
-    if (endDate) {
-      sql += ' AND opened_at <= ?';
-      params.push(`${endDate} 23:59:59`);
-    }
+
     if (status && status !== 'All') {
       sql += ' AND status = ?';
       params.push(status);
@@ -1716,15 +1736,15 @@ async function getShiftsHistory(req, res) {
 
     // Count query
     const countSql = sql.replace('SELECT *', 'SELECT COUNT(*) AS total');
-    const [countRows] = await db.execute(countSql, params);
+    const [countRows] = await db.query(countSql, params);
     const total = countRows[0].total;
 
-    // Order & paginate
+    // Order & paginate: Active shifts ('Open') always prioritized at the top, then newest by id
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.max(1, Math.min(100, parseInt(limit, 10) || 20));
     const offset = (pageNum - 1) * limitNum;
 
-    sql += ' ORDER BY id DESC LIMIT ? OFFSET ?';
+    sql += ' ORDER BY (CASE WHEN status = \'Open\' THEN 0 ELSE 1 END), id DESC LIMIT ? OFFSET ?';
     params.push(limitNum, offset);
 
     const [rows] = await db.query(sql, params);
@@ -2019,9 +2039,9 @@ async function getDailyConsolidated(req, res) {
     const [rawShifts] = await db.execute(
       `SELECT * FROM cash_shifts 
         WHERE business_id = ? 
-          AND opened_at >= ? AND opened_at <= ?
-        ORDER BY id ASC`,
-      [businessId, `${targetStart} 00:00:00`, `${targetEnd} 23:59:59`]
+          AND (((opened_at >= ? AND opened_at <= ?) OR (closed_at >= ? AND closed_at <= ?)) OR status = 'Open')
+        ORDER BY (CASE WHEN status = 'Open' THEN 0 ELSE 1 END), id ASC`,
+      [businessId, `${targetStart} 00:00:00`, `${targetEnd} 23:59:59`, `${targetStart} 00:00:00`, `${targetEnd} 23:59:59`]
     );
 
     const shifts = await Promise.all(rawShifts.map((s) => enrichShiftRow(db, s)));
@@ -2159,13 +2179,13 @@ async function getTerminalShiftReport(req, res) {
       [businessId]
     );
 
-    // Fetch shifts opened in the requested date range
+    // Fetch shifts opened or active in the requested date range
     const [rawShifts] = await db.execute(
       `SELECT * FROM cash_shifts
         WHERE business_id = ?
-          AND opened_at >= ? AND opened_at <= ?
-        ORDER BY id DESC`,
-      [businessId, `${targetStart} 00:00:00`, `${targetEnd} 23:59:59`]
+          AND (((opened_at >= ? AND opened_at <= ?) OR (closed_at >= ? AND closed_at <= ?)) OR status = 'Open')
+        ORDER BY (CASE WHEN status = 'Open' THEN 0 ELSE 1 END), id DESC`,
+      [businessId, `${targetStart} 00:00:00`, `${targetEnd} 23:59:59`, `${targetStart} 00:00:00`, `${targetEnd} 23:59:59`]
     );
 
     // Build report card for every terminal

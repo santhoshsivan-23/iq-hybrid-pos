@@ -3146,7 +3146,7 @@ async function appendItemsToTableOrder(req, res) {
 
     // Validate existing order business_id
     const orderBiz = order.business_id ? String(order.business_id).trim() : null;
-    if (effectiveSuppliedBiz && orderBiz && orderBiz !== effectiveSuppliedBiz) {
+    if (validatedBiz && orderBiz && orderBiz !== validatedBiz) {
       return res.status(403).json({
         success: false,
         message: 'Order does not belong to the specified business.',
@@ -3219,7 +3219,7 @@ async function appendItemsToTableOrder(req, res) {
       ? String(req.user.business_id).trim()
       : (order.business_id
         ? String(order.business_id).trim()
-        : (effectiveBiz || (await getDefaultBusinessId())));
+        : (validatedBiz || (await getDefaultBusinessId())));
 
     // Recalculate order totals cleanly with existing normal discount & staged coupon
     let newSubtotal = 0;

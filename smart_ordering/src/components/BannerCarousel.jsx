@@ -41,91 +41,9 @@ export default function BannerCarousel({ banners = [] }) {
     setCurrentIndex((prev) => (prev + 1) % banners.length);
   };
 
-  // If no banners uploaded yet, display default promo banner (mirroring design reference)
+  // If no banners uploaded, return null (do not display static dummy promo banner)
   if (!banners || banners.length === 0) {
-    return (
-      <div
-        className="banner-carousel-wrapper"
-        style={{
-          background: 'linear-gradient(135deg, #e5f6e0 0%, #d8f0d2 100%)',
-          borderRadius: '20px',
-          padding: '20px 22px',
-          position: 'relative',
-          overflow: 'hidden',
-          border: '1px solid #cce8c5',
-          boxShadow: '0 6px 20px rgba(0, 0, 0, 0.05)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          minHeight: '150px',
-        }}
-      >
-        <div style={{ zIndex: 2, maxWidth: '65%' }}>
-          <div
-            style={{
-              fontSize: '11px',
-              fontWeight: 800,
-              color: '#166534',
-              textTransform: 'uppercase',
-              letterSpacing: '0.6px',
-              marginBottom: '4px',
-            }}
-          >
-            Special Offer
-          </div>
-          <div
-            style={{
-              fontSize: '32px',
-              fontWeight: 900,
-              color: '#0f172a',
-              lineHeight: 1.1,
-              letterSpacing: '-0.5px',
-            }}
-          >
-            40% OFF
-          </div>
-          <div
-            style={{
-              fontSize: '13px',
-              fontWeight: 600,
-              color: '#475569',
-              marginTop: '4px',
-              marginBottom: '14px',
-            }}
-          >
-            On your first order
-          </div>
-          <button
-            type="button"
-            style={{
-              background: '#0f172a',
-              color: '#ffffff',
-              border: 'none',
-              borderRadius: '999px',
-              padding: '7px 18px',
-              fontSize: '12.5px',
-              fontWeight: 800,
-              cursor: 'pointer',
-              boxShadow: '0 4px 10px rgba(0, 0, 0, 0.15)',
-            }}
-          >
-            Order Now
-          </button>
-        </div>
-
-        <div
-          style={{
-            fontSize: '76px',
-            lineHeight: 1,
-            zIndex: 1,
-            transform: 'rotate(-4deg) translateY(4px)',
-            filter: 'drop-shadow(0 8px 16px rgba(0, 0, 0, 0.15))',
-          }}
-        >
-          🍔
-        </div>
-      </div>
-    );
+    return null;
   }
 
   return (
