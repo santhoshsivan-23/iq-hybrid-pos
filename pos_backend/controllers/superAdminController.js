@@ -167,15 +167,27 @@ async function loginSuperAdmin(req, res) {
  */
 async function getDashboardOverview(req, res) {
   try {
-    const [summaryRows] = await db.query(`
-      SELECT
-        COUNT(*) AS total_businesses,
-        COUNT(CASE WHEN LOWER(status) = 'active' THEN 1 END) AS active_businesses,
-        COUNT(CASE WHEN LOWER(status) != 'active' OR status IS NULL THEN 1 END) AS inactive_businesses,
-        COUNT(CASE WHEN created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 1 END) AS recent_businesses
-      FROM users
-      WHERE role = 'Admin' OR company_name IS NOT NULL
-    `);
+    let summaryRows;
+    try {
+      [summaryRows] = await db.query(`
+        SELECT
+          COUNT(*) AS total_businesses,
+          COUNT(CASE WHEN LOWER(status) = 'active' THEN 1 END) AS active_businesses,
+          COUNT(CASE WHEN LOWER(status) != 'active' OR status IS NULL THEN 1 END) AS inactive_businesses,
+          COUNT(CASE WHEN created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 1 END) AS recent_businesses
+        FROM businesses
+      `);
+    } catch (_) {
+      [summaryRows] = await db.query(`
+        SELECT
+          COUNT(*) AS total_businesses,
+          COUNT(CASE WHEN LOWER(status) = 'active' THEN 1 END) AS active_businesses,
+          COUNT(CASE WHEN LOWER(status) != 'active' OR status IS NULL THEN 1 END) AS inactive_businesses,
+          COUNT(CASE WHEN created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 1 END) AS recent_businesses
+        FROM users
+        WHERE role = 'Admin' OR company_name IS NOT NULL
+      `);
+    }
 
     const summary = summaryRows[0] || {};
 
@@ -221,7 +233,42 @@ async function ensureRequiredColumns() {
  */
 async function getBusinesses(req, res) {
   try {
-    const query = `
+    const businessesQuery = `
+      SELECT
+        b.id,
+        b.business_id,
+        COALESCE(NULLIF(b.company_name, ''), b.owner_name, b.business_id) AS business_name,
+        COALESCE(NULLIF(b.industry, ''), 'Hospitality') AS business_type,
+        COALESCE(NULLIF(b.owner_name, ''), u.username, 'Owner') AS owner_name,
+        COALESCE(u.username, b.owner_name, '') AS username,
+        b.email,
+        b.phone,
+        COALESCE(b.status, 'Active') AS status,
+        b.created_at,
+        b.expiration_date,
+        b.renewal_date,
+        b.renewal_status,
+        COALESCE(b.module_dine_in, 0) AS module_dine_in,
+        COALESCE(b.module_quick_sale, 1) AS module_quick_sale,
+        COALESCE(b.module_analytics_dashboard, 0) AS module_analytics_dashboard,
+        COALESCE(b.module_printers, 0) AS module_printers,
+        COALESCE(b.module_barcode, 0) AS module_barcode,
+        COALESCE(b.module_email_configuration, 0) AS module_email_configuration,
+        COALESCE(b.module_stock_management, 0) AS module_stock_management,
+        COALESCE(b.module_smart_ordering, 0) AS module_smart_ordering,
+        COUNT(DISTINCT t.id) AS total_terminals,
+        COUNT(DISTINCT s.id) AS total_staff,
+        COUNT(DISTINCT o.id) AS total_orders
+      FROM businesses b
+      LEFT JOIN users u ON u.business_id = b.business_id AND u.role = 'Admin'
+      LEFT JOIN terminals t ON t.business_id = b.business_id
+      LEFT JOIN users s ON s.business_id = b.business_id AND s.role != 'Admin'
+      LEFT JOIN orders o ON o.business_id = b.business_id
+      GROUP BY b.id
+      ORDER BY b.created_at DESC
+    `;
+
+    const userFallbackQuery = `
       SELECT
         u.id,
         u.business_id,
@@ -256,56 +303,27 @@ async function getBusinesses(req, res) {
       ORDER BY u.created_at DESC
     `;
 
-    const fallbackQuery = `
-      SELECT
-        u.id,
-        u.business_id,
-        COALESCE(NULLIF(u.company_name, ''), u.username) AS business_name,
-        COALESCE(NULLIF(u.industry, ''), 'Hospitality') AS business_type,
-        COALESCE(NULLIF(u.owner_name, ''), u.username) AS owner_name,
-        u.username,
-        u.email,
-        u.phone,
-        COALESCE(u.status, 'Active') AS status,
-        u.created_at,
-        u.expiration_date,
-        u.renewal_status,
-        COALESCE(u.module_dine_in, 0) AS module_dine_in,
-        COALESCE(u.module_quick_sale, 1) AS module_quick_sale,
-        COALESCE(u.module_analytics_dashboard, 0) AS module_analytics_dashboard,
-        COALESCE(u.module_printers, 0) AS module_printers,
-        COALESCE(u.module_barcode, 0) AS module_barcode,
-        COALESCE(u.module_email_configuration, 0) AS module_email_configuration,
-        COALESCE(u.module_stock_management, 0) AS module_stock_management,
-        COUNT(DISTINCT t.id) AS total_terminals,
-        COUNT(DISTINCT s.id) AS total_staff,
-        COUNT(DISTINCT o.id) AS total_orders
-      FROM users u
-      LEFT JOIN terminals t ON t.business_id = u.business_id
-      LEFT JOIN users s ON s.business_id = u.business_id AND s.role != 'Admin'
-      LEFT JOIN orders o ON o.business_id = u.business_id
-      WHERE u.role = 'Admin' OR u.company_name IS NOT NULL
-      GROUP BY u.id
-      ORDER BY u.created_at DESC
-    `;
-
     let businesses;
     try {
-      [businesses] = await db.query(query);
-    } catch (dbErr) {
-      if (dbErr && dbErr.code === 'ER_BAD_FIELD_ERROR') {
-        try {
-          await ensureRequiredColumns();
-          [businesses] = await db.query(query);
-        } catch (_) {
-          [businesses] = await db.query(fallbackQuery);
-          businesses.forEach((b) => {
-            b.module_smart_ordering = 0;
-            b.renewal_date = null;
-          });
+      [businesses] = await db.query(businessesQuery);
+    } catch (_) {
+      try {
+        [businesses] = await db.query(userFallbackQuery);
+      } catch (dbErr) {
+        if (dbErr && dbErr.code === 'ER_BAD_FIELD_ERROR') {
+          try {
+            await ensureRequiredColumns();
+            [businesses] = await db.query(userFallbackQuery);
+          } catch (_) {
+            [businesses] = await db.query(userFallbackQuery);
+            businesses.forEach((b) => {
+              b.module_smart_ordering = 0;
+              b.renewal_date = null;
+            });
+          }
+        } else {
+          throw dbErr;
         }
-      } else {
-        throw dbErr;
       }
     }
 
@@ -360,7 +378,43 @@ async function getBusinesses(req, res) {
 async function getBusinessById(req, res) {
   try {
     const { id } = req.params;
-    const query = `
+    const businessQuery = `
+      SELECT
+        b.id,
+        b.business_id,
+        COALESCE(NULLIF(b.company_name, ''), b.owner_name, b.business_id) AS business_name,
+        COALESCE(NULLIF(b.industry, ''), 'Hospitality') AS business_type,
+        COALESCE(NULLIF(b.owner_name, ''), u.username, 'Owner') AS owner_name,
+        COALESCE(u.username, b.owner_name, '') AS username,
+        b.email,
+        b.phone,
+        COALESCE(b.status, 'Active') AS status,
+        b.created_at,
+        b.expiration_date,
+        b.renewal_date,
+        b.renewal_status,
+        COALESCE(b.module_dine_in, 0) AS module_dine_in,
+        COALESCE(b.module_quick_sale, 1) AS module_quick_sale,
+        COALESCE(b.module_analytics_dashboard, 0) AS module_analytics_dashboard,
+        COALESCE(b.module_printers, 0) AS module_printers,
+        COALESCE(b.module_barcode, 0) AS module_barcode,
+        COALESCE(b.module_email_configuration, 0) AS module_email_configuration,
+        COALESCE(b.module_stock_management, 0) AS module_stock_management,
+        COALESCE(b.module_smart_ordering, 0) AS module_smart_ordering,
+        COUNT(DISTINCT t.id) AS total_terminals,
+        COUNT(DISTINCT s.id) AS total_staff,
+        COUNT(DISTINCT o.id) AS total_orders
+      FROM businesses b
+      LEFT JOIN users u ON u.business_id = b.business_id AND u.role = 'Admin'
+      LEFT JOIN terminals t ON t.business_id = b.business_id
+      LEFT JOIN users s ON s.business_id = b.business_id AND s.role != 'Admin'
+      LEFT JOIN orders o ON o.business_id = b.business_id
+      WHERE b.id = ? OR b.business_id = ?
+      GROUP BY b.id
+      LIMIT 1
+    `;
+
+    const userFallbackQuery = `
       SELECT
         u.id,
         u.business_id,
@@ -395,57 +449,34 @@ async function getBusinessById(req, res) {
       LIMIT 1
     `;
 
-    const fallbackQuery = `
-      SELECT
-        u.id,
-        u.business_id,
-        COALESCE(NULLIF(u.company_name, ''), u.username) AS business_name,
-        COALESCE(NULLIF(u.industry, ''), 'Hospitality') AS business_type,
-        COALESCE(NULLIF(u.owner_name, ''), u.username) AS owner_name,
-        u.username,
-        u.email,
-        u.phone,
-        COALESCE(u.status, 'Active') AS status,
-        u.created_at,
-        u.expiration_date,
-        u.renewal_status,
-        COALESCE(u.module_dine_in, 0) AS module_dine_in,
-        COALESCE(u.module_quick_sale, 1) AS module_quick_sale,
-        COALESCE(u.module_analytics_dashboard, 0) AS module_analytics_dashboard,
-        COALESCE(u.module_printers, 0) AS module_printers,
-        COALESCE(u.module_barcode, 0) AS module_barcode,
-        COALESCE(u.module_email_configuration, 0) AS module_email_configuration,
-        COALESCE(u.module_stock_management, 0) AS module_stock_management,
-        COUNT(DISTINCT t.id) AS total_terminals,
-        COUNT(DISTINCT s.id) AS total_staff,
-        COUNT(DISTINCT o.id) AS total_orders
-      FROM users u
-      LEFT JOIN terminals t ON t.business_id = u.business_id
-      LEFT JOIN users s ON s.business_id = u.business_id AND s.role != 'Admin'
-      LEFT JOIN orders o ON o.business_id = u.business_id
-      WHERE u.id = ? OR u.business_id = ?
-      GROUP BY u.id
-      LIMIT 1
-    `;
-
     let rows;
     try {
-      [rows] = await db.query(query, [id, id]);
-    } catch (dbErr) {
-      if (dbErr && dbErr.code === 'ER_BAD_FIELD_ERROR') {
-        try {
-          await ensureRequiredColumns();
-          [rows] = await db.query(query, [id, id]);
-        } catch (_) {
-          [rows] = await db.query(fallbackQuery, [id, id]);
-          if (rows.length > 0) {
-            rows[0].module_smart_ordering = 0;
-            rows[0].renewal_date = null;
+      [rows] = await db.query(businessQuery, [id, id]);
+    } catch (_) {
+      try {
+        [rows] = await db.query(userFallbackQuery, [id, id]);
+      } catch (dbErr) {
+        if (dbErr && dbErr.code === 'ER_BAD_FIELD_ERROR') {
+          try {
+            await ensureRequiredColumns();
+            [rows] = await db.query(userFallbackQuery, [id, id]);
+          } catch (_) {
+            [rows] = await db.query(userFallbackQuery, [id, id]);
+            if (rows.length > 0) {
+              rows[0].module_smart_ordering = 0;
+              rows[0].renewal_date = null;
+            }
           }
+        } else {
+          throw dbErr;
         }
-      } else {
-        throw dbErr;
       }
+    }
+
+    if (!rows || rows.length === 0) {
+      try {
+        [rows] = await db.query(userFallbackQuery, [id, id]);
+      } catch (_) {}
     }
 
     if (rows.length === 0) {
@@ -515,12 +546,24 @@ async function updateBusinessStatus(req, res) {
       });
     }
 
-    const [result] = await db.execute(
-      'UPDATE users SET status = ? WHERE id = ?',
-      [status, id]
-    );
+    let affected = 0;
+    try {
+      const [bResult] = await db.execute(
+        'UPDATE businesses SET status = ? WHERE id = ? OR business_id = ?',
+        [status, id, id]
+      );
+      affected += bResult.affectedRows;
+    } catch (_) {}
 
-    if (result.affectedRows === 0) {
+    try {
+      const [uResult] = await db.execute(
+        'UPDATE users SET status = ? WHERE id = ? OR business_id = ?',
+        [status, id, id]
+      );
+      affected += uResult.affectedRows;
+    } catch (_) {}
+
+    if (affected === 0) {
       return res.status(404).json({
         success: false,
         message: 'Business not found.',
@@ -569,21 +612,48 @@ async function updateBusinessModules(req, res) {
     const smartOrdering = module_smart_ordering === true || module_smart_ordering === 1 || module_smart_ordering === '1' ? 1 : 0;
 
     // Support lookup by integer users.id or char(3) users.business_id
-    const [existing] = await db.execute(
-      'SELECT id, business_id FROM users WHERE id = ? OR business_id = ? LIMIT 1',
-      [id, id]
-    );
+    let business = null;
+    try {
+      const [bRows] = await db.execute(
+        'SELECT id, business_id FROM businesses WHERE id = ? OR business_id = ? LIMIT 1',
+        [id, id]
+      );
+      if (bRows.length > 0) business = bRows[0];
+    } catch (_) {}
 
-    if (existing.length === 0) {
+    if (!business) {
+      const [uRows] = await db.execute(
+        'SELECT id, business_id FROM users WHERE id = ? OR business_id = ? LIMIT 1',
+        [id, id]
+      );
+      if (uRows.length > 0) business = uRows[0];
+    }
+
+    if (!business) {
       return res.status(404).json({
         success: false,
         message: 'Business not found.',
       });
     }
 
-    const business = existing[0];
+    // 1. Update businesses table
+    try {
+      await db.execute(
+        `UPDATE businesses
+         SET module_dine_in = ?,
+             module_quick_sale = ?,
+             module_analytics_dashboard = ?,
+             module_printers = ?,
+             module_barcode = ?,
+             module_email_configuration = ?,
+             module_stock_management = ?,
+             module_smart_ordering = ?
+         WHERE business_id = ? OR id = ?`,
+        [dineIn, quickSale, analytics, printers, barcode, emailConfig, stock, smartOrdering, business.business_id, business.id]
+      );
+    } catch (_) {}
 
-    // Update users table for this specific business
+    // 2. Also update users table for backward compatibility
     try {
       await db.execute(
         `UPDATE users
@@ -595,8 +665,8 @@ async function updateBusinessModules(req, res) {
              module_email_configuration = ?,
              module_stock_management = ?,
              module_smart_ordering = ?
-         WHERE id = ?`,
-        [dineIn, quickSale, analytics, printers, barcode, emailConfig, stock, smartOrdering, business.id]
+         WHERE business_id = ? OR id = ?`,
+        [dineIn, quickSale, analytics, printers, barcode, emailConfig, stock, smartOrdering, business.business_id, business.id]
       );
     } catch (upErr) {
       if (upErr && upErr.code === 'ER_BAD_FIELD_ERROR') {
@@ -612,8 +682,8 @@ async function updateBusinessModules(req, res) {
                  module_email_configuration = ?,
                  module_stock_management = ?,
                  module_smart_ordering = ?
-             WHERE id = ?`,
-            [dineIn, quickSale, analytics, printers, barcode, emailConfig, stock, smartOrdering, business.id]
+             WHERE business_id = ? OR id = ?`,
+            [dineIn, quickSale, analytics, printers, barcode, emailConfig, stock, smartOrdering, business.business_id, business.id]
           );
         } catch (_) {
           await db.execute(
@@ -625,12 +695,10 @@ async function updateBusinessModules(req, res) {
                  module_barcode = ?,
                  module_email_configuration = ?,
                  module_stock_management = ?
-             WHERE id = ?`,
-            [dineIn, quickSale, analytics, printers, barcode, emailConfig, stock, business.id]
+             WHERE business_id = ? OR id = ?`,
+            [dineIn, quickSale, analytics, printers, barcode, emailConfig, stock, business.business_id, business.id]
           );
         }
-      } else {
-        throw upErr;
       }
     }
 
@@ -668,88 +736,106 @@ async function updateBusinessRenewal(req, res) {
     const { renewal_date, expiration_date } = req.body;
     const dateInput = expiration_date || renewal_date;
 
-      if (!dateInput) {
-        return res.status(400).json({
-          success: false,
-          message: 'Expiration date or renewal date is required.',
-        });
-      }
+    if (!dateInput) {
+      return res.status(400).json({
+        success: false,
+        message: 'Expiration date or renewal date is required.',
+      });
+    }
 
-      const formattedDate = toDateString(dateInput);
-      if (!formattedDate) {
-        return res.status(400).json({
-          success: false,
-          message: 'Invalid date format. Expected YYYY-MM-DD.',
-        });
-      }
+    const formattedDate = toDateString(dateInput);
+    if (!formattedDate) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid date format. Expected YYYY-MM-DD.',
+      });
+    }
 
-      const formattedExp = expiration_date ? toDateString(expiration_date) : formattedDate;
-      const formattedRenewal = renewal_date ? toDateString(renewal_date) : formattedDate;
+    const formattedExp = expiration_date ? toDateString(expiration_date) : formattedDate;
+    const formattedRenewal = renewal_date ? toDateString(renewal_date) : formattedDate;
 
-      // Look up business by id or business_id
-      const [rows] = await db.query(
+    // Look up business by id or business_id
+    let businessId = null;
+    try {
+      const [bRows] = await db.query(
+        'SELECT id, business_id FROM businesses WHERE id = ? OR business_id = ? LIMIT 1',
+        [id, id]
+      );
+      if (bRows.length > 0) businessId = bRows[0].business_id;
+    } catch (_) {}
+
+    if (!businessId) {
+      const [uRows] = await db.query(
         'SELECT id, business_id FROM users WHERE id = ? OR business_id = ? LIMIT 1',
         [id, id]
       );
+      if (uRows.length > 0) businessId = uRows[0].business_id;
+    }
 
-      if (rows.length === 0) {
-        return res.status(404).json({
-          success: false,
-          message: 'Business not found.',
-        });
-      }
-
-      const businessId = rows[0].business_id;
-
-      const renewalStatus = isExpired(formattedExp) ? 'None' : 'Approved';
-
-      // Save renewal date and update corresponding business expiration date using Business ID
-      try {
-        await db.execute(
-          `UPDATE users
-         SET renewal_date = ?, expiration_date = ?, renewal_status = ?
-         WHERE business_id = ?`,
-          [formattedRenewal, formattedExp, renewalStatus, businessId]
-        );
-      } catch (upErr) {
-        if (upErr && upErr.code === 'ER_BAD_FIELD_ERROR') {
-          await ensureRequiredColumns();
-          try {
-            await db.execute(
-              `UPDATE users
-             SET renewal_date = ?, expiration_date = ?, renewal_status = ?
-             WHERE business_id = ?`,
-              [formattedRenewal, formattedExp, renewalStatus, businessId]
-            );
-          } catch (_) {
-            await db.execute(
-              `UPDATE users
-             SET expiration_date = ?, renewal_status = ?
-             WHERE business_id = ?`,
-              [formattedExp, renewalStatus, businessId]
-            );
-          }
-        } else {
-          throw upErr;
-        }
-      }
-
-      return res.status(200).json({
-        success: true,
-        message: 'License dates updated successfully.',
-        business_id: businessId,
-        renewal_date: formattedRenewal,
-        expiration_date: formattedExp,
-        renewal_status: renewalStatus,
-      });
-    } catch (error) {
-      console.error('Super Admin updateBusinessRenewal error:', error);
-      return res.status(500).json({
+    if (!businessId) {
+      return res.status(404).json({
         success: false,
-        message: 'Failed to update license renewal date.',
+        message: 'Business not found.',
       });
     }
+
+    const renewalStatus = isExpired(formattedExp) ? 'None' : 'Approved';
+
+    // 1. Update businesses table
+    try {
+      await db.execute(
+        `UPDATE businesses
+         SET renewal_date = ?, expiration_date = ?, renewal_status = ?
+         WHERE business_id = ?`,
+        [formattedRenewal, formattedExp, renewalStatus, businessId]
+      );
+    } catch (_) {}
+
+    // 2. Also update users table for backward compatibility
+    try {
+      await db.execute(
+        `UPDATE users
+         SET renewal_date = ?, expiration_date = ?, renewal_status = ?
+         WHERE business_id = ?`,
+        [formattedRenewal, formattedExp, renewalStatus, businessId]
+      );
+    } catch (upErr) {
+      if (upErr && upErr.code === 'ER_BAD_FIELD_ERROR') {
+        await ensureRequiredColumns();
+        try {
+          await db.execute(
+            `UPDATE users
+             SET renewal_date = ?, expiration_date = ?, renewal_status = ?
+             WHERE business_id = ?`,
+            [formattedRenewal, formattedExp, renewalStatus, businessId]
+          );
+        } catch (_) {
+          await db.execute(
+            `UPDATE users
+             SET expiration_date = ?, renewal_status = ?
+             WHERE business_id = ?`,
+            [formattedExp, renewalStatus, businessId]
+          );
+        }
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'License dates updated successfully.',
+      business_id: businessId,
+      renewal_date: formattedRenewal,
+      expiration_date: formattedExp,
+      renewal_status: renewalStatus,
+    });
+  } catch (error) {
+    console.error('Super Admin updateBusinessRenewal error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update license renewal date.',
+    });
   }
+}
 
 module.exports = {
     registerSuperAdmin,

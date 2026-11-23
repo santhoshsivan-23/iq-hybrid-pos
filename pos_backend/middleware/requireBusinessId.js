@@ -53,15 +53,26 @@ async function requireBusinessId(req, res, next) {
   }
 
   try {
-    // 3. FIRST DATABASE OPERATION: Query indexed business_id column in users table
-    const [rows] = await db.execute(
-      `SELECT id, business_id, company_name, owner_name, email, phone, status 
-       FROM users 
+    // 3. FIRST DATABASE OPERATION: Query dedicated businesses table
+    let [rows] = await db.execute(
+      `SELECT id, business_id, company_name, owner_name, email, phone, status, expiration_date 
+       FROM businesses 
        WHERE business_id = ? 
-       ORDER BY (CASE WHEN role = 'Admin' THEN 0 ELSE 1 END), id ASC 
        LIMIT 1`,
       [businessId]
     );
+
+    // Fallback to users table if businesses table hasn't recorded this tenant yet
+    if (!rows || rows.length === 0) {
+      [rows] = await db.execute(
+        `SELECT id, business_id, company_name, owner_name, email, phone, status 
+         FROM users 
+         WHERE business_id = ? 
+         ORDER BY (CASE WHEN role = 'Admin' THEN 0 ELSE 1 END), id ASC 
+         LIMIT 1`,
+        [businessId]
+      );
+    }
 
     // 4. Validate existence
     if (!rows || rows.length === 0) {

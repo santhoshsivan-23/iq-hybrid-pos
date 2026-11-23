@@ -61,7 +61,27 @@ async function ensureRequiredColumns() {
 async function findAccountById(id) {
   try {
     const [rows] = await db.execute(
-      `SELECT ${ACCOUNT_COLUMNS} FROM users WHERE id = ?`,
+      `SELECT 
+         u.id, u.business_id, u.username, u.email, u.phone, u.role, u.status, u.created_at,
+         COALESCE(b.company_name, u.company_name, '') AS company_name,
+         COALESCE(b.industry, u.industry, 'Hospitality') AS industry,
+         COALESCE(b.address, u.address, '') AS address,
+         COALESCE(b.addr_line1, u.addr_line1, '') AS addr_line1,
+         COALESCE(b.addr_line2, u.addr_line2, '') AS addr_line2,
+         COALESCE(b.logo_path, u.logo_path, '') AS logo_path,
+         COALESCE(b.expiration_date, u.expiration_date) AS expiration_date,
+         COALESCE(b.renewal_date, u.renewal_date) AS renewal_date,
+         COALESCE(b.module_dine_in, u.module_dine_in, 0) AS module_dine_in,
+         1 AS module_quick_sale,
+         COALESCE(b.module_analytics_dashboard, u.module_analytics_dashboard, 0) AS module_analytics_dashboard,
+         COALESCE(b.module_printers, u.module_printers, 0) AS module_printers,
+         COALESCE(b.module_barcode, u.module_barcode, 0) AS module_barcode,
+         COALESCE(b.module_email_configuration, u.module_email_configuration, 0) AS module_email_configuration,
+         COALESCE(b.module_stock_management, u.module_stock_management, 0) AS module_stock_management,
+         COALESCE(b.module_smart_ordering, u.module_smart_ordering, 0) AS module_smart_ordering
+       FROM users u
+       LEFT JOIN businesses b ON b.business_id = u.business_id
+       WHERE u.id = ?`,
       [id]
     );
     return rows[0] || null;
@@ -75,7 +95,6 @@ async function findAccountById(id) {
         );
         return retryRows[0] || null;
       } catch (_) {
-        // Fallback to core columns guaranteed to exist in users table
         const [baseRows] = await db.execute(
           `SELECT id, business_id, company_name, username, email, phone, industry, role, status, created_at
            FROM users WHERE id = ?`,
@@ -256,6 +275,18 @@ async function updateAccount(req, res) {
       [companyName, username, email, phone, industry, userId]
     );
 
+    // Also update businesses table if user has a business_id
+    if (req.user && req.user.business_id) {
+      try {
+        await db.execute(
+          `UPDATE businesses
+           SET company_name = ?, industry = ?, phone = ?, email = ?
+           WHERE business_id = ?`,
+          [companyName, industry, phone, email, req.user.business_id]
+        );
+      } catch (_) {}
+    }
+
     const account = await findAccountById(userId);
 
     return res.status(200).json({
@@ -362,11 +393,11 @@ async function getBusinessModules(req, res) {
       });
     }
 
-    // 1. Fetch business and Super Admin module permissions from users
-    let bizRows;
+    // 1. Fetch business and Super Admin module permissions from businesses table (with fallback to users)
+    let bizRows = [];
     try {
       [bizRows] = await db.execute(
-        `SELECT id, business_id, company_name, username, email, phone, industry, role, status, created_at,
+        `SELECT id, business_id, company_name, owner_name, email, phone, industry, status, created_at,
                 COALESCE(address, '') AS address,
                 COALESCE(addr_line1, '') AS addr_line1,
                 COALESCE(addr_line2, '') AS addr_line2,
@@ -381,16 +412,16 @@ async function getBusinessModules(req, res) {
                 COALESCE(module_email_configuration, 0) AS module_email_configuration,
                 COALESCE(module_stock_management, 0) AS module_stock_management,
                 COALESCE(module_smart_ordering, 0) AS module_smart_ordering
-         FROM users
+         FROM businesses
          WHERE business_id = ?
-         ORDER BY CASE WHEN role = 'Admin' THEN 0 ELSE 1 END, id ASC
          LIMIT 1`,
         [bizId]
       );
-    } catch (dbErr) {
-      if (dbErr && dbErr.code === 'ER_BAD_FIELD_ERROR') {
-        await ensureRequiredColumns();
-      }
+    } catch (_) {
+      bizRows = [];
+    }
+
+    if (!bizRows || bizRows.length === 0) {
       try {
         [bizRows] = await db.execute(
           `SELECT id, business_id, company_name, username, email, phone, industry, role, status, created_at,
@@ -399,6 +430,7 @@ async function getBusinessModules(req, res) {
                   COALESCE(addr_line2, '') AS addr_line2,
                   COALESCE(logo_path, '') AS logo_path,
                   expiration_date,
+                  renewal_date,
                   COALESCE(module_dine_in, 0) AS module_dine_in,
                   COALESCE(module_quick_sale, 1) AS module_quick_sale,
                   COALESCE(module_analytics_dashboard, 0) AS module_analytics_dashboard,
@@ -413,9 +445,6 @@ async function getBusinessModules(req, res) {
            LIMIT 1`,
           [bizId]
         );
-        if (bizRows.length > 0) {
-          bizRows[0].renewal_date = null;
-        }
       } catch (innerErr) {
         if (innerErr && innerErr.code === 'ER_BAD_FIELD_ERROR') {
           [bizRows] = await db.execute(
@@ -573,8 +602,8 @@ async function updateBusinessModules(req, res) {
       });
     }
 
-    // 1. Fetch Super Admin permissions from users
-    let bizRows;
+    // 1. Fetch Super Admin permissions from businesses table (with fallback to users)
+    let bizRows = [];
     try {
       [bizRows] = await db.execute(
         `SELECT id, business_id,
@@ -586,51 +615,73 @@ async function updateBusinessModules(req, res) {
                 COALESCE(module_email_configuration, 0) AS module_email_configuration,
                 COALESCE(module_stock_management, 0) AS module_stock_management,
                 COALESCE(module_smart_ordering, 0) AS module_smart_ordering
-         FROM users
+         FROM businesses
          WHERE business_id = ?
-         ORDER BY CASE WHEN role = 'Admin' THEN 0 ELSE 1 END, id ASC
          LIMIT 1`,
         [bizId]
       );
-    } catch (dbErr) {
-      if (dbErr && dbErr.code === 'ER_BAD_FIELD_ERROR') {
-        await ensureRequiredColumns();
-        try {
-          [bizRows] = await db.execute(
-            `SELECT id, business_id,
-                    COALESCE(module_dine_in, 0) AS module_dine_in,
-                    COALESCE(module_quick_sale, 1) AS module_quick_sale,
-                    COALESCE(module_analytics_dashboard, 0) AS module_analytics_dashboard,
-                    COALESCE(module_printers, 0) AS module_printers,
-                    COALESCE(module_barcode, 0) AS module_barcode,
-                    COALESCE(module_email_configuration, 0) AS module_email_configuration,
-                    COALESCE(module_stock_management, 0) AS module_stock_management,
-                    COALESCE(module_smart_ordering, 0) AS module_smart_ordering
-             FROM users
-             WHERE business_id = ?
-             ORDER BY CASE WHEN role = 'Admin' THEN 0 ELSE 1 END, id ASC
-             LIMIT 1`,
-            [bizId]
-          );
-        } catch (_) {
-          const [baseRows] = await db.execute(
-            `SELECT id, business_id FROM users WHERE business_id = ? LIMIT 1`,
-            [bizId]
-          );
-          bizRows = baseRows.map((u) => ({
-            ...u,
-            module_dine_in: 0,
-            module_quick_sale: 1,
-            module_analytics_dashboard: 0,
-            module_printers: 0,
-            module_barcode: 0,
-            module_email_configuration: 0,
-            module_stock_management: 0,
-            module_smart_ordering: 0,
-          }));
+    } catch (_) {
+      bizRows = [];
+    }
+
+    if (!bizRows || bizRows.length === 0) {
+      try {
+        [bizRows] = await db.execute(
+          `SELECT id, business_id,
+                  COALESCE(module_dine_in, 0) AS module_dine_in,
+                  COALESCE(module_quick_sale, 1) AS module_quick_sale,
+                  COALESCE(module_analytics_dashboard, 0) AS module_analytics_dashboard,
+                  COALESCE(module_printers, 0) AS module_printers,
+                  COALESCE(module_barcode, 0) AS module_barcode,
+                  COALESCE(module_email_configuration, 0) AS module_email_configuration,
+                  COALESCE(module_stock_management, 0) AS module_stock_management,
+                  COALESCE(module_smart_ordering, 0) AS module_smart_ordering
+           FROM users
+           WHERE business_id = ?
+           ORDER BY CASE WHEN role = 'Admin' THEN 0 ELSE 1 END, id ASC
+           LIMIT 1`,
+          [bizId]
+        );
+      } catch (dbErr) {
+        if (dbErr && dbErr.code === 'ER_BAD_FIELD_ERROR') {
+          await ensureRequiredColumns();
+          try {
+            [bizRows] = await db.execute(
+              `SELECT id, business_id,
+                      COALESCE(module_dine_in, 0) AS module_dine_in,
+                      COALESCE(module_quick_sale, 1) AS module_quick_sale,
+                      COALESCE(module_analytics_dashboard, 0) AS module_analytics_dashboard,
+                      COALESCE(module_printers, 0) AS module_printers,
+                      COALESCE(module_barcode, 0) AS module_barcode,
+                      COALESCE(module_email_configuration, 0) AS module_email_configuration,
+                      COALESCE(module_stock_management, 0) AS module_stock_management,
+                      COALESCE(module_smart_ordering, 0) AS module_smart_ordering
+               FROM users
+               WHERE business_id = ?
+               ORDER BY CASE WHEN role = 'Admin' THEN 0 ELSE 1 END, id ASC
+               LIMIT 1`,
+              [bizId]
+            );
+          } catch (_) {
+            const [baseRows] = await db.execute(
+              `SELECT id, business_id FROM users WHERE business_id = ? LIMIT 1`,
+              [bizId]
+            );
+            bizRows = baseRows.map((u) => ({
+              ...u,
+              module_dine_in: 0,
+              module_quick_sale: 1,
+              module_analytics_dashboard: 0,
+              module_printers: 0,
+              module_barcode: 0,
+              module_email_configuration: 0,
+              module_stock_management: 0,
+              module_smart_ordering: 0,
+            }));
+          }
+        } else {
+          throw dbErr;
         }
-      } else {
-        throw dbErr;
       }
     }
 

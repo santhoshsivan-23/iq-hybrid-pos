@@ -253,12 +253,24 @@ async function getSmartOrderQR(req, res) {
     // Fetch company name dynamically for this specific business ID
     let businessName = 'Smart Ordering';
     if (businessId) {
-      const [userRows] = await db.execute(
-        "SELECT company_name FROM users WHERE business_id = ? AND company_name IS NOT NULL AND company_name != '' LIMIT 1",
-        [businessId]
-      );
-      if (userRows.length > 0 && userRows[0].company_name) {
-        businessName = userRows[0].company_name;
+      try {
+        const [bizRows] = await db.execute(
+          "SELECT company_name FROM businesses WHERE business_id = ? AND company_name IS NOT NULL AND company_name != '' LIMIT 1",
+          [businessId]
+        );
+        if (bizRows.length > 0 && bizRows[0].company_name) {
+          businessName = bizRows[0].company_name;
+        }
+      } catch (_) {}
+
+      if (businessName === 'Smart Ordering') {
+        const [userRows] = await db.execute(
+          "SELECT company_name FROM users WHERE business_id = ? AND company_name IS NOT NULL AND company_name != '' LIMIT 1",
+          [businessId]
+        );
+        if (userRows.length > 0 && userRows[0].company_name) {
+          businessName = userRows[0].company_name;
+        }
       }
     }
 

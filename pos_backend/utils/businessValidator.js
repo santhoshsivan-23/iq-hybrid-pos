@@ -1,10 +1,19 @@
 const db = require('../config/db');
 
 /**
- * Get default registered business ID dynamically from an active admin user.
+ * Get default registered business ID dynamically from an active business.
  * Avoids any hardcoded fallback values.
  */
 async function getDefaultBusinessId() {
+  try {
+    const [bizRows] = await db.execute(
+      "SELECT business_id FROM businesses WHERE status != 'Inactive' AND business_id IS NOT NULL AND business_id != '' ORDER BY id ASC LIMIT 1"
+    );
+    if (bizRows.length > 0 && bizRows[0].business_id) {
+      return String(bizRows[0].business_id).trim();
+    }
+  } catch (_) {}
+
   try {
     const [rows] = await db.execute(
       "SELECT business_id FROM users WHERE role = 'Admin' AND business_id IS NOT NULL AND business_id != '' AND status != 'Inactive' ORDER BY id ASC LIMIT 1"
@@ -46,10 +55,23 @@ async function validateBusinessId(businessId) {
   }
   const cleanId = String(businessId).trim();
   try {
-    const [rows] = await db.execute(
-      "SELECT id, business_id, company_name, status FROM users WHERE business_id = ? LIMIT 1",
-      [cleanId]
-    );
+    let rows = [];
+    try {
+      [rows] = await db.execute(
+        "SELECT id, business_id, company_name, status FROM businesses WHERE business_id = ? LIMIT 1",
+        [cleanId]
+      );
+    } catch (_) {
+      rows = [];
+    }
+
+    if (!rows || rows.length === 0) {
+      [rows] = await db.execute(
+        "SELECT id, business_id, company_name, status FROM users WHERE business_id = ? LIMIT 1",
+        [cleanId]
+      );
+    }
+
     if (rows.length === 0) {
       return { valid: false, message: `Business '${cleanId}' does not exist.` };
     }

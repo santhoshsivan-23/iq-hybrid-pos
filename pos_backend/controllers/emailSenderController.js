@@ -121,7 +121,31 @@ function getCallbackUrl(req) {
  */
 async function getAllEmailConfigs(req, res) {
   try {
-    const query = `
+    const businessesQuery = `
+      SELECT
+        b.business_id,
+        COALESCE(NULLIF(b.company_name, ''), b.owner_name, b.business_id) AS business_name,
+        COALESCE(NULLIF(b.industry, ''), 'Hospitality') AS business_type,
+        COALESCE(NULLIF(b.owner_name, ''), u.username, 'Owner') AS owner_name,
+        b.email AS business_contact_email,
+        COALESCE(b.status, 'Active') AS business_status,
+        e.id AS email_sender_id,
+        e.sender_email,
+        e.client_id,
+        CASE WHEN e.client_secret_encrypted IS NOT NULL AND TRIM(e.client_secret_encrypted) != '' THEN 1 ELSE 0 END AS client_secret_configured,
+        CASE WHEN e.refresh_token_encrypted IS NOT NULL AND TRIM(e.refresh_token_encrypted) != '' THEN 1 ELSE 0 END AS refresh_token_configured,
+        COALESCE(e.is_connected, 0) AS is_connected,
+        COALESCE(e.status, 'Inactive') AS sender_status,
+        e.last_tested_at,
+        e.updated_at
+      FROM businesses b
+      LEFT JOIN users u ON u.business_id = b.business_id AND u.role = 'Admin'
+      LEFT JOIN email_senders e ON e.business_id = b.business_id COLLATE utf8mb4_unicode_ci
+      GROUP BY b.business_id
+      ORDER BY b.created_at DESC
+    `;
+
+    const userFallbackQuery = `
       SELECT
         u.business_id,
         COALESCE(NULLIF(u.company_name, ''), u.username) AS business_name,
@@ -145,7 +169,12 @@ async function getAllEmailConfigs(req, res) {
       ORDER BY u.created_at DESC
     `;
 
-    const [rows] = await db.query(query);
+    let rows;
+    try {
+      [rows] = await db.query(businessesQuery);
+    } catch (_) {
+      [rows] = await db.query(userFallbackQuery);
+    }
 
     const settings = rows.map((row) => {
       const isConfigured = Boolean(row.sender_email && row.client_id);

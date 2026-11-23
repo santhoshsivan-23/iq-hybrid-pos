@@ -1827,14 +1827,132 @@ async function ensureMandatoryBusinessIdSchema() {
     await ensureIndex('order_refunds', 'idx_order_refunds_business_id', 'business_id');
     await ensureIndex('kitchen_tickets', 'idx_kitchen_tickets_business_id', 'business_id');
 
-    // 7. Create or replace VIEW businesses for efficient business lookup
+    // 7. Physical table `businesses` for tenant profile, licensing, and Super Admin module permissions
+    const [existingViews] = await db.query(
+      "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'businesses'"
+    );
+    if (existingViews && existingViews.length > 0) {
+      await db.query('DROP VIEW businesses');
+      console.log('🛠️  Dropped legacy VIEW businesses in favor of base table');
+    }
+
     await db.query(`
-      CREATE OR REPLACE VIEW businesses AS 
-      SELECT id, business_id, company_name, owner_name, email, phone, status, created_at, expiration_date 
-      FROM users 
-      WHERE business_id IS NOT NULL AND business_id != ''
+      CREATE TABLE IF NOT EXISTS businesses (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        business_id CHAR(3) NOT NULL UNIQUE,
+        company_name VARCHAR(255) NULL,
+        owner_name VARCHAR(255) NULL,
+        email VARCHAR(255) NULL,
+        phone VARCHAR(50) NULL,
+        industry VARCHAR(100) DEFAULT 'Hospitality',
+        address VARCHAR(255) NULL,
+        addr_line1 VARCHAR(255) NULL,
+        addr_line2 VARCHAR(255) NULL,
+        logo_path TEXT NULL,
+        status ENUM('Active', 'Inactive', 'Suspended') NOT NULL DEFAULT 'Active',
+        customer_id VARCHAR(255) NULL,
+        expiration_date DATE NULL,
+        renewal_date DATE NULL,
+        renewal_status ENUM('None', 'Pending', 'Approved', 'Rejected') NOT NULL DEFAULT 'None',
+        module_dine_in TINYINT(1) NOT NULL DEFAULT 0,
+        module_quick_sale TINYINT(1) NOT NULL DEFAULT 1,
+        module_analytics_dashboard TINYINT(1) NOT NULL DEFAULT 0,
+        module_printers TINYINT(1) NOT NULL DEFAULT 0,
+        module_barcode TINYINT(1) NOT NULL DEFAULT 0,
+        module_email_configuration TINYINT(1) NOT NULL DEFAULT 0,
+        module_stock_management TINYINT(1) NOT NULL DEFAULT 0,
+        module_smart_ordering TINYINT(1) NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX idx_businesses_biz (business_id),
+        INDEX idx_businesses_status (status),
+        INDEX idx_businesses_expiration (expiration_date)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
-    console.log('🛠️  Ensured VIEW businesses and mandatory business_id columns/indexes');
+
+    // Ensure columns on businesses if table already existed
+    await ensureColumn('businesses', 'company_name', 'VARCHAR(255) NULL');
+    await ensureColumn('businesses', 'owner_name', 'VARCHAR(255) NULL');
+    await ensureColumn('businesses', 'email', 'VARCHAR(255) NULL');
+    await ensureColumn('businesses', 'phone', 'VARCHAR(50) NULL');
+    await ensureColumn('businesses', 'industry', 'VARCHAR(100) DEFAULT "Hospitality"');
+    await ensureColumn('businesses', 'address', 'VARCHAR(255) NULL');
+    await ensureColumn('businesses', 'addr_line1', 'VARCHAR(255) NULL');
+    await ensureColumn('businesses', 'addr_line2', 'VARCHAR(255) NULL');
+    await ensureColumn('businesses', 'logo_path', 'TEXT NULL');
+    await ensureColumn('businesses', 'status', "ENUM('Active', 'Inactive', 'Suspended') NOT NULL DEFAULT 'Active'");
+    await ensureColumn('businesses', 'customer_id', 'VARCHAR(255) NULL');
+    await ensureColumn('businesses', 'expiration_date', 'DATE NULL');
+    await ensureColumn('businesses', 'renewal_date', 'DATE NULL');
+    await ensureColumn('businesses', 'renewal_status', "ENUM('None', 'Pending', 'Approved', 'Rejected') NOT NULL DEFAULT 'None'");
+    await ensureColumn('businesses', 'module_dine_in', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('businesses', 'module_quick_sale', 'TINYINT(1) NOT NULL DEFAULT 1');
+    await ensureColumn('businesses', 'module_analytics_dashboard', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('businesses', 'module_printers', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('businesses', 'module_barcode', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('businesses', 'module_email_configuration', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('businesses', 'module_stock_management', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('businesses', 'module_smart_ordering', 'TINYINT(1) NOT NULL DEFAULT 0');
+
+    // 8. Safely migrate existing business data from users table into businesses base table
+    await db.query(`
+      INSERT INTO businesses (
+        business_id, company_name, owner_name, email, phone, industry,
+        address, addr_line1, addr_line2, logo_path, status, customer_id,
+        expiration_date, renewal_date, renewal_status,
+        module_dine_in, module_quick_sale, module_analytics_dashboard,
+        module_printers, module_barcode, module_email_configuration,
+        module_stock_management, module_smart_ordering, created_at
+      )
+      SELECT 
+        u.business_id,
+        COALESCE(NULLIF(u.company_name, ''), u.username) AS company_name,
+        COALESCE(NULLIF(u.owner_name, ''), u.username) AS owner_name,
+        u.email,
+        u.phone,
+        COALESCE(NULLIF(u.industry, ''), 'Hospitality') AS industry,
+        u.address, u.addr_line1, u.addr_line2, u.logo_path,
+        COALESCE(u.status, 'Active') AS status,
+        u.customer_id,
+        u.expiration_date, u.renewal_date, COALESCE(u.renewal_status, 'None') AS renewal_status,
+        COALESCE(u.module_dine_in, 0),
+        1,
+        COALESCE(u.module_analytics_dashboard, 0),
+        COALESCE(u.module_printers, 0),
+        COALESCE(u.module_barcode, 0),
+        COALESCE(u.module_email_configuration, 0),
+        COALESCE(u.module_stock_management, 0),
+        COALESCE(u.module_smart_ordering, 0),
+        u.created_at
+      FROM users u
+      WHERE (u.role = 'Admin' OR u.company_name IS NOT NULL)
+        AND u.business_id IS NOT NULL AND u.business_id != ''
+      GROUP BY u.business_id
+      ON DUPLICATE KEY UPDATE
+        company_name = VALUES(company_name),
+        owner_name = VALUES(owner_name),
+        email = VALUES(email),
+        phone = VALUES(phone),
+        industry = VALUES(industry),
+        address = VALUES(address),
+        addr_line1 = VALUES(addr_line1),
+        addr_line2 = VALUES(addr_line2),
+        logo_path = VALUES(logo_path),
+        status = VALUES(status),
+        customer_id = VALUES(customer_id),
+        expiration_date = VALUES(expiration_date),
+        renewal_date = VALUES(renewal_date),
+        renewal_status = VALUES(renewal_status),
+        module_dine_in = VALUES(module_dine_in),
+        module_quick_sale = 1,
+        module_analytics_dashboard = VALUES(module_analytics_dashboard),
+        module_printers = VALUES(module_printers),
+        module_barcode = VALUES(module_barcode),
+        module_email_configuration = VALUES(module_email_configuration),
+        module_stock_management = VALUES(module_stock_management),
+        module_smart_ordering = VALUES(module_smart_ordering);
+    `);
+    console.log('🛠️  Ensured base table businesses, columns/indexes, and migrated data from users');
   } catch (error) {
     console.error('⚠️  ensureMandatoryBusinessIdSchema failed:', error.message);
   }
