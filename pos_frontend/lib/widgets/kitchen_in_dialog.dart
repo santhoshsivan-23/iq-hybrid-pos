@@ -92,7 +92,16 @@ class _KitchenInDialogState extends State<KitchenInDialog> {
           _isUpdating = false;
           _isSyncRequired = false;
         });
-        await _runKitchenIn();
+        Navigator.of(context).pop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Products updated successfully. Please click Kitchen In to proceed.',
+            ),
+            backgroundColor: AppConstants.posGreenDark,
+            duration: Duration(seconds: 3),
+          ),
+        );
       } else {
         setState(() {
           _isUpdating = false;

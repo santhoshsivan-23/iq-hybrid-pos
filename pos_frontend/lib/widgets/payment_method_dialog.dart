@@ -175,7 +175,16 @@ class _PaymentMethodSelectionDialogState
           _isSyncRequired = false;
           _errorMessage = null;
         });
-        await _loadPosPaymentMethods();
+        Navigator.of(context).pop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Products updated successfully. Please click Complete Order to proceed.',
+            ),
+            backgroundColor: AppConstants.posGreenDark,
+            duration: Duration(seconds: 3),
+          ),
+        );
       } else {
         setState(() {
           _isUpdating = false;

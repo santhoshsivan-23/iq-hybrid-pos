@@ -26,12 +26,15 @@ enum ProductSyncGateResult {
 /// blocks payment until synchronization succeeds.
 Future<ProductSyncGateResult> checkProductSyncBeforeProceeding(
   BuildContext context, {
+  String? actionTitle,
   int? pendingCount,
   String? message,
+  List<int>? pendingProductIds,
   bool forcePrompt = false,
 }) async {
   int count = pendingCount ?? 0;
   String? promptMessage = message;
+  List<int>? pIds = pendingProductIds;
 
   if (!forcePrompt) {
     final status = await ProductService.instance.checkSyncStatus();
@@ -40,6 +43,7 @@ Future<ProductSyncGateResult> checkProductSyncBeforeProceeding(
     }
     count = status.pendingCount;
     promptMessage = status.message;
+    pIds = status.pendingProductIds;
   }
 
   if (!context.mounted) return ProductSyncGateResult.cancelled;
@@ -48,23 +52,148 @@ Future<ProductSyncGateResult> checkProductSyncBeforeProceeding(
     context: context,
     barrierDismissible: false,
     builder: (_) => ProductSyncRequiredDialog(
+      title: actionTitle,
       pendingCount: count,
       message: promptMessage,
+      pendingProductIds: pIds,
     ),
   );
 
-  return updated == true
-      ? ProductSyncGateResult.synced
-      : ProductSyncGateResult.cancelled;
+  if (updated == true && context.mounted) {
+    await showProductUpdateSuccessDialog(
+      context,
+      actionTitle: actionTitle,
+    );
+    return ProductSyncGateResult.synced;
+  }
+
+  return ProductSyncGateResult.cancelled;
+}
+
+/// Displays a neat success popup confirming that products have been updated,
+/// with an "Okay" button.
+Future<void> showProductUpdateSuccessDialog(
+  BuildContext context, {
+  String? actionTitle,
+  String? message,
+}) {
+  return showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => ProductUpdateSuccessDialog(
+      actionTitle: actionTitle,
+      message: message,
+    ),
+  );
+}
+
+/// Neat popup dialog displayed after product synchronization completes successfully.
+class ProductUpdateSuccessDialog extends StatelessWidget {
+  final String? actionTitle;
+  final String? message;
+
+  const ProductUpdateSuccessDialog({
+    super.key,
+    this.actionTitle,
+    this.message,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final detailText = message != null && message!.trim().isNotEmpty
+        ? message!
+        : (actionTitle != null && actionTitle!.trim().isNotEmpty
+            ? 'Latest product information has been synchronized with the local database. Please click $actionTitle again to proceed.'
+            : 'Latest product information has been synchronized with the local database.');
+
+    return Dialog(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 400),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 26),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Container(
+                width: 58,
+                height: 58,
+                decoration: BoxDecoration(
+                  color: AppConstants.posGreenLight,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: AppConstants.posGreenBorder, width: 2),
+                ),
+                child: const Icon(
+                  Icons.check_circle_rounded,
+                  size: 34,
+                  color: AppConstants.posGreen,
+                ),
+              ),
+              const SizedBox(height: 18),
+              Text(
+                'Products Updated Successfully',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.inter(
+                  fontSize: 17.5,
+                  fontWeight: FontWeight.w800,
+                  color: AppConstants.posTextDark,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                detailText,
+                textAlign: TextAlign.center,
+                style: GoogleFonts.inter(
+                  fontSize: 13.5,
+                  height: 1.48,
+                  color: AppConstants.posTextMedium,
+                ),
+              ),
+              const SizedBox(height: 24),
+              SizedBox(
+                width: double.infinity,
+                height: 46,
+                child: ElevatedButton(
+                  key: const Key('product_sync_success_ok_btn'),
+                  onPressed: () => Navigator.of(context).pop(),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppConstants.posGreen,
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: Text(
+                    'Okay',
+                    style: GoogleFonts.inter(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class ProductSyncRequiredDialog extends StatefulWidget {
+  final String? title;
   final int pendingCount;
   final String? message;
   final List<int>? pendingProductIds;
 
   const ProductSyncRequiredDialog({
     super.key,
+    this.title,
     this.pendingCount = 0,
     this.message,
     this.pendingProductIds,
@@ -145,7 +274,9 @@ class _ProductSyncRequiredDialogState extends State<ProductSyncRequiredDialog> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Product Synchronization Required',
+                          widget.title?.trim().isNotEmpty == true
+                              ? widget.title!
+                              : 'Product Synchronization Required',
                           style: GoogleFonts.inter(
                             fontSize: 16.5,
                             fontWeight: FontWeight.w800,
@@ -193,7 +324,7 @@ class _ProductSyncRequiredDialogState extends State<ProductSyncRequiredDialog> {
               Text(
                 widget.message?.trim().isNotEmpty == true
                     ? widget.message!
-                    : 'Some products have been updated in the Admin Panel. Please synchronize the latest product information before proceeding with payment.',
+                    : 'Some products have been updated in the Admin Panel.\nPlease synchronize the latest product information\nbefore proceeding.',
                 style: GoogleFonts.inter(
                   fontSize: 13.5,
                   height: 1.48,
@@ -244,6 +375,7 @@ class _ProductSyncRequiredDialogState extends State<ProductSyncRequiredDialog> {
                 children: [
                   Expanded(
                     child: OutlinedButton(
+                      key: const Key('sync_required_close_btn'),
                       onPressed:
                           _syncing ? null : () => Navigator.of(context).pop(false),
                       style: OutlinedButton.styleFrom(
@@ -254,7 +386,7 @@ class _ProductSyncRequiredDialogState extends State<ProductSyncRequiredDialog> {
                         ),
                       ),
                       child: Text(
-                        'Cancel',
+                        'Close',
                         style: GoogleFonts.inter(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w600,

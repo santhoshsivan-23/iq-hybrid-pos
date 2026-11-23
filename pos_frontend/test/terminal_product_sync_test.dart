@@ -454,6 +454,11 @@ void main() {
       await tester.tap(find.byKey(const Key('sync_required_update_btn')));
       await tester.pumpAndSettle();
 
+      // Neat success dialog is shown with "Okay" button
+      expect(find.text('Products Updated Successfully'), findsOneWidget);
+      await tester.tap(find.text('Okay'));
+      await tester.pumpAndSettle();
+
       expect(gateResult, ProductSyncGateResult.synced);
       expect(pendingForTerminal5, isFalse);
       expect(ProductCatalog.instance.productById(101)?.name, 'Updated Burger');

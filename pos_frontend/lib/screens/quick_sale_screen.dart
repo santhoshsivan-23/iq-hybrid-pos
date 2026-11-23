@@ -196,6 +196,11 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   @override
   void showScanMessage(String message, {bool isError = false}) {
     if (!mounted) return;
+    _showSnackBar(message, isError: isError);
+  }
+
+  void _showSnackBar(String message, {bool isError = false}) {
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
@@ -2552,6 +2557,22 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   Future<void> _handlePlaceOrder() async {
     if (_cart.isEmpty) return;
     if (!_revalidateAppliedCoupon()) return;
+
+    // Call GET /api/products/sync-status before Place Order
+    final syncResult = await checkProductSyncBeforeProceeding(
+      context,
+      actionTitle: 'Place Order',
+    );
+    if (syncResult == ProductSyncGateResult.synced) {
+      if (mounted) {
+        _showSnackBar(
+          'Products updated successfully. Please click Place Order to proceed.',
+        );
+      }
+      return;
+    } else if (syncResult == ProductSyncGateResult.cancelled) {
+      return;
+    }
 
     // 5. Quick Sale – Place Order Popup
     // Immediately display the existing Place Order popup with its exact height and width.

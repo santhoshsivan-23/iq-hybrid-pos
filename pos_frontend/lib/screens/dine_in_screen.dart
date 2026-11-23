@@ -1914,6 +1914,22 @@ class _DineInScreenState extends State<DineInScreen>
       return;
     }
 
+    // Call GET /api/products/sync-status before Kitchen In
+    final syncResult = await checkProductSyncBeforeProceeding(
+      context,
+      actionTitle: 'Kitchen In',
+    );
+    if (syncResult == ProductSyncGateResult.synced) {
+      if (mounted) {
+        _showSnackBar(
+          'Products updated successfully. Please click Kitchen In to proceed.',
+        );
+      }
+      return;
+    } else if (syncResult == ProductSyncGateResult.cancelled) {
+      return;
+    }
+
     // 1. Immediately display the existing Send to Kitchen popup with its exact current height and width.
     // While the API request is processing, display only a loader inside the popup.
     final initialOrderNum = cartState.activeOrderNumber ?? 'ORD-DINEIN';
@@ -2081,6 +2097,22 @@ class _DineInScreenState extends State<DineInScreen>
     final table = _cartTable!;
     final cartState = _stateFor(table.id);
     if (!_revalidateTableCoupon(cartState)) return;
+
+    // Call GET /api/products/sync-status before Complete Order
+    final syncResult = await checkProductSyncBeforeProceeding(
+      context,
+      actionTitle: 'Complete Order',
+    );
+    if (syncResult == ProductSyncGateResult.synced) {
+      if (mounted) {
+        _showSnackBar(
+          'Products updated successfully. Please click Complete Order to proceed.',
+        );
+      }
+      return;
+    } else if (syncResult == ProductSyncGateResult.cancelled) {
+      return;
+    }
 
     // 2. Immediately display the existing Select Payment Type popup.
     // Maintain the exact existing popup height and width.

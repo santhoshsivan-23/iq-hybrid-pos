@@ -69,7 +69,16 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
           _isUpdating = false;
           _isSyncRequired = false;
         });
-        await _runCheck();
+        Navigator.of(context).pop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Products updated successfully. Please click Place Order to proceed.',
+            ),
+            backgroundColor: AppConstants.posGreenDark,
+            duration: Duration(seconds: 3),
+          ),
+        );
       } else {
         setState(() {
           _isUpdating = false;
