@@ -5,6 +5,7 @@ import '../constants/app_constants.dart';
 import '../services/product_service.dart';
 import '../state/product_catalog.dart';
 import '../utils/currency.dart';
+import 'product_sync_required_dialog.dart';
 
 /// Shows the Send to Kitchen popup immediately with a loading indicator.
 ///
@@ -93,14 +94,9 @@ class _KitchenInDialogState extends State<KitchenInDialog> {
           _isSyncRequired = false;
         });
         Navigator.of(context).pop();
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Products updated successfully. Please click Kitchen In to proceed.',
-            ),
-            backgroundColor: AppConstants.posGreenDark,
-            duration: Duration(seconds: 3),
-          ),
+        await showProductUpdateSuccessDialog(
+          context,
+          actionTitle: 'Kitchen In',
         );
       } else {
         setState(() {

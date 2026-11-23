@@ -1919,14 +1919,8 @@ class _DineInScreenState extends State<DineInScreen>
       context,
       actionTitle: 'Kitchen In',
     );
-    if (syncResult == ProductSyncGateResult.synced) {
-      if (mounted) {
-        _showSnackBar(
-          'Products updated successfully. Please click Kitchen In to proceed.',
-        );
-      }
-      return;
-    } else if (syncResult == ProductSyncGateResult.cancelled) {
+    if (syncResult == ProductSyncGateResult.synced ||
+        syncResult == ProductSyncGateResult.cancelled) {
       return;
     }
 
@@ -2103,14 +2097,8 @@ class _DineInScreenState extends State<DineInScreen>
       context,
       actionTitle: 'Complete Order',
     );
-    if (syncResult == ProductSyncGateResult.synced) {
-      if (mounted) {
-        _showSnackBar(
-          'Products updated successfully. Please click Complete Order to proceed.',
-        );
-      }
-      return;
-    } else if (syncResult == ProductSyncGateResult.cancelled) {
+    if (syncResult == ProductSyncGateResult.synced ||
+        syncResult == ProductSyncGateResult.cancelled) {
       return;
     }
 

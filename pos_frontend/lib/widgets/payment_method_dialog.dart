@@ -6,6 +6,7 @@ import '../services/product_service.dart';
 import '../services/settings_service.dart';
 import '../state/product_catalog.dart';
 import '../utils/currency.dart';
+import 'product_sync_required_dialog.dart';
 
 /// Result returned by [PaymentMethodSelectionDialog].
 ///
@@ -176,14 +177,9 @@ class _PaymentMethodSelectionDialogState
           _errorMessage = null;
         });
         Navigator.of(context).pop();
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Products updated successfully. Please click Complete Order to proceed.',
-            ),
-            backgroundColor: AppConstants.posGreenDark,
-            duration: Duration(seconds: 3),
-          ),
+        await showProductUpdateSuccessDialog(
+          context,
+          actionTitle: 'Complete Order',
         );
       } else {
         setState(() {

@@ -2563,14 +2563,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       context,
       actionTitle: 'Place Order',
     );
-    if (syncResult == ProductSyncGateResult.synced) {
-      if (mounted) {
-        _showSnackBar(
-          'Products updated successfully. Please click Place Order to proceed.',
-        );
-      }
-      return;
-    } else if (syncResult == ProductSyncGateResult.cancelled) {
+    if (syncResult == ProductSyncGateResult.synced ||
+        syncResult == ProductSyncGateResult.cancelled) {
       return;
     }
 
