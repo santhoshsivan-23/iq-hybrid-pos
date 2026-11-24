@@ -19,29 +19,38 @@ class DrawerStatusPill extends StatelessWidget {
   const DrawerStatusPill({super.key, this.showLabel = true});
 
   /// Opens the Cash Register Overview sheet when a shift is open, or prompts
-  /// to set up the Cash Register when closed.
-  static void openMenu(
+  /// to set up the Cash Register when closed. Always fetches the latest register
+  /// details from the backend before displaying the overview popup.
+  static Future<void> openMenu(
     BuildContext context, {
     CashShiftModel? shift,
     bool? isPrimary,
-  }) {
-    final activeShift = shift ?? CashFloatService.instance.currentShift.value;
+  }) async {
+    CashShiftModel? latestShift;
+    try {
+      latestShift = await CashFloatService.instance.fetchCurrentShift();
+    } catch (e) {
+      debugPrint('[DrawerStatusPill] Error fetching latest shift: $e');
+      latestShift = shift ?? CashFloatService.instance.currentShift.value;
+    }
+
+    if (!context.mounted) return;
+
     final resolvedPrimary =
         isPrimary ?? (TerminalService.instance.current?.isPrimary ?? false);
 
-    if (activeShift == null) {
+    if (latestShift == null || !CashFloatService.instance.isOpen.value) {
       RegisterClosedDialog.showSetupPrompt(context);
       return;
     }
 
-    CashFloatService.instance.fetchCurrentShift();
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (ctx) => _DrawerActionSheet(
         parentContext: context,
-        initialShift: activeShift,
+        initialShift: latestShift!,
         isPrimary: resolvedPrimary,
       ),
     );

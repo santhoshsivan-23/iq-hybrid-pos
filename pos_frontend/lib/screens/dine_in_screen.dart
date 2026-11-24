@@ -1911,11 +1911,7 @@ class _DineInScreenState extends State<DineInScreen>
 
     if (!_revalidateTableCoupon(cartState)) return;
 
-    if (!RegisterClosedDialog.checkCanTransact(context: context)) {
-      return;
-    }
-
-    // Call GET /api/products/sync-status before Kitchen In
+    // Call GET /api/products/sync-status before Kitchen In (validates both sync & cash register)
     final syncResult = await checkProductSyncBeforeProceeding(
       context,
       actionTitle: 'Kitchen In',

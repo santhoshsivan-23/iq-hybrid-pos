@@ -2,9 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../constants/pos_sections.dart';
-import '../models/cash_shift_model.dart';
 import '../services/cash_float_service.dart';
-import '../utils/currency.dart';
 
 /// Persistent left-side navigation sidebar for the POS app.
 ///
@@ -403,12 +401,9 @@ class _CashDrawerNavCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<CashShiftModel?>(
-      valueListenable: CashFloatService.instance.currentShift,
-      builder: (context, shift, _) {
-        final isOpen = shift != null;
-        final balance = shift?.expectedCash ?? 0.0;
-
+    return ValueListenableBuilder<bool>(
+      valueListenable: CashFloatService.instance.isOpen,
+      builder: (context, isOpen, _) {
         return Tooltip(
           message: isListView ? '' : PosSection.cashDrawer.title,
           waitDuration: const Duration(milliseconds: 400),
@@ -467,9 +462,7 @@ class _CashDrawerNavCard extends StatelessWidget {
                             ),
                             const SizedBox(height: 1),
                             Text(
-                              isOpen
-                                  ? 'Open • ${formatCurrency(balance)}'
-                                  : 'Closed',
+                              isOpen ? 'Open' : 'Close',
                               style: GoogleFonts.inter(
                                 fontSize: 11,
                                 fontWeight: FontWeight.w700,

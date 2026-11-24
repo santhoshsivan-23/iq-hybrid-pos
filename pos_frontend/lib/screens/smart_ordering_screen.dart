@@ -17,6 +17,7 @@ import '../services/settings_service.dart';
 import '../services/socket_service.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
 import '../widgets/payment_method_dialog.dart';
+import '../widgets/product_sync_required_dialog.dart';
 import '../widgets/receipt_preview_dialog.dart';
 import '../widgets/smooth_sliding_toggle.dart';
 
@@ -198,6 +199,16 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
         : null;
 
     if (_completingIds.contains(orderId)) return;
+
+    // Call GET /api/products/sync-status before Complete Order
+    final syncResult = await checkProductSyncBeforeProceeding(
+      context,
+      actionTitle: 'Complete Order',
+    );
+    if (syncResult == ProductSyncGateResult.synced ||
+        syncResult == ProductSyncGateResult.cancelled) {
+      return;
+    }
 
     final selection = await showPaymentMethodSelectionDialog(
       context,

@@ -64,6 +64,24 @@ class CashFloatService {
     _orderSub?.cancel();
   }
 
+  /// Updates in-memory register open/closed state and active shift ID based on
+  /// the unified /api/products/sync-status response.
+  void updateRegisterStatusFromSync(Map<String, dynamic> cashRegisterData) {
+    final isRegOpen = cashRegisterData['isOpen'] == true ||
+        cashRegisterData['status']?.toString().toLowerCase() == 'open';
+    final shiftId = AppConstants.parseInt(cashRegisterData['shiftId'], 0);
+
+    isOpen.value = isRegOpen;
+    if (isRegOpen) {
+      if (shiftId > 0) {
+        unawaited(SettingsService.instance.setLocalShiftId(shiftId));
+      }
+    } else {
+      currentShift.value = null;
+      unawaited(SettingsService.instance.setLocalShiftId(null));
+    }
+  }
+
   Future<Map<String, String>> _headers({bool json = false}) async {
     return await AuthService.instance.getAuthHeaders(isJson: json);
   }

@@ -4,6 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/product_service.dart';
 import '../state/product_catalog.dart';
+import 'cash_float/register_closed_dialog.dart';
 
 /// Outcome of checking whether the terminal must synchronize products before
 /// proceeding with Dine-In (Kitchen In / Complete Order) or Quick Sale
@@ -38,12 +39,81 @@ Future<ProductSyncGateResult> checkProductSyncBeforeProceeding(
 
   if (!forcePrompt) {
     final status = await ProductService.instance.checkSyncStatus();
-    if (!status.syncRequired) {
-      return ProductSyncGateResult.upToDate;
+
+    // 1. Connectivity & API Error Handling (non-disruptive, never collapse UI)
+    if (!status.reachable) {
+      if (context.mounted) {
+        final isOffline = status.failureReason == 'offline';
+        final errText = isOffline
+            ? 'Internet connection is unavailable.'
+            : 'Something went wrong. Please try again.';
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Row(
+              children: [
+                Icon(
+                  isOffline ? Icons.wifi_off_rounded : Icons.error_outline_rounded,
+                  color: Colors.white,
+                  size: 20,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    errText,
+                    style: GoogleFonts.inter(fontWeight: FontWeight.w600, fontSize: 13),
+                  ),
+                ),
+              ],
+            ),
+            backgroundColor: isOffline ? const Color(0xFFD97706) : AppConstants.posRed,
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
+      return ProductSyncGateResult.cancelled;
     }
-    count = status.pendingCount;
-    promptMessage = status.message;
-    pIds = status.pendingProductIds;
+
+    // 2. Check if product updates are required
+    if (status.syncRequired) {
+      count = status.pendingCount;
+      promptMessage = status.message;
+      pIds = status.pendingProductIds;
+
+      if (!context.mounted) return ProductSyncGateResult.cancelled;
+
+      final updated = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => ProductSyncRequiredDialog(
+          title: actionTitle,
+          pendingCount: count,
+          message: promptMessage,
+          pendingProductIds: pIds,
+        ),
+      );
+
+      if (updated == true && context.mounted) {
+        await showProductUpdateSuccessDialog(
+          context,
+          actionTitle: actionTitle,
+        );
+        return ProductSyncGateResult.synced;
+      }
+
+      return ProductSyncGateResult.cancelled;
+    }
+
+    // 3. Cash Register Status Validation from the same unified response
+    if (!status.isRegisterOpen) {
+      if (context.mounted) {
+        await RegisterClosedDialog.showSetupPrompt(context);
+      }
+      return ProductSyncGateResult.cancelled;
+    }
+
+    return ProductSyncGateResult.upToDate;
   }
 
   if (!context.mounted) return ProductSyncGateResult.cancelled;

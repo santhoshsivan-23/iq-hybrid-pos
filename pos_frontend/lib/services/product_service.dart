@@ -5,16 +5,21 @@ import '../constants/app_constants.dart';
 import '../models/category_model.dart';
 import '../models/product_model.dart';
 import 'auth_service.dart';
+import 'cash_float_service.dart';
 import 'terminal_service.dart';
 
 /// Result of checking whether this terminal has pending product updates
-/// recorded in `product_sync_tracking`.
+/// recorded in `product_sync_tracking` and validating the Cash Register status.
 class ProductSyncStatus {
   final bool syncRequired;
   final int pendingCount;
   final List<int> pendingProductIds;
   final String? message;
   final bool reachable;
+  final bool isRegisterOpen;
+  final String? registerStatus;
+  final Map<String, dynamic>? cashRegisterData;
+  final String? failureReason;
 
   const ProductSyncStatus({
     required this.syncRequired,
@@ -22,10 +27,26 @@ class ProductSyncStatus {
     this.pendingProductIds = const [],
     this.message,
     this.reachable = true,
+    this.isRegisterOpen = true,
+    this.registerStatus,
+    this.cashRegisterData,
+    this.failureReason,
   });
 
-  const ProductSyncStatus.notRequired({bool reachable = true})
-      : this(syncRequired: false, reachable: reachable);
+  const ProductSyncStatus.notRequired({
+    bool reachable = true,
+    bool isRegisterOpen = true,
+    String? registerStatus,
+    Map<String, dynamic>? cashRegisterData,
+    String? failureReason,
+  }) : this(
+          syncRequired: false,
+          reachable: reachable,
+          isRegisterOpen: isRegisterOpen,
+          registerStatus: registerStatus,
+          cashRegisterData: cashRegisterData,
+          failureReason: failureReason,
+        );
 }
 
 /// Thrown when an ordering or payment action detects updated products in the
@@ -230,11 +251,17 @@ class ProductService {
           .get(uri, headers: await _buildHeaders(terminalId: tid, businessId: effectiveBizId))
           .timeout(const Duration(seconds: 8));
       if (response.statusCode != 200) {
-        return const ProductSyncStatus.notRequired(reachable: false);
+        return const ProductSyncStatus.notRequired(
+          reachable: false,
+          failureReason: 'server_error',
+        );
       }
       final body = jsonDecode(response.body);
       if (body is! Map || body['success'] != true) {
-        return const ProductSyncStatus.notRequired(reachable: false);
+        return const ProductSyncStatus.notRequired(
+          reachable: false,
+          failureReason: 'server_error',
+        );
       }
 
       final rawIds = body['pending_product_ids'] as List<dynamic>? ?? const [];
@@ -245,16 +272,44 @@ class ProductService {
       final count = AppConstants.parseInt(body['pending_count'], ids.length);
       final required = body['sync_required'] == true || count > 0;
 
+      final cashReg = (body['cashRegister'] is Map ? body['cashRegister'] as Map : null) ??
+          (body['cash_register'] is Map ? body['cash_register'] as Map : null);
+
+      bool isRegOpen = true;
+      String? regStatus;
+      Map<String, dynamic>? cashRegisterData;
+      if (cashReg != null) {
+        cashRegisterData = Map<String, dynamic>.from(cashReg);
+        isRegOpen = cashRegisterData['isOpen'] == true ||
+            cashRegisterData['status']?.toString().toLowerCase() == 'open';
+        regStatus = cashRegisterData['status']?.toString() ?? (isRegOpen ? 'Open' : 'Closed');
+
+        // Automatically update locally stored Cash Register status using API response
+        CashFloatService.instance.updateRegisterStatusFromSync(cashRegisterData);
+      }
+
       return ProductSyncStatus(
         syncRequired: required,
         pendingCount: count,
         pendingProductIds: ids,
         message: body['message']?.toString(),
         reachable: true,
+        isRegisterOpen: isRegOpen,
+        registerStatus: regStatus,
+        cashRegisterData: cashRegisterData,
       );
     } catch (e) {
-      debugPrint('Product sync status check skipped: $e');
-      return const ProductSyncStatus.notRequired(reachable: false);
+      debugPrint('Product sync status check error: $e');
+      final isOffline = e.toString().toLowerCase().contains('socketexception') ||
+          e.toString().toLowerCase().contains('failed host lookup') ||
+          e.toString().toLowerCase().contains('connection refused') ||
+          e.toString().toLowerCase().contains('network is unreachable') ||
+          e.toString().toLowerCase().contains('timeout') ||
+          e.toString().toLowerCase().contains('clientexception');
+      return ProductSyncStatus.notRequired(
+        reachable: false,
+        failureReason: isOffline ? 'offline' : 'server_error',
+      );
     }
   }
 

@@ -15,6 +15,7 @@ import '../widgets/payment_method_dialog.dart';
 import '../widgets/receipt_preview_dialog.dart';
 import '../widgets/refund_dialog.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
+import '../widgets/product_sync_required_dialog.dart';
 
 // ══════════════════════════════════════════════════════
 //  SALES HISTORY SCREEN
@@ -319,6 +320,16 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     required double? customerCredits,
     required int orderId,
   }) async {
+    // Call GET /api/products/sync-status before Complete Order
+    final syncResult = await checkProductSyncBeforeProceeding(
+      context,
+      actionTitle: 'Complete Order',
+    );
+    if (syncResult == ProductSyncGateResult.synced ||
+        syncResult == ProductSyncGateResult.cancelled) {
+      return;
+    }
+
     final selection = await showPaymentMethodSelectionDialog(
       context,
       orderNumber: orderNum,

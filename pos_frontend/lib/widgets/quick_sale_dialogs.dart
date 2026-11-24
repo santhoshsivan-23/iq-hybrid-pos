@@ -117,10 +117,20 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
       final msg = err.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
       final isSync = msg.toLowerCase().contains('out of sync') ||
           msg.toLowerCase().contains('updated in the admin panel');
+      final isOffline = msg.toLowerCase().contains('socketexception') ||
+          msg.toLowerCase().contains('failed host lookup') ||
+          msg.toLowerCase().contains('connection refused') ||
+          msg.toLowerCase().contains('network is unreachable') ||
+          msg.toLowerCase().contains('timeout') ||
+          msg.toLowerCase().contains('clientexception');
       setState(() {
         _isLoading = false;
         _isSyncRequired = isSync;
-        _errorMessage = msg;
+        _errorMessage = isSync
+            ? msg
+            : (isOffline
+                ? 'Internet connection is unavailable.'
+                : 'Something went wrong. Please try again.');
       });
     }
   }
@@ -133,9 +143,13 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
         borderRadius: BorderRadius.circular(18),
       ),
       insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-      child: SizedBox(
-        width: 360,
-        height: 270,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(
+          minWidth: 340,
+          maxWidth: 380,
+          minHeight: 250,
+          maxHeight: 340,
+        ),
         child: _buildContent(),
       ),
     );
@@ -156,54 +170,60 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
     }
 
     if (_errorMessage != null) {
+      final isOffline = _errorMessage == 'Internet connection is unavailable.';
       return Padding(
         padding: const EdgeInsets.all(22),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
           children: [
             Row(
               children: [
                 Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: AppConstants.posRedLight,
+                    color: isOffline ? const Color(0xFFFEF3C7) : AppConstants.posRedLight,
                     borderRadius: BorderRadius.circular(8),
                   ),
-                  child: const Icon(
-                    Icons.error_outline_rounded,
-                    color: AppConstants.posRed,
+                  child: Icon(
+                    isOffline ? Icons.wifi_off_rounded : Icons.error_outline_rounded,
+                    color: isOffline ? const Color(0xFFD97706) : AppConstants.posRed,
                     size: 22,
                   ),
                 ),
                 const SizedBox(width: 12),
-                Text(
-                  'Place Order',
-                  style: GoogleFonts.inter(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 16,
-                    color: AppConstants.posRed,
+                Expanded(
+                  child: Text(
+                    isOffline ? 'Connection Error' : 'Place Order',
+                    style: GoogleFonts.inter(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 16,
+                      color: isOffline ? const Color(0xFFD97706) : AppConstants.posRed,
+                    ),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 16),
             Text(
               _errorMessage!,
               style: GoogleFonts.inter(
                 fontSize: 13.5,
                 fontWeight: FontWeight.w600,
-                color: AppConstants.posRed,
+                color: isOffline ? const Color(0xFF92400E) : AppConstants.posRed,
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             Text(
-              'Could not proceed with placing order. Tap Retry to try again.',
+              isOffline
+                  ? 'Please check your network connection and try again.'
+                  : 'Could not proceed with placing order. Tap Retry to try again.',
               style: GoogleFonts.inter(
                 fontSize: 12,
                 color: AppConstants.posTextMedium,
               ),
             ),
-            const Spacer(),
+            const SizedBox(height: 20),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
@@ -529,10 +549,20 @@ class _QuickSalePendingOrderDialogState
         final msg = res['message']?.toString() ?? '';
         final isSync = msg.toLowerCase().contains('out of sync') ||
             msg.toLowerCase().contains('updated in the admin panel');
+        final isOffline = msg.toLowerCase().contains('socketexception') ||
+            msg.toLowerCase().contains('failed host lookup') ||
+            msg.toLowerCase().contains('connection refused') ||
+            msg.toLowerCase().contains('network is unreachable') ||
+            msg.toLowerCase().contains('timeout') ||
+            msg.toLowerCase().contains('clientexception');
         setState(() {
           _isLoading = false;
           _isSyncRequired = isSync;
-          _errorMessage = msg.isNotEmpty ? msg : 'Failed to save order as pending.';
+          _errorMessage = isSync
+              ? msg
+              : (isOffline
+                  ? 'Internet connection is unavailable.'
+                  : (msg.isNotEmpty ? msg : 'Something went wrong. Please try again.'));
         });
       }
     } on ProductSyncRequiredException catch (e) {
@@ -548,10 +578,20 @@ class _QuickSalePendingOrderDialogState
       final msg = err.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
       final isSync = msg.toLowerCase().contains('out of sync') ||
           msg.toLowerCase().contains('updated in the admin panel');
+      final isOffline = msg.toLowerCase().contains('socketexception') ||
+          msg.toLowerCase().contains('failed host lookup') ||
+          msg.toLowerCase().contains('connection refused') ||
+          msg.toLowerCase().contains('network is unreachable') ||
+          msg.toLowerCase().contains('timeout') ||
+          msg.toLowerCase().contains('clientexception');
       setState(() {
         _isLoading = false;
         _isSyncRequired = isSync;
-        _errorMessage = msg;
+        _errorMessage = isSync
+            ? msg
+            : (isOffline
+                ? 'Internet connection is unavailable.'
+                : 'Something went wrong. Please try again.');
       });
     }
   }
@@ -564,9 +604,13 @@ class _QuickSalePendingOrderDialogState
         borderRadius: BorderRadius.circular(18),
       ),
       insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-      child: SizedBox(
-        width: 380,
-        height: 280,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(
+          minWidth: 340,
+          maxWidth: 390,
+          minHeight: 250,
+          maxHeight: 340,
+        ),
         child: _buildContent(),
       ),
     );
@@ -587,54 +631,60 @@ class _QuickSalePendingOrderDialogState
     }
 
     if (_errorMessage != null) {
+      final isOffline = _errorMessage == 'Internet connection is unavailable.';
       return Padding(
         padding: const EdgeInsets.all(22),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
           children: [
             Row(
               children: [
                 Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: AppConstants.posRedLight,
+                    color: isOffline ? const Color(0xFFFEF3C7) : AppConstants.posRedLight,
                     borderRadius: BorderRadius.circular(8),
                   ),
-                  child: const Icon(
-                    Icons.error_outline_rounded,
-                    color: AppConstants.posRed,
+                  child: Icon(
+                    isOffline ? Icons.wifi_off_rounded : Icons.error_outline_rounded,
+                    color: isOffline ? const Color(0xFFD97706) : AppConstants.posRed,
                     size: 22,
                   ),
                 ),
                 const SizedBox(width: 12),
-                Text(
-                  'Pending Order Error',
-                  style: GoogleFonts.inter(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 16,
-                    color: AppConstants.posRed,
+                Expanded(
+                  child: Text(
+                    isOffline ? 'Connection Error' : 'Pending Order Error',
+                    style: GoogleFonts.inter(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 16,
+                      color: isOffline ? const Color(0xFFD97706) : AppConstants.posRed,
+                    ),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 16),
             Text(
               _errorMessage!,
               style: GoogleFonts.inter(
                 fontSize: 13.5,
                 fontWeight: FontWeight.w600,
-                color: AppConstants.posRed,
+                color: isOffline ? const Color(0xFF92400E) : AppConstants.posRed,
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             Text(
-              'Could not save order as pending. Tap Retry to try again.',
+              isOffline
+                  ? 'Please check your network connection and try again.'
+                  : 'Could not save order as pending. Tap Retry to try again.',
               style: GoogleFonts.inter(
                 fontSize: 12,
                 color: AppConstants.posTextMedium,
               ),
             ),
-            const Spacer(),
+            const SizedBox(height: 20),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [

@@ -1361,16 +1361,63 @@ async function getProductSyncStatus(req, res) {
     }
 
     const status = await getPendingSyncForTerminal(tid, explicitBizId);
+    const effectiveBizId = status.business_id || explicitBizId;
+
+    // Optimized Cash Register status query using idx_business_status (business_id, status)
+    let cashRegister = {
+      isOpen: false,
+      status: 'Closed',
+      shiftId: null,
+    };
+
+    if (effectiveBizId) {
+      const [shifts] = await db.execute(
+        `SELECT id, shift_number, status, terminal_id,
+                terminal_name, terminal_type, opened_at,
+                opening_float, total_cash_sales, expected_cash
+         FROM cash_shifts
+         WHERE business_id = ?
+           AND status = 'Open'
+         ORDER BY opened_at DESC
+         LIMIT 1`,
+        [effectiveBizId]
+      );
+      if (shifts.length > 0) {
+        const s = shifts[0];
+        cashRegister = {
+          isOpen: true,
+          status: 'Open',
+          shiftId: s.id,
+          shiftNumber: s.shift_number,
+          terminalId: s.terminal_id,
+          terminalName: s.terminal_name,
+          terminalType: s.terminal_type,
+          openedAt: s.opened_at,
+          openingFloat: parseFloat(s.opening_float) || 0,
+          totalCashSales: parseFloat(s.total_cash_sales) || 0,
+          expectedCash: parseFloat(s.expected_cash) || 0,
+        };
+      }
+    }
+
     return res.status(200).json({
       success: true,
       terminal_id: tid,
-      business_id: status.business_id || explicitBizId,
+      business_id: effectiveBizId,
       sync_required: status.sync_required,
       pending_count: status.pending_count,
       pending_product_ids: status.pending_product_ids,
       message: status.sync_required
         ? 'Some products have been updated in the Admin Panel. Please synchronize the latest product information before proceeding.'
         : 'Products are up to date.',
+      productSyncStatus: {
+        status: 'success',
+        sync_required: status.sync_required,
+        pending_count: status.pending_count,
+        pending_product_ids: status.pending_product_ids,
+      },
+      cashRegister: cashRegister,
+      cash_register: cashRegister,
     });
   } catch (error) {
     console.error('getProductSyncStatus error:', error);

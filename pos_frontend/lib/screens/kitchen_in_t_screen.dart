@@ -13,6 +13,7 @@ import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
 import '../widgets/payment_method_dialog.dart';
+import '../widgets/product_sync_required_dialog.dart';
 import '../widgets/receipt_preview_dialog.dart';
 import 'kitchen_mode_screen.dart';
 import 'ods_screen.dart';
@@ -219,7 +220,13 @@ class KitchenInTScreenState extends State<KitchenInTScreen> {
   Future<void> _moveToKitchen(Map<String, dynamic> order) async {
     final orderId = AppConstants.parseInt(order['id']);
     if (_busyIds.contains(orderId)) return;
-    if (!RegisterClosedDialog.checkCanTransact(context: context)) {
+
+    final syncResult = await checkProductSyncBeforeProceeding(
+      context,
+      actionTitle: 'Kitchen In',
+    );
+    if (syncResult == ProductSyncGateResult.synced ||
+        syncResult == ProductSyncGateResult.cancelled) {
       return;
     }
     setState(() => _busyIds.add(orderId));
@@ -286,6 +293,16 @@ class KitchenInTScreenState extends State<KitchenInTScreen> {
   Future<void> _completeOrder(Map<String, dynamic> order) async {
     final orderId = AppConstants.parseInt(order['id']);
     if (_busyIds.contains(orderId)) return;
+
+    // Call GET /api/products/sync-status before Complete Order
+    final syncResult = await checkProductSyncBeforeProceeding(
+      context,
+      actionTitle: 'Complete Order',
+    );
+    if (syncResult == ProductSyncGateResult.synced ||
+        syncResult == ProductSyncGateResult.cancelled) {
+      return;
+    }
 
     final orderNum = order['order_number'] as String?;
     final grandTotal = AppConstants.parseDouble(order['grand_total']);

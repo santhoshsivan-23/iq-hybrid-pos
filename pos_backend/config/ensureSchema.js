@@ -1173,6 +1173,11 @@ async function ensureCashFloatSchema() {
       );
       await ensureIndex('order_refunds', 'idx_refunds_cash_shift', 'cash_shift_id');
     }
+
+    // 5. Ensure composite index for fast Open Cash Register lookup
+    if (await tableExists('cash_shifts')) {
+      await ensureIndex('cash_shifts', 'idx_business_status', 'business_id, status');
+    }
   } catch (error) {
     console.error('⚠️  ensureCashFloatSchema failed:', error.message);
   }

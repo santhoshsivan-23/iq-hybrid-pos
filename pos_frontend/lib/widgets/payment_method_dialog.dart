@@ -281,12 +281,22 @@ class _PaymentMethodSelectionDialogState
         final msg = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
         final isSync = msg.toLowerCase().contains('out of sync') ||
             msg.toLowerCase().contains('updated in the admin panel');
+        final isOffline = msg.toLowerCase().contains('socketexception') ||
+            msg.toLowerCase().contains('failed host lookup') ||
+            msg.toLowerCase().contains('connection refused') ||
+            msg.toLowerCase().contains('network is unreachable') ||
+            msg.toLowerCase().contains('timeout') ||
+            msg.toLowerCase().contains('clientexception');
         setState(() {
           _methods = const [];
           _selectedName = null;
           _isLoading = false;
           _isSyncRequired = isSync;
-          _errorMessage = msg;
+          _errorMessage = isSync
+              ? msg
+              : (isOffline
+                  ? 'Internet connection is unavailable.'
+                  : 'Something went wrong. Please try again.');
         });
         return;
       }
@@ -317,12 +327,20 @@ class _PaymentMethodSelectionDialogState
       if (!mounted) return;
       _applyMethods(list);
     } else {
+      final msg = res['message']?.toString() ?? '';
+      final isOffline = msg.toLowerCase().contains('socketexception') ||
+          msg.toLowerCase().contains('failed host lookup') ||
+          msg.toLowerCase().contains('connection refused') ||
+          msg.toLowerCase().contains('network is unreachable') ||
+          msg.toLowerCase().contains('timeout') ||
+          msg.toLowerCase().contains('clientexception');
       setState(() {
         _methods = const [];
         _selectedName = null;
         _isLoading = false;
-        _errorMessage = res['message']?.toString() ??
-            'Failed to load payment types from Admin Panel.';
+        _errorMessage = isOffline
+            ? 'Internet connection is unavailable.'
+            : 'Something went wrong. Please try again.';
       });
     }
   }
@@ -797,27 +815,38 @@ class _PaymentMethodSelectionDialogState
     }
 
     if (_errorMessage != null) {
+      final isOffline = _errorMessage == 'Internet connection is unavailable.';
       return Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-          color: const Color(0xFFFEF2F2),
+          color: isOffline ? const Color(0xFFFEF3C7) : const Color(0xFFFEF2F2),
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: const Color(0xFFFECACA)),
+          border: Border.all(
+            color: isOffline ? const Color(0xFFFDE68A) : const Color(0xFFFECACA),
+          ),
         ),
         child: Column(
           children: [
             Icon(
-              _isSyncRequired ? Icons.sync_rounded : Icons.wifi_off_rounded,
-              color: _isSyncRequired ? AppConstants.posGreen : const Color(0xFFDC2626),
+              _isSyncRequired
+                  ? Icons.sync_rounded
+                  : (isOffline ? Icons.wifi_off_rounded : Icons.error_outline_rounded),
+              color: _isSyncRequired
+                  ? AppConstants.posGreen
+                  : (isOffline ? const Color(0xFFD97706) : const Color(0xFFDC2626)),
               size: 28,
             ),
             const SizedBox(height: 10),
             Text(
-              _isSyncRequired ? 'Product Update Required' : 'Could Not Load Payment Types',
+              _isSyncRequired
+                  ? 'Product Update Required'
+                  : (isOffline ? 'Connection Error' : 'Could Not Load Payment Types'),
               style: GoogleFonts.inter(
                 fontSize: 14,
                 fontWeight: FontWeight.w700,
-                color: _isSyncRequired ? AppConstants.posTextDark : const Color(0xFF991B1B),
+                color: _isSyncRequired
+                    ? AppConstants.posTextDark
+                    : (isOffline ? const Color(0xFF92400E) : const Color(0xFF991B1B)),
               ),
             ),
             const SizedBox(height: 6),
@@ -826,7 +855,9 @@ class _PaymentMethodSelectionDialogState
               textAlign: TextAlign.center,
               style: GoogleFonts.inter(
                 fontSize: 12.5,
-                color: _isSyncRequired ? AppConstants.posTextMedium : const Color(0xFFB91C1C),
+                color: _isSyncRequired
+                    ? AppConstants.posTextMedium
+                    : (isOffline ? const Color(0xFF78350F) : const Color(0xFFB91C1C)),
               ),
             ),
             const SizedBox(height: 12),
