@@ -10,6 +10,23 @@ import 'settings_service.dart';
 import 'socket_service.dart';
 import 'terminal_service.dart';
 
+/// Result of fetching active shift distinguishing network/offline status from register state.
+class CurrentShiftResult {
+  final bool requestSucceeded;
+  final bool isOffline;
+  final bool isOpen;
+  final CashShiftModel? shift;
+  final String? errorMessage;
+
+  const CurrentShiftResult({
+    required this.requestSucceeded,
+    this.isOffline = false,
+    required this.isOpen,
+    this.shift,
+    this.errorMessage,
+  });
+}
+
 /// State and API coordinator for physical cash drawer & cash register shifts.
 class CashFloatService {
   CashFloatService._() {
@@ -146,8 +163,9 @@ class CashFloatService {
     }
   }
 
-  /// Fetches enriched active shift with dynamically calculated live figures.
-  Future<CashShiftModel?> fetchCurrentShift() async {
+  /// Fetches enriched active shift with dynamically calculated live figures,
+  /// reporting whether the request succeeded and distinguishing network/offline errors.
+  Future<CurrentShiftResult> fetchCurrentShiftWithStatus() async {
     try {
       final headers = await _headers();
       final bizId = await _resolveBusinessId();
@@ -156,33 +174,77 @@ class CashFloatService {
 
       final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 10));
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        return currentShift.value;
+        return CurrentShiftResult(
+          requestSucceeded: false,
+          isOffline: false,
+          isOpen: isOpen.value,
+          shift: currentShift.value,
+          errorMessage: 'Server returned HTTP ${res.statusCode}',
+        );
       }
 
       final decoded = jsonDecode(res.body);
-      if (decoded is! Map<String, dynamic>) {
-        return currentShift.value;
+      if (decoded is! Map<String, dynamic> || decoded['success'] != true) {
+        return CurrentShiftResult(
+          requestSucceeded: false,
+          isOffline: false,
+          isOpen: isOpen.value,
+          shift: currentShift.value,
+          errorMessage: decoded is Map ? decoded['message']?.toString() : 'Invalid response',
+        );
       }
 
-      if (decoded['success'] == true) {
-        if (decoded['isOpen'] == true && decoded['shift'] != null) {
-          final shift = CashShiftModel.fromJson(Map<String, dynamic>.from(decoded['shift'] as Map));
-          currentShift.value = shift;
-          isOpen.value = true;
-          return shift;
-        }
-        if (decoded['isOpen'] == false) {
-          currentShift.value = null;
-          isOpen.value = false;
-          return null;
-        }
+      if (decoded['isOpen'] == true && decoded['shift'] != null) {
+        final shift = CashShiftModel.fromJson(Map<String, dynamic>.from(decoded['shift'] as Map));
+        currentShift.value = shift;
+        isOpen.value = true;
+        return CurrentShiftResult(
+          requestSucceeded: true,
+          isOpen: true,
+          shift: shift,
+        );
       }
 
-      return currentShift.value;
+      if (decoded['isOpen'] == false) {
+        currentShift.value = null;
+        isOpen.value = false;
+        return const CurrentShiftResult(
+          requestSucceeded: true,
+          isOpen: false,
+          shift: null,
+        );
+      }
+
+      return CurrentShiftResult(
+        requestSucceeded: true,
+        isOpen: isOpen.value,
+        shift: currentShift.value,
+      );
     } catch (e) {
       debugPrint('[CashFloatService] fetchCurrentShift error: $e');
-      return currentShift.value;
+      final errStr = e.toString().toLowerCase();
+      final isOffline = errStr.contains('socketexception') ||
+          errStr.contains('failed host lookup') ||
+          errStr.contains('connection refused') ||
+          errStr.contains('network is unreachable') ||
+          errStr.contains('clientexception') ||
+          errStr.contains('timeout');
+      return CurrentShiftResult(
+        requestSucceeded: false,
+        isOffline: isOffline,
+        isOpen: isOpen.value,
+        shift: currentShift.value,
+        errorMessage: isOffline
+            ? 'No Internet Connection'
+            : 'Unable to reach server. Please try again.',
+      );
     }
+  }
+
+  /// Fetches enriched active shift with dynamically calculated live figures.
+  Future<CashShiftModel?> fetchCurrentShift() async {
+    final res = await fetchCurrentShiftWithStatus();
+    return res.shift;
   }
 
   /// Opens a new cash register shift on the Primary Terminal.

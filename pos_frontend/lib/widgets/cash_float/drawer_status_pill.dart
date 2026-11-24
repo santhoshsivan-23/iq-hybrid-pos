@@ -26,23 +26,51 @@ class DrawerStatusPill extends StatelessWidget {
     CashShiftModel? shift,
     bool? isPrimary,
   }) async {
-    CashShiftModel? latestShift;
-    try {
-      latestShift = await CashFloatService.instance.fetchCurrentShift();
-    } catch (e) {
-      debugPrint('[DrawerStatusPill] Error fetching latest shift: $e');
-      latestShift = shift ?? CashFloatService.instance.currentShift.value;
-    }
+    final result = await CashFloatService.instance.fetchCurrentShiftWithStatus();
 
     if (!context.mounted) return;
 
-    final resolvedPrimary =
-        isPrimary ?? (TerminalService.instance.current?.isPrimary ?? false);
+    // 1. If API request failed due to connectivity / network issues:
+    if (!result.requestSucceeded) {
+      final msg = result.isOffline
+          ? 'No Internet Connection. Please check your network connection.'
+          : 'Something went wrong. Please try again.';
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              Icon(
+                result.isOffline ? Icons.wifi_off_rounded : Icons.error_outline_rounded,
+                color: Colors.white,
+                size: 20,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  msg,
+                  style: GoogleFonts.inter(fontWeight: FontWeight.w600, fontSize: 13),
+                ),
+              ),
+            ],
+          ),
+          backgroundColor: result.isOffline ? const Color(0xFFD97706) : AppConstants.posRed,
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 4),
+        ),
+      );
+      return;
+    }
 
-    if (latestShift == null || !CashFloatService.instance.isOpen.value) {
+    // 2. Only show "Please Open the Register" when API responds and confirms register is closed:
+    if (!result.isOpen || result.shift == null) {
       RegisterClosedDialog.showSetupPrompt(context);
       return;
     }
+
+    // 3. Register is Open and latest data received:
+    final resolvedPrimary =
+        isPrimary ?? (TerminalService.instance.current?.isPrimary ?? false);
 
     showModalBottomSheet(
       context: context,
@@ -50,7 +78,7 @@ class DrawerStatusPill extends StatelessWidget {
       isScrollControlled: true,
       builder: (ctx) => _DrawerActionSheet(
         parentContext: context,
-        initialShift: latestShift!,
+        initialShift: result.shift!,
         isPrimary: resolvedPrimary,
       ),
     );

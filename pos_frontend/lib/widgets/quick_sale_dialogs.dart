@@ -145,10 +145,8 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
       insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
       child: ConstrainedBox(
         constraints: const BoxConstraints(
-          minWidth: 340,
+          minWidth: 320,
           maxWidth: 380,
-          minHeight: 250,
-          maxHeight: 340,
         ),
         child: _buildContent(),
       ),
@@ -157,13 +155,16 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
 
   Widget _buildContent() {
     if (_isLoading) {
-      return const Center(
-        child: SizedBox(
-          width: 38,
-          height: 38,
-          child: CircularProgressIndicator(
-            strokeWidth: 3,
-            color: AppConstants.posGreen,
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 48),
+        child: Center(
+          child: SizedBox(
+            width: 36,
+            height: 36,
+            child: CircularProgressIndicator(
+              strokeWidth: 3,
+              color: AppConstants.posGreen,
+            ),
           ),
         ),
       );
@@ -284,6 +285,7 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
@@ -420,16 +422,22 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
             ),
           ),
 
-          const Spacer(),
+          const SizedBox(height: 14),
           Align(
             alignment: Alignment.centerRight,
             child: TextButton(
               onPressed: () => Navigator.pop(context, null),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
               child: Text(
                 'Cancel',
                 style: GoogleFonts.inter(
                   color: AppConstants.posTextMedium,
                   fontWeight: FontWeight.w600,
+                  fontSize: 13,
                 ),
               ),
             ),

@@ -173,8 +173,41 @@ class _MainScreenState extends State<MainScreen> {
       return;
     }
 
-    final activeShift = CashFloatService.instance.currentShift.value;
-    if (activeShift == null) {
+    final result = await CashFloatService.instance.fetchCurrentShiftWithStatus();
+    if (!mounted) return;
+
+    if (!result.requestSucceeded) {
+      final msg = result.isOffline
+          ? 'No Internet Connection. Please check your network connection.'
+          : 'Something went wrong. Please try again.';
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              Icon(
+                result.isOffline ? Icons.wifi_off_rounded : Icons.error_outline_rounded,
+                color: Colors.white,
+                size: 20,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  msg,
+                  style: GoogleFonts.inter(fontWeight: FontWeight.w600, fontSize: 13),
+                ),
+              ),
+            ],
+          ),
+          backgroundColor: result.isOffline ? const Color(0xFFD97706) : AppConstants.posRed,
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 4),
+        ),
+      );
+      return;
+    }
+
+    if (!result.isOpen || result.shift == null) {
       await RegisterClosedDialog.showSetupPrompt(context);
       return;
     }

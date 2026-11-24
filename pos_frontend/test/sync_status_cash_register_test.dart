@@ -11,8 +11,10 @@ import 'package:flutter_frontend/models/terminal_model.dart';
 import 'package:flutter_frontend/services/cash_float_service.dart';
 import 'package:flutter_frontend/services/product_service.dart';
 import 'package:flutter_frontend/services/terminal_service.dart';
+import 'package:flutter_frontend/widgets/cash_float/drawer_status_pill.dart';
 import 'package:flutter_frontend/widgets/cash_float/register_closed_dialog.dart';
 import 'package:flutter_frontend/widgets/product_sync_required_dialog.dart';
+import 'package:flutter_frontend/widgets/quick_sale_dialogs.dart';
 import 'package:flutter_frontend/widgets/sidebar_widget.dart';
 
 void main() {
@@ -302,5 +304,93 @@ void main() {
     // Should find 'Open'
     expect(find.text('Open'), findsOneWidget);
     expect(find.textContaining('₹'), findsNothing);
+  });
+
+  testWidgets('DrawerStatusPill.openMenu when offline shows No Internet snackbar and NOT register setup dialog', (tester) async {
+    CashFloatService.instance.client = MockClient((request) async {
+      throw http.ClientException('Network unreachable');
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) {
+              return ElevatedButton(
+                onPressed: () => DrawerStatusPill.openMenu(context),
+                child: const Text('Open Drawer Menu'),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open Drawer Menu'));
+    await tester.pumpAndSettle();
+
+    // Must show offline snackbar
+    expect(find.text('No Internet Connection. Please check your network connection.'), findsOneWidget);
+    // Must NOT show CashRegisterSetupDialog or "Please Open the Register" popup
+    expect(find.byType(CashRegisterSetupDialog), findsNothing);
+    expect(find.text('Cash Register Closed'), findsNothing);
+  });
+
+  testWidgets('DrawerStatusPill.openMenu when API confirms register closed shows register setup dialog', (tester) async {
+    CashFloatService.instance.client = MockClient((request) async {
+      return http.Response(
+        jsonEncode({
+          'success': true,
+          'isOpen': false,
+          'shift': null,
+        }),
+        200,
+      );
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) {
+              return ElevatedButton(
+                onPressed: () => DrawerStatusPill.openMenu(context),
+                child: const Text('Open Drawer Menu'),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open Drawer Menu'));
+    await tester.pumpAndSettle();
+
+    // Must show setup prompt dialog
+    expect(find.byType(CashRegisterSetupDialog), findsOneWidget);
+    expect(find.text('Cash Register Closed'), findsOneWidget);
+  });
+
+  testWidgets('QuickSalePlaceOrderDialog layout is compact without extra empty space', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: QuickSalePlaceOrderDialog(
+            grandTotal: 150.0,
+            onPreCheck: () async {},
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    // Verify dialog renders Pending and Complete order action buttons
+    expect(find.text('Pending Order'), findsOneWidget);
+    expect(find.text('Complete Order'), findsOneWidget);
+    expect(find.text('Cancel'), findsOneWidget);
+
+    // Verify there is no Spacer widget in the dialog column
+    expect(find.descendant(of: find.byType(QuickSalePlaceOrderDialog), matching: find.byType(Spacer)), findsNothing);
   });
 }
