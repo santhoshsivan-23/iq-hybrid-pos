@@ -23,6 +23,7 @@ void main() {
   });
 
   tearDown(() async {
+    BusinessModuleService.instance.client = http.Client();
     await BusinessDetailsSqlite.instance.clearAll();
     await BusinessDetailsSqlite.instance.closeForTesting();
     BusinessDetailsSqlite.directoryOverride = null;
@@ -321,6 +322,212 @@ void main() {
       expect(notifications, equals(1));
       expect(BusinessModuleService.instance.isDineInEnabled(), isTrue);
       expect(BusinessModuleService.instance.isBarcodeEnabled(), isTrue);
+    });
+  });
+
+  group('Offline Module Preservation & Real Disk Persistence Tests', () {
+    test('Persists full module and license fields to disk SQLite across close and reopen', () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('auth_token', 'mock_jwt_token_123');
+
+      BusinessModuleService.instance.client = MockClient((request) async {
+        if (request.url.path.endsWith('/api/account/modules')) {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'expiration_date': '2030-12-31',
+              'license_days_remaining': 1200,
+              'is_license_expired': false,
+              'business': {
+                'business_id': '001',
+                'company_name': 'Disk Persisted Bistro',
+                'status': 'Active',
+              },
+              'effective_modules': {
+                'module_dine_in': true,
+                'module_quick_sale': true,
+                'module_analytics_dashboard': true,
+                'module_printers': true,
+                'module_barcode': true,
+                'module_email_configuration': true,
+                'module_stock_management': true,
+                'module_smart_ordering': true,
+              },
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        return http.Response('Not found', 404);
+      });
+
+      await BusinessModuleService.instance.refreshFromBackend('001');
+
+      // Simulate full cold app restart: close SQLite (clears _memoryFallback) and reset service
+      await BusinessDetailsSqlite.instance.closeForTesting();
+      BusinessModuleService.instance.resetToDefault();
+
+      // Now offline (network throws SocketException)
+      BusinessModuleService.instance.client = MockClient((_) async {
+        throw const SocketException('No internet connection');
+      });
+
+      final restored =
+          await BusinessModuleService.instance.initializeForSession('001');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(restored.companyName, equals('Disk Persisted Bistro'));
+      expect(restored.licenseDaysRemaining, equals(1200));
+      expect(restored.isLicenseExpired, isFalse);
+      expect(BusinessModuleService.instance.isDineInEnabled(), isTrue);
+      expect(BusinessModuleService.instance.isQuickSaleEnabled(), isTrue);
+      expect(BusinessModuleService.instance.isAnalyticsEnabled(), isTrue);
+      expect(BusinessModuleService.instance.isPrintersEnabled(), isTrue);
+      expect(BusinessModuleService.instance.isBarcodeEnabled(), isTrue);
+      expect(BusinessModuleService.instance.isEmailConfigEnabled(), isTrue);
+      expect(BusinessModuleService.instance.isStockManagementEnabled(), isTrue);
+      expect(BusinessModuleService.instance.isSmartOrderingEnabled(), isTrue);
+    });
+
+    test('Retains existing SQLite module configuration when /api/account/modules fails offline or returns errors', () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('auth_token', 'mock_jwt_token_123');
+
+      final initial = BusinessModuleConfig(
+        businessId: '001',
+        companyName: 'Saved Restaurant',
+        moduleDineIn: true,
+        moduleQuickSale: true,
+        moduleAnalyticsDashboard: true,
+        modulePrinters: true,
+        moduleBarcode: false,
+        moduleEmailConfiguration: true,
+        moduleStockManagement: true,
+        moduleSmartOrdering: true,
+        updatedAt: DateTime.now(),
+      );
+      await BusinessDetailsSqlite.instance.upsertBusinessDetails(initial);
+      await BusinessModuleService.instance.initializeForSession('001');
+
+      // 1. Network error (SocketException)
+      BusinessModuleService.instance.client = MockClient((_) async {
+        throw const SocketException('Network unreachable');
+      });
+      final netRes = await BusinessModuleService.instance.refreshFromBackend('001');
+      expect(netRes, isNull);
+
+      // 2. HTTP 500 server error
+      BusinessModuleService.instance.client = MockClient((_) async {
+        return http.Response('{"success": false, "message": "Server error"}', 500);
+      });
+      final serverRes = await BusinessModuleService.instance.refreshFromBackend('001');
+      expect(serverRes, isNull);
+
+      // 3. Invalid / empty 200 payload
+      BusinessModuleService.instance.client = MockClient((_) async {
+        return http.Response('{"success": true}', 200);
+      });
+      final invalidRes = await BusinessModuleService.instance.refreshFromBackend('001');
+      expect(invalidRes, isNull);
+
+      // 4. Malformed JSON
+      BusinessModuleService.instance.client = MockClient((_) async {
+        return http.Response('not-json', 200);
+      });
+      final badJsonRes = await BusinessModuleService.instance.refreshFromBackend('001');
+      expect(badJsonRes, isNull);
+
+      // Verify SQLite & active notifier still have exact saved modules untouched
+      await BusinessDetailsSqlite.instance.closeForTesting();
+      final inSqlite =
+          await BusinessDetailsSqlite.instance.getBusinessDetails('001');
+      expect(inSqlite, isNotNull);
+      expect(inSqlite!.isDineInEnabled, isTrue);
+      expect(inSqlite.isAnalyticsEnabled, isTrue);
+      expect(inSqlite.isPrintersEnabled, isTrue);
+      expect(inSqlite.isBarcodeEnabled, isFalse);
+      expect(inSqlite.isEmailConfigEnabled, isTrue);
+      expect(inSqlite.isStockManagementEnabled, isTrue);
+      expect(inSqlite.isSmartOrderingEnabled, isTrue);
+      expect(BusinessModuleService.instance.isDineInEnabled(), isTrue);
+      expect(BusinessModuleService.instance.isStockManagementEnabled(), isTrue);
+    });
+
+    test('Preserves existing module flags when API returns business metadata without effective_modules, and updates when valid effective_modules arrive', () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('auth_token', 'mock_jwt_token_123');
+
+      final initial = BusinessModuleConfig(
+        businessId: '001',
+        companyName: 'Saved Restaurant',
+        moduleDineIn: true,
+        modulePrinters: true,
+        moduleSmartOrdering: true,
+        updatedAt: DateTime.now(),
+      );
+      await BusinessDetailsSqlite.instance.upsertBusinessDetails(initial);
+
+      // Partial response without effective_modules should preserve existing module flags
+      BusinessModuleService.instance.client = MockClient((request) async {
+        if (request.url.path.endsWith('/api/account/modules')) {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'expiration_date': '2031-01-01',
+              'business': {
+                'business_id': '001',
+                'company_name': 'Saved Restaurant',
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('Not found', 404);
+      });
+
+      final partialRes = await BusinessModuleService.instance.refreshFromBackend('001');
+      expect(partialRes, isNotNull);
+      expect(partialRes!.isDineInEnabled, isTrue);
+      expect(partialRes.isPrintersEnabled, isTrue);
+      expect(partialRes.isSmartOrderingEnabled, isTrue);
+      expect(partialRes.expirationDate, equals('2031-01-01'));
+
+      // Valid response with updated effective_modules replaces SQLite module config
+      BusinessModuleService.instance.client = MockClient((request) async {
+        if (request.url.path.endsWith('/api/account/modules')) {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'business': {
+                'business_id': '001',
+                'company_name': 'Saved Restaurant',
+              },
+              'effective_modules': {
+                'module_dine_in': false,
+                'module_quick_sale': true,
+                'module_analytics_dashboard': true,
+                'module_printers': false,
+                'module_barcode': true,
+                'module_email_configuration': false,
+                'module_stock_management': false,
+                'module_smart_ordering': false,
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('Not found', 404);
+      });
+
+      final updatedRes = await BusinessModuleService.instance.refreshFromBackend('001');
+      expect(updatedRes, isNotNull);
+
+      await BusinessDetailsSqlite.instance.closeForTesting();
+      final fromDisk = await BusinessDetailsSqlite.instance.getBusinessDetails('001');
+      expect(fromDisk!.isDineInEnabled, isFalse);
+      expect(fromDisk.isAnalyticsEnabled, isTrue);
+      expect(fromDisk.isBarcodeEnabled, isTrue);
+      expect(fromDisk.isPrintersEnabled, isFalse);
     });
   });
 }

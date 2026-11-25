@@ -115,7 +115,15 @@ class _AppRestartLoadingScreenState extends State<AppRestartLoadingScreen> {
             refreshedConfig = await BusinessModuleService.instance.refreshFromBackend(businessId).timeout(const Duration(seconds: 5));
           } catch (e) {
             debugPrint('[AppRestart] refreshFromBackend warning: $e');
-            refreshedConfig = await BusinessModuleService.instance.initializeForSession(businessId);
+          }
+          if (refreshedConfig == null) {
+            final savedConfig = await BusinessDetailsSqlite.instance.getBusinessDetails(businessId);
+            if (savedConfig != null) {
+              BusinessModuleService.instance.configNotifier.value = savedConfig;
+              refreshedConfig = savedConfig;
+            } else {
+              refreshedConfig = await BusinessModuleService.instance.initializeForSession(businessId);
+            }
           }
 
           // Immediately after this existing POS Modules API call, add one Settings API call

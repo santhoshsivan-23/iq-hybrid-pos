@@ -20,7 +20,7 @@ class BusinessDetailsSqlite {
   bool _opened = false;
 
   static const String _fileName = 'pos_business_details.db';
-  static const int _schemaVersion = 1;
+  static const int _schemaVersion = 2;
 
   /// Temporary directory override for unit and integration testing.
   @visibleForTesting
@@ -56,9 +56,7 @@ class BusinessDetailsSqlite {
           version: _schemaVersion,
           onCreate: (db, version) => _createSchema(db),
           onOpen: (db) => _ensureColumns(db),
-          onUpgrade: (db, oldVersion, newVersion) async {
-            // Future schema migrations
-          },
+          onUpgrade: (db, oldVersion, newVersion) => _ensureColumns(db),
         ),
       );
     } catch (e) {
@@ -101,6 +99,8 @@ class BusinessDetailsSqlite {
         module_stock_management INTEGER NOT NULL DEFAULT 0,
         module_smart_ordering INTEGER NOT NULL DEFAULT 0,
         expiration_date TEXT,
+        license_days_remaining INTEGER,
+        is_license_expired INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL
       )
     ''');
@@ -127,6 +127,12 @@ class BusinessDetailsSqlite {
       }
       if (!columns.contains('expiration_date')) {
         await db.execute('ALTER TABLE business_details ADD COLUMN expiration_date TEXT');
+      }
+      if (!columns.contains('license_days_remaining')) {
+        await db.execute('ALTER TABLE business_details ADD COLUMN license_days_remaining INTEGER');
+      }
+      if (!columns.contains('is_license_expired')) {
+        await db.execute('ALTER TABLE business_details ADD COLUMN is_license_expired INTEGER NOT NULL DEFAULT 0');
       }
     } catch (e) {
       debugPrint('BusinessDetailsSqlite migration warning: $e');
@@ -183,6 +189,7 @@ class BusinessDetailsSqlite {
 
   /// Inserts or replaces business details and module configuration in SQLite.
   Future<void> upsertBusinessDetails(BusinessModuleConfig config) async {
+    if (config.businessId.trim().isEmpty) return;
     await open();
     _memoryFallback[config.businessId] = config;
 

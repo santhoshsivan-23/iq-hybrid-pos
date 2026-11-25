@@ -24,6 +24,21 @@ class BusinessModuleService {
   static final BusinessModuleService instance = BusinessModuleService._();
 
   static const Duration _networkTimeout = Duration(seconds: 12);
+  static const List<String> _knownModuleKeys = [
+    'module_dine_in',
+    'module_quick_sale',
+    'module_analytics_dashboard',
+    'module_printers',
+    'module_barcode',
+    'module_email_configuration',
+    'module_stock_management',
+    'module_smart_ordering',
+  ];
+
+  static bool _hasAnyModuleKey(Map<String, dynamic>? map) {
+    if (map == null || map.isEmpty) return false;
+    return _knownModuleKeys.any(map.containsKey);
+  }
 
   /// HTTP client used for fetching module details. Swappable in unit tests.
   @visibleForTesting
@@ -86,7 +101,8 @@ class BusinessModuleService {
 
     if (localConfig != null) {
       configNotifier.value = localConfig;
-      // Trigger background update if online to keep SQLite synced with latest Admin changes
+      // Trigger background update if online to keep SQLite synced with latest Admin changes.
+      // When offline or if the API fails, SQLite and configNotifier remain untouched.
       unawaited(_fetchAndSaveFromApi(businessId));
       return localConfig;
     }
@@ -98,6 +114,11 @@ class BusinessModuleService {
       return remoteConfig;
     }
 
+    // Preserve in-memory configuration for the same business if already loaded
+    if (configNotifier.value.businessId == businessId) {
+      return configNotifier.value;
+    }
+
     // Fallback default if completely offline on first launch
     final defaultConfig = BusinessModuleConfig.defaultForBusiness(businessId);
     configNotifier.value = defaultConfig;
@@ -105,78 +126,159 @@ class BusinessModuleService {
   }
 
   /// Explicitly refreshes the module configuration from the backend and updates SQLite.
+  ///
+  /// When offline or when the API fails / returns invalid data, existing SQLite
+  /// module data is preserved untouched.
   Future<BusinessModuleConfig?> refreshFromBackend(String businessId) async {
-    return await _fetchAndSaveFromApi(businessId);
+    final remote = await _fetchAndSaveFromApi(businessId);
+    if (remote != null) return remote;
+
+    if (businessId.isNotEmpty && configNotifier.value.businessId != businessId) {
+      final localConfig =
+          await BusinessDetailsSqlite.instance.getBusinessDetails(businessId);
+      if (localConfig != null) {
+        configNotifier.value = localConfig;
+      }
+    }
+    return null;
   }
 
-  /// Internal helper to query API, persist to SQLite, and update [configNotifier].
+  /// Internal helper to query API, persist to SQLite only on valid success, and update [configNotifier].
   Future<BusinessModuleConfig?> _fetchAndSaveFromApi(String businessId) async {
+    final trimmedBizId = businessId.trim();
+    http.Response response;
     try {
       final token = await AuthService.instance.getToken();
       final hasToken = token != null && token.isNotEmpty;
-      if (!hasToken && businessId.isEmpty) return null;
+      if (!hasToken && trimmedBizId.isEmpty) return null;
 
-      final queryParam = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
+      final queryParam = trimmedBizId.isNotEmpty
+          ? '?business_id=${Uri.encodeComponent(trimmedBizId)}'
+          : '';
       final uri =
           Uri.parse('${AppConstants.baseUrl}${AppConstants.accountModulesEndpoint}$queryParam');
 
       final headers = <String, String>{
         ...AppConstants.apiHeaders,
         if (hasToken) 'Authorization': 'Bearer $token',
-        if (businessId.isNotEmpty) 'X-Business-Id': businessId,
+        if (trimmedBizId.isNotEmpty) 'X-Business-Id': trimmedBizId,
       };
 
-      final response = await client.get(
+      response = await client.get(
         uri,
         headers: headers,
       ).timeout(_networkTimeout);
+    } catch (e) {
+      // Network error / no internet / timeout: retain SQLite & current state untouched.
+      debugPrint('BusinessModuleService API fetch error (preserving SQLite): $e');
+      return null;
+    }
 
-      if (response.statusCode == 200) {
-        final body = jsonDecode(response.body) as Map<String, dynamic>;
-        if (body['success'] == true) {
-          final businessData = body['business'] as Map<String, dynamic>? ?? {};
-          final eff = body['effective_modules'] as Map<String, dynamic>? ?? {};
+    if (response.statusCode == 200) {
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is! Map<String, dynamic> || decoded['success'] != true) {
+          return null;
+        }
 
-          // Update existing locally stored expiration date in SharedPreferences and SQLite
-          final expDate = body['expiration_date']?.toString() ??
-              body['business_expiration_date']?.toString() ??
-              businessData['expiration_date']?.toString() ??
-              businessData['business_expiration_date']?.toString();
-          final daysRem = (body['license_days_remaining'] ??
-              businessData['license_days_remaining']) as num?;
-          final expired = body['is_license_expired'] == true ||
-              businessData['is_license_expired'] == true ||
-              (expDate != null && AuthService.instance.isLicenseExpired(expDate));
+        final rawBusiness = decoded['business'];
+        final rawEff = decoded['effective_modules'];
+        final businessData = rawBusiness is Map<String, dynamic>
+            ? rawBusiness
+            : <String, dynamic>{};
+        final eff = rawEff is Map<String, dynamic>
+            ? rawEff
+            : <String, dynamic>{};
 
-          if (expDate != null) {
-            await AuthService.instance.updateStoredExpirationDate(
-              expDate,
-              daysRemaining: daysRem?.toInt(),
-            );
-          }
+        final hasModuleFlags =
+            _hasAnyModuleKey(eff) || _hasAnyModuleKey(businessData);
+        final apiBizId = businessData['business_id']?.toString().trim() ?? '';
+        final resolvedBizId = apiBizId.isNotEmpty ? apiBizId : trimmedBizId;
 
-          final mergedBiz = <String, dynamic>{
-            ...businessData,
-            if (expDate != null) 'expiration_date': expDate,
-            if (daysRem != null) 'license_days_remaining': daysRem,
-            'is_license_expired': expired,
-          };
+        if (resolvedBizId.isEmpty) return null;
+        if (trimmedBizId.isNotEmpty &&
+            apiBizId.isNotEmpty &&
+            apiBizId != trimmedBizId) {
+          return null;
+        }
+        if (businessData.isEmpty && !hasModuleFlags) {
+          return null;
+        }
 
-          final config = BusinessModuleConfig.fromApi(
+        // Update existing locally stored expiration date in SharedPreferences and SQLite
+        final expDate = decoded['expiration_date']?.toString() ??
+            decoded['business_expiration_date']?.toString() ??
+            businessData['expiration_date']?.toString() ??
+            businessData['business_expiration_date']?.toString();
+        final daysRem = (decoded['license_days_remaining'] ??
+            businessData['license_days_remaining']) as num?;
+        final expired = decoded['is_license_expired'] == true ||
+            businessData['is_license_expired'] == true ||
+            (expDate != null && AuthService.instance.isLicenseExpired(expDate));
+
+        if (expDate != null) {
+          await AuthService.instance.updateStoredExpirationDate(
+            expDate,
+            daysRemaining: daysRem?.toInt(),
+          );
+        }
+
+        final mergedBiz = <String, dynamic>{
+          ...businessData,
+          'business_id': resolvedBizId,
+          'expiration_date': ?expDate,
+          'license_days_remaining': ?daysRem,
+          'is_license_expired': expired,
+        };
+
+        BusinessModuleConfig config;
+        if (hasModuleFlags) {
+          config = BusinessModuleConfig.fromApi(
             businessData: mergedBiz,
             effectiveModules: eff,
           );
-
-          // Persist to local SQLite
-          await BusinessDetailsSqlite.instance.upsertBusinessDetails(config);
-
-          // Update active reactive state
-          configNotifier.value = config;
-          return config;
+        } else {
+          // Response has business/license metadata without module flags:
+          // preserve any existing SQLite module configuration instead of overwriting with false.
+          final existingLocal =
+              await BusinessDetailsSqlite.instance.getBusinessDetails(resolvedBizId);
+          if (existingLocal != null) {
+            config = existingLocal.copyWith(
+              companyName: (mergedBiz['company_name']?.toString().isNotEmpty ?? false)
+                  ? mergedBiz['company_name'].toString()
+                  : null,
+              expirationDate: expDate ?? existingLocal.expirationDate,
+              licenseDaysRemaining:
+                  daysRem?.toInt() ?? existingLocal.licenseDaysRemaining,
+              isLicenseExpired: expired,
+              updatedAt: DateTime.now(),
+            );
+          } else if (expDate != null || apiBizId.isNotEmpty) {
+            config = BusinessModuleConfig.fromApi(
+              businessData: mergedBiz,
+              effectiveModules: eff,
+            );
+          } else {
+            return null;
+          }
         }
+
+        // Persist to local SQLite only after validating API response
+        await BusinessDetailsSqlite.instance.upsertBusinessDetails(config);
+
+        // Update active reactive state
+        configNotifier.value = config;
+        return config;
+      } catch (e) {
+        debugPrint('BusinessModuleService response parse error (preserving SQLite): $e');
+        return null;
       }
-    } catch (e) {
-      debugPrint('BusinessModuleService API fetch error: $e');
+    }
+
+    // Only try legacy /api/account fallback when /api/account/modules endpoint is missing (404),
+    // never on 5xx server failures or auth errors, and only update SQLite if module flags exist.
+    if (response.statusCode != 404) {
+      return null;
     }
 
     // Fallback: Try /api/account endpoint
@@ -184,7 +286,7 @@ class BusinessModuleService {
       final token = await AuthService.instance.getToken();
       if (token != null && token.isNotEmpty) {
         final uri = Uri.parse('${AppConstants.baseUrl}${AppConstants.accountEndpoint}');
-        final response = await client.get(
+        final fallbackRes = await client.get(
           uri,
           headers: {
             ...AppConstants.apiHeaders,
@@ -192,10 +294,24 @@ class BusinessModuleService {
           },
         ).timeout(_networkTimeout);
 
-        if (response.statusCode == 200) {
-          final body = jsonDecode(response.body) as Map<String, dynamic>;
-          if (body['success'] == true && body['user'] != null) {
+        if (fallbackRes.statusCode == 200) {
+          final body = jsonDecode(fallbackRes.body);
+          if (body is Map<String, dynamic> &&
+              body['success'] == true &&
+              body['user'] is Map<String, dynamic>) {
             final userMap = body['user'] as Map<String, dynamic>;
+            final userBizId = userMap['business_id']?.toString().trim() ?? '';
+            final userEff = userMap['effective_modules'] is Map<String, dynamic>
+                ? userMap['effective_modules'] as Map<String, dynamic>
+                : null;
+            if (userBizId.isEmpty) return null;
+            if (trimmedBizId.isNotEmpty && userBizId != trimmedBizId) {
+              return null;
+            }
+            if (!_hasAnyModuleKey(userEff) && !_hasAnyModuleKey(userMap)) {
+              return null;
+            }
+
             final expDate = userMap['expiration_date']?.toString();
             final daysRem = userMap['license_days_remaining'] as num?;
             if (expDate != null) {
@@ -214,7 +330,7 @@ class BusinessModuleService {
         }
       }
     } catch (e) {
-      debugPrint('BusinessModuleService fallback account fetch error: $e');
+      debugPrint('BusinessModuleService fallback account fetch error (preserving SQLite): $e');
     }
 
     return null;
