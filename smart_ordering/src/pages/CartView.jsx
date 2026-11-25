@@ -180,6 +180,7 @@ function RecommendedProductCard({ product, onAdd }) {
 export default function CartView({
   businessId = null,
   isTakeaway = false,
+  useTakeawayPaymentFlow = false,
   tableNameDisplay = '',
   activeOrder,
   customer = null,
@@ -261,10 +262,11 @@ export default function CartView({
     }
   }, [selectedPaymentMethod, paymentMethods]);
 
+  const usesTakeawayPayment = isTakeaway || useTakeawayPaymentFlow;
   const displayTotal = cartPayableAmt || cartGrandTotal;
 
   const handlePayButtonClick = () => {
-    if (!isTakeaway) {
+    if (!usesTakeawayPayment) {
       onPlaceOrder();
       return;
     }
@@ -390,7 +392,9 @@ export default function CartView({
           >
             {isTakeaway
               ? 'Takeaway • Self Pickup'
-              : `${tableNameDisplay || 'Dine-In'} • ${activeOrder ? 'Adding to Table' : 'New Table Order'}`}
+              : usesTakeawayPayment
+                ? `${tableNameDisplay || 'Table Order'} • Pay & Complete Order`
+                : `${tableNameDisplay || 'Dine-In'} • ${activeOrder ? 'Adding to Table' : 'New Table Order'}`}
           </span>
         </div>
       </div>
@@ -521,8 +525,8 @@ export default function CartView({
         </div>
       ) : (
         <>
-          {/* Takeaway Info Pill */}
-          {isTakeaway && (
+          {/* Takeaway / Static QR Instant Payment Info Pill */}
+          {usesTakeawayPayment && (
             <div
               style={{
                 display: 'flex',
@@ -539,7 +543,11 @@ export default function CartView({
               }}
             >
               <HiOutlineShoppingBag size={18} color="#059669" />
-              <span>Takeaway Order • Complete payment to send order directly to kitchen</span>
+              <span>
+                {isTakeaway
+                  ? 'Takeaway Order • Complete payment to send order directly to kitchen'
+                  : `${tableNameDisplay || 'Table Order'} • Complete payment to send order directly to kitchen`}
+              </span>
             </div>
           )}
 
@@ -869,8 +877,8 @@ export default function CartView({
             </div>
           </div>
 
-          {/* Dine-In Pay Later Notice (Only for Table orders; Takeaway selects payment in popup) */}
-          {!isTakeaway && (
+          {/* Dine-In Pay Later Notice (Only for Dynamic QR Table orders; Takeaway & Static QR select payment in popup) */}
+          {!usesTakeawayPayment && (
             <div
               style={{
                 background: '#f8fafc',
@@ -920,16 +928,16 @@ export default function CartView({
           <button
             type="button"
             className="fixed-cart-action-btn animate-floating-bar"
-            disabled={cart.length === 0 || isPlacingOrder || (isTakeaway && paymentMethods.length === 0)}
+            disabled={cart.length === 0 || isPlacingOrder || (usesTakeawayPayment && paymentMethods.length === 0)}
             onClick={handlePayButtonClick}
-            title={isTakeaway ? 'Pay & Complete Order' : 'Place Table Order'}
+            title={usesTakeawayPayment ? 'Pay & Complete Order' : 'Place Table Order'}
           >
             {isPlacingOrder ? (
               <>
                 <span className="spinner"></span>
-                <span>{isTakeaway ? 'Completing Payment…' : 'Sending Order to Kitchen…'}</span>
+                <span>{usesTakeawayPayment ? 'Completing Payment…' : 'Sending Order to Kitchen…'}</span>
               </>
-            ) : isTakeaway ? (
+            ) : usesTakeawayPayment ? (
               <>
                 <HiOutlineCreditCard size={20} />
                 <span>Pay & Complete Order • ₹{displayTotal.toFixed(2)}</span>
@@ -975,7 +983,7 @@ export default function CartView({
                   Select Payment Method
                 </h3>
                 <span style={{ fontSize: '12px', color: '#64748b', fontWeight: 600 }}>
-                  Takeaway Order · Self Pickup
+                  {isTakeaway ? 'Takeaway Order · Self Pickup' : `${tableNameDisplay || 'Table Order'} · Instant Payment`}
                 </span>
               </div>
               <button

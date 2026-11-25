@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { HiOutlineCreditCard } from 'react-icons/hi2';
 import './App.css';
 import { resetPageScroll } from './utils/scroll';
 
@@ -70,13 +69,14 @@ function App() {
       } catch { }
       return true;
     }
-    try {
-      const saved = sessionStorage.getItem('smart_ordering_is_takeaway');
-      if (saved === 'true') return true;
-    } catch { }
-
     const pathname = window.location.pathname.toLowerCase();
     const paramId = params.get('tableId') || params.get('table') || params.get('tid');
+    const hasTableInUrl = Boolean(paramId && paramId.trim()) || /\/table\/(\d+)/.test(pathname);
+    try {
+      const saved = sessionStorage.getItem('smart_ordering_is_takeaway');
+      if (!hasTableInUrl && saved === 'true') return true;
+    } catch { }
+
     if (!paramId && (pathname === '/menu' || pathname === '/cart')) {
       try {
         const savedTable = sessionStorage.getItem('smart_ordering_table_id');
@@ -156,6 +156,11 @@ function App() {
   const [qrExpiredMessage, setQrExpiredMessage] = useState('QR Code Expired. Please Scan a New QR Code.');
   const qrExpiredRef = useRef(qrExpired);
   qrExpiredRef.current = qrExpired;
+
+  // Static QR (?tableId=... without Dynamic QR token) uses the exact same payment flow as Takeaway.
+  // Dynamic QR (?tableId=...&token=...) continues using the Dine-In Pay After Dining flow.
+  const isStaticQr = !isTakeaway && Boolean(tableId) && !qrToken;
+  const usesTakeawayPayment = isTakeaway || isStaticQr;
 
   // ── 1b. Business ID Detection ──────────────────────────
   const [businessId, setBusinessId] = useState(() => {
@@ -366,7 +371,7 @@ function App() {
       targetView = 'landing';
     } else if (cleanPath === '/menu' || cleanPath === 'menu') {
       cleanPath = '/menu';
-      targetView = (!isTakeaway && activeOrder) ? 'menu_continue' : 'menu';
+      targetView = (!usesTakeawayPayment && activeOrder) ? 'menu_continue' : 'menu';
     } else if (cleanPath === '/cart' || cleanPath === 'cart') {
       cleanPath = '/cart';
       targetView = 'cart';
@@ -421,7 +426,7 @@ function App() {
         }
       }
     } catch { }
-  }, [isTakeaway, activeOrder]);
+  }, [usesTakeawayPayment, activeOrder]);
 
   // Scroll to top immediately on any route / viewMode transition
   useEffect(() => {
@@ -440,7 +445,7 @@ function App() {
       const params = new URLSearchParams(window.location.search);
 
       if (pathname === '/menu') {
-        setViewMode((!isTakeaway && activeOrder) ? 'menu_continue' : 'menu');
+        setViewMode((!usesTakeawayPayment && activeOrder) ? 'menu_continue' : 'menu');
       } else if (pathname === '/cart') {
         setViewMode('cart');
       } else if (pathname === '/account') {
@@ -473,7 +478,7 @@ function App() {
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [isTakeaway, activeOrder]);
+  }, [usesTakeawayPayment, activeOrder]);
 
   // ── 4. Categories & Products (20 per request) ──────────
   const [categories, setCategories] = useState([]);
@@ -527,14 +532,14 @@ function App() {
           const cardMethod = parsed.payment_methods.find(
             (m) => (m.code && m.code.toLowerCase() === 'card') || m.name.toLowerCase().includes('card')
           );
-          if (isTakeaway && cardMethod) return cardMethod.name;
+          if (usesTakeawayPayment && cardMethod) return cardMethod.name;
           return parsed.payment_methods[0].name;
         }
       }
     } catch {
       // ignore
     }
-    return isTakeaway ? 'Card' : '';
+    return usesTakeawayPayment ? 'Card' : '';
   });
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
   const [orderError, setOrderError] = useState('');
@@ -612,7 +617,7 @@ function App() {
             const cardMethod = smartOrderingMethods.find(
               (m) => (m.code && m.code.toLowerCase() === 'card') || m.name.toLowerCase().includes('card')
             );
-            if (isTakeaway && cardMethod) return cardMethod.name;
+            if (usesTakeawayPayment && cardMethod) return cardMethod.name;
             const stillValid = smartOrderingMethods.some((m) => m.name === prev);
             return stillValid ? prev : (cardMethod ? cardMethod.name : smartOrderingMethods[0].name);
           });
@@ -624,7 +629,7 @@ function App() {
       console.warn('Sync settings load error:', err);
     }
     return null;
-  }, [isTakeaway, businessId]);
+  }, [usesTakeawayPayment, businessId]);
 
   // ── 6. Initial Data Loaders ────────────────────────────
 
@@ -785,7 +790,7 @@ function App() {
 
   // Active Table Order Check
   const checkActiveOrder = useCallback(async () => {
-    if (isTakeaway || !tableId || viewModeRef.current === 'signup' || viewModeRef.current === 'login') return;
+    if (usesTakeawayPayment || !tableId || viewModeRef.current === 'signup' || viewModeRef.current === 'login') return;
     if (qrExpiredRef.current) return;
     if (isCheckingOrderRef.current) return;
     isCheckingOrderRef.current = true;
@@ -837,7 +842,7 @@ function App() {
 } finally {
   isCheckingOrderRef.current = false;
 }
-  }, [tableId, isTakeaway, businessId, qrToken, validateDynamicQrSession]);
+  }, [tableId, usesTakeawayPayment, businessId, qrToken, validateDynamicQrSession]);
 
 useEffect(() => {
   checkActiveOrder();
@@ -846,16 +851,16 @@ useEffect(() => {
 // Passive 30 s fallback poll — primary updates arrive via Socket.IO;
 // this catches any edge cases where a push was missed (e.g. mid-reconnect).
 useEffect(() => {
-  if (isTakeaway || !tableId) return;
+  if (usesTakeawayPayment || !tableId) return;
   const interval = setInterval(() => {
     checkActiveOrder();
   }, 30000);
   return () => clearInterval(interval);
-}, [tableId, isTakeaway, checkActiveOrder]);
+}, [tableId, usesTakeawayPayment, checkActiveOrder]);
 
 // Real-time Socket.IO — only active when Delivery module is enabled
 useEffect(() => {
-  if (isTakeaway || !tableId || !settings.enable_delivery_module) {
+  if (usesTakeawayPayment || !tableId || !settings.enable_delivery_module) {
     // Module is OFF: disconnect any leftover socket and skip.
     disconnectTableSocket();
     return;
@@ -905,7 +910,7 @@ useEffect(() => {
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     disconnectTableSocket();
   };
-}, [tableId, isTakeaway, settings.enable_delivery_module, checkActiveOrder, businessId]);
+}, [tableId, usesTakeawayPayment, settings.enable_delivery_module, checkActiveOrder, businessId]);
 
 // Payment Methods (always synced exclusively from Admin Panel Smart Ordering config)
 const loadPaymentMethods = useCallback(async () => {
@@ -915,22 +920,22 @@ const loadPaymentMethods = useCallback(async () => {
       const methods = pmData.payment_methods;
       setPaymentMethods(methods);
       setSelectedPaymentMethod((prev) => {
-        if (methods.length === 0) return isTakeaway ? 'Card' : '';
+        if (methods.length === 0) return usesTakeawayPayment ? 'Card' : '';
         const cardMethod = methods.find(
           (m) => (m.code && m.code.toLowerCase() === 'card') || m.name.toLowerCase().includes('card')
         );
-        if (isTakeaway && cardMethod) return cardMethod.name;
+        if (usesTakeawayPayment && cardMethod) return cardMethod.name;
         const stillValid = methods.some((m) => m.name === prev);
         return stillValid ? prev : (cardMethod ? cardMethod.name : methods[0].name);
       });
     } else {
       setPaymentMethods([]);
-      setSelectedPaymentMethod(isTakeaway ? 'Card' : '');
+      setSelectedPaymentMethod(usesTakeawayPayment ? 'Card' : '');
     }
   } catch (err) {
     console.warn('Payment methods load error:', err);
   }
-}, [isTakeaway, businessId]);
+}, [usesTakeawayPayment, businessId]);
 
 // Categories & Payment Methods
 useEffect(() => {
@@ -998,11 +1003,11 @@ const loadCartConfig = useCallback(async () => {
 
     setPaymentMethods(methods);
     setSelectedPaymentMethod((prev) => {
-      if (methods.length === 0) return isTakeaway ? 'Card' : '';
+      if (methods.length === 0) return usesTakeawayPayment ? 'Card' : '';
       const cardMethod = methods.find(
         (m) => (m.code && m.code.toLowerCase() === 'card') || m.name.toLowerCase().includes('card')
       );
-      if (isTakeaway && cardMethod) return cardMethod.name;
+      if (usesTakeawayPayment && cardMethod) return cardMethod.name;
       const stillValid = methods.some((m) => m.name === prev);
       return stillValid ? prev : (cardMethod ? cardMethod.name : methods[0].name);
     });
@@ -1031,7 +1036,7 @@ const loadCartConfig = useCallback(async () => {
     setIsLoadingCartConfig(false);
     return null;
   }
-}, [isTakeaway, businessId]);
+}, [usesTakeawayPayment, businessId]);
 
 // Load Tax, Rounding & Payment Methods via Cart Config API whenever navigating to Cart
 useEffect(() => {
@@ -1243,7 +1248,7 @@ const handlePlaceOrder = async (overridePaymentMethod) => {
     : selectedPaymentMethod;
 
   const validPayment = paymentMethods.find((m) => m.name === effectivePayment);
-  if (isTakeaway && !validPayment) {
+  if (usesTakeawayPayment && !validPayment) {
     setOrderError(
       paymentMethods.length === 0
         ? 'No payment methods are currently available for Smart Ordering. Please contact restaurant staff.'
@@ -1284,8 +1289,8 @@ const handlePlaceOrder = async (overridePaymentMethod) => {
       };
     });
 
-    // ── Takeaway Flow: POS Quick Sale Completion ──
-    if (isTakeaway) {
+    // ── Takeaway & Static QR Flow: POS Quick Sale Completion ──
+    if (usesTakeawayPayment) {
       const chosenPayment = validPayment ? validPayment.name : (effectivePayment || 'Card');
       const takeawayPayload = {
         business_id: businessId || null,
@@ -1432,7 +1437,7 @@ const handleAuthSubmit = async ({ isRegister, name, phone, password }) => {
     // Call sync settings API after login/register to store latest Tax, Round Off and Payment Mode
     await syncAppSettings();
 
-    if (!isTakeaway) {
+    if (!usesTakeawayPayment) {
       checkActiveOrder();
     }
   } catch (err) {
@@ -1448,7 +1453,7 @@ const handleLogout = () => {
   setToken('');
   localStorage.removeItem('smart_ordering_customer');
   localStorage.removeItem('smart_ordering_token');
-  if (isTakeaway) {
+  if (usesTakeawayPayment) {
     navigateTo('/menu');
   } else {
     navigateTo(tableId ? '/menu' : '/');
@@ -1693,6 +1698,7 @@ return (
         key="cart-page-view"
         businessId={businessId}
         isTakeaway={isTakeaway}
+        useTakeawayPaymentFlow={usesTakeawayPayment}
         tableNameDisplay={tableNameDisplay}
         activeOrder={activeOrder}
         customer={customer}
@@ -1755,7 +1761,7 @@ return (
         onOpenAuth={() => setShowAuthModal(true)}
         onBackToMenu={() => navigateTo('/menu')}
         onViewActiveOrder={(ord) => {
-          if (!isTakeaway && activeOrder && activeOrder.id === ord.id) {
+          if (!usesTakeawayPayment && activeOrder && activeOrder.id === ord.id) {
             navigateTo('/order');
           } else {
             navigateTo('/menu');
@@ -1795,14 +1801,14 @@ return (
         <BottomNav
           currentView={viewMode}
           cartItemCount={cartItemCount}
-          hasActiveOrder={!isTakeaway && !!activeOrder}
+          hasActiveOrder={!usesTakeawayPayment && !!activeOrder}
           onNavigateMenu={() => {
             navigateTo('/menu');
           }}
           onNavigateCart={() => {
             if (cart.length > 0) {
               navigateTo('/cart');
-            } else if (!isTakeaway && activeOrder) {
+            } else if (!usesTakeawayPayment && activeOrder) {
               navigateTo('/order');
             } else {
               navigateTo('/cart');
