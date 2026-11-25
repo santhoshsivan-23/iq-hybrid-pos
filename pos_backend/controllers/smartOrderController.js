@@ -5,6 +5,7 @@ const {
   resolveBusinessIdFromReq,
   validateBusinessId,
 } = require('../utils/businessValidator');
+const { validateDynamicQrToken } = require('../services/dynamicQrService');
 
 /**
  * GET /api/smart-order/products
@@ -642,10 +643,89 @@ async function getSmartOrderCartConfig(req, res) {
   }
 }
 
+/**
+ * GET /api/smart-order/validate-qr
+ * Validates a Dynamic QR token scanned by a Smart Ordering customer.
+ * Returns { valid: true } while Active, or { valid: false, expired: true } once expired.
+ */
+async function validateSmartOrderQr(req, res) {
+  try {
+    const token =
+      req.query.token ||
+      req.query.qr_token ||
+      req.query.qrToken ||
+      req.headers['x-qr-token'] ||
+      '';
+    const rawTableId =
+      req.query.tableId ||
+      req.query.table_id ||
+      req.query.tid ||
+      null;
+    const reqBiz = resolveBusinessIdFromReq(req);
+
+    if (!reqBiz) {
+      return res.status(400).json({
+        success: false,
+        valid: false,
+        message: 'Business ID is required.',
+      });
+    }
+
+    const bizValidation = await validateBusinessId(reqBiz);
+    if (!bizValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        valid: false,
+        message: bizValidation.message,
+      });
+    }
+    const effectiveBiz = String(bizValidation.businessId).trim();
+
+    const validation = await validateDynamicQrToken({
+      token,
+      businessId: effectiveBiz,
+      tableId: rawTableId,
+    });
+
+    if (!validation.valid) {
+      return res.status(validation.statusCode || 403).json({
+        success: false,
+        valid: false,
+        expired: Boolean(validation.expired),
+        code: validation.code || 'QR_TOKEN_EXPIRED',
+        message: validation.message,
+      });
+    }
+
+    const { tokenRow, table } = validation;
+    return res.status(200).json({
+      success: true,
+      valid: true,
+      expired: false,
+      is_dynamic: true,
+      token: tokenRow.token,
+      business_id: tokenRow.business_id,
+      table_id: table.id,
+      table_name: table.table_name,
+      floor_name: table.floor_name,
+      table_status: table.status,
+      order_id: tokenRow.order_id,
+    });
+  } catch (error) {
+    console.error('validateSmartOrderQr error:', error);
+    return res.status(500).json({
+      success: false,
+      valid: false,
+      message: 'Failed to validate QR code.',
+    });
+  }
+}
+
 module.exports = {
   getSmartOrderProducts,
   searchSmartOrderProducts,
   getSmartOrderQR,
+  validateSmartOrderQr,
   getSmartOrderCartConfig,
   getSmartOrderRecommendedProducts,
   getSmartOrderRecommendedConfig,

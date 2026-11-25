@@ -1,4 +1,17 @@
-export const API_BASE = import.meta.env.VITE_API_URL || 'http://192.168.1.6:5000';
+function resolveDefaultApiBase() {
+  if (import.meta.env.VITE_API_URL) {
+    return import.meta.env.VITE_API_URL;
+  }
+  if (typeof window !== 'undefined' && window.location?.hostname) {
+    const host = window.location.hostname;
+    if (host === 'localhost' || host === '127.0.0.1' || /^(\d{1,3}\.){3}\d{1,3}$/.test(host)) {
+      return `${window.location.protocol === 'https:' ? 'https:' : 'http:'}//${host}:5000`;
+    }
+  }
+  return 'http://localhost:5000';
+}
+
+export const API_BASE = resolveDefaultApiBase();
 export function resolveImageUrl(imageUrl) {
   if (!imageUrl || typeof imageUrl !== 'string') return null;
   const trimmed = imageUrl.trim();
@@ -203,6 +216,15 @@ export async function fetchTableDetails(tableId, businessId = null) {
   const biz = businessId || getStoredBusinessId();
   const query = biz ? `?business_id=${encodeURIComponent(biz)}` : '';
   return apiRequest(`/api/tables/${tableId}${query}`);
+}
+
+export async function validateDynamicQr(qrToken, tableId = null, businessId = null) {
+  const biz = businessId || getStoredBusinessId();
+  const params = new URLSearchParams();
+  if (qrToken) params.set('token', String(qrToken).trim());
+  if (tableId) params.set('tableId', String(tableId).trim());
+  if (biz) params.set('business_id', String(biz).trim());
+  return apiRequest(`/api/smart-order/validate-qr?${params.toString()}`);
 }
 
 export async function fetchActiveTableOrder(tableId, businessId = null) {

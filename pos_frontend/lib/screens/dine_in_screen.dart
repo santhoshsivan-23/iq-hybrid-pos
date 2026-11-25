@@ -1091,31 +1091,35 @@ class _DineInScreenState extends State<DineInScreen>
   }
 
   void _showTableQrDialog(TableModel table) async {
-    final bizId = (table.businessId != null && table.businessId!.isNotEmpty)
-        ? table.businessId!
+    final targetTable = _cartTable ?? table;
+    final activeOrderId = _cartState.activeOrderId;
+    final bizId = (targetTable.businessId != null && targetTable.businessId!.isNotEmpty)
+        ? targetTable.businessId!
         : (FloorPlanState.instance.currentBusinessId.isNotEmpty
             ? FloorPlanState.instance.currentBusinessId
             : await SettingsService.resolveCurrentBusinessId());
     final baseUrl = await SettingsService.instance.getSmartOrderingBaseUrl();
-    final defaultUrl = SettingsService.buildSmartOrderingUrl(
-      baseUrl: baseUrl,
-      tableId: table.id,
-      businessId: bizId,
-    );
 
     if (!mounted) return;
     SmartOrderQrDialog.show(
       context: context,
-      title: '${table.tableName} · Smart Ordering QR',
-      subtitle: 'Scan to order from ${table.tableName} (${table.floorName ?? "Dine-In Area"})',
-      fetchQr: () => SettingsService.instance.getTableQR(table.id, businessId: bizId),
-      defaultUrl: defaultUrl,
-      placardTitle: table.tableName,
-      placardSubtitle: (table.floorName != null && table.floorName!.isNotEmpty)
-          ? 'Floor: ${table.floorName}'
+      title: '${targetTable.tableName} · Dynamic Ordering QR',
+      subtitle: 'Dynamic QR · Scan to order from ${targetTable.tableName} (${targetTable.floorName ?? "Dine-In Area"})',
+      fetchQr: () => SettingsService.instance.createDynamicTableQR(
+        targetTable.id,
+        businessId: bizId,
+        orderId: activeOrderId,
+        baseUrl: baseUrl,
+      ),
+      defaultUrl: '',
+      requireDynamicToken: true,
+      placardTitle: targetTable.tableName,
+      placardSubtitle: (targetTable.floorName != null && targetTable.floorName!.isNotEmpty)
+          ? 'Floor: ${targetTable.floorName}'
           : 'Dine-In Area',
       placardType: 'SMART ORDERING TABLE PLACARD',
-      fileNamePrefix: 'table-${table.id}-qr',
+      fileNamePrefix: 'table-${targetTable.id}-dynamic-qr',
+      infoText: 'Scan with your mobile device to view the menu and place Dine-In orders for ${targetTable.tableName}. This QR code expires once your order is completed.',
     );
   }
 

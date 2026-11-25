@@ -101,6 +101,7 @@ class SmartOrderQrDialog extends StatefulWidget {
   final String placardType;
   final String fileNamePrefix;
   final String? infoText;
+  final bool requireDynamicToken;
 
   const SmartOrderQrDialog({
     super.key,
@@ -114,6 +115,7 @@ class SmartOrderQrDialog extends StatefulWidget {
     this.placardType = 'SMART ORDERING PLACARD',
     required this.fileNamePrefix,
     this.infoText,
+    this.requireDynamicToken = false,
   });
 
   static Future<void> show({
@@ -128,6 +130,7 @@ class SmartOrderQrDialog extends StatefulWidget {
     String placardType = 'SMART ORDERING PLACARD',
     required String fileNamePrefix,
     String? infoText,
+    bool requireDynamicToken = false,
   }) {
     return showDialog(
       context: context,
@@ -142,6 +145,7 @@ class SmartOrderQrDialog extends StatefulWidget {
         placardType: placardType,
         fileNamePrefix: fileNamePrefix,
         infoText: infoText,
+        requireDynamicToken: requireDynamicToken,
       ),
     );
   }
@@ -153,13 +157,44 @@ class SmartOrderQrDialog extends StatefulWidget {
 class _SmartOrderQrDialogState extends State<SmartOrderQrDialog> {
   late Future<Map<String, dynamic>?> _qrFuture;
   bool _isPrinting = false;
+  bool _qrReady = false;
   String? _loadedUrl;
   String? _loadedQrDataUrl;
 
   @override
   void initState() {
     super.initState();
-    _qrFuture = widget.fetchQr();
+    _loadQr();
+  }
+
+  void _loadQr() {
+    _qrReady = false;
+    _loadedUrl = null;
+    _loadedQrDataUrl = null;
+    _qrFuture = widget.fetchQr().then((data) {
+      if (mounted) {
+        final hasDynamicToken = (data?['token']?.toString().trim() ?? '').isNotEmpty;
+        final resolvedUrl = widget.forcedUrl ??
+            data?['qr_url'] as String? ??
+            data?['target_url'] as String? ??
+            data?['url'] as String?;
+        final isValid = widget.requireDynamicToken
+            ? (data != null &&
+                data['success'] == true &&
+                hasDynamicToken &&
+                resolvedUrl != null &&
+                resolvedUrl.isNotEmpty)
+            : true;
+        setState(() {
+          _qrReady = isValid;
+          _loadedUrl = isValid ? (resolvedUrl ?? widget.defaultUrl) : null;
+          _loadedQrDataUrl = isValid
+              ? (data?['qr_data_url'] as String? ?? data?['qrCode'] as String?)
+              : null;
+        });
+      }
+      return data;
+    });
   }
 
   Future<void> _handlePrint(String qrUrl, String? qrDataUrl) async {
@@ -290,11 +325,61 @@ class _SmartOrderQrDialogState extends State<SmartOrderQrDialog> {
 
             final data = snapshot.data;
             final qrDataUrl = data?['qr_data_url'] as String? ?? data?['qrCode'] as String?;
-            final qrUrl = widget.forcedUrl ??
+            final resolvedApiUrl = widget.forcedUrl ??
                 data?['qr_url'] as String? ??
                 data?['target_url'] as String? ??
-                data?['url'] as String? ??
-                widget.defaultUrl;
+                data?['url'] as String?;
+            final hasToken = (data?['token']?.toString().trim() ?? '').isNotEmpty;
+            final dynamicMissing = widget.requireDynamicToken &&
+                (snapshot.hasError ||
+                    data == null ||
+                    data['success'] != true ||
+                    !hasToken ||
+                    resolvedApiUrl == null ||
+                    resolvedApiUrl.isEmpty);
+
+            if (dynamicMissing) {
+              final errMsg = data?['message']?.toString() ??
+                  'Unable to generate Dynamic QR token. Please check connection and retry.';
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFEF2F2),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFFFECACA)),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.error_outline_rounded, size: 42, color: AppConstants.posRed),
+                        const SizedBox(height: 10),
+                        Text(
+                          errMsg,
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.inter(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: AppConstants.posRed,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        OutlinedButton.icon(
+                          onPressed: () => setState(_loadQr),
+                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          label: const Text('Retry'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            }
+
+            final qrUrl = resolvedApiUrl ?? widget.defaultUrl;
             _loadedUrl = qrUrl;
             _loadedQrDataUrl = qrDataUrl;
 
@@ -359,7 +444,7 @@ class _SmartOrderQrDialogState extends State<SmartOrderQrDialog> {
         ),
         if (BusinessModuleService.instance.isSmartOrderingEnabled())
           ElevatedButton.icon(
-            onPressed: _isPrinting
+            onPressed: (_isPrinting || (widget.requireDynamicToken && !_qrReady))
                 ? null
                 : () {
                     final url = _loadedUrl ?? widget.defaultUrl;

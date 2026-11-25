@@ -921,6 +921,7 @@ class SettingsService {
     String? mode,
     int? tableId,
     String? businessId,
+    String? token,
   }) {
     final cleanBase = baseUrl.replaceAll(RegExp(r'/+$'), '');
     final params = <String>[];
@@ -932,11 +933,14 @@ class SettingsService {
     if (businessId != null && businessId.trim().isNotEmpty) {
       params.add('business_id=${Uri.encodeComponent(businessId.trim())}');
     }
+    if (token != null && token.trim().isNotEmpty) {
+      params.add('token=${Uri.encodeComponent(token.trim())}');
+    }
     final query = params.isNotEmpty ? '?${params.join('&')}' : '';
     return '$cleanBase/$query';
   }
 
-  /// Fetch table QR details from backend with dynamic business_id
+  /// Fetch static table QR details from backend with dynamic business_id
   Future<Map<String, dynamic>?> getTableQR(int tableId, {String? businessId}) async {
     try {
       final effectiveBiz = (businessId != null && businessId.trim().isNotEmpty)
@@ -952,6 +956,47 @@ class SettingsService {
         return jsonDecode(response.body) as Map<String, dynamic>;
       }
     } catch (_) {}
+    return null;
+  }
+
+  /// Generates a brand-new unique Dynamic QR token and ordering URL for a Dine-In table.
+  Future<Map<String, dynamic>?> createDynamicTableQR(
+    int tableId, {
+    String? businessId,
+    int? orderId,
+    String? baseUrl,
+  }) async {
+    try {
+      final effectiveBiz = (businessId != null && businessId.trim().isNotEmpty)
+          ? businessId.trim()
+          : await resolveCurrentBusinessId();
+      final bizParam = effectiveBiz.isNotEmpty ? '?business_id=${Uri.encodeComponent(effectiveBiz)}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$tableId/dynamic-qr$bizParam');
+      final headers = await _headers(isJson: true);
+      if (effectiveBiz.isNotEmpty) {
+        headers['X-Business-Id'] = effectiveBiz;
+      }
+
+      final payload = <String, dynamic>{
+        if (effectiveBiz.isNotEmpty) 'business_id': effectiveBiz,
+        'order_id': ?orderId,
+        if (baseUrl != null && baseUrl.trim().isNotEmpty) 'base_url': baseUrl.trim(),
+      };
+
+      final response = await client
+          .post(uri, headers: headers, body: jsonEncode(payload))
+          .timeout(const Duration(seconds: 10));
+
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) {
+        return decoded;
+      }
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Failed to generate Dynamic QR: $e',
+      };
+    }
     return null;
   }
 

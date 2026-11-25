@@ -1963,6 +1963,16 @@ async function ensureMandatoryBusinessIdSchema() {
   }
 }
 
+async function ensureDynamicQrSchema() {
+  try {
+    const { ensureDynamicQrTable } = require('../services/dynamicQrService');
+    await ensureDynamicQrTable();
+    console.log('🛠️  Ensured dynamic_qr_tokens schema');
+  } catch (error) {
+    console.error('⚠️  ensureDynamicQrSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -1990,6 +2000,7 @@ module.exports = {
   ensureSmartOrderAssetsSchema,
   ensureBusinessModulesSchema,
   ensureMandatoryBusinessIdSchema,
+  ensureDynamicQrSchema,
 };
 
 

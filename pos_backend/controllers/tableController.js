@@ -1,6 +1,10 @@
 const QRCode = require('qrcode');
 const db = require('../config/db');
 const socket = require('../socket');
+const {
+  createDynamicQrToken,
+  buildDynamicTableQrUrl,
+} = require('../services/dynamicQrService');
 
 /** Get configured base URL for Smart Ordering */
 async function getBaseSmartOrderingUrl(businessId) {
@@ -308,6 +312,92 @@ async function getTableQR(req, res) {
   }
 }
 
+// POST /api/tables/:id/dynamic-qr - Generate single-session Dynamic QR token & URL for Dine-In Cart
+async function createDynamicTableQR(req, res) {
+  try {
+    const businessId = String(
+      req.businessId ||
+      req.query.business_id ||
+      req.body?.business_id ||
+      req.headers['x-business-id'] ||
+      ''
+    ).trim();
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
+    const { id } = req.params;
+    const tableId = parseInt(id, 10);
+    if (isNaN(tableId) || tableId <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid table ID.' });
+    }
+
+    const [rows] = await db.execute(
+      `SELECT t.*, f.name AS floor_name
+       FROM tables t
+       JOIN floors f ON t.floor_id = f.id AND f.business_id = t.business_id
+       WHERE t.id = ? AND t.business_id = ? LIMIT 1`,
+      [tableId, businessId]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: `Table #${tableId} not found for this business.`,
+      });
+    }
+
+    const table = rows[0];
+    const requestedOrderId = req.body?.order_id != null ? parseInt(req.body.order_id, 10) : null;
+
+    const tokenRecord = await createDynamicQrToken({
+      businessId,
+      tableId: table.id,
+      orderId: Number.isFinite(requestedOrderId) ? requestedOrderId : null,
+    });
+
+    let baseUrl = await getBaseSmartOrderingUrl(businessId);
+    const bodyBaseUrl = typeof req.body?.base_url === 'string' ? req.body.base_url.trim().replace(/\/+$/, '') : '';
+    if ((!baseUrl || baseUrl === 'http://localhost:5173') && /^https?:\/\//i.test(bodyBaseUrl)) {
+      baseUrl = bodyBaseUrl;
+    }
+
+    const qrTargetUrl = buildDynamicTableQrUrl(baseUrl, table.id, businessId, tokenRecord.token);
+
+    const qrDataUrl = await QRCode.toDataURL(qrTargetUrl, {
+      width: 400,
+      margin: 2,
+      color: { dark: '#111827', light: '#FFFFFF' },
+    });
+
+    const qrSvg = await QRCode.toString(qrTargetUrl, {
+      type: 'svg',
+      margin: 2,
+      color: { dark: '#111827', light: '#FFFFFF' },
+    });
+
+    return res.status(201).json({
+      success: true,
+      is_dynamic: true,
+      token: tokenRecord.token,
+      table_id: table.id,
+      table_name: table.table_name,
+      floor_name: table.floor_name,
+      business_id: businessId,
+      order_id: tokenRecord.order_id,
+      qr_url: qrTargetUrl,
+      qr_data_url: qrDataUrl,
+      qr_svg: qrSvg,
+    });
+  } catch (error) {
+    console.error('createDynamicTableQR error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to generate dynamic table QR code.',
+    });
+  }
+}
+
 // PUT /api/tables/:id - Edit Table details
 async function updateTable(req, res) {
   try {
@@ -525,6 +615,7 @@ module.exports = {
   getTables,
   getTableById,
   getTableQR,
+  createDynamicTableQR,
   updateTable,
   updateTableStatus,
   deleteTable,

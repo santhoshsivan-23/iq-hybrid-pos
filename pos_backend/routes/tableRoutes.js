@@ -5,6 +5,7 @@ const {
   getTables,
   getTableById,
   getTableQR,
+  createDynamicTableQR,
   updateTable,
   updateTableStatus,
   deleteTable,
@@ -14,6 +15,7 @@ router.post('/', addTable);
 router.get('/', getTables);
 router.get('/:id', getTableById);
 router.get('/:id/qr', getTableQR);
+router.post('/:id/dynamic-qr', createDynamicTableQR);
 router.put('/:id', updateTable);
 router.put('/:id/status', updateTableStatus);
 router.delete('/:id', deleteTable);

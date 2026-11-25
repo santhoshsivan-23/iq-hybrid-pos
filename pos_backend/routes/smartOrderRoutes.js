@@ -5,6 +5,7 @@ const {
   getSmartOrderProducts,
   searchSmartOrderProducts,
   getSmartOrderQR,
+  validateSmartOrderQr,
   getSmartOrderCartConfig,
   getSmartOrderRecommendedProducts,
   getSmartOrderRecommendedConfig,
@@ -32,6 +33,9 @@ router.get('/products/search', searchSmartOrderProducts);
 
 // Smart Ordering QR code endpoint (Sign Up or Takeaway)
 router.get('/qr', getSmartOrderQR);
+
+// Validate Dynamic Dine-In QR token
+router.get('/validate-qr', validateSmartOrderQr);
 
 // Dedicated Cart Configuration endpoint: brings Round off, Payment Methods, Tax, and Recommended Products
 router.get('/cart-config', getSmartOrderCartConfig);
