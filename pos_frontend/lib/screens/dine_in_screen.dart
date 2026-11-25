@@ -8,6 +8,7 @@ import '../models/category_model.dart';
 import '../models/coupon_model.dart';
 import '../models/floor_table_model.dart';
 import '../models/product_model.dart';
+import '../services/auth_service.dart';
 import '../services/barcode_cart_mixin.dart';
 import '../services/floor_table_service.dart';
 import '../state/floor_plan_state.dart';
@@ -17,6 +18,7 @@ import '../widgets/category_selector.dart';
 import '../widgets/out_of_stock_overlay.dart';
 import '../widgets/product_image.dart';
 import '../widgets/product_search_bar.dart';
+import '../data/order_sqlite.dart';
 import '../services/order_service.dart';
 import '../services/product_service.dart';
 import '../services/settings_service.dart';
@@ -129,8 +131,55 @@ class _DineInCartItem {
 //  PER-TABLE CART STATE
 // ══════════════════════════════════════════════════════
 
+class _DineInVoidItem {
+  final int? productId;
+  final String productName;
+  final double price;
+  int quantity;
+  final List<String> modifierNames;
+  final List<String> comboItemNames;
+
+  _DineInVoidItem({
+    this.productId,
+    required this.productName,
+    required this.price,
+    required this.quantity,
+    this.modifierNames = const [],
+    this.comboItemNames = const [],
+  });
+
+  Map<String, dynamic> toJson() => {
+        'product_id': productId,
+        'product_name': productName,
+        'price': price,
+        'quantity': quantity,
+        'modifier_names': modifierNames,
+        'combo_item_names': comboItemNames,
+      };
+
+  factory _DineInVoidItem.fromJson(Map<String, dynamic> json) {
+    return _DineInVoidItem(
+      productId: json['product_id'] != null
+          ? AppConstants.parseInt(json['product_id'])
+          : null,
+      productName: json['product_name'] as String? ?? 'Product',
+      price: AppConstants.parseDouble(json['price']),
+      quantity: AppConstants.parseInt(json['quantity'], 1),
+      modifierNames: (json['modifier_names'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
+      comboItemNames: (json['combo_item_names'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
+    );
+  }
+}
+
 class _TableCartState {
   List<_DineInCartItem> items = [];
+  final List<_DineInVoidItem> voidedItems = [];
   String discountType = 'none';
   double discountValue = 0.0;
   CouponModel? appliedCoupon;
@@ -141,6 +190,7 @@ class _TableCartState {
   activeOrderId; // Existing KitchenIn order id for this table (null if new)
   String?
   activeOrderNumber; // Order number of that order — printed on the receipt
+  String? businessId;
   int? customerId;
   String? customerName;
   String? customerPhone;
@@ -217,8 +267,14 @@ class _DineInScreenState extends State<DineInScreen>
   // Currently open cart table (null = showing table grid)
   TableModel? _cartTable;
 
-  // Per-table cart state, keyed by table_id
-  final Map<int, _TableCartState> _tableCartMap = {};
+  // Temporary cart state representing only the currently opened table's order.
+  // Never retained across table switches or used as an independent source of truth.
+  _TableCartState _cartState = _TableCartState();
+
+  // Monotonic sequence & active fetch id to prevent rapid table taps or stale
+  // async responses from loading the wrong table's order.
+  int _openTableSeq = 0;
+  int? _openingTableId;
 
   // Categories & Products — the shared catalogue, not this screen's own copy.
   //
@@ -412,17 +468,36 @@ class _DineInScreenState extends State<DineInScreen>
 
     final open = _cartTable;
     if (open != null && event.tableId == open.id) {
+      if (_cartState.hasLocalEdits) return;
       _reloadOpenTableCart(open);
     }
   }
 
   /// Floor plan already updated via FloorPlanState → _onFloorPlanChanged().
   ///
-  /// This subscription still exists so external code that passes table.updated
-  /// events not through SocketService→FloorPlanState also gets picked up.
+  /// Also refreshes the currently open cart if another terminal released the
+  /// table (e.g. completed or voided remotely) and there are no unsaved local edits.
   void _onLiveTableUpdated(Map<String, dynamic> data) {
-    // Floor plan state is already updated by SocketService + FloorPlanState.
-    // The _onFloorPlanChanged listener above handles the setState. Nothing to do.
+    if (!mounted) return;
+    final open = _cartTable;
+    if (open == null) return;
+    final tableId = data['table_id'] != null
+        ? AppConstants.parseInt(data['table_id'])
+        : (data['id'] != null ? AppConstants.parseInt(data['id']) : 0);
+    if (tableId != open.id) return;
+
+    final status = data['status']?.toString() ?? '';
+    final hasActiveOrder =
+        data['has_active_order'] == true || data['has_active_order'] == 1;
+    final wasReleased =
+        status == 'Available' ||
+        (data.containsKey('has_active_order') && !hasActiveOrder);
+
+    if (wasReleased &&
+        _cartState.activeOrderId != null &&
+        !_cartState.hasLocalEdits) {
+      _reloadOpenTableCart(open);
+    }
   }
 
   /// Pulls the open table's order again after it changed on the server (e.g. Sub-terminal clicked Kitchen In).
@@ -432,10 +507,7 @@ class _DineInScreenState extends State<DineInScreen>
 
   // ── HELPERS ──────────────────────────────────────────────────
 
-  _TableCartState _stateFor(int tableId) {
-    _tableCartMap.putIfAbsent(tableId, () => _TableCartState());
-    return _tableCartMap[tableId]!;
-  }
+  _TableCartState _stateFor(int tableId) => _cartState;
 
   _TableCartState? get _currentCartState =>
       _cartTable != null ? _stateFor(_cartTable!.id) : null;
@@ -645,130 +717,156 @@ class _DineInScreenState extends State<DineInScreen>
     bool reopenIfClosed = true,
     int? initialPax,
   }) async {
-    // Load existing KitchenIn order for this table (if any)
-    final existing = await OrderService.instance.getActiveOrderForTable(
-      table.id,
-    );
-    if (!mounted) return;
-    if (!reopenIfClosed && _cartTable?.id != table.id) return;
+    if (reopenIfClosed && _openingTableId == table.id) return;
 
-    final state = _stateFor(table.id);
+    final int seq = ++_openTableSeq;
 
-    if (existing != null) {
-      // Restore items from existing order into per-table cart
-      state.activeOrderId = existing['id'] != null
-          ? AppConstants.parseInt(existing['id'])
-          : null;
-      state.activeOrderNumber = existing['order_number'] as String?;
-      final rawPax = existing['pax'];
-      final existingPax = rawPax != null ? AppConstants.parseInt(rawPax) : null;
-      state.pax = (existingPax != null && existingPax > 0)
-          ? existingPax
-          : (initialPax ?? state.pax ?? (table.pax > 0 ? table.pax : 1));
-      state.customerId = existing['customer_id'] != null
-          ? AppConstants.parseInt(existing['customer_id'])
-          : null;
-      if (state.customerId == 0) state.customerId = null;
-      state.customerName = existing['customer_name'] as String?;
-      state.customerPhone = existing['customer_phone'] as String?;
-      state.customerCredits = existing['customer_credits'] != null
-          ? AppConstants.parseDouble(existing['customer_credits'])
-          : null;
-      state.customerPoints = existing['customer_points'] != null
-          ? AppConstants.parseInt(existing['customer_points'])
-          : null;
-
-      // Clear in-memory cart to reload fresh items from active order
-      state.items.clear();
-
-      final orderItems = existing['items'] as List<dynamic>? ?? [];
-      for (final oi in orderItems) {
-        final productId = oi['product_id'] != null
-            ? AppConstants.parseInt(oi['product_id'])
-            : null;
-        final productName = oi['product_name'] as String? ?? 'Product';
-        final price = AppConstants.parseDouble(oi['price']);
-        final qty = AppConstants.parseInt(oi['quantity'], 1);
-
-        // Find matching product, or create a stub. The catalogue answers this
-        // from an id map rather than by walking 5,000 products per order line.
-        final match = productId == null ? null : _catalog.productById(productId);
-
-        if (match != null) {
-          state.items.add(
-            _DineInCartItem(
-              product: match,
-              quantity: qty,
-              customPrice: price,
-              // Read back out of the stored name rather than left to default.
-              // The default for a modifier product is *every* extra it offers,
-              // so reopening a table used to silently add extras the customer
-              // never asked for — and change the line's kitchen identity with
-              // them, which would make the next Kitchen In reprint the dish.
-              selectedModifiers: _modifiersFromStoredName(match, productName),
-            ),
-          );
-        } else {
-          // Create a stub product for display
-          state.items.add(
-            _DineInCartItem(
-              product: ProductModel(
-                id: productId ?? 0,
-                name: productName,
-                price: price,
-                categoryName: '',
-              ),
-              quantity: qty,
-              customPrice: price,
-              // The stub's name already carries the sub-lines verbatim, so
-              // rebuilding them from modifiers would print each one twice.
-              selectedModifiers: const [],
-            ),
-          );
-        }
+    if (reopenIfClosed) {
+      // Immediately clear previous temporary cart state before fetching the next table.
+      if (mounted) {
+        setState(() {
+          _cartState = _TableCartState();
+          _openingTableId = table.id;
+        });
       }
-      // Restore discount & staged coupon
-      state.discountType = existing['discount_type'] as String? ?? 'none';
-      state.discountValue = AppConstants.parseDouble(
-        existing['discount_value'],
-      );
-      state.appliedCoupon = CouponModel.tryFromOrderMap(existing);
-      state.serverHadCoupon =
-          state.appliedCoupon != null ||
-          existing['applied_coupon_id'] != null ||
-          (existing['applied_coupon_code']?.toString().trim().isNotEmpty ??
-              false);
-
-      // What the kitchen already knows, straight from the order. Taken here
-      // rather than tracked locally so a round a handheld sent, or one this
-      // terminal sent before it was restarted, is never offered again.
-      state.kitchenSent = kitchenSentFromOrder(existing);
-
-      // This cart is now exactly the server's copy, so a later live update for
-      // this table is free to replace it.
-      state.hasLocalEdits = false;
     } else {
-      // No open order: a fresh table owes the kitchen everything it is given.
-      state.kitchenSent = {};
-      state.activeOrderId = null;
-      state.activeOrderNumber = null;
-      state.customerId = null;
-      state.customerName = null;
-      state.customerPhone = null;
-      state.customerCredits = null;
-      state.customerPoints = null;
-      state.serverHadCoupon = false;
-      state.pax = initialPax ?? state.pax ?? (table.pax > 0 ? table.pax : 1);
+      if (_cartState.hasLocalEdits) return;
     }
 
-    if (table.pax > 0 && (state.pax ?? 0) > table.pax) {
-      state.pax = table.pax;
-    }
-    if ((state.pax ?? 0) < 1) {
-      state.pax = 1;
-    }
+    try {
+      if (_catalog.status != ProductCatalogStatus.ready) {
+        await _catalog.ensureLoaded();
+      }
+      if (!mounted || seq != _openTableSeq) return;
+      if (!reopenIfClosed &&
+          (_cartTable?.id != table.id || _cartState.hasLocalEdits)) {
+        return;
+      }
 
-    setState(() => _cartTable = table);
+      final resolvedBizId =
+          (table.businessId != null && table.businessId!.isNotEmpty)
+          ? table.businessId!
+          : (FloorPlanState.instance.currentBusinessId.isNotEmpty
+                ? FloorPlanState.instance.currentBusinessId
+                : null);
+
+      // Load existing KitchenIn order for this table directly from backend API
+      final existing = await OrderService.instance.getActiveOrderForTable(
+        table.id,
+        businessId: resolvedBizId,
+      );
+      if (!mounted || seq != _openTableSeq) return;
+      if (!reopenIfClosed &&
+          (_cartTable?.id != table.id || _cartState.hasLocalEdits)) {
+        return;
+      }
+
+      // Validate that any returned order belongs to the currently requested table.
+      final validatedExisting =
+          (existing != null &&
+              existing['table_id'] != null &&
+              AppConstants.parseInt(existing['table_id']) != table.id)
+          ? null
+          : existing;
+
+      final nextState = _TableCartState();
+
+      if (validatedExisting != null) {
+        // Restore items from existing order into fresh temporary cart state
+        nextState.activeOrderId = validatedExisting['id'] != null
+            ? AppConstants.parseInt(validatedExisting['id'])
+            : null;
+        nextState.activeOrderNumber =
+            validatedExisting['order_number'] as String?;
+        nextState.businessId = validatedExisting['business_id']?.toString();
+        final rawPax = validatedExisting['pax'];
+        final existingPax =
+            rawPax != null ? AppConstants.parseInt(rawPax) : null;
+        nextState.pax = (existingPax != null && existingPax > 0)
+            ? existingPax
+            : (initialPax ?? (table.pax > 0 ? table.pax : 1));
+        nextState.customerId = validatedExisting['customer_id'] != null
+            ? AppConstants.parseInt(validatedExisting['customer_id'])
+            : null;
+        if (nextState.customerId == 0) nextState.customerId = null;
+        nextState.customerName = validatedExisting['customer_name'] as String?;
+        nextState.customerPhone =
+            validatedExisting['customer_phone'] as String?;
+        nextState.customerCredits = validatedExisting['customer_credits'] != null
+            ? AppConstants.parseDouble(validatedExisting['customer_credits'])
+            : null;
+        nextState.customerPoints = validatedExisting['customer_points'] != null
+            ? AppConstants.parseInt(validatedExisting['customer_points'])
+            : null;
+
+        final orderItems = validatedExisting['items'] as List<dynamic>? ?? [];
+        for (final oi in orderItems) {
+          if (oi is! Map) continue;
+          final cartItem = _cartItemFromOrderLine(Map<String, dynamic>.from(oi));
+          if (cartItem != null) {
+            nextState.items.add(cartItem);
+          }
+        }
+
+        // Restore discount & staged coupon
+        nextState.discountType =
+            validatedExisting['discount_type'] as String? ?? 'none';
+        nextState.discountValue = AppConstants.parseDouble(
+          validatedExisting['discount_value'],
+        );
+        nextState.appliedCoupon = CouponModel.tryFromOrderMap(
+          validatedExisting,
+        );
+        nextState.serverHadCoupon =
+            nextState.appliedCoupon != null ||
+            validatedExisting['applied_coupon_id'] != null ||
+            (validatedExisting['applied_coupon_code']
+                    ?.toString()
+                    .trim()
+                    .isNotEmpty ??
+                false);
+
+        // What the kitchen already knows, straight from the order. Taken here
+        // rather than tracked locally so a round a handheld sent, or one this
+        // terminal sent before it was restarted, is never offered again.
+        nextState.kitchenSent = kitchenSentFromOrder(validatedExisting);
+
+        // Restore voided items (items reduced/voided after Kitchen In)
+        final voidItemsRaw = validatedExisting['void_items'];
+        if (voidItemsRaw is List) {
+          for (final vi in voidItemsRaw) {
+            if (vi is Map) {
+              nextState.voidedItems.add(
+                _DineInVoidItem.fromJson(Map<String, dynamic>.from(vi)),
+              );
+            }
+          }
+        }
+
+        // This cart is now exactly the server's copy, so a later live update for
+        // this table is free to replace it.
+        nextState.hasLocalEdits = false;
+      } else {
+        // Empty API response or new open table: keep temporary cart completely clear.
+        nextState.pax = initialPax ?? (table.pax > 0 ? table.pax : 1);
+      }
+
+      if (table.pax > 0 && (nextState.pax ?? 0) > table.pax) {
+        nextState.pax = table.pax;
+      }
+      if ((nextState.pax ?? 0) < 1) {
+        nextState.pax = 1;
+      }
+
+      setState(() {
+        _cartState = nextState;
+        _cartTable = table;
+      });
+    } finally {
+      if (mounted && _openingTableId == table.id) {
+        setState(() => _openingTableId = null);
+      }
+    }
   }
 
   /// Handles user tapping on a Dine-In table.
@@ -798,7 +896,8 @@ class _DineInScreenState extends State<DineInScreen>
       }
     }
 
-    final currentPax = _tableCartMap[table.id]?.pax ?? (resolvedPax > 0 ? resolvedPax : 1);
+    final currentPax = (_cartTable?.id == table.id ? _cartState.pax : null) ??
+        (resolvedPax > 0 ? resolvedPax : 1);
     final selectedPax = await showDialog<int>(
       context: context,
       barrierDismissible: false,
@@ -826,13 +925,10 @@ class _DineInScreenState extends State<DineInScreen>
   ///
   /// Combos are excluded because their components come from the product, not
   /// from a choice, and [_DineInCartItem.formattedName] regenerates them.
-  static List<ProductModifierModel> _modifiersFromStoredName(
-    ProductModel product,
-    String storedName,
-  ) {
-    if (product.isCombo) return const [];
-
-    final lines = storedName.split('\n').skip(1);
+  static List<ProductModifierModel> _parseModifiersFromLines(
+    Iterable<String> lines, {
+    List<ProductModifierModel> knownModifiers = const [],
+  }) {
     final restored = <ProductModifierModel>[];
 
     for (final raw in lines) {
@@ -850,7 +946,7 @@ class _DineInScreenState extends State<DineInScreen>
       }
       if (line.isEmpty) continue;
 
-      final known = product.modifiers.where((m) => m.name == line);
+      final known = knownModifiers.where((m) => m.name == line);
       final modifier = known.isNotEmpty
           ? known.first
           : ProductModifierModel(name: line, price: 0);
@@ -863,8 +959,135 @@ class _DineInScreenState extends State<DineInScreen>
     return restored;
   }
 
+  static List<ProductModifierModel> _modifiersFromStoredName(
+    ProductModel product,
+    String storedName,
+  ) {
+    if (product.isCombo) return const [];
+    return _parseModifiersFromLines(
+      storedName.split('\n').skip(1),
+      knownModifiers: product.modifiers,
+    );
+  }
+
+  /// Restores a single order item line into a temporary [_DineInCartItem].
+  /// Uses the loaded product catalogue when available, and parses combo/modifier
+  /// sub-lines into structured stub models when off-catalogue so rendering and
+  /// [kitchenKey] remain intact.
+  _DineInCartItem? _cartItemFromOrderLine(Map<String, dynamic> oi) {
+    final productId =
+        oi['product_id'] != null ? AppConstants.parseInt(oi['product_id']) : null;
+    final productName = oi['product_name'] as String? ?? 'Product';
+    final qty = AppConstants.parseInt(oi['quantity'], 1);
+    if (qty <= 0) return null;
+
+    final rawPrice = AppConstants.parseDouble(oi['price']);
+    final rawTotal = oi['total'] != null ? AppConstants.parseDouble(oi['total']) : 0.0;
+    final price = (rawPrice > 0 || rawTotal <= 0) ? rawPrice : (rawTotal / qty);
+
+    // Find matching product, or create a stub. The catalogue answers this
+    // from an id map rather than by walking 5,000 products per order line.
+    final match =
+        (productId == null || productId <= 0) ? null : _catalog.productById(productId);
+
+    if (match != null) {
+      return _DineInCartItem(
+        product: match,
+        quantity: qty,
+        customPrice: price,
+        // Read back out of the stored name rather than left to default.
+        // The default for a modifier product is *every* extra it offers,
+        // so reopening a table used to silently add extras the customer
+        // never asked for — and change the line's kitchen identity with
+        // them, which would make the next Kitchen In reprint the dish.
+        selectedModifiers: _modifiersFromStoredName(match, productName),
+      );
+    }
+
+    final normalizedName =
+        productName.replaceAll('\r\n', '\n').replaceAll('\r', '\n').trim();
+    final lines = normalizedName.split('\n');
+    if (lines.length > 1) {
+      final baseName = lines.first.trim();
+      final subLines =
+          lines.skip(1).map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
+      final hasComboLines = subLines.any((l) => l.startsWith('>'));
+      final hasModLines = subLines.any((l) => l.startsWith('•'));
+
+      if (baseName.isNotEmpty &&
+          hasComboLines &&
+          !hasModLines &&
+          subLines.every((l) => l.startsWith('>'))) {
+        final combos = subLines
+            .map(
+              (l) => ProductModel(
+                id: 0,
+                name: l.substring(1).trim(),
+                price: 0,
+                categoryName: '',
+              ),
+            )
+            .toList();
+        final candidate = _DineInCartItem(
+          product: ProductModel(
+            id: productId ?? 0,
+            name: baseName,
+            price: price,
+            categoryName: '',
+            productType: 'combo',
+            comboItems: combos,
+          ),
+          quantity: qty,
+          customPrice: price,
+          selectedModifiers: const [],
+        );
+        if (candidate.formattedName.trim() == normalizedName) {
+          return candidate;
+        }
+      } else if (baseName.isNotEmpty && hasModLines && !hasComboLines) {
+        final mods = _parseModifiersFromLines(subLines);
+        if (mods.isNotEmpty) {
+          final candidate = _DineInCartItem(
+            product: ProductModel(
+              id: productId ?? 0,
+              name: baseName,
+              price: price,
+              categoryName: '',
+              productType: 'modifier',
+            ),
+            quantity: qty,
+            customPrice: price,
+            selectedModifiers: mods,
+          );
+          if (candidate.formattedName.trim() == normalizedName) {
+            return candidate;
+          }
+        }
+      }
+    }
+
+    return _DineInCartItem(
+      product: ProductModel(
+        id: productId ?? 0,
+        name: productName,
+        price: price,
+        categoryName: '',
+      ),
+      quantity: qty,
+      customPrice: price,
+      // The stub's name already carries the sub-lines verbatim, so
+      // rebuilding them from modifiers would print each one twice.
+      selectedModifiers: const [],
+    );
+  }
+
   void _closeCart() {
-    setState(() => _cartTable = null);
+    setState(() {
+      _cartTable = null;
+      _cartState = _TableCartState();
+      _openingTableId = null;
+      _openTableSeq++;
+    });
   }
 
   void _showTableQrDialog(TableModel table) async {
@@ -928,46 +1151,134 @@ class _DineInScreenState extends State<DineInScreen>
             ),
           ],
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Are you sure you want to void this order for ${table.tableName}?',
-              style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
-            ),
-            const SizedBox(height: 12),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFEF2F2),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: const Color(0xFFFECACA)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Are you sure you want to void this order for ${table.tableName}?',
+                style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
               ),
-              child: Row(
-                children: [
-                  Text(
-                    'Order Number: ',
-                    style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
-                  ),
-                  Text(
-                    orderNumber,
-                    style: GoogleFonts.inter(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: AppConstants.posRed,
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEF2F2),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFFECACA)),
+                ),
+                child: Row(
+                  children: [
+                    Text(
+                      'Order Number: ',
+                      style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
                     ),
-                  ),
-                ],
+                    Text(
+                      orderNumber,
+                      style: GoogleFonts.inter(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: AppConstants.posRed,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              'All items in this order will be cleared and the table will be released. This cannot be undone.',
-              style: GoogleFonts.inter(fontSize: 12.5, color: AppConstants.posTextMedium),
-            ),
-          ],
+              if (cartState.voidedItems.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF2F2),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFFECACA)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.remove_shopping_cart_rounded, size: 14, color: AppConstants.posRed),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Void',
+                            style: GoogleFonts.inter(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.posRed,
+                            ),
+                          ),
+                          const Spacer(),
+                          Text(
+                            '${cartState.voidedItems.fold<int>(0, (s, i) => s + i.quantity)} voided',
+                            style: GoogleFonts.inter(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: AppConstants.posRed,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      const Divider(height: 1, color: Color(0xFFFECACA)),
+                      const SizedBox(height: 6),
+                      for (final item in cartState.voidedItems)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 3),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      item.productName,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: const Color(0xFF991B1B),
+                                      ),
+                                    ),
+                                    for (final c in item.comboItemNames)
+                                      Text('> $c', style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFFD97706))),
+                                    for (final m in item.modifierNames)
+                                      Text('• $m', style: GoogleFonts.inter(fontSize: 11, color: AppConstants.posTextMedium)),
+                                  ],
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(color: const Color(0xFFFCA5A5)),
+                                ),
+                                child: Text(
+                                  'Qty: ${item.quantity}',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppConstants.posRed,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Text(
+                'All items in this order will be cleared and the table will be released. This cannot be undone.',
+                style: GoogleFonts.inter(fontSize: 12.5, color: AppConstants.posTextMedium),
+              ),
+            ],
+          ),
         ),
         actions: [
           OutlinedButton(
@@ -1001,50 +1312,127 @@ class _DineInScreenState extends State<DineInScreen>
 
     if (confirmed != true) return;
 
-    // Snapshot voided items before clearing cart
-    final itemsToVoid = List<_DineInCartItem>.from(cartState.items);
-    final customerName = cartState.customerName;
-    final customerPhone = cartState.customerPhone;
+    // Resolve exact business ID
+    final exactBusinessId = (cartState.businessId != null && cartState.businessId!.trim().isNotEmpty)
+        ? cartState.businessId!.trim()
+        : (table.businessId != null && table.businessId!.trim().isNotEmpty)
+            ? table.businessId!.trim()
+            : await SettingsService.resolveCurrentBusinessId();
+    final effectiveBizId = exactBusinessId.isNotEmpty
+        ? exactBusinessId
+        : (await AuthService.instance.getBusinessId() ?? '');
 
-    // 1. Print void ticket for removed products
-    if (itemsToVoid.isNotEmpty) {
-      final receiptItems = <ReceiptItem>[];
-      for (var i = 0; i < itemsToVoid.length; i++) {
-        final item = itemsToVoid[i];
-        receiptItems.add(
-          ReceiptItem(
-            cartItemId: i,
-            productId: item.product.id,
-            categoryId: item.product.categoryId,
-            name: item.product.name,
-            quantity: item.quantity,
-            lineTotal: item.total,
-            selectedModifiers: item.selectedModifiers
-                .map((m) => ReceiptSubItem(id: m.id ?? 0, name: m.name))
-                .toList(),
-            comboItems: item.product.comboItems
-                .map((c) => ReceiptSubItem(id: c.id, name: c.name))
-                .toList(),
-          ),
-        );
+    final orderId = cartState.activeOrderId ?? table.activeOrderId;
+    if (orderId != null && orderId > 0) {
+      // 1. Send void information for products from the latest Kitchen In to kitchen printers
+      try {
+        final fullOrder = await ReceiptService.fetchFullOrder({
+          'id': orderId,
+          'order_number': orderNumber,
+          'order_type': 'DineIn',
+          'table_id': table.id,
+          'table_name': table.tableName,
+          'pax': cartState.pax ?? (table.pax > 0 ? table.pax : 1),
+          'business_id': effectiveBizId,
+        });
+
+        final voidItemsToPrint = <ReceiptItem>[];
+
+        // Identify products from latest Kitchen In:
+        // Priority 1: order.kitchen_sent_items (from order_kitchen_items on the server)
+        final sentRaw = fullOrder['kitchen_sent_items'];
+        if (sentRaw is List && sentRaw.isNotEmpty) {
+          for (var i = 0; i < sentRaw.length; i++) {
+            final entry = sentRaw[i];
+            if (entry is Map) {
+              final qty = AppConstants.parseInt(entry['quantity'], 0);
+              if (qty > 0) {
+                voidItemsToPrint.add(
+                  ReceiptItem.fromOrderItem(Map<String, dynamic>.from(entry), i),
+                );
+              }
+            }
+          }
+        }
+
+        // Priority 2: cartState.kitchenSent (frontend's record of confirmed kitchen sent items)
+        if (voidItemsToPrint.isEmpty && cartState.kitchenSent.isNotEmpty) {
+          var idx = 0;
+          for (final entry in cartState.kitchenSent.entries) {
+            if (entry.value <= 0) continue;
+            final matching = cartState.items.cast<_DineInCartItem?>().firstWhere(
+                  (i) => i?.kitchenKey == entry.key,
+                  orElse: () => null,
+                );
+            if (matching != null) {
+              voidItemsToPrint.add(
+                ReceiptItem(
+                  cartItemId: idx++,
+                  productId: matching.product.id,
+                  categoryId: matching.product.categoryId,
+                  name: matching.formattedName,
+                  quantity: entry.value,
+                  lineTotal: matching.unitPrice * entry.value,
+                ),
+              );
+            } else {
+              final parts = entry.key.split('|');
+              final pId = parts.isNotEmpty ? int.tryParse(parts[0]) : null;
+              final pName = parts.length > 1 ? parts[1] : 'Item';
+              final pPrice = parts.length > 2 ? double.tryParse(parts[2]) ?? 0.0 : 0.0;
+              final catId = pId != null ? ProductCatalog.instance.productById(pId)?.categoryId : null;
+              voidItemsToPrint.add(
+                ReceiptItem(
+                  cartItemId: idx++,
+                  productId: pId,
+                  categoryId: catId,
+                  name: pName,
+                  quantity: entry.value,
+                  lineTotal: pPrice * entry.value,
+                ),
+              );
+            }
+          }
+        }
+
+        // Priority 3: fallback to cartState.items if order had items
+        if (voidItemsToPrint.isEmpty && cartState.items.isNotEmpty) {
+          for (var i = 0; i < cartState.items.length; i++) {
+            final item = cartState.items[i];
+            if (item.quantity > 0) {
+              voidItemsToPrint.add(
+                ReceiptItem(
+                  cartItemId: i,
+                  productId: item.product.id,
+                  categoryId: item.product.categoryId,
+                  name: item.formattedName,
+                  quantity: item.quantity,
+                  lineTotal: item.unitPrice * item.quantity,
+                ),
+              );
+            }
+          }
+        }
+
+        // Print void information to respective kitchen printers based on configured Printer Groups
+        if (voidItemsToPrint.isNotEmpty) {
+          await ReceiptService.printKitchenVoidTicket(
+            order: fullOrder,
+            voidedItems: voidItemsToPrint,
+          );
+        }
+      } catch (e) {
+        debugPrint('DineIn: Error printing void to kitchen printers: $e');
       }
 
-      unawaited(ReceiptService.printVoidOrder(
-        orderNumber: orderNumber,
-        orderType: 'DineIn',
-        tableName: table.tableName,
-        customerName: customerName,
-        customerPhone: customerPhone,
-        voidedItems: receiptItems,
-      ));
-    }
-
-    // 2. Cancel order in backend if existing
-    if (cartState.activeOrderId != null && cartState.activeOrderId! > 0) {
+      // 2. Delete order in backend if existing (deletes kitchen ticket, batches, and order without printing)
       try {
-        await OrderService.instance.updateOrderStatus(cartState.activeOrderId!, 'Cancelled');
+        final res = await OrderService.instance.deleteOrder(orderId, businessId: effectiveBizId);
+        if (res['success'] != true) {
+          debugPrint('DineIn: Failed to delete order #$orderId on void: ${res['message']}');
+        }
       } catch (e) {
-        debugPrint('DineIn: Failed to update order status to Cancelled: $e');
+        debugPrint('DineIn: Error deleting order #$orderId on void: $e');
       }
     }
 
@@ -1056,11 +1444,8 @@ class _DineInScreenState extends State<DineInScreen>
       debugPrint('DineIn: Failed to release table: $e');
     }
 
-    // 3. Clear cart state
-    setState(() {
-      _tableCartMap.remove(table.id);
-      _closeCart();
-    });
+    // 3. Clear temporary cart state
+    _closeCart();
 
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1873,10 +2258,10 @@ class _DineInScreenState extends State<DineInScreen>
   /// Leaves the current state alone when the server cannot be reached.
   Future<void> _refreshKitchenSent(int tableId, int orderId) async {
     final sent = await OrderService.instance.getKitchenSentQuantities(orderId);
-    if (sent == null || !mounted) return;
+    if (sent == null || !mounted || _cartTable?.id != tableId) return;
     setState(() {
-      _stateFor(tableId).kitchenSent = sent;
-      _stateFor(tableId).hasLocalEdits = false;
+      _cartState.kitchenSent = sent;
+      _cartState.hasLocalEdits = false;
     });
   }
 
@@ -1947,6 +2332,45 @@ class _DineInScreenState extends State<DineInScreen>
           );
         }
 
+        // Capture items being reduced/voided in this Kitchen In submission
+        final List<_DineInVoidItem> deltaVoids = [];
+        for (final entry in cartState.kitchenSent.entries) {
+          final sentQty = entry.value;
+          final currentQty = cartState.kitchenCurrent[entry.key] ?? 0;
+          final diff = sentQty - currentQty;
+          if (diff > 0) {
+            final prevItem = cartState.items.cast<_DineInCartItem?>().firstWhere(
+                  (i) => i?.kitchenKey == entry.key,
+                  orElse: () => null,
+                );
+            if (prevItem != null) {
+              deltaVoids.add(
+                _DineInVoidItem(
+                  productId: prevItem.product.id,
+                  productName: prevItem.product.name,
+                  price: prevItem.unitPrice,
+                  quantity: diff,
+                  modifierNames: prevItem.selectedModifiers.map((m) => m.name).toList(),
+                  comboItemNames: prevItem.product.comboItems.map((c) => c.name).toList(),
+                ),
+              );
+            } else {
+              final parts = entry.key.split('|');
+              final pId = parts.isNotEmpty ? int.tryParse(parts[0]) : null;
+              final pName = parts.length > 1 ? parts[1] : 'Item';
+              final pPrice = parts.length > 2 ? double.tryParse(parts[2]) ?? 0.0 : 0.0;
+              deltaVoids.add(
+                _DineInVoidItem(
+                  productId: pId,
+                  productName: pName,
+                  price: pPrice,
+                  quantity: diff,
+                ),
+              );
+            }
+          }
+        }
+
         final itemsPayload = _currentCart.map((i) => i.toOrderItem()).toList();
 
         final res = await OrderService.instance.placeOrder(
@@ -1988,7 +2412,48 @@ class _DineInScreenState extends State<DineInScreen>
               order: {'id': orderId, 'order_number': cartState.activeOrderNumber},
             );
 
+            // Accumulate voided items in cartState.voidedItems
+            final voidToAdd = (printResult != null && printResult.voidItems.isNotEmpty)
+                ? printResult.voidItems.map((vl) => _DineInVoidItem(
+                      productId: vl.productId,
+                      productName: vl.productName,
+                      price: vl.price,
+                      quantity: vl.quantity,
+                    )).toList()
+                : deltaVoids;
+
+            for (final dv in voidToAdd) {
+              final existing = cartState.voidedItems.cast<_DineInVoidItem?>().firstWhere(
+                    (v) => (v?.productId != null && v?.productId == dv.productId) || v?.productName == dv.productName,
+                    orElse: () => null,
+                  );
+              if (existing != null) {
+                existing.quantity += dv.quantity;
+              } else {
+                cartState.voidedItems.add(dv);
+              }
+            }
+
             await _refreshKitchenSent(table.id, orderId);
+
+            final seenKeys = <String>{};
+            final cachedKitchenSent = <Map<String, dynamic>>[];
+            for (final item in cartState.items) {
+              final sentQty = cartState.kitchenSent[item.kitchenKey] ?? 0;
+              if (sentQty > 0 && seenKeys.add(item.kitchenKey)) {
+                cachedKitchenSent.add({
+                  'product_id': item.product.id,
+                  'product_name': item.formattedName,
+                  'price': item.unitPrice,
+                  'quantity': sentQty,
+                });
+              }
+            }
+            await OrderSqlite.instance.updateOrderKitchenState(
+              orderId,
+              kitchenSentItems: cachedKitchenSent,
+              voidItems: cartState.voidedItems.map((v) => v.toJson()).toList(),
+            );
           }
 
           if (orderId > 0) {
@@ -2303,8 +2768,8 @@ class _DineInScreenState extends State<DineInScreen>
           // Mark the table as Available immediately in shared state + SQLite.
           await FloorTableService.instance.updateTableStatus(table.id, 'Available');
           await FloorPlanState.instance.onTableReleased(tableId: table.id);
-          // Clear cart state for this table
-          _tableCartMap.remove(table.id);
+          // Clear temporary cart state for this table
+          _cartState = _TableCartState();
         }
 
         return res;
@@ -3017,7 +3482,17 @@ class _DineInScreenState extends State<DineInScreen>
                       color: AppConstants.posTextDark,
                     ),
                   ),
-                  if (table.pax > 0) ...[
+                  if (_openingTableId == table.id) ...[
+                    const SizedBox(height: 4),
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: statusColor,
+                      ),
+                    ),
+                  ] else if (table.pax > 0) ...[
                     const SizedBox(height: 2),
                     Text(
                       '${table.pax} Pax',
@@ -3063,12 +3538,12 @@ class _DineInScreenState extends State<DineInScreen>
     final String actionLabel = isInKitchen
         ? 'View Order'
         : 'Open Table';
+    final bool isOpening = _openingTableId == table.id;
 
     final hasCart =
-        _tableCartMap.containsKey(table.id) &&
-        _tableCartMap[table.id]!.items.isNotEmpty;
+        _cartTable?.id == table.id && _cartState.items.isNotEmpty;
     final cartCount = hasCart
-        ? _tableCartMap[table.id]!.items.fold<int>(0, (s, i) => s + i.quantity)
+        ? _cartState.items.fold<int>(0, (s, i) => s + i.quantity)
         : 0;
 
     return GestureDetector(
@@ -3170,14 +3645,23 @@ class _DineInScreenState extends State<DineInScreen>
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Center(
-                      child: Text(
-                        actionLabel,
-                        style: GoogleFonts.inter(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: statusColor,
-                        ),
-                      ),
+                      child: isOpening
+                          ? SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: statusColor,
+                              ),
+                            )
+                          : Text(
+                              actionLabel,
+                              style: GoogleFonts.inter(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: statusColor,
+                              ),
+                            ),
                     ),
                   ),
                 ],
@@ -4079,7 +4563,7 @@ class _DineInScreenState extends State<DineInScreen>
                       ),
                     ),
                   ),
-                if (_currentCart.isNotEmpty || cartState.isMovedToKitchenIn) ...[
+                if (cartState.isMovedToKitchenIn || (table.activeOrderId != null && table.activeOrderId! > 0)) ...[
                   if (_showPrintQrInCart && BusinessModuleService.instance.isSmartOrderingEnabled()) const SizedBox(width: 8),
                   InkWell(
                     onTap: () => _voidDineInOrder(table, cartState),
@@ -4097,7 +4581,9 @@ class _DineInScreenState extends State<DineInScreen>
                           const Icon(Icons.delete_sweep_rounded, size: 15, color: AppConstants.posRed),
                           const SizedBox(width: 4),
                           Text(
-                            'Void',
+                            cartState.voidedItems.isNotEmpty
+                                ? 'Void (${cartState.voidedItems.fold<int>(0, (s, i) => s + i.quantity)})'
+                                : 'Void',
                             style: GoogleFonts.inter(
                               fontSize: 12.5,
                               color: AppConstants.posRed,
@@ -4115,14 +4601,21 @@ class _DineInScreenState extends State<DineInScreen>
 
           // Cart items
           Expanded(
-            child: _currentCart.isEmpty
+            child: _currentCart.isEmpty && cartState.voidedItems.isEmpty
                 ? _buildEmptyCart()
-                : ListView.separated(
+                : ListView(
                     padding: const EdgeInsets.symmetric(vertical: 8),
-                    itemCount: _currentCart.length,
-                    separatorBuilder: (_, __) =>
-                        const Divider(height: 1, color: Color(0xFFF8F8F8)),
-                    itemBuilder: (_, i) => _buildCartItem(_currentCart[i]),
+                    children: [
+                      for (var i = 0; i < _currentCart.length; i++) ...[
+                        if (i > 0)
+                          const Divider(height: 1, color: Color(0xFFF8F8F8)),
+                        _buildCartItem(_currentCart[i]),
+                      ],
+                      if (cartState.voidedItems.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        _buildVoidedItemsSection(cartState),
+                      ],
+                    ],
                   ),
           ),
 
@@ -4663,6 +5156,133 @@ class _DineInScreenState extends State<DineInScreen>
                 );
               },
             ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVoidedItemsSection(_TableCartState cartState) {
+    if (cartState.voidedItems.isEmpty) return const SizedBox.shrink();
+
+    final totalVoidedCount =
+        cartState.voidedItems.fold<int>(0, (sum, i) => sum + i.quantity);
+
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFEF2F2),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFFECACA)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: AppConstants.posRed.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: const Icon(
+                  Icons.remove_shopping_cart_rounded,
+                  size: 14,
+                  color: AppConstants.posRed,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                'Void',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: AppConstants.posRed,
+                ),
+              ),
+              const Spacer(),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: AppConstants.posRed,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  '$totalVoidedCount voided',
+                  style: GoogleFonts.inter(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Divider(height: 1, color: Color(0xFFFECACA)),
+          const SizedBox(height: 6),
+          for (final item in cartState.voidedItems) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          item.productName,
+                          style: GoogleFonts.inter(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: const Color(0xFF991B1B),
+                            decoration: TextDecoration.lineThrough,
+                            decorationColor: AppConstants.posRed,
+                          ),
+                        ),
+                        for (final c in item.comboItemNames)
+                          Text(
+                            '> $c',
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              color: const Color(0xFFD97706),
+                            ),
+                          ),
+                        for (final m in item.modifierNames)
+                          Text(
+                            '• $m',
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              color: AppConstants.posTextMedium,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: const Color(0xFFFCA5A5)),
+                    ),
+                    child: Text(
+                      'Qty: ${item.quantity}',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppConstants.posRed,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );

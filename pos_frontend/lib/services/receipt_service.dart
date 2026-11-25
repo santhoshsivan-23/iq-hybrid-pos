@@ -31,6 +31,9 @@ class KitchenDeltaResult {
   final int newCount;
   final int voidCount;
 
+  /// The voided lines claimed and processed in this batch.
+  final List<KitchenLine> voidItems;
+
   /// Why nothing printed, when something should have.
   final String? error;
 
@@ -44,6 +47,7 @@ class KitchenDeltaResult {
     required this.printed,
     this.newCount = 0,
     this.voidCount = 0,
+    this.voidItems = const [],
     this.error,
     this.skippedNotPrimary = false,
     this.skippedNoPrinter = false,
@@ -53,6 +57,7 @@ class KitchenDeltaResult {
       : printed = false,
         newCount = 0,
         voidCount = 0,
+        voidItems = const [],
         error = null,
         skippedNotPrimary = false,
         skippedNoPrinter = false;
@@ -61,6 +66,7 @@ class KitchenDeltaResult {
       : printed = false,
         newCount = 0,
         voidCount = 0,
+        voidItems = const [],
         error = null,
         skippedNotPrimary = true,
         skippedNoPrinter = false;
@@ -69,6 +75,7 @@ class KitchenDeltaResult {
       : printed = false,
         newCount = 0,
         voidCount = 0,
+        voidItems = const [],
         error = null,
         skippedNotPrimary = false,
         skippedNoPrinter = true;
@@ -403,8 +410,9 @@ class ReceiptService {
           voidedItems: _kitchenLinesToReceiptItems(batch.delta.voidItems),
           // A first ticket is the whole order, not an amendment, so it prints
           // with no headings — exactly the paper the pass has always been
-          // handed.
-          kitchenAmendment: !batch.delta.isFirstSend,
+          // handed. An amendment includes any batch with voided items.
+          kitchenAmendment:
+              !batch.delta.isFirstSend || batch.delta.voidItems.isNotEmpty,
           // Each printer stamps its own roll width on the way out, so naming
           // one here would be wrong as soon as a second one is switched on.
           paperSize: PaperSize.mm80,
@@ -428,6 +436,7 @@ class ReceiptService {
       printed: printed,
       newCount: batch.delta.newItems.length,
       voidCount: batch.delta.voidItems.length,
+      voidItems: batch.delta.voidItems,
       error: error,
     );
   }
@@ -464,6 +473,44 @@ class ReceiptService {
   static Future<String?> resolveBusinessName() async {
     final user = await AuthService.instance.getStoredUser();
     return user?.companyName;
+  }
+
+  /// Prints a kitchen VOID ticket for the active products of a voided order,
+  /// routing to each kitchen printer according to its configured Printer Group.
+  ///
+  /// Identified products from the latest Kitchen In are sent as voided items
+  /// under the standard kitchen ticket layout with the *** VOID *** section.
+  static Future<PrintResult?> printKitchenVoidTicket({
+    required Map<String, dynamic> order,
+    required List<ReceiptItem> voidedItems,
+    String? businessName,
+  }) async {
+    if (voidedItems.isEmpty) return null;
+    if (!canPrintHere) return null;
+
+    if (!await PrinterService.instance.hasKitchenPrinter()) {
+      return null;
+    }
+
+    try {
+      final full = await fetchFullOrder(order);
+      final resolvedName = businessName ?? await resolveBusinessName();
+
+      final receiptData = ReceiptData(
+        businessName: resolvedName,
+        order: ReceiptOrder.fromOrderMap(full),
+        items: const [],
+        voidedItems: voidedItems,
+        kitchenAmendment: true,
+        paperSize: PaperSize.mm80,
+        document: PrintDocument.kitchenTicket,
+      );
+
+      return await PrinterService.instance.printKitchenReceipt(receiptData);
+    } catch (e) {
+      debugPrint('ReceiptService.printKitchenVoidTicket error: $e');
+      return PrintResult(success: false, error: e.toString());
+    }
   }
 
   /// Prints a VOID ticket when an order is voided in Dine-In or Quick Sale.

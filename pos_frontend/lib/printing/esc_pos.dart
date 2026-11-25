@@ -751,7 +751,7 @@ Future<Uint8List> buildKitchenTicketBuffer(ReceiptData receipt) async {
     ]);
   }
 
-  if (receipt.kitchenAmendment) {
+  if (receipt.kitchenAmendment || receipt.voidedItems.isNotEmpty) {
     // Voids lead. When a press both cancels and adds, the cancelled dish may be
     // the one already on the stove, so the stop is read before the start.
     //

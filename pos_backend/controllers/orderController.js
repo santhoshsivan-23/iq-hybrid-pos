@@ -1684,6 +1684,7 @@ async function getOrders(req, res) {
     }
 
     await attachKitchenSentItems(orders);
+    await attachKitchenVoidItems(orders);
     await attachCouponDetails(orders);
     attachRefundSummaries(orders);
 
@@ -1795,12 +1796,25 @@ async function deleteOrderById(req, res) {
       });
     }
 
-    const businessId = req.businessId || req.user?.business_id;
+    const reqBiz = req.query.business_id || req.query.businessId || req.body?.business_id || req.body?.businessId || req.headers['x-business-id'];
+    const businessId = (reqBiz ? String(reqBiz).trim() : null)
+      || (req.user?.business_id ? String(req.user.business_id).trim() : null)
+      || (req.businessId ? String(req.businessId).trim() : null);
     if (!businessId) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
 
-    const [rows] = await db.execute('SELECT * FROM orders WHERE id = ? AND business_id = ?', [orderId, businessId]);
+    let [rows] = await db.execute('SELECT * FROM orders WHERE id = ? AND business_id = ?', [orderId, businessId]);
+    if (rows.length === 0) {
+      const [orderById] = await db.execute('SELECT * FROM orders WHERE id = ?', [orderId]);
+      if (orderById.length > 0) {
+        const orderBiz = String(orderById[0].business_id || '').trim();
+        const checkBiz = String(businessId).trim();
+        if (!orderBiz || orderBiz === checkBiz) {
+          rows = orderById;
+        }
+      }
+    }
     if (rows.length === 0) {
       return res.status(404).json({
         success: false,
@@ -1809,13 +1823,14 @@ async function deleteOrderById(req, res) {
     }
 
     const order = rows[0];
+    const actualBusinessId = order.business_id || businessId;
     order.pax = parseInt(order.pax || (order.order_type === 'DineIn' ? 1 : 0), 10);
 
     conn = await db.getConnection();
     await conn.beginTransaction();
 
     // 1. Delete associated refund records (child table fk without cascade)
-    await conn.execute('DELETE FROM order_refunds WHERE order_id = ? AND business_id = ?', [orderId, businessId]);
+    await conn.execute('DELETE FROM order_refunds WHERE order_id = ?', [orderId]);
 
     // 2. Delete stock movement logs linked to this order
     await conn.execute('DELETE FROM stock_movements WHERE order_id = ?', [orderId]);
@@ -1823,23 +1838,69 @@ async function deleteOrderById(req, res) {
     // 3. Delete coupon details linked to this sale
     await conn.execute('DELETE FROM sales_coupon_details WHERE sale_id = ?', [orderId]);
 
-    // 4. Delete kitchen items and batches
+    // 4. Delete kitchen items, print batches, and tickets
     await conn.execute('DELETE FROM order_kitchen_items WHERE order_id = ?', [orderId]);
     await conn.execute('DELETE FROM kitchen_print_batches WHERE order_id = ?', [orderId]);
-    await conn.execute('DELETE FROM kitchen_tickets WHERE order_id = ? AND business_id = ?', [orderId, businessId]);
+    const [ktRows] = await conn.execute(
+      'SELECT id, kitchen_ticket_status FROM kitchen_tickets WHERE order_id = ?',
+      [orderId]
+    );
+    await conn.execute('DELETE FROM kitchen_tickets WHERE order_id = ?', [orderId]);
 
     // 5. Delete order line items
     await conn.execute('DELETE FROM order_items WHERE order_id = ?', [orderId]);
 
-    // 6. Delete the order itself
-    await conn.execute('DELETE FROM orders WHERE id = ? AND business_id = ?', [orderId, businessId]);
+    // 6. Delete order payments
+    await conn.execute('DELETE FROM order_payments WHERE order_id = ?', [orderId]);
+
+    // 7. Delete the order itself
+    await conn.execute('DELETE FROM orders WHERE id = ?', [orderId]);
+
+    // 8. If DineIn table order, release table status to Available if no other active orders exist
+    if (order.table_id) {
+      const [activeCheck] = await conn.execute(
+        "SELECT COUNT(*) AS active_cnt FROM orders WHERE table_id = ? AND id <> ? AND order_status IN ('Pending', 'KitchenIn')",
+        [order.table_id, orderId]
+      );
+      if (activeCheck[0].active_cnt === 0) {
+        await conn.execute("UPDATE tables SET status = 'Available' WHERE id = ?", [order.table_id]);
+        try {
+          emitToBusiness(actualBusinessId, 'table.updated', {
+            table_id: order.table_id,
+            status: 'Available',
+          });
+        } catch (_) { }
+      }
+    }
 
     await conn.commit();
 
+    // Broadcast kitchen ticket closed event so KDS / ODS immediately remove the card
+    try {
+      for (const kt of ktRows) {
+        const closedPayload = {
+          ticket_id: kt.id,
+          order_id: orderId,
+          order_number: order.order_number,
+          order_type: order.order_type,
+          business_id: actualBusinessId,
+          table_id: order.table_id,
+          table_name: order.table_name,
+          customer_name: order.customer_name,
+          kitchen_ticket_status: 'Closed',
+          is_voided: true,
+        };
+        emitToBusiness(actualBusinessId, 'kitchen_ticket_closed', closedPayload);
+        if (order.table_id) {
+          emitToTable(order.table_id, 'kitchen_ticket_closed', closedPayload);
+        }
+      }
+    } catch (_) { }
+
     // Broadcast delete event via sockets if available
     try {
-      emitToBusiness(businessId, 'order:deleted', { orderId, orderNumber: order.order_number });
-      emitToBusiness(businessId, 'order:changed', { action: 'delete', orderId });
+      emitToBusiness(actualBusinessId, 'order:deleted', { orderId, orderNumber: order.order_number });
+      emitToBusiness(actualBusinessId, 'order:changed', { action: 'delete', orderId });
     } catch (_) { }
 
     return res.status(200).json({
@@ -2890,7 +2951,11 @@ async function attachKitchenSentItems(orders) {
   if (ids.length === 0) return;
 
   const [rows] = await db.query(
-    'SELECT order_id, item_key, product_id, product_name, price, sent_quantity FROM order_kitchen_items WHERE order_id IN (?) ORDER BY id ASC',
+    `SELECT oki.order_id, oki.item_key, oki.product_id, oki.product_name, oki.price, oki.sent_quantity, p.category_id
+     FROM order_kitchen_items oki
+     LEFT JOIN products p ON p.id = oki.product_id
+     WHERE oki.order_id IN (?) AND oki.sent_quantity > 0
+     ORDER BY oki.id ASC`,
     [ids]
   );
 
@@ -2900,6 +2965,7 @@ async function attachKitchenSentItems(orders) {
     list.push({
       item_key: row.item_key,
       product_id: row.product_id === null ? null : parseInt(row.product_id, 10),
+      category_id: row.category_id === null ? null : parseInt(row.category_id, 10),
       product_name: row.product_name,
       price: Number(row.price) || 0,
       quantity: parseInt(row.sent_quantity, 10) || 0,
@@ -2909,6 +2975,55 @@ async function attachKitchenSentItems(orders) {
 
   for (const order of orders) {
     order.kitchen_sent_items = byOrder.get(parseInt(order.id, 10)) || [];
+  }
+}
+
+/**
+ * Voided kitchen items for a list of orders, extracted from kitchen_print_batches.
+ */
+async function attachKitchenVoidItems(orders) {
+  if (!Array.isArray(orders) || orders.length === 0) return;
+
+  const ids = orders.map((o) => parseInt(o.id, 10)).filter(Boolean);
+  if (ids.length === 0) return;
+
+  const [batches] = await db.query(
+    `SELECT order_id, payload FROM kitchen_print_batches WHERE order_id IN (?) AND status = 'Printed' ORDER BY id ASC`,
+    [ids]
+  );
+
+  const byOrder = new Map();
+  for (const batch of batches) {
+    try {
+      const parsed = typeof batch.payload === 'string' ? JSON.parse(batch.payload) : batch.payload;
+      if (parsed && Array.isArray(parsed.void_items) && parsed.void_items.length > 0) {
+        const list = byOrder.get(batch.order_id) || [];
+        for (const vi of parsed.void_items) {
+          const qty = parseInt(vi.quantity, 10) || 0;
+          if (qty <= 0) continue;
+          const existing = list.find((item) =>
+            (item.item_key && vi.item_key && item.item_key === vi.item_key) ||
+            (item.product_name === vi.product_name && Number(item.price) === Number(vi.price))
+          );
+          if (existing) {
+            existing.quantity += qty;
+          } else {
+            list.push({
+              item_key: vi.item_key || null,
+              product_id: vi.product_id === null || vi.product_id === undefined ? null : parseInt(vi.product_id, 10),
+              product_name: vi.product_name,
+              price: Number(vi.price) || 0,
+              quantity: qty,
+            });
+          }
+        }
+        byOrder.set(batch.order_id, list);
+      }
+    } catch (_) { }
+  }
+
+  for (const order of orders) {
+    order.void_items = byOrder.get(parseInt(order.id, 10)) || [];
   }
 }
 
@@ -2952,6 +3067,7 @@ async function getOrderById(req, res) {
     order.payments = paymentRows;
 
     await attachKitchenSentItems([order]);
+    await attachKitchenVoidItems([order]);
     await attachCouponDetails([order]);
     attachRefundSummaries([order]);
 
@@ -3035,6 +3151,7 @@ async function getActiveOrderByTable(req, res) {
     order.payments = paymentRows;
 
     await attachKitchenSentItems([order]);
+    await attachKitchenVoidItems([order]);
     await attachCouponDetails([order]);
 
     return res.status(200).json({

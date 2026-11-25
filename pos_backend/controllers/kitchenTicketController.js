@@ -276,6 +276,49 @@ async function getKitchenTickets(req, res) {
       ticket.items = itemsList;
     }
 
+    // ── Attach void_items from kitchen_print_batches ──────────
+    const orderIds = tickets.map((t) => t.order_id).filter(Boolean);
+    if (orderIds.length > 0) {
+      const [batches] = await db.query(
+        `SELECT order_id, payload FROM kitchen_print_batches WHERE order_id IN (?) AND status = 'Printed' ORDER BY id ASC`,
+        [orderIds]
+      );
+
+      const voidByOrder = new Map();
+      for (const batch of batches) {
+        try {
+          const parsed = typeof batch.payload === 'string' ? JSON.parse(batch.payload) : batch.payload;
+          if (parsed && Array.isArray(parsed.void_items) && parsed.void_items.length > 0) {
+            const list = voidByOrder.get(batch.order_id) || [];
+            for (const vi of parsed.void_items) {
+              const qty = parseInt(vi.quantity, 10) || 0;
+              if (qty <= 0) continue;
+              const existing = list.find((item) =>
+                (item.item_key && vi.item_key && item.item_key === vi.item_key) ||
+                (item.product_name === vi.product_name && Number(item.price) === Number(vi.price))
+              );
+              if (existing) {
+                existing.quantity += qty;
+              } else {
+                list.push({
+                  item_key: vi.item_key || null,
+                  product_id: vi.product_id == null ? null : parseInt(vi.product_id, 10),
+                  product_name: vi.product_name,
+                  price: Number(vi.price) || 0,
+                  quantity: qty,
+                });
+              }
+            }
+            voidByOrder.set(batch.order_id, list);
+          }
+        } catch (_) { }
+      }
+
+      for (const ticket of tickets) {
+        ticket.void_items = voidByOrder.get(ticket.order_id) || [];
+      }
+    }
+
     return res.status(200).json({ success: true, tickets });
   } catch (error) {
     console.error('getKitchenTickets error:', error);

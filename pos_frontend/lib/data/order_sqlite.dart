@@ -26,6 +26,11 @@ class OrderSqlite {
   @visibleForTesting
   static String? directoryOverride;
 
+  /// Skip opening sqflite FFI / path_provider platform channels during FakeAsync
+  /// widget tests so in-memory caching runs deterministically without deadlocking.
+  @visibleForTesting
+  bool skipDbOpenForTest = false;
+
   /// In-memory cache fallback for environments without SQLite (e.g. web or mocked unit tests).
   final Map<int, Map<String, dynamic>> _memoryOrders = {};
 
@@ -33,6 +38,7 @@ class OrderSqlite {
 
   /// Opens the SQLite database connection and ensures schema & migrations.
   Future<void> open() async {
+    if (skipDbOpenForTest) return;
     if (_opened && _db != null) return;
     _opened = true;
 
@@ -176,16 +182,28 @@ class OrderSqlite {
   }
 
   /// Retrieves the active ('KitchenIn' or 'Pending') Dine-In order for [tableId].
-  Future<Map<String, dynamic>?> getActiveOrderForTable(int tableId) async {
+  Future<Map<String, dynamic>?> getActiveOrderForTable(
+    int tableId, {
+    String? businessId,
+  }) async {
+    final normalizedBiz = businessId?.trim() ?? '';
+
     // 1. Try SQLite first if available
     await open();
     final db = _db;
     if (db != null) {
       try {
+        final whereClause = normalizedBiz.isNotEmpty
+            ? "table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn') AND (business_id = ? OR business_id IS NULL OR business_id = '')"
+            : "table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn')";
+        final whereArgs = normalizedBiz.isNotEmpty
+            ? <Object?>[tableId, normalizedBiz]
+            : <Object?>[tableId];
+
         final rows = await db.query(
           'orders',
-          where: "table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn')",
-          whereArgs: [tableId],
+          where: whereClause,
+          whereArgs: whereArgs,
           orderBy: 'id DESC',
           limit: 1,
         );
@@ -208,19 +226,124 @@ class OrderSqlite {
       }
     }
 
-    // 2. Fallback to in-memory cache
+    // 2. Fallback to in-memory cache (pick newest matching order by id DESC)
+    Map<String, dynamic>? latestMatch;
+    int latestId = -1;
     for (final order in _memoryOrders.values) {
       final tId = AppConstants.parseInt(order['table_id']);
       final status = order['order_status']?.toString();
       final type = order['order_type']?.toString();
+      final orderBiz = order['business_id']?.toString().trim() ?? '';
+      final bizMatches = normalizedBiz.isEmpty ||
+          orderBiz.isEmpty ||
+          orderBiz == normalizedBiz;
+
       if (tId == tableId &&
           type == 'DineIn' &&
+          bizMatches &&
           (status == 'Pending' || status == 'KitchenIn')) {
-        return order;
+        final id = AppConstants.parseInt(order['id'] ?? order['order_id']);
+        if (id >= latestId) {
+          latestId = id;
+          latestMatch = order;
+        }
       }
     }
 
-    return null;
+    return latestMatch;
+  }
+
+  /// Updates `kitchen_sent_items` and/or `void_items` for an already cached order.
+  Future<void> updateOrderKitchenState(
+    int orderId, {
+    List<Map<String, dynamic>>? kitchenSentItems,
+    List<Map<String, dynamic>>? voidItems,
+  }) async {
+    if (orderId <= 0) return;
+
+    if (_memoryOrders.containsKey(orderId)) {
+      if (kitchenSentItems != null) {
+        _memoryOrders[orderId]!['kitchen_sent_items'] = kitchenSentItems;
+      }
+      if (voidItems != null) {
+        _memoryOrders[orderId]!['void_items'] = voidItems;
+      }
+    }
+
+    await open();
+    final db = _db;
+    if (db == null) return;
+
+    try {
+      final rows = await db.query(
+        'orders',
+        columns: ['payload'],
+        where: 'id = ?',
+        whereArgs: [orderId],
+        limit: 1,
+      );
+      if (rows.isEmpty || rows.first['payload'] == null) return;
+
+      final pMap = jsonDecode(rows.first['payload'] as String) as Map<String, dynamic>;
+      if (kitchenSentItems != null) {
+        pMap['kitchen_sent_items'] = kitchenSentItems;
+      }
+      if (voidItems != null) {
+        pMap['void_items'] = voidItems;
+      }
+
+      await db.update(
+        'orders',
+        {
+          'payload': jsonEncode(pMap),
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        where: 'id = ?',
+        whereArgs: [orderId],
+      );
+    } catch (e) {
+      debugPrint('OrderSqlite.updateOrderKitchenState error: $e');
+    }
+  }
+
+  /// Clears any stale local Pending/KitchenIn orders for [tableId] when the server
+  /// confirms the table no longer has an active order.
+  Future<void> clearActiveOrdersForTable(
+    int tableId, {
+    String? businessId,
+  }) async {
+    if (tableId <= 0) return;
+    final normalizedBiz = businessId?.trim() ?? '';
+
+    _memoryOrders.removeWhere((_, order) {
+      final tId = AppConstants.parseInt(order['table_id']);
+      final status = order['order_status']?.toString();
+      final type = order['order_type']?.toString();
+      final orderBiz = order['business_id']?.toString().trim() ?? '';
+      final bizMatches = normalizedBiz.isEmpty ||
+          orderBiz.isEmpty ||
+          orderBiz == normalizedBiz;
+      return tId == tableId &&
+          type == 'DineIn' &&
+          bizMatches &&
+          (status == 'Pending' || status == 'KitchenIn');
+    });
+
+    await open();
+    final db = _db;
+    if (db == null) return;
+
+    try {
+      final whereClause = normalizedBiz.isNotEmpty
+          ? "table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn') AND (business_id = ? OR business_id IS NULL OR business_id = '')"
+          : "table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn')";
+      final whereArgs = normalizedBiz.isNotEmpty
+          ? <Object?>[tableId, normalizedBiz]
+          : <Object?>[tableId];
+      await db.delete('orders', where: whereClause, whereArgs: whereArgs);
+    } catch (e) {
+      debugPrint('OrderSqlite.clearActiveOrdersForTable error: $e');
+    }
   }
 
   /// Retrieves an order by its ID.
@@ -312,9 +435,24 @@ class OrderSqlite {
     }
   }
 
+  /// Permanently deletes an individual order from local cache (memory + sqlite).
+  Future<void> deleteOrder(int orderId) async {
+    _memoryOrders.remove(orderId);
+    await open();
+    final db = _db;
+    if (db != null) {
+      try {
+        await db.delete('orders', where: 'id = ?', whereArgs: [orderId]);
+      } catch (e) {
+        debugPrint('OrderSqlite.deleteOrder error: $e');
+      }
+    }
+  }
+
   /// Clears local orders storage (used for tests or cache resets).
   Future<void> clear() async {
     _memoryOrders.clear();
+    await open();
     final db = _db;
     if (db != null) {
       try {

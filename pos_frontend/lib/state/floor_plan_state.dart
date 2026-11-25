@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../data/floor_table_cache.dart';
 import '../data/floor_table_repository.dart';
+import '../data/order_sqlite.dart';
 import '../models/floor_table_model.dart';
 import '../services/auth_service.dart';
 import '../services/settings_service.dart';
@@ -311,6 +312,11 @@ class FloorPlanState extends ChangeNotifier {
       status: 'Available',
       hasActiveOrder: false,
     );
+
+    await OrderSqlite.instance.clearActiveOrdersForTable(
+      tableId,
+      businessId: _businessId,
+    );
   }
 
   /// Called after a manual reserve/unreserve toggle (Available ↔ Reserved).
@@ -373,6 +379,14 @@ class FloorPlanState extends ChangeNotifier {
         activeOrderId: hasActiveOrder ? activeOrderId : null,
         activeOrderNumber: hasActiveOrder ? activeOrderNumber : null,
       );
+
+      if (status == 'Available' ||
+          (data.containsKey('has_active_order') && !hasActiveOrder)) {
+        await OrderSqlite.instance.clearActiveOrdersForTable(
+          tableId,
+          businessId: _businessId,
+        );
+      }
     }
   }
 
@@ -406,6 +420,18 @@ class FloorPlanState extends ChangeNotifier {
       activeOrderId: activeId,
       activeOrderNumber: activeNum,
     );
+
+    if (isClosed) {
+      if (event.orderStatus == 'Cancelled') {
+        await OrderSqlite.instance.deleteOrder(event.orderId);
+      } else {
+        await OrderSqlite.instance.updateOrderStatus(event.orderId, event.orderStatus);
+      }
+      await OrderSqlite.instance.clearActiveOrdersForTable(
+        tableId,
+        businessId: _businessId,
+      );
+    }
   }
 
   // ── Session lifecycle ─────────────────────────────────────────────────────

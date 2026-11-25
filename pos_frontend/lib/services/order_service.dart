@@ -164,11 +164,18 @@ class OrderService {
       if (body['success'] == true) {
         final savedOrderId = AppConstants.parseInt(body['order_id'] ?? body['id']);
         if (savedOrderId > 0) {
+          final serverOrder = body['order'] is Map
+              ? Map<String, dynamic>.from(body['order'] as Map)
+              : const <String, dynamic>{};
           await OrderSqlite.instance.saveOrderFromMap({
             ...body,
+            ...serverOrder,
             'id': savedOrderId,
             'order_id': savedOrderId,
-            'order_number': body['order_number'],
+            'business_id': body['business_id'] ??
+                serverOrder['business_id'] ??
+                (resolvedBusinessId.isNotEmpty ? resolvedBusinessId : null),
+            'order_number': body['order_number'] ?? serverOrder['order_number'],
             'table_id': tableId,
             'table_name': tableName,
             'floor_id': floorId,
@@ -177,8 +184,22 @@ class OrderService {
             'order_status': orderStatus,
             'order_type': orderType,
             'subtotal': subtotal,
+            'discount_type': body['discount_type'] ?? discountType,
+            'discount_value': body['discount_value'] ?? discountValue,
+            'discount_amount': body['discount_amount'] ?? discountAmount,
+            'tax_percentage': body['tax_percentage'] ?? taxPercentage,
             'tax_amount': taxAmount,
-            'grand_total': grandTotal,
+            'grand_total': body['grand_total'] ?? grandTotal,
+            if (customerId != null && customerId > 0)
+              'customer_id': body['customer_id'] ?? customerId,
+            if (customerName != null)
+              'customer_name': body['customer_name'] ?? customerName,
+            if (customerPhone != null)
+              'customer_phone': body['customer_phone'] ?? customerPhone,
+            if (couponId != null && couponId > 0)
+              'applied_coupon_id': body['applied_coupon_id'] ?? couponId,
+            if (couponCode != null)
+              'applied_coupon_code': body['applied_coupon_code'] ?? couponCode,
             'items': items,
           });
         }
@@ -380,6 +401,38 @@ class OrderService {
     }
   }
 
+  /// Permanently delete an individual order by ID (e.g. on Void).
+  Future<Map<String, dynamic>> deleteOrder(
+    int orderId, {
+    String? businessId,
+  }) async {
+    try {
+      final effectiveBizId = (businessId != null && businessId.trim().isNotEmpty)
+          ? businessId.trim()
+          : await _resolveBusinessId();
+      final uri = Uri.parse(
+        '${AppConstants.baseUrl}/api/orders/$orderId?business_id=${Uri.encodeComponent(effectiveBizId)}',
+      );
+      final headers = await _authedApiHeaders();
+      if (effectiveBizId.isNotEmpty) {
+        headers['x-business-id'] = effectiveBizId;
+      }
+      final response = await client
+          .delete(uri, headers: headers)
+          .timeout(const Duration(seconds: 15));
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] == true) {
+        await OrderSqlite.instance.deleteOrder(orderId);
+      }
+      return body;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+      };
+    }
+  }
+
   /// Convenience: get all orders with status 'KitchenIn' and type 'DineIn'.
   Future<Map<String, dynamic>> getKitchenInOrders() async {
     return getOrders(status: statusKitchenIn, orderType: typeDineIn);
@@ -403,25 +456,59 @@ class OrderService {
 
   /// Check if a given table has an active KitchenIn order.
   /// Returns the order map (with items) or null.
-  Future<Map<String, dynamic>?> getActiveOrderForTable(int tableId) async {
+  ///
+  /// Always fetches the latest active order from the backend API first and caches
+  /// it in [OrderSqlite]. If the API explicitly returns an empty order list,
+  /// clears any stale local active rows for that table and returns null.
+  /// Falls back to [OrderSqlite] only when offline or when the API request fails.
+  Future<Map<String, dynamic>?> getActiveOrderForTable(
+    int tableId, {
+    String? businessId,
+  }) async {
+    final resolvedBizId = (businessId != null && businessId.trim().isNotEmpty)
+        ? businessId.trim()
+        : await _resolveBusinessId();
     try {
       final res = await getOrders(
         tableId: tableId,
         status: statusKitchenIn,
         orderType: typeDineIn,
         limit: 1,
+        businessId: resolvedBizId,
       );
       if (res['success'] == true) {
         final orders = res['orders'] as List<dynamic>? ?? [];
         if (orders.isNotEmpty) {
-          final orderMap = orders.first as Map<String, dynamic>;
-          await OrderSqlite.instance.saveOrderFromMap(orderMap);
-          return orderMap;
+          final orderMap = Map<String, dynamic>.from(orders.first as Map);
+          final responseTableId = orderMap['table_id'] != null
+              ? AppConstants.parseInt(orderMap['table_id'])
+              : null;
+          if (responseTableId == null || responseTableId == tableId) {
+            if ((orderMap['business_id'] == null ||
+                    orderMap['business_id'].toString().trim().isEmpty) &&
+                resolvedBizId.isNotEmpty) {
+              orderMap['business_id'] = resolvedBizId;
+            }
+            await OrderSqlite.instance.saveOrderFromMap(orderMap);
+            return orderMap;
+          }
+          return null;
         }
+        await OrderSqlite.instance.clearActiveOrdersForTable(
+          tableId,
+          businessId: resolvedBizId,
+        );
+        return null;
       }
-      return await OrderSqlite.instance.getActiveOrderForTable(tableId);
+      return await OrderSqlite.instance.getActiveOrderForTable(
+        tableId,
+        businessId: resolvedBizId,
+      );
     } catch (_) {
-      return await OrderSqlite.instance.getActiveOrderForTable(tableId);
+      return await OrderSqlite.instance.getActiveOrderForTable(
+        tableId,
+        businessId: resolvedBizId,
+      );
     }
   }
 

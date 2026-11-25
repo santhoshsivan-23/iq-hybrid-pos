@@ -961,6 +961,9 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                 // Items list
                 ...items.map((item) => _buildItemRow(item as Map<String, dynamic>, accent)),
 
+                // Voided items (strikethrough + "Voided" label)
+                ..._buildVoidedItemRows(ticket),
+
                 const SizedBox(height: 14),
                 const Divider(height: 1, color: Color(0xFFF3F4F6)),
                 const SizedBox(height: 12),
@@ -1158,6 +1161,9 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                 const SizedBox(height: 8),
                 ...items.map((item) => _buildItemRow(item as Map<String, dynamic>, accent)),
 
+                // Voided items (strikethrough + "Voided" label)
+                ..._buildVoidedItemRows(ticket),
+
                 const SizedBox(height: 14),
                 const Divider(height: 1, color: Color(0xFFF3F4F6)),
                 const SizedBox(height: 12),
@@ -1217,6 +1223,94 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
         ],
       ),
     );
+  }
+
+  /// Build rows for voided items with strikethrough + red "Voided" label.
+  List<Widget> _buildVoidedItemRows(Map<String, dynamic> ticket) {
+    final voidItems = ticket['void_items'] as List<dynamic>? ?? [];
+    if (voidItems.isEmpty) return const [];
+
+    return [
+      const SizedBox(height: 6),
+      ...voidItems.map((vi) {
+        final item = vi as Map<String, dynamic>;
+        final name = item['product_name'] as String? ?? 'Product';
+        final qty  = AppConstants.parseInt(item['quantity'], 1);
+        final price = AppConstants.parseDouble(item['price']);
+        final total = price * qty;
+
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                margin: const EdgeInsets.only(top: 5),
+                width: 6,
+                height: 6,
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Color(0xFFEF4444),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  name,
+                  softWrap: true,
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextLight,
+                    decoration: TextDecoration.lineThrough,
+                    decorationColor: const Color(0xFFEF4444),
+                    decorationThickness: 2,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '× $qty',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: AppConstants.posTextLight,
+                  decoration: TextDecoration.lineThrough,
+                  decorationColor: const Color(0xFFEF4444),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                formatCurrency(total),
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: AppConstants.posTextLight,
+                  decoration: TextDecoration.lineThrough,
+                  decorationColor: const Color(0xFFEF4444),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEE2E2),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  'Voided',
+                  style: GoogleFonts.inter(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: const Color(0xFFEF4444),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      }),
+    ];
   }
 
   Widget _buildItemRow(Map<String, dynamic> item, Color accent) {
