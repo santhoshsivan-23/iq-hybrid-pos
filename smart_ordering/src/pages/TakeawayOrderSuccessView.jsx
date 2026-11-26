@@ -4,9 +4,17 @@ import { MdRestaurantMenu } from 'react-icons/md';
 
 export default function TakeawayOrderSuccessView({
   order,
+  isTakeaway,
   onStartNewOrder,
 }) {
   if (!order) return null;
+
+  const isTakeawayOrder =
+    isTakeaway !== undefined
+      ? Boolean(isTakeaway)
+      : order.is_takeaway !== undefined
+        ? Boolean(order.is_takeaway)
+        : true;
 
   const items = order.items || [];
   const grandTotal = Number(order.grand_total || order.payable_amount || 0).toFixed(2);
@@ -223,7 +231,7 @@ export default function TakeawayOrderSuccessView({
           onClick={onStartNewOrder}
         >
           <MdRestaurantMenu size={20} />
-          <span>Start Another Takeaway Order</span>
+          <span>{isTakeawayOrder ? 'Start Another Takeaway Order' : 'Start Another Dine-In Order'}</span>
         </button>
       </div>
     </div>

@@ -1316,10 +1316,14 @@ const handlePlaceOrder = async (overridePaymentMethod) => {
       const data = await submitTakeawayOrder(takeawayPayload, token);
 
       if (data.success && data.order) {
+        const completedOrderPayload = {
+          ...data.order,
+          is_takeaway: Boolean(isTakeaway),
+        };
         setCart([]);
-        setCompletedTakeawayOrder(data.order);
+        setCompletedTakeawayOrder(completedOrderPayload);
         try {
-          sessionStorage.setItem('smart_ordering_takeaway_order', JSON.stringify(data.order));
+          sessionStorage.setItem('smart_ordering_takeaway_order', JSON.stringify(completedOrderPayload));
         } catch { }
         setViewMode('takeaway_success');
       } else {
@@ -1774,6 +1778,7 @@ return (
     {viewMode === 'takeaway_success' && completedTakeawayOrder && (
       <TakeawayOrderSuccessView
         order={completedTakeawayOrder}
+        isTakeaway={isTakeaway}
         onStartNewOrder={() => {
           setCompletedTakeawayOrder(null);
           try {
