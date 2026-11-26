@@ -174,7 +174,7 @@ void main() {
       expect(roundDownIdx < totalRevIdx, isTrue, reason: '3. Round Down < 4. Total Shift Revenue');
       expect(totalRevIdx < totalCollIdx, isTrue, reason: '4. Total Shift Revenue < 5. Total Collection');
     });
-    test('buildShiftZReportLines for Today\'s Report in Reports Screen strictly maintains order: Round Off, Round Up, Round Down, Total Shift Revenue, Total Collection', () {
+    test('buildShiftZReportLines for Today\'s Report in Reports Screen strictly maintains order: Round Off, Round Up, Round Down, Net Sales, Total Collection', () {
       final todaysSummary = {
         'shift_id': null,
         'shift_number': 'TODAY (2026-11-14)',
@@ -200,7 +200,6 @@ void main() {
         'round_off': 0.07,
         'round_up': 0.15,
         'round_down': -0.08,
-        'total_shift_revenue': 4300.0,
         'total_collection': 4300.07,
         'z_report_revenue': {
           'gross_sales': 4500.0,
@@ -211,7 +210,6 @@ void main() {
           'round_off': 0.07,
           'round_up': 0.15,
           'round_down': -0.08,
-          'total_shift_revenue': 4300.0,
           'total_collection': 4300.07,
         },
       };
@@ -220,6 +218,7 @@ void main() {
         businessName: 'IQ Restaurant',
         summary: todaysSummary,
         includeDetailedRevenue: true,
+        isTodaysReport: true,
       );
       final textLines = lines.map((l) => l.text).toList();
 
@@ -227,19 +226,21 @@ void main() {
       final roundUpIdx = textLines.indexWhere((l) => l.contains('ROUND UP:'));
       final roundDownIdx = textLines.indexWhere((l) => l.contains('ROUND DOWN:'));
       final totalRevIdx = textLines.indexWhere((l) => l.contains('TOTAL SHIFT REVENUE:'));
+      final netSalesIdx = textLines.indexWhere((l) => l.contains('NET SALES:'));
       final totalCollIdx = textLines.indexWhere((l) => l.contains('TOTAL COLLECTION:'));
 
       expect(roundOffIdx, isNonNegative, reason: 'ROUND OFF must be present in Today\'s Report');
       expect(roundUpIdx, isNonNegative, reason: 'ROUND UP must be present in Today\'s Report');
       expect(roundDownIdx, isNonNegative, reason: 'ROUND DOWN must be present in Today\'s Report');
-      expect(totalRevIdx, isNonNegative, reason: 'TOTAL SHIFT REVENUE must be present in Today\'s Report');
+      expect(totalRevIdx, equals(-1), reason: 'TOTAL SHIFT REVENUE must not be present in Today\'s Report');
+      expect(netSalesIdx, isNonNegative, reason: 'NET SALES must be present in Today\'s Report');
       expect(totalCollIdx, isNonNegative, reason: 'TOTAL COLLECTION must be present in Today\'s Report');
 
       // Strict sequential order
       expect(roundOffIdx < roundUpIdx, isTrue, reason: '1. Round Off < 2. Round Up');
       expect(roundUpIdx < roundDownIdx, isTrue, reason: '2. Round Up < 3. Round Down');
-      expect(roundDownIdx < totalRevIdx, isTrue, reason: '3. Round Down < 4. Total Shift Revenue');
-      expect(totalRevIdx < totalCollIdx, isTrue, reason: '4. Total Shift Revenue < 5. Total Collection');
+      expect(roundDownIdx < netSalesIdx, isTrue, reason: '3. Round Down < 4. Net Sales');
+      expect(netSalesIdx < totalCollIdx, isTrue, reason: '4. Net Sales < 5. Total Collection');
     });
   });
 

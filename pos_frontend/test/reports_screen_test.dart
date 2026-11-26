@@ -98,19 +98,17 @@ Map<String, dynamic> _sampleTodaysPayload() {
       'round_off': 0.05,
       'round_up': 0.10,
       'round_down': -0.05,
-      'total_shift_revenue': 4845.0,
-      'total_collection': 4845.05,
+      'total_collection': 5355.05,
       'z_report_revenue': {
         'gross_sales': 5500.0,
         'discount': 150.0,
         'coupons': 250.0,
         'gst': 255.0,
-        'net_sales': 4845.0,
+        'net_sales': 5100.0,
         'round_off': 0.05,
         'round_up': 0.10,
         'round_down': -0.05,
-        'total_shift_revenue': 4845.0,
-        'total_collection': 4845.05,
+        'total_collection': 5355.05,
         'coupon_breakdown': {
           'discount_items': [
             {'title': 'Lunch Deal', 'amount': 100.0},
@@ -475,6 +473,57 @@ void main() {
       expect(textBlob, contains('(-) Cash Refunds (1 refunds):'));
     });
 
+    test("buildShiftZReportLines for Today's Report removes Total Shift section, adds Net Sales excluding GST, and fixes Total Collection including GST", () {
+      final summary = {
+        'is_todays_report': true,
+        'shift_number': 'TODAY (2026-11-26)',
+        'terminal_name': 'All Terminals',
+        'status': 'Closed',
+        'cash_sales': 84.0,
+        'cash_order_count': 1,
+        'gross_sales': 84.0,
+        'net_sales': 84.0,
+        'z_report_revenue': {
+          'gross_sales': 100.0,
+          'discount': 30.0,
+          'coupons': 0.0,
+          'credits': 0.0,
+          'gst': 14.0,
+          'net_sales': 70.0,
+          'round_off': 0.0,
+          'round_up': 0.0,
+          'round_down': 0.0,
+          'total_collection': 84.0,
+        },
+      };
+
+      final lines = buildShiftZReportLines(
+        businessName: 'IQ Bistro Test',
+        summary: summary,
+        includeDetailedRevenue: true,
+        isTodaysReport: true,
+      );
+      final textBlob = lines.map((l) => l.text).join('\n');
+
+      expect(textBlob, isNot(contains('--- TOTAL SHIFT REVENUE ---')));
+      expect(textBlob, isNot(contains('TOTAL SHIFT REVENUE:')));
+      expect(textBlob, contains('--- SALES SUMMARY ---'));
+      expect(textBlob, contains('GROSS SALES:'));
+      expect(textBlob, contains('Rs 100.00'));
+      expect(textBlob, contains('DISCOUNT:'));
+      expect(textBlob, contains('Rs 30.00'));
+      expect(textBlob, contains('GST:'));
+      expect(textBlob, contains('Rs 14.00'));
+      expect(textBlob, contains('NET SALES:'));
+      expect(textBlob, contains('Rs 70.00'));
+      expect(textBlob, contains('TOTAL COLLECTION:'));
+      expect(textBlob, contains('Rs 84.00'));
+
+      final netIdx = textBlob.indexOf('NET SALES:');
+      final colIdx = textBlob.indexOf('TOTAL COLLECTION:');
+      expect(netIdx, lessThan(colIdx));
+    });
+
     test('buildShiftZReportLines for standard Shift Z-Report retains Opening Float, Cash In, Cash Out, and Expected in Drawer', () {
       final summary = Map<String, dynamic>.from(
         _sampleTodaysPayload()['summary'] as Map,
@@ -710,13 +759,16 @@ void main() {
       expect(find.textContaining('ROUND OFF:'), findsOneWidget);
       expect(find.textContaining('ROUND UP:'), findsOneWidget);
       expect(find.textContaining('ROUND DOWN:'), findsOneWidget);
-      expect(find.textContaining('--- TOTAL SHIFT REVENUE ---'), findsOneWidget);
+      expect(find.textContaining('--- TOTAL SHIFT REVENUE ---'), findsNothing);
+      expect(find.textContaining('TOTAL SHIFT REVENUE:'), findsNothing);
+      expect(find.textContaining('--- SALES SUMMARY ---'), findsOneWidget);
       expect(find.textContaining('GROSS SALES:'), findsOneWidget);
       expect(find.textContaining('Rs 5500.00'), findsWidgets);
       expect(find.textContaining('GST:'), findsOneWidget);
-      expect(find.textContaining('TOTAL SHIFT REVENUE:'), findsOneWidget);
+      expect(find.textContaining('NET SALES:'), findsOneWidget);
+      expect(find.textContaining('Rs 5100.00'), findsWidgets);
       expect(find.textContaining('TOTAL COLLECTION:'), findsOneWidget);
-      expect(find.textContaining('Rs 4845.05'), findsWidgets);
+      expect(find.textContaining('Rs 5355.05'), findsWidgets);
       expect(requests, contains('GET /api/reports/today'));
 
       // Switch to Product Report

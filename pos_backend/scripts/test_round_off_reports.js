@@ -287,7 +287,9 @@ async function runDbIntegrationTests() {
     approxEq(todaySum.z_report_revenue.round_up, 0.03, "Today's Report z_report_revenue Round Up");
     approxEq(todaySum.z_report_revenue.round_down, -0.02, "Today's Report z_report_revenue Round Down");
     approxEq(todaySum.z_report_revenue.round_off, 0.01, "Today's Report z_report_revenue Net Round Off");
-    approxEq(todaySum.total_collection, todaySum.total_shift_revenue + 0.01, "Today's Report Total Collection");
+    assert.strictEqual(todaySum.total_shift_revenue, undefined, "Today's Report omits total_shift_revenue");
+    approxEq(todaySum.z_report_revenue.net_sales, 290.0, "Today's Report Net Sales (excl. GST)");
+    approxEq(todaySum.total_collection, 304.51, "Today's Report Total Collection (incl. GST + round-off)");
 
     console.log('✅ DB Integration & Endpoints Tests Passed!');
   } finally {

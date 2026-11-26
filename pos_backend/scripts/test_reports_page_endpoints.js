@@ -254,12 +254,15 @@ async function main() {
     assert.strictEqual(s.actual_cash, 2000);
     assert.strictEqual(s.discrepancy, 50);
     assert(s.z_report_revenue, 'Today report summary includes z_report_revenue');
+    assert.strictEqual(s.total_shift_revenue, undefined, 'Today report omits total_shift_revenue');
+    assert.strictEqual(s.z_report_revenue.total_shift_revenue, undefined, 'z_report_revenue omits total_shift_revenue');
     assert.strictEqual(s.z_report_revenue.gross_sales, 1840);
     assert.strictEqual(s.z_report_revenue.discount, 40);
     assert.strictEqual(s.z_report_revenue.coupons, 24);
     assert.strictEqual(s.z_report_revenue.gst, 33.6);
-    assert.strictEqual(s.z_report_revenue.net_sales, 1742.4);
-    assert.strictEqual(s.z_report_revenue.total_collection, 1742.4);
+    assert.strictEqual(s.z_report_revenue.net_sales, 1776);
+    assert.strictEqual(s.z_report_revenue.total_collection, 1809.6);
+    assert.strictEqual(s.total_collection, 1809.6);
     assert.strictEqual(s.z_report_revenue.coupon_breakdown.total_coupon_discount, 24);
     assert.strictEqual(s.z_report_revenue.coupon_breakdown.total_coupons, 24);
 
@@ -317,6 +320,64 @@ async function main() {
     assert.strictEqual(h14.discount, 40); // 50 - 10
     assert.strictEqual(h14.coupon, 24); // 30 - 6
     assert.strictEqual(h14.net_sales, 1009.6); // (462 - 92.40) + 640 = 369.60 + 640 = 1009.60
+
+    // Test 4: User example + after_gst coupon + round-off on an isolated date (yesterday)
+    const testDate = fmtDate(new Date(today.getTime() - 2 * 86400000));
+    await db.execute(
+      `INSERT INTO orders
+         (order_number, business_id, subtotal, discount_type, discount_value, discount_amount,
+          tax_percentage, tax_amount, grand_total, original_amount, round_off_amount, payable_amount,
+          payment_method, payment_status, order_status, order_type, terminal_id, created_at)
+       VALUES (?, ?, 100.00, 'fixed', 30, 30.00,
+               20.0, 14.00, 84.00, 84.00, 0.00, 84.00,
+               'Cash', 'Paid', 'Completed', 'QuickSale', ?, ?)`,
+      [`ORD-EX1-${Date.now()}`, BIZ, termPrimary.insertId, `${testDate} 12:00:00`]
+    );
+
+    const exRes = mockRes();
+    await getTodaysReport(
+      { user: { business_id: BIZ }, query: { date: testDate } },
+      exRes
+    );
+    assert.strictEqual(exRes.body.success, true);
+    assert.strictEqual(exRes.body.summary.total_shift_revenue, undefined);
+    assert.strictEqual(exRes.body.summary.z_report_revenue.gross_sales, 100);
+    assert.strictEqual(exRes.body.summary.z_report_revenue.discount, 30);
+    assert.strictEqual(exRes.body.summary.z_report_revenue.gst, 14);
+    assert.strictEqual(exRes.body.summary.z_report_revenue.net_sales, 70);
+    assert.strictEqual(exRes.body.summary.z_report_revenue.total_collection, 84);
+    assert.strictEqual(exRes.body.summary.total_collection, 84);
+
+    // Add second order on same date with after_gst coupon (Voucher Rs 20 on Rs 100 + 20% GST = Rs 100) + round-off (+0.05 -> 100.05)
+    await db.execute(
+      `INSERT INTO orders
+         (order_number, business_id, subtotal, discount_amount,
+          applied_coupon_code, coupon_discount_amount, coupon_deduction_mode,
+          tax_percentage, tax_amount, grand_total, original_amount, round_off_amount, payable_amount,
+          payment_method, payment_status, order_status, order_type, terminal_id, created_at)
+       VALUES (?, ?, 100.00, 0.00,
+               'VOUCH20', 20.00, 'after_gst',
+               20.0, 20.00, 100.05, 100.00, 0.05, 100.05,
+               'UPI', 'Paid', 'Completed', 'QuickSale', ?, ?)`,
+      [`ORD-EX2-${Date.now()}`, BIZ, termPrimary.insertId, `${testDate} 13:00:00`]
+    );
+
+    const exCombinedRes = mockRes();
+    await getTodaysReport(
+      { user: { business_id: BIZ }, query: { date: testDate } },
+      exCombinedRes
+    );
+    assert.strictEqual(exCombinedRes.body.success, true);
+    const cz = exCombinedRes.body.summary.z_report_revenue;
+    // Gross = 200, Discount = 30, Coupons = 20, GST = 34, Net Sales = 150 (excl. GST), Round Off = 0.05 -> Total Collection = 184.05
+    assert.strictEqual(cz.gross_sales, 200);
+    assert.strictEqual(cz.discount, 30);
+    assert.strictEqual(cz.coupons, 20);
+    assert.strictEqual(cz.gst, 34);
+    assert.strictEqual(cz.net_sales, 150);
+    assert.strictEqual(cz.round_off, 0.05);
+    assert.strictEqual(cz.total_collection, 184.05);
+    assert.strictEqual(exCombinedRes.body.summary.total_collection, 184.05);
 
     console.log('✅ All backend Reports Page endpoint checks passed!');
   } finally {

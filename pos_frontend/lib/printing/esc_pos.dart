@@ -1518,24 +1518,47 @@ List<ThermalReceiptLine> buildShiftZReportLines({
       ThermalReceiptLine(padLine('ROUND DOWN:', roundDown == 0 ? formatRs(0) : '-${formatRs(roundDown.abs())}', width)),
     ]);
 
-    // TOTAL SHIFT REVENUE
-    lines.addAll([
-      ThermalReceiptLine(sep, isSeparator: true),
-      const ThermalReceiptLine('--- TOTAL SHIFT REVENUE ---', bold: true),
-      ThermalReceiptLine(
-          padLine('GROSS SALES:', formatRs(revGrossSales), width),
-          bold: true),
-      ThermalReceiptLine(padLine('DISCOUNT:', formatRs(revDiscount), width)),
-      ThermalReceiptLine(padLine('COUPONS:', formatRs(revCoupons), width)),
-      ThermalReceiptLine(padLine('CREDITS:', formatRs(revCredits), width)),
-      ThermalReceiptLine(padLine('GST:', formatRs(revGst), width)),
-      ThermalReceiptLine(sep, isSeparator: true),
-      ThermalReceiptLine(padLine('TOTAL SHIFT REVENUE:', formatRs(totalShiftRevenue), width),
-          bold: true),
-      ThermalReceiptLine(
-          padLine('TOTAL COLLECTION:', formatRs(revTotalCollection), width),
-          bold: true),
-    ]);
+    if (isToday) {
+      final todayNetSales = revGrossSales - revDiscount - revCoupons;
+      final todayTotalCollection = todayNetSales + revGst + roundOff;
+      lines.addAll([
+        ThermalReceiptLine(sep, isSeparator: true),
+        const ThermalReceiptLine('--- SALES SUMMARY ---', bold: true),
+        ThermalReceiptLine(
+            padLine('GROSS SALES:', formatRs(revGrossSales), width),
+            bold: true),
+        ThermalReceiptLine(padLine('DISCOUNT:', formatRs(revDiscount), width)),
+        ThermalReceiptLine(padLine('COUPONS:', formatRs(revCoupons), width)),
+        ThermalReceiptLine(padLine('CREDITS:', formatRs(revCredits), width)),
+        ThermalReceiptLine(padLine('GST:', formatRs(revGst), width)),
+        ThermalReceiptLine(sep, isSeparator: true),
+        ThermalReceiptLine(
+            padLine('NET SALES:', formatRs(todayNetSales), width),
+            bold: true),
+        ThermalReceiptLine(
+            padLine('TOTAL COLLECTION:', formatRs(todayTotalCollection), width),
+            bold: true),
+      ]);
+    } else {
+      // TOTAL SHIFT REVENUE
+      lines.addAll([
+        ThermalReceiptLine(sep, isSeparator: true),
+        const ThermalReceiptLine('--- TOTAL SHIFT REVENUE ---', bold: true),
+        ThermalReceiptLine(
+            padLine('GROSS SALES:', formatRs(revGrossSales), width),
+            bold: true),
+        ThermalReceiptLine(padLine('DISCOUNT:', formatRs(revDiscount), width)),
+        ThermalReceiptLine(padLine('COUPONS:', formatRs(revCoupons), width)),
+        ThermalReceiptLine(padLine('CREDITS:', formatRs(revCredits), width)),
+        ThermalReceiptLine(padLine('GST:', formatRs(revGst), width)),
+        ThermalReceiptLine(sep, isSeparator: true),
+        ThermalReceiptLine(padLine('TOTAL SHIFT REVENUE:', formatRs(totalShiftRevenue), width),
+            bold: true),
+        ThermalReceiptLine(
+            padLine('TOTAL COLLECTION:', formatRs(revTotalCollection), width),
+            bold: true),
+      ]);
+    }
   } else {
     lines.addAll([
       ThermalReceiptLine(sep, isSeparator: true),

@@ -401,26 +401,34 @@
     html += '<div class="report-grid-2col">';
 
     // Left: Detailed Revenue & Deductions
+    var zGross = zRev.gross_sales !== undefined ? (parseFloat(zRev.gross_sales) || 0) : grossSales;
+    var zDiscount = parseFloat(zRev.discount) || 0;
+    var zCoupons = parseFloat(zRev.coupons) || 0;
+    var zGst = parseFloat(zRev.gst) || 0;
+    var zRoundOff = parseFloat(zRev.round_off !== undefined ? zRev.round_off : (sum.round_off || 0)) || 0;
+    var zNetSales = zGross - zDiscount - zCoupons;
+    var zTotalCollection = zNetSales + zGst + zRoundOff;
+
     html +=
       '<div class="report-section-card">' +
         '<div class="report-section-head">' +
           '<h3 class="report-section-title"><span>📊</span> Revenue &amp; Deductions Breakdown</h3>' +
-          '<span class="report-section-badge">Z-Report</span>' +
+          '<span class="report-section-badge">Sales Summary</span>' +
         '</div>' +
         '<table class="report-table">' +
           '<tbody>' +
-            '<tr><td>Gross Sales (Items Total)</td><td class="text-right">' + formatMoney(zRev.gross_sales !== undefined ? zRev.gross_sales : grossSales) + '</td></tr>' +
-            '<tr><td>Discounts (Item &amp; Cart)</td><td class="text-right" style="color: #f43f5e;">- ' + formatMoney(zRev.discount || 0) + '</td></tr>' +
-            '<tr><td>Coupons &amp; Vouchers</td><td class="text-right" style="color: #f43f5e;">- ' + formatMoney(zRev.coupons || 0) + '</td></tr>' +
-            '<tr><td>Tax / GST Collection</td><td class="text-right" style="color: #0284c7;">+ ' + formatMoney(zRev.gst || 0) + '</td></tr>' +
-            '<tr><td>Round Off Adjustment</td><td class="text-right">' + formatMoney(zRev.round_off || sum.round_off || 0) + '</td></tr>' +
+            '<tr><td>Gross Sales (Items Total)</td><td class="text-right">' + formatMoney(zGross) + '</td></tr>' +
+            '<tr><td>Discounts (Item &amp; Cart)</td><td class="text-right" style="color: #f43f5e;">- ' + formatMoney(zDiscount) + '</td></tr>' +
+            '<tr><td>Coupons &amp; Vouchers</td><td class="text-right" style="color: #f43f5e;">- ' + formatMoney(zCoupons) + '</td></tr>' +
+            '<tr><td>Tax / GST Collection</td><td class="text-right" style="color: #0284c7;">+ ' + formatMoney(zGst) + '</td></tr>' +
+            '<tr><td>Round Off Adjustment</td><td class="text-right">' + formatMoney(zRoundOff) + '</td></tr>' +
             '<tr style="background: #f8fafc; font-weight: 700;">' +
-              '<td><strong>Total Shift Revenue</strong></td>' +
-              '<td class="text-right" style="color: #0f172a; font-size: 14px;"><strong>' + formatMoney(zRev.total_shift_revenue !== undefined ? zRev.total_shift_revenue : netSales) + '</strong></td>' +
+              '<td><strong>Net Sales</strong> <span style="font-weight: 500; color: #64748b; font-size: 12px;">(Excl. GST)</span></td>' +
+              '<td class="text-right" style="color: #0f172a; font-size: 14px;"><strong>' + formatMoney(zNetSales) + '</strong></td>' +
             '</tr>' +
             '<tr style="background: #f1f5f9; font-weight: 800;">' +
-              '<td><strong>Total Net Collection</strong></td>' +
-              '<td class="text-right" style="color: #10b981; font-size: 15px;"><strong>' + formatMoney(zRev.total_collection !== undefined ? zRev.total_collection : netSales) + '</strong></td>' +
+              '<td><strong>Total Collection</strong> <span style="font-weight: 600; color: #059669; font-size: 12px;">(Incl. GST)</span></td>' +
+              '<td class="text-right" style="color: #10b981; font-size: 15px;"><strong>' + formatMoney(zTotalCollection) + '</strong></td>' +
             '</tr>' +
           '</tbody>' +
         '</table>' +
@@ -1197,24 +1205,31 @@
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10);
     doc.setTextColor(30, 41, 59);
-    doc.text('3. Shift Revenue Details & Cash Drawer Reconciliation', 40, curY);
+    doc.text('3. Sales Summary & Cash Drawer Reconciliation', 40, curY);
     curY += 6;
 
     var actualStr = sum.actual_cash !== null ? formatMoneyPdf(sum.actual_cash) : 'Active Shift (Uncounted)';
     var discStr = sum.discrepancy !== null ? formatMoneyPdf(sum.discrepancy) : '—';
+    var pdfGross = zRev.gross_sales !== undefined ? (parseFloat(zRev.gross_sales) || 0) : (parseFloat(sum.gross_sales) || 0);
+    var pdfDiscount = parseFloat(zRev.discount) || 0;
+    var pdfCoupons = parseFloat(zRev.coupons) || 0;
+    var pdfGst = parseFloat(zRev.gst) || 0;
+    var pdfRoundOff = parseFloat(zRev.round_off !== undefined ? zRev.round_off : (sum.round_off || 0)) || 0;
+    var pdfNetSales = pdfGross - pdfDiscount - pdfCoupons;
+    var pdfTotalCollection = pdfNetSales + pdfGst + pdfRoundOff;
 
     doc.autoTable({
       startY: curY,
       margin: { left: 40, right: 40 },
       head: [['Revenue Metric', 'Amount', 'Cash Float Movement', 'Amount']],
       body: [
-        ['Gross Sales (Items Total)', formatMoneyPdf(zRev.gross_sales || sum.gross_sales), 'Opening Float', formatMoneyPdf(sum.opening_float)],
-        ['Discounts (Item & Cart)', '- ' + formatMoneyPdf(zRev.discount || 0), 'Cash In', '+ ' + formatMoneyPdf(sum.cash_in)],
-        ['Coupons & Promo Codes', '- ' + formatMoneyPdf(zRev.coupons || 0), 'Cash Out / Payouts', '- ' + formatMoneyPdf(sum.cash_out)],
-        ['GST / Tax Amount', '+ ' + formatMoneyPdf(zRev.gst || 0), 'Cash Sales Collected', '+ ' + formatMoneyPdf(sum.cash_sales)],
-        ['Round Off Adjustment', formatMoneyPdf(zRev.round_off || sum.round_off || 0), 'Cash Refunds Paid', '- ' + formatMoneyPdf(sum.cash_refunds)],
-        ['Total Shift Revenue', formatMoneyPdf(zRev.total_shift_revenue || sum.net_sales), 'Expected Cash in Drawer', formatMoneyPdf(sum.expected_cash)],
-        ['Total Collection', formatMoneyPdf(zRev.total_collection || sum.net_sales), 'Actual Counted Cash', actualStr],
+        ['Gross Sales (Items Total)', formatMoneyPdf(pdfGross), 'Opening Float', formatMoneyPdf(sum.opening_float)],
+        ['Discounts (Item & Cart)', '- ' + formatMoneyPdf(pdfDiscount), 'Cash In', '+ ' + formatMoneyPdf(sum.cash_in)],
+        ['Coupons & Promo Codes', '- ' + formatMoneyPdf(pdfCoupons), 'Cash Out / Payouts', '- ' + formatMoneyPdf(sum.cash_out)],
+        ['GST / Tax Amount', '+ ' + formatMoneyPdf(pdfGst), 'Cash Sales Collected', '+ ' + formatMoneyPdf(sum.cash_sales)],
+        ['Round Off Adjustment', formatMoneyPdf(pdfRoundOff), 'Cash Refunds Paid', '- ' + formatMoneyPdf(sum.cash_refunds)],
+        ['Net Sales (Excl. GST)', formatMoneyPdf(pdfNetSales), 'Expected Cash in Drawer', formatMoneyPdf(sum.expected_cash)],
+        ['Total Collection (Incl. GST)', formatMoneyPdf(pdfTotalCollection), 'Actual Counted Cash', actualStr],
         ['', '', 'Cash Discrepancy / Variance', discStr],
       ],
       theme: 'grid',
