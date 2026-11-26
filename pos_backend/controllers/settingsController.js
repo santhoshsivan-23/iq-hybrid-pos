@@ -15,9 +15,13 @@ async function getSettings(req, res) {
       settingsObj[row.setting_key] = row.setting_value;
     });
 
+    const parsedTax = parseFloat(settingsObj.tax_percentage);
+    const taxPercentage = Number.isFinite(parsedTax) ? parsedTax : 5.0;
+
     return res.status(200).json({
       success: true,
       business_id: businessId,
+      tax_percentage: taxPercentage,
       settings: settingsObj,
     });
   } catch (error) {

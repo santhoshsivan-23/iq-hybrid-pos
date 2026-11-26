@@ -66,7 +66,14 @@
     var token = Session.token();
     if (token) options.headers.Authorization = 'Bearer ' + token;
     var user = Session.user();
-    if (user && user.business_id) options.headers['X-Business-Id'] = user.business_id;
+    var bizId = user && user.business_id;
+    if (!bizId) {
+      try {
+        var sp = new URLSearchParams(window.location.search);
+        bizId = sp.get('business_id') || sp.get('businessId');
+      } catch (_) {}
+    }
+    if (bizId) options.headers['X-Business-Id'] = String(bizId);
     if (body !== undefined) options.body = JSON.stringify(body);
 
     return fetch(path, options).then(function (response) {
