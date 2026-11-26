@@ -1381,9 +1381,16 @@ List<ThermalReceiptLine> buildShiftZReportLines({
         : (hasRev ? parseNum(rev['coupons']) : computedTotalCoupons);
     final revCoupons = hasRev ? parseNum(rev['coupons']) : totalCoupons;
 
-    final revNetSales = hasRev && rev.containsKey('net_sales')
-        ? parseNum(rev['net_sales'])
-        : (revGrossSales - revDiscount - revCoupons - revGst);
+    final hasComponentSales = hasRev &&
+        (rev.containsKey('gross_sales') ||
+            rev.containsKey('discount') ||
+            rev.containsKey('coupons') ||
+            rawCb != null);
+    final revNetSales = hasComponentSales
+        ? (revGrossSales - revDiscount - revCoupons)
+        : (hasRev && rev.containsKey('net_sales')
+            ? parseNum(rev['net_sales'])
+            : netSales);
     final roundUp = hasRev && rev.containsKey('round_up')
         ? parseNum(rev['round_up'])
         : parseNum(summary['round_up']);
@@ -1395,11 +1402,6 @@ List<ThermalReceiptLine> buildShiftZReportLines({
         : (summary.containsKey('round_off')
             ? parseNum(summary['round_off'])
             : (roundUp + roundDown));
-    final totalShiftRevenue = hasRev && rev.containsKey('total_shift_revenue')
-        ? parseNum(rev['total_shift_revenue'])
-        : (summary.containsKey('total_shift_revenue')
-            ? parseNum(summary['total_shift_revenue'])
-            : revNetSales);
     final revCredits = hasRev && rev.containsKey('credits')
         ? parseNum(rev['credits'])
         : (summary.containsKey('credits')
@@ -1407,11 +1409,15 @@ List<ThermalReceiptLine> buildShiftZReportLines({
             : (summary.containsKey('total_credits_sales')
                 ? parseNum(summary['total_credits_sales'])
                 : creditsSales));
-    final revTotalCollection = hasRev && rev.containsKey('total_collection')
-        ? parseNum(rev['total_collection'])
-        : (summary.containsKey('total_collection')
-            ? parseNum(summary['total_collection'])
-            : (totalShiftRevenue + roundOff));
+    final revTotalCollection = (hasComponentSales ||
+            (hasRev && (rev.containsKey('gst') || rev.containsKey('round_off'))) ||
+            summary.containsKey('round_off'))
+        ? (revNetSales + revGst + roundOff)
+        : (hasRev && rev.containsKey('total_collection')
+            ? parseNum(rev['total_collection'])
+            : (summary.containsKey('total_collection')
+                ? parseNum(summary['total_collection'])
+                : (revNetSales + revGst + roundOff)));
 
     void addLabelAmountRow(
       String label,
@@ -1518,51 +1524,29 @@ List<ThermalReceiptLine> buildShiftZReportLines({
       ThermalReceiptLine(padLine('ROUND DOWN:', roundDown == 0 ? formatRs(0) : '-${formatRs(roundDown.abs())}', width)),
     ]);
 
-    if (isToday) {
-      final todayNetSales = revGrossSales - revDiscount - revCoupons;
-      final todayTotalCollection = todayNetSales + revGst + roundOff;
-      lines.addAll([
-        ThermalReceiptLine(sep, isSeparator: true),
-        const ThermalReceiptLine('--- SALES SUMMARY ---', bold: true),
-        ThermalReceiptLine(
-            padLine('GROSS SALES:', formatRs(revGrossSales), width),
-            bold: true),
-        ThermalReceiptLine(padLine('DISCOUNT:', formatRs(revDiscount), width)),
-        ThermalReceiptLine(padLine('COUPONS:', formatRs(revCoupons), width)),
-        ThermalReceiptLine(padLine('CREDITS:', formatRs(revCredits), width)),
-        ThermalReceiptLine(padLine('GST:', formatRs(revGst), width)),
-        ThermalReceiptLine(sep, isSeparator: true),
-        ThermalReceiptLine(
-            padLine('NET SALES:', formatRs(todayNetSales), width),
-            bold: true),
-        ThermalReceiptLine(
-            padLine('TOTAL COLLECTION:', formatRs(todayTotalCollection), width),
-            bold: true),
-      ]);
-    } else {
-      // TOTAL SHIFT REVENUE
-      lines.addAll([
-        ThermalReceiptLine(sep, isSeparator: true),
-        const ThermalReceiptLine('--- TOTAL SHIFT REVENUE ---', bold: true),
-        ThermalReceiptLine(
-            padLine('GROSS SALES:', formatRs(revGrossSales), width),
-            bold: true),
-        ThermalReceiptLine(padLine('DISCOUNT:', formatRs(revDiscount), width)),
-        ThermalReceiptLine(padLine('COUPONS:', formatRs(revCoupons), width)),
-        ThermalReceiptLine(padLine('CREDITS:', formatRs(revCredits), width)),
-        ThermalReceiptLine(padLine('GST:', formatRs(revGst), width)),
-        ThermalReceiptLine(sep, isSeparator: true),
-        ThermalReceiptLine(padLine('TOTAL SHIFT REVENUE:', formatRs(totalShiftRevenue), width),
-            bold: true),
-        ThermalReceiptLine(
-            padLine('TOTAL COLLECTION:', formatRs(revTotalCollection), width),
-            bold: true),
-      ]);
-    }
+    // SALES SUMMARY (applies to Today's Report, Shift Z-Report, and Terminal Z-Report)
+    lines.addAll([
+      ThermalReceiptLine(sep, isSeparator: true),
+      const ThermalReceiptLine('--- SALES SUMMARY ---', bold: true),
+      ThermalReceiptLine(
+          padLine('GROSS SALES:', formatRs(revGrossSales), width),
+          bold: true),
+      ThermalReceiptLine(padLine('DISCOUNT:', formatRs(revDiscount), width)),
+      ThermalReceiptLine(padLine('COUPONS:', formatRs(revCoupons), width)),
+      ThermalReceiptLine(padLine('CREDITS:', formatRs(revCredits), width)),
+      ThermalReceiptLine(padLine('GST:', formatRs(revGst), width)),
+      ThermalReceiptLine(sep, isSeparator: true),
+      ThermalReceiptLine(
+          padLine('NET SALES:', formatRs(revNetSales), width),
+          bold: true),
+      ThermalReceiptLine(
+          padLine('TOTAL COLLECTION:', formatRs(revTotalCollection), width),
+          bold: true),
+    ]);
   } else {
     lines.addAll([
       ThermalReceiptLine(sep, isSeparator: true),
-      const ThermalReceiptLine('--- TOTAL SHIFT REVENUE ---', bold: true),
+      const ThermalReceiptLine('--- SALES SUMMARY ---', bold: true),
       ThermalReceiptLine(padLine('Gross Sales:', formatRs(grossSales), width),
           bold: true),
       ThermalReceiptLine(
@@ -2278,17 +2262,49 @@ Uint8List buildDailyConsolidatedReport({
           totalCashRefunds);
   final totalActualCash = parseNum(summary['total_actual_cash']);
   final totalDiscrepancy = parseNum(summary['total_discrepancy']);
-  final dailyRoundUp = parseNum(summary['round_up']);
-  final dailyRoundDown = parseNum(summary['round_down']);
-  final dailyRoundOff = summary.containsKey('round_off')
-      ? parseNum(summary['round_off'])
-      : (dailyRoundUp + dailyRoundDown);
-  final dailyTotalShiftRev = summary.containsKey('total_shift_revenue')
-      ? parseNum(summary['total_shift_revenue'])
-      : totalNetSales;
-  final dailyTotalCollection = summary.containsKey('total_collection')
-      ? parseNum(summary['total_collection'])
-      : (dailyTotalShiftRev + dailyRoundOff);
+  final rawZRev = summary['z_report_revenue'];
+  final zRev = rawZRev is Map
+      ? Map<String, dynamic>.from(rawZRev)
+      : <String, dynamic>{};
+  final hasZRev = zRev.isNotEmpty;
+
+  final dailyRoundUp = hasZRev && zRev.containsKey('round_up')
+      ? parseNum(zRev['round_up'])
+      : parseNum(summary['round_up']);
+  final dailyRoundDown = hasZRev && zRev.containsKey('round_down')
+      ? parseNum(zRev['round_down'])
+      : parseNum(summary['round_down']);
+  final dailyRoundOff = hasZRev && zRev.containsKey('round_off')
+      ? parseNum(zRev['round_off'])
+      : (summary.containsKey('round_off')
+          ? parseNum(summary['round_off'])
+          : (dailyRoundUp + dailyRoundDown));
+
+  final hasZComponents = zRev.containsKey('gross_sales') ||
+      zRev.containsKey('discount') ||
+      zRev.containsKey('coupons');
+  final revGross = hasZRev && zRev.containsKey('gross_sales')
+      ? parseNum(zRev['gross_sales'])
+      : totalGrossSales;
+  final revDiscount = hasZRev ? parseNum(zRev['discount']) : 0.0;
+  final revCoupons = hasZRev ? parseNum(zRev['coupons']) : 0.0;
+  final revCredits = hasZRev && zRev.containsKey('credits')
+      ? parseNum(zRev['credits'])
+      : totalCreditsSales;
+  final revGst = hasZRev ? parseNum(zRev['gst']) : 0.0;
+
+  final dailyNetSales = hasZComponents
+      ? (revGross - revDiscount - revCoupons)
+      : (hasZRev && zRev.containsKey('net_sales')
+          ? parseNum(zRev['net_sales'])
+          : (parseNullableNum(summary['net_sales']) ?? totalNetSales));
+  final dailyTotalCollection = (hasZComponents ||
+          (hasZRev && (zRev.containsKey('gst') || zRev.containsKey('round_off'))) ||
+          summary.containsKey('round_off'))
+      ? (dailyNetSales + revGst + dailyRoundOff)
+      : (summary.containsKey('total_collection')
+          ? parseNum(summary['total_collection'])
+          : (dailyNetSales + revGst + dailyRoundOff));
 
   String discrepancyLabel = '[BALANCED]';
   if (totalDiscrepancy > 0.005) {
@@ -2359,12 +2375,20 @@ Uint8List buildDailyConsolidatedReport({
     _bytes('${padLine('Round Down:', dailyRoundDown == 0 ? formatRs(0) : '-${formatRs(dailyRoundDown.abs())}', width)}\n'),
     sep,
     _boldOn,
-    _bytes('--- TOTAL SHIFT REVENUE ---\n'),
+    _bytes('--- SALES SUMMARY ---\n'),
     _boldOff,
-    _bytes('${padLine('Total Gross Sales:', formatRs(totalGrossSales), width)}\n'),
-    _bytes('${padLine('Total Refunds:', formatRs(totalAllRefunds), width)}\n'),
-    _bytes('${padLine('Total Shift Revenue:', formatRs(dailyTotalShiftRev), width)}\n'),
+    _bytes('${padLine('Gross Sales:', formatRs(revGross), width)}\n'),
+    if (hasZRev) ...[
+      _bytes('${padLine('Discount:', formatRs(revDiscount), width)}\n'),
+      _bytes('${padLine('Coupons:', formatRs(revCoupons), width)}\n'),
+      _bytes('${padLine('Credits:', formatRs(revCredits), width)}\n'),
+      _bytes('${padLine('GST:', formatRs(revGst), width)}\n'),
+    ] else ...[
+      _bytes('${padLine('Total Refunds:', formatRs(totalAllRefunds), width)}\n'),
+    ],
+    sep,
     _boldOn,
+    _bytes('${padLine('Net Sales:', formatRs(dailyNetSales), width)}\n'),
     _bytes('${padLine('Total Collection:', formatRs(dailyTotalCollection), width)}\n'),
     _boldOff,
   ];

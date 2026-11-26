@@ -1088,6 +1088,7 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
     double totalActual = 0;
     double totalDiscrepancy = 0;
     double totalRoundOff = 0;
+    double totalNetSales = 0;
     double totalCollection = 0;
 
     for (final s in _shifts) {
@@ -1102,7 +1103,8 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
         totalDiscrepancy += (s.discrepancy ?? 0.0);
       }
       totalRoundOff += s.roundOff;
-      totalCollection += s.totalCollection;
+      totalNetSales += s.zReportNetSales;
+      totalCollection += s.zReportTotalCollection;
     }
 
     return Container(
@@ -1191,7 +1193,13 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
                               : (totalRoundOff < 0 ? const Color(0xFFDC2626) : null),
                           bold: true,
                         ),
-                        if (totalCollection > 0) ...[
+                        if (totalNetSales > 0 || totalCollection > 0) ...[
+                          _vDivider(),
+                          _stripStat(
+                            'Net Sales',
+                            formatCurrency(totalNetSales),
+                            bold: true,
+                          ),
                           _vDivider(),
                           _stripStat(
                             'Total Collection',
@@ -1297,15 +1305,16 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
       statItems.add(_StatEntry('Credits', formatCurrency(shift.totalCreditsSales)));
     }
 
-    if (shift.roundOff != 0 || shift.totalCollection > 0) {
+    final netSales = shift.zReportNetSales;
+    final totalColl = shift.zReportTotalCollection;
+    if (shift.zReportRevenue != null || shift.roundOff != 0 || netSales > 0 || totalColl > 0) {
       final ro = shift.roundOff;
       final roStr = ro == 0
           ? formatCurrency(0)
           : (ro > 0 ? '+${formatCurrency(ro)}' : '-${formatCurrency(ro.abs())}');
+      statItems.add(_StatEntry('Net Sales', formatCurrency(netSales), bold: true));
       statItems.add(_StatEntry('Round Off', roStr));
-      if (shift.totalCollection > 0) {
-        statItems.add(_StatEntry('Total Collection', formatCurrency(shift.totalCollection), bold: true));
-      }
+      statItems.add(_StatEntry('Total Collection', formatCurrency(totalColl), bold: true));
     }
 
     return Container(
@@ -1717,10 +1726,14 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
         ? Map<String, dynamic>.from(rawZRev)
         : <String, dynamic>{
             'gross_sales': _dailySummary!['total_gross_sales'] ?? _dailySummary!['gross_sales'],
+            'discount': _dailySummary!['discount'],
+            'coupons': _dailySummary!['coupons'],
+            'gst': _dailySummary!['gst'],
+            'credits': _dailySummary!['credits'] ?? _dailySummary!['total_credits_sales'],
             'round_off': _dailySummary!['round_off'],
             'round_up': _dailySummary!['round_up'],
             'round_down': _dailySummary!['round_down'],
-            'total_shift_revenue': _dailySummary!['total_shift_revenue'] ?? _dailySummary!['total_net_sales'],
+            'net_sales': _dailySummary!['total_net_sales'] ?? _dailySummary!['net_sales'],
             'total_collection': _dailySummary!['total_collection'],
           };
 
@@ -2626,7 +2639,15 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
     final expectedCash = AppConstants.parseDouble(sum['expected_cash']);
     final grossSales = AppConstants.parseDouble(sum['gross_sales']);
     final roundOff = AppConstants.parseDouble(sum['round_off']);
-    final totalCollection = AppConstants.parseDouble(sum['total_collection']);
+    final rawZRev = sum['z_report_revenue'] is Map
+        ? Map<String, dynamic>.from(sum['z_report_revenue'] as Map)
+        : <String, dynamic>{
+            'gross_sales': grossSales,
+            'net_sales': sum['net_sales'],
+            'round_off': roundOff,
+            'total_collection': sum['total_collection'],
+          };
+    final salesTotals = _SalesRevenueTotals.fromMap(rawZRev, fallbackSummary: sum);
 
     return Container(
       width: double.infinity,
@@ -2787,22 +2808,24 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
                           _vDivider(),
                           _terminalMetricCell('Expected Cash', formatCurrency(expectedCash), bold: true),
                           _vDivider(),
-                          _terminalMetricCell('Gross Sales', formatCurrency(grossSales), bold: true),
+                          _terminalMetricCell('Gross Sales', formatCurrency(salesTotals.grossSales), bold: true),
+                          _vDivider(),
+                          _terminalMetricCell('Net Sales', formatCurrency(salesTotals.netSales), bold: true),
                           _vDivider(),
                           _terminalMetricCell(
                             'Round Off',
-                            roundOff == 0
+                            salesTotals.roundOff == 0
                                 ? formatCurrency(0)
-                                : (roundOff > 0 ? '+${formatCurrency(roundOff)}' : '-${formatCurrency(roundOff.abs())}'),
-                            color: roundOff > 0
+                                : (salesTotals.roundOff > 0 ? '+${formatCurrency(salesTotals.roundOff)}' : '-${formatCurrency(salesTotals.roundOff.abs())}'),
+                            color: salesTotals.roundOff > 0
                                 ? AppConstants.posGreenDark
-                                : (roundOff < 0 ? const Color(0xFFDC2626) : null),
+                                : (salesTotals.roundOff < 0 ? const Color(0xFFDC2626) : null),
                             bold: true,
                           ),
                           _vDivider(),
                           _terminalMetricCell(
                             'Total Collection',
-                            formatCurrency(totalCollection > 0 ? totalCollection : grossSales),
+                            formatCurrency(salesTotals.totalCollection),
                             bold: true,
                           ),
                         ],
@@ -2924,8 +2947,17 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
     final refunds = AppConstants.parseDouble(sum['total_refunds']);
     final refCount = AppConstants.parseInt(sum['refund_count']);
     final expectedCash = AppConstants.parseDouble(sum['expected_cash']);
-    final grossSales = AppConstants.parseDouble(sum['gross_sales']);
-    final netSales = AppConstants.parseDouble(sum['net_sales']);
+    final rawZRev = sum['z_report_revenue'] is Map
+        ? Map<String, dynamic>.from(sum['z_report_revenue'] as Map)
+        : <String, dynamic>{
+            'gross_sales': sum['gross_sales'],
+            'net_sales': sum['net_sales'],
+            'round_off': sum['round_off'],
+            'total_collection': sum['total_collection'],
+          };
+    final salesTotals = _SalesRevenueTotals.fromMap(rawZRev, fallbackSummary: sum);
+    final grossSales = salesTotals.grossSales;
+    final netSales = salesTotals.netSales;
     final breakdown = (sum['payment_breakdown'] as List?)?.whereType<Map>().toList() ?? <Map>[];
     final termShifts = _selectedTerminalShifts.whereType<Map>().toList();
 
@@ -3103,7 +3135,7 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
                 _kpiCard(
                   title: 'Gross / Net Sales',
                   value: formatCurrency(netSales),
-                  subtitle: 'Gross: ${formatCurrency(grossSales)}',
+                  subtitle: 'Gross: ${formatCurrency(grossSales)}  |  Coll: ${formatCurrency(salesTotals.totalCollection)}',
                   icon: Icons.trending_up_rounded,
                   color: AppConstants.posGreenDark,
                 ),
@@ -3185,10 +3217,14 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
         ? Map<String, dynamic>.from(rawZRev)
         : <String, dynamic>{
             'gross_sales': sum['gross_sales'],
+            'discount': sum['discount'],
+            'coupons': sum['coupons'],
+            'gst': sum['gst'],
+            'credits': sum['credits'] ?? sum['total_credits_sales'],
             'round_off': sum['round_off'],
             'round_up': sum['round_up'],
             'round_down': sum['round_down'],
-            'total_shift_revenue': sum['total_shift_revenue'] ?? sum['net_sales'],
+            'net_sales': sum['net_sales'],
             'total_collection': sum['total_collection'],
           };
 
@@ -3862,25 +3898,62 @@ class _StatEntry {
 }
 
 // ══════════════════════════════════════════════════════
-//  REUSABLE REVENUE & ROUND-OFF BREAKDOWN SECTION
+//  SHARED SALES REVENUE & ROUND-OFF PARSER
 // ══════════════════════════════════════════════════════
 
-class _RevenueAndRoundOffBreakdownSection extends StatelessWidget {
-  final Map<String, dynamic> rev;
-  final String? title;
+class _SalesRevenueTotals {
+  final double grossSales;
+  final double discount;
+  final double gst;
+  final List<Map<String, dynamic>> discountItems;
+  final List<Map<String, dynamic>> promoItems;
+  final List<Map<String, dynamic>> voucherItems;
+  final double totalCouponDiscount;
+  final double totalCouponPromoCode;
+  final double totalCouponVoucher;
+  final double totalCoupons;
+  final double totalCredits;
+  final double netSales;
+  final double roundUp;
+  final double roundDown;
+  final double roundOff;
+  final double totalCollection;
 
-  const _RevenueAndRoundOffBreakdownSection({
-    required this.rev,
-    this.title,
+  const _SalesRevenueTotals({
+    required this.grossSales,
+    required this.discount,
+    required this.gst,
+    required this.discountItems,
+    required this.promoItems,
+    required this.voucherItems,
+    required this.totalCouponDiscount,
+    required this.totalCouponPromoCode,
+    required this.totalCouponVoucher,
+    required this.totalCoupons,
+    required this.totalCredits,
+    required this.netSales,
+    required this.roundUp,
+    required this.roundDown,
+    required this.roundOff,
+    required this.totalCollection,
   });
 
-  @override
-  Widget build(BuildContext context) {
-    final revGrossSales = AppConstants.parseDouble(rev['gross_sales']);
-    final revDiscount = AppConstants.parseDouble(rev['discount']);
-    final revGst = AppConstants.parseDouble(rev['gst']);
+  factory _SalesRevenueTotals.fromMap(
+    Map<String, dynamic> rev, {
+    Map<String, dynamic>? fallbackSummary,
+  }) {
+    final sum = fallbackSummary ?? const <String, dynamic>{};
+    final revGrossSales = rev.containsKey('gross_sales')
+        ? AppConstants.parseDouble(rev['gross_sales'])
+        : AppConstants.parseDouble(sum['gross_sales']);
+    final revDiscount = rev.containsKey('discount')
+        ? AppConstants.parseDouble(rev['discount'])
+        : AppConstants.parseDouble(sum['discount']);
+    final revGst = rev.containsKey('gst')
+        ? AppConstants.parseDouble(rev['gst'])
+        : AppConstants.parseDouble(sum['gst']);
 
-    final rawCb = rev['coupon_breakdown'];
+    final rawCb = rev['coupon_breakdown'] ?? sum['coupon_breakdown'];
     final cb = rawCb is Map
         ? Map<String, dynamic>.from(rawCb)
         : <String, dynamic>{};
@@ -3900,15 +3973,15 @@ class _RevenueAndRoundOffBreakdownSection extends StatelessWidget {
     final totalCouponDiscount = cb.containsKey('total_coupon_discount')
         ? AppConstants.parseDouble(cb['total_coupon_discount'])
         : discountItems.fold<double>(
-            0.0, (sum, e) => sum + AppConstants.parseDouble(e['amount']));
+            0.0, (acc, e) => acc + AppConstants.parseDouble(e['amount']));
     final totalCouponPromoCode = cb.containsKey('total_coupon_promo_code')
         ? AppConstants.parseDouble(cb['total_coupon_promo_code'])
         : promoItems.fold<double>(
-            0.0, (sum, e) => sum + AppConstants.parseDouble(e['amount']));
+            0.0, (acc, e) => acc + AppConstants.parseDouble(e['amount']));
     final totalCouponVoucher = cb.containsKey('total_coupon_voucher')
         ? AppConstants.parseDouble(cb['total_coupon_voucher'])
         : voucherItems.fold<double>(
-            0.0, (sum, e) => sum + AppConstants.parseDouble(e['amount']));
+            0.0, (acc, e) => acc + AppConstants.parseDouble(e['amount']));
 
     final totalCoupons = rev.containsKey('coupons')
         ? AppConstants.parseDouble(rev['coupons'])
@@ -3922,27 +3995,96 @@ class _RevenueAndRoundOffBreakdownSection extends StatelessWidget {
             ? AppConstants.parseDouble(rev['total_credits_sales'])
             : (rev.containsKey('credits_sales')
                 ? AppConstants.parseDouble(rev['credits_sales'])
-                : 0.0));
+                : AppConstants.parseDouble(
+                    sum['credits'] ?? sum['total_credits_sales'] ?? sum['credits_sales'])));
 
-    final revNetSales = rev.containsKey('net_sales')
-        ? AppConstants.parseDouble(rev['net_sales'])
-        : (revGrossSales - revDiscount - totalCoupons - revGst);
+    final hasFullComponents = rev.containsKey('gross_sales') &&
+        (rev.containsKey('discount') ||
+            rev.containsKey('coupons') ||
+            rev.containsKey('gst') ||
+            rawCb != null ||
+            !rev.containsKey('net_sales'));
+
+    final revNetSales = hasFullComponents
+        ? (revGrossSales - revDiscount - totalCoupons)
+        : (rev.containsKey('net_sales')
+            ? AppConstants.parseDouble(rev['net_sales'])
+            : (revGrossSales - revDiscount - totalCoupons));
 
     final roundUp = rev.containsKey('round_up')
         ? AppConstants.parseDouble(rev['round_up'])
-        : 0.0;
+        : AppConstants.parseDouble(sum['round_up']);
     final roundDown = rev.containsKey('round_down')
         ? AppConstants.parseDouble(rev['round_down'])
-        : 0.0;
+        : AppConstants.parseDouble(sum['round_down']);
     final roundOff = rev.containsKey('round_off')
         ? AppConstants.parseDouble(rev['round_off'])
-        : (roundUp + roundDown);
-    final totalShiftRevenue = rev.containsKey('total_shift_revenue')
-        ? AppConstants.parseDouble(rev['total_shift_revenue'])
-        : revNetSales;
-    final revTotalCollection = rev.containsKey('total_collection')
-        ? AppConstants.parseDouble(rev['total_collection'])
-        : (totalShiftRevenue + roundOff);
+        : (sum.containsKey('round_off')
+            ? AppConstants.parseDouble(sum['round_off'])
+            : (roundUp + roundDown));
+
+    final hasTaxBreakdown = hasFullComponents || rev.containsKey('gst') || rev.containsKey('round_off');
+    final revTotalCollection = hasTaxBreakdown
+        ? (revNetSales + revGst + roundOff)
+        : (rev.containsKey('total_collection')
+            ? AppConstants.parseDouble(rev['total_collection'])
+            : (sum.containsKey('total_collection')
+                ? AppConstants.parseDouble(sum['total_collection'])
+                : (revNetSales + revGst + roundOff)));
+
+    return _SalesRevenueTotals(
+      grossSales: revGrossSales,
+      discount: revDiscount,
+      gst: revGst,
+      discountItems: discountItems,
+      promoItems: promoItems,
+      voucherItems: voucherItems,
+      totalCouponDiscount: totalCouponDiscount,
+      totalCouponPromoCode: totalCouponPromoCode,
+      totalCouponVoucher: totalCouponVoucher,
+      totalCoupons: totalCoupons,
+      totalCredits: totalCredits,
+      netSales: revNetSales,
+      roundUp: roundUp,
+      roundDown: roundDown,
+      roundOff: roundOff,
+      totalCollection: revTotalCollection,
+    );
+  }
+}
+
+// ══════════════════════════════════════════════════════
+//  REUSABLE REVENUE & ROUND-OFF BREAKDOWN SECTION
+// ══════════════════════════════════════════════════════
+
+class _RevenueAndRoundOffBreakdownSection extends StatelessWidget {
+  final Map<String, dynamic> rev;
+  final String? title;
+
+  const _RevenueAndRoundOffBreakdownSection({
+    required this.rev,
+    this.title,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final totals = _SalesRevenueTotals.fromMap(rev);
+    final revGrossSales = totals.grossSales;
+    final revDiscount = totals.discount;
+    final revGst = totals.gst;
+    final discountItems = totals.discountItems;
+    final promoItems = totals.promoItems;
+    final voucherItems = totals.voucherItems;
+    final totalCouponDiscount = totals.totalCouponDiscount;
+    final totalCouponPromoCode = totals.totalCouponPromoCode;
+    final totalCouponVoucher = totals.totalCouponVoucher;
+    final totalCoupons = totals.totalCoupons;
+    final totalCredits = totals.totalCredits;
+    final revNetSales = totals.netSales;
+    final roundUp = totals.roundUp;
+    final roundDown = totals.roundDown;
+    final roundOff = totals.roundOff;
+    final revTotalCollection = totals.totalCollection;
 
     Widget buildKeyValueRow(
       String label,
@@ -4204,9 +4346,9 @@ class _RevenueAndRoundOffBreakdownSection extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 16),
-        // ── TOTAL SHIFT REVENUE SECTION ──
+        // ── SALES SUMMARY SECTION ──
         Text(
-          'TOTAL SHIFT REVENUE',
+          'SALES SUMMARY',
           style: GoogleFonts.inter(
             fontSize: 14,
             fontWeight: FontWeight.w700,
@@ -4230,7 +4372,7 @@ class _RevenueAndRoundOffBreakdownSection extends StatelessWidget {
                 buildKeyValueRow('COUPONS', totalCoupons),
                 buildKeyValueRow('CREDITS', totalCredits),
                 buildKeyValueRow('GST', revGst),
-                buildKeyValueRow('TOTAL SHIFT REVENUE', totalShiftRevenue, bold: true, highlight: true),
+                buildKeyValueRow('NET SALES', revNetSales, bold: true, highlight: true),
                 buildKeyValueRow('TOTAL COLLECTION', revTotalCollection, bold: true, highlight: true),
               ],
             ),
@@ -4450,27 +4592,31 @@ class _ShiftBreakdownDialogState extends State<_ShiftBreakdownDialog> {
         ? Map<String, dynamic>.from(sum['z_report_revenue'] as Map)
         : null;
 
-    final grossSales = rawZRev != null
-        ? AppConstants.parseDouble(rawZRev['gross_sales'])
+    final salesTotals = rawZRev != null
+        ? _SalesRevenueTotals.fromMap(rawZRev, fallbackSummary: sum)
+        : null;
+
+    final grossSales = salesTotals != null
+        ? salesTotals.grossSales
         : (sum.containsKey('gross_sales')
             ? AppConstants.parseDouble(sum['gross_sales'])
             : (s.totalCashSales + s.totalCardSales + s.totalUpiSales + s.totalCreditsSales + s.totalOtherSales));
     final totalRefunds = sum.containsKey('total_refunds')
         ? AppConstants.parseDouble(sum['total_refunds'])
         : s.totalCashRefunds;
-    final netSales = rawZRev != null
-        ? (rawZRev.containsKey('net_sales')
-            ? AppConstants.parseDouble(rawZRev['net_sales'])
-            : (grossSales -
-                AppConstants.parseDouble(rawZRev['discount']) -
-                AppConstants.parseDouble(rawZRev['coupons']) -
-                AppConstants.parseDouble(rawZRev['gst'])))
+    final netSales = salesTotals != null
+        ? salesTotals.netSales
         : (sum.containsKey('net_sales')
             ? AppConstants.parseDouble(sum['net_sales'])
             : (grossSales - totalRefunds));
+    final totalCollection = salesTotals != null
+        ? salesTotals.totalCollection
+        : (sum.containsKey('total_collection')
+            ? AppConstants.parseDouble(sum['total_collection'])
+            : s.zReportTotalCollection);
     final nonCashSales = s.totalCardSales + s.totalUpiSales + s.totalCreditsSales + s.totalOtherSales;
-    final creditsUsed = rawZRev != null && rawZRev.containsKey('credits')
-        ? AppConstants.parseDouble(rawZRev['credits'])
+    final creditsUsed = salesTotals != null
+        ? salesTotals.totalCredits
         : (sum.containsKey('credits')
             ? AppConstants.parseDouble(sum['credits'])
             : (sum.containsKey('total_credits_sales')
@@ -4506,6 +4652,7 @@ class _ShiftBreakdownDialogState extends State<_ShiftBreakdownDialog> {
       _StatEntry('Gross Sales', formatCurrency(grossSales), bold: true),
       _StatEntry('Total Refunds', formatCurrency(totalRefunds)),
       _StatEntry('Net Sales', formatCurrency(netSales), bold: true),
+      _StatEntry('Total Collection', formatCurrency(totalCollection), bold: true),
       _StatEntry('Status', s.status),
       _StatEntry(
         'Variance',

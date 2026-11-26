@@ -164,6 +164,48 @@ class CashShiftModel {
   bool get isOver => discrepancy != null && discrepancy! > 0.005;
   bool get isShort => discrepancy != null && discrepancy! < -0.005;
 
+  /// Net Sales after discounts and coupons, excluding GST.
+  double get zReportNetSales {
+    double parseNum(dynamic v) =>
+        v is num ? v.toDouble() : (double.tryParse('${v ?? 0}') ?? 0.0);
+
+    final z = zReportRevenue;
+    if (z != null &&
+        (z.containsKey('gross_sales') ||
+            z.containsKey('discount') ||
+            z.containsKey('coupons'))) {
+      final gross = parseNum(z['gross_sales']);
+      final disc = parseNum(z['discount']);
+      final cb = z['coupon_breakdown'];
+      final coup = z.containsKey('coupons')
+          ? parseNum(z['coupons'])
+          : (cb is Map ? parseNum(cb['total_coupons']) : 0.0);
+      return gross - disc - coup;
+    }
+    if (z != null && z.containsKey('net_sales')) {
+      return parseNum(z['net_sales']);
+    }
+    return totalShiftRevenue;
+  }
+
+  /// Final collection including GST and round-off adjustments.
+  double get zReportTotalCollection {
+    double parseNum(dynamic v) =>
+        v is num ? v.toDouble() : (double.tryParse('${v ?? 0}') ?? 0.0);
+
+    final z = zReportRevenue;
+    if (z != null &&
+        (z.containsKey('gross_sales') ||
+            z.containsKey('discount') ||
+            z.containsKey('coupons') ||
+            z.containsKey('gst'))) {
+      final gst = parseNum(z['gst']);
+      final ro = z.containsKey('round_off') ? parseNum(z['round_off']) : roundOff;
+      return zReportNetSales + gst + ro;
+    }
+    return totalCollection;
+  }
+
   factory CashShiftModel.fromJson(Map<String, dynamic> json) {
     double parseDouble(dynamic v, [double fallback = 0.0]) {
       if (v == null) return fallback;
@@ -225,12 +267,36 @@ class CashShiftModel {
     final rDown = json.containsKey('round_down')
         ? parseDouble(json['round_down'])
         : (rawZRev != null ? parseDouble(rawZRev['round_down']) : 0.0);
+    final zGross = rawZRev != null ? parseDouble(rawZRev['gross_sales']) : 0.0;
+    final zDisc = rawZRev != null ? parseDouble(rawZRev['discount']) : 0.0;
+    final zCb = rawZRev != null ? rawZRev['coupon_breakdown'] : null;
+    final zCoup = rawZRev != null
+        ? (rawZRev.containsKey('coupons')
+            ? parseDouble(rawZRev['coupons'])
+            : (zCb is Map ? parseDouble(zCb['total_coupons']) : 0.0))
+        : 0.0;
+    final zGst = rawZRev != null ? parseDouble(rawZRev['gst']) : 0.0;
+    final hasZComponents = rawZRev != null &&
+        (rawZRev.containsKey('gross_sales') ||
+            rawZRev.containsKey('discount') ||
+            rawZRev.containsKey('coupons'));
+    final zNet = hasZComponents
+        ? (zGross - zDisc - zCoup)
+        : (rawZRev != null && rawZRev.containsKey('net_sales')
+            ? parseDouble(rawZRev['net_sales'])
+            : parseDouble(json['net_sales']));
     final tRev = json.containsKey('total_shift_revenue')
         ? parseDouble(json['total_shift_revenue'])
-        : (rawZRev != null ? parseDouble(rawZRev['total_shift_revenue']) : 0.0);
-    final tColl = json.containsKey('total_collection')
-        ? parseDouble(json['total_collection'])
-        : (rawZRev != null ? parseDouble(rawZRev['total_collection']) : (tRev + rOff));
+        : (rawZRev != null && rawZRev.containsKey('total_shift_revenue')
+            ? parseDouble(rawZRev['total_shift_revenue'])
+            : zNet);
+    final tColl = hasZComponents
+        ? (zNet + zGst + rOff)
+        : (json.containsKey('total_collection')
+            ? parseDouble(json['total_collection'])
+            : (rawZRev != null && rawZRev.containsKey('total_collection')
+                ? parseDouble(rawZRev['total_collection'])
+                : (tRev + zGst + rOff)));
 
     return CashShiftModel(
       id: parseInt(json['id']),

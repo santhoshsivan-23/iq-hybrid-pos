@@ -30,7 +30,6 @@ void main() {
         'round_off': 0.05,
         'round_up': 0.15,
         'round_down': -0.10,
-        'total_shift_revenue': 700.0,
         'total_collection': 700.05,
         'z_report_revenue': {
           'gross_sales': 800.0,
@@ -41,7 +40,6 @@ void main() {
           'round_off': 0.05,
           'round_up': 0.15,
           'round_down': -0.10,
-          'total_shift_revenue': 700.0,
           'total_collection': 700.05,
         },
       };
@@ -50,7 +48,8 @@ void main() {
       expect(shift.roundOff, 0.05);
       expect(shift.roundUp, 0.15);
       expect(shift.roundDown, -0.10);
-      expect(shift.totalShiftRevenue, 700.0);
+      expect(shift.zReportNetSales, 700.0);
+      expect(shift.zReportTotalCollection, 700.05);
       expect(shift.totalCollection, 700.05);
       expect(shift.zReportRevenue, isNotNull);
       expect(shift.zReportRevenue!['round_off'], 0.05);
@@ -58,7 +57,7 @@ void main() {
   });
 
   group('ESC/POS Print Lines Round-Off Display Order', () {
-    test('buildShiftZReportLines strictly maintains order: Round Off, Round Up, Round Down, Total Shift Revenue, Total Collection', () {
+    test('buildShiftZReportLines strictly maintains order: Round Off, Round Up, Round Down, Net Sales, Total Collection', () {
       final summary = {
         'shift_number': 'SHIFT-001',
         'opened_by': 'Admin',
@@ -79,13 +78,12 @@ void main() {
           'gross_sales': 800.0,
           'discount': 0.0,
           'coupons': 0.0,
-          'gst': 0.0,
+          'gst': 40.0,
           'net_sales': 800.0,
           'round_off': 0.05,
           'round_up': 0.10,
           'round_down': -0.05,
-          'total_shift_revenue': 800.0,
-          'total_collection': 800.05,
+          'total_collection': 840.05,
         },
       };
 
@@ -99,32 +97,36 @@ void main() {
       final roundOffIdx = textLines.indexWhere((l) => l.contains('ROUND OFF:'));
       final roundUpIdx = textLines.indexWhere((l) => l.contains('ROUND UP:'));
       final roundDownIdx = textLines.indexWhere((l) => l.contains('ROUND DOWN:'));
-      final totalRevIdx = textLines.indexWhere((l) => l.contains('TOTAL SHIFT REVENUE:'));
+      final totalRevIdx = textLines.indexWhere((l) => l.contains('TOTAL SHIFT REVENUE'));
+      final netSalesIdx = textLines.indexWhere((l) => l.contains('NET SALES:'));
       final totalCollIdx = textLines.indexWhere((l) => l.contains('TOTAL COLLECTION:'));
 
       expect(roundOffIdx, isNonNegative, reason: 'ROUND OFF must be present');
       expect(roundUpIdx, isNonNegative, reason: 'ROUND UP must be present');
       expect(roundDownIdx, isNonNegative, reason: 'ROUND DOWN must be present');
-      expect(totalRevIdx, isNonNegative, reason: 'TOTAL SHIFT REVENUE must be present');
+      expect(totalRevIdx, equals(-1), reason: 'TOTAL SHIFT REVENUE must be removed');
+      expect(netSalesIdx, isNonNegative, reason: 'NET SALES must be present');
       expect(totalCollIdx, isNonNegative, reason: 'TOTAL COLLECTION must be present');
+      expect(textLines[netSalesIdx], contains('800.00'));
+      expect(textLines[totalCollIdx], contains('840.05'));
 
       // Strict sequential order
       expect(roundOffIdx < roundUpIdx, isTrue, reason: '1. Round Off < 2. Round Up');
       expect(roundUpIdx < roundDownIdx, isTrue, reason: '2. Round Up < 3. Round Down');
-      expect(roundDownIdx < totalRevIdx, isTrue, reason: '3. Round Down < 4. Total Shift Revenue');
-      expect(totalRevIdx < totalCollIdx, isTrue, reason: '4. Total Shift Revenue < 5. Total Collection');
+      expect(roundDownIdx < netSalesIdx, isTrue, reason: '3. Round Down < 4. Net Sales');
+      expect(netSalesIdx < totalCollIdx, isTrue, reason: '4. Net Sales < 5. Total Collection');
     });
 
-    test('buildDailyConsolidatedReport strictly maintains order: Round Off, Round Up, Round Down, Total Shift Revenue, Total Collection', () {
+    test('buildDailyConsolidatedReport strictly maintains order: Round Off, Round Up, Round Down, Net Sales, Total Collection', () {
       final summary = {
         'total_opening_float': 1000.0,
         'total_cash_in': 0.0,
         'total_cash_out': 0.0,
         'total_cash_sales': 1200.0,
         'total_card_sales': 500.0,
-        'total_upi_sales': 300.0,
+        'total_upi_sales': 400.0,
         'total_other_sales': 0.0,
-        'total_gross_sales': 2000.0,
+        'total_gross_sales': 2100.0,
         'total_refunds': 0.0,
         'total_expected_cash': 2200.0,
         'total_actual_cash': 2200.0,
@@ -132,19 +134,17 @@ void main() {
         'round_off': -0.05,
         'round_up': 0.10,
         'round_down': -0.15,
-        'total_shift_revenue': 2000.0,
-        'total_collection': 1999.95,
+        'total_collection': 2099.95,
         'z_report_revenue': {
           'gross_sales': 2000.0,
           'discount': 0.0,
           'coupons': 0.0,
-          'gst': 0.0,
+          'gst': 100.0,
           'net_sales': 2000.0,
           'round_off': -0.05,
           'round_up': 0.10,
           'round_down': -0.15,
-          'total_shift_revenue': 2000.0,
-          'total_collection': 1999.95,
+          'total_collection': 2099.95,
         },
       };
 
@@ -159,20 +159,26 @@ void main() {
       final roundOffIdx = rawText.indexOf('Round Off:');
       final roundUpIdx = rawText.indexOf('Round Up:');
       final roundDownIdx = rawText.indexOf('Round Down:');
-      final totalRevIdx = rawText.indexOf('Total Shift Revenue:');
+      final totalRevIdx = rawText.indexOf('TOTAL SHIFT REVENUE');
+      final totalShiftLineIdx = rawText.indexOf('Total Shift Revenue:');
+      final netSalesIdx = rawText.indexOf('Net Sales:');
       final totalCollIdx = rawText.indexOf('Total Collection:');
 
       expect(roundOffIdx, isNonNegative, reason: 'Round Off must be present');
       expect(roundUpIdx, isNonNegative, reason: 'Round Up must be present');
       expect(roundDownIdx, isNonNegative, reason: 'Round Down must be present');
-      expect(totalRevIdx, isNonNegative, reason: 'Total Shift Revenue must be present');
+      expect(totalRevIdx, equals(-1), reason: 'TOTAL SHIFT REVENUE must be removed');
+      expect(totalShiftLineIdx, equals(-1), reason: 'Total Shift Revenue must be removed');
+      expect(netSalesIdx, isNonNegative, reason: 'Net Sales must be present');
       expect(totalCollIdx, isNonNegative, reason: 'Total Collection must be present');
+      expect(rawText, contains('2000.00'));
+      expect(rawText, contains('2099.95'));
 
       // Strict sequential order
       expect(roundOffIdx < roundUpIdx, isTrue, reason: '1. Round Off < 2. Round Up');
       expect(roundUpIdx < roundDownIdx, isTrue, reason: '2. Round Up < 3. Round Down');
-      expect(roundDownIdx < totalRevIdx, isTrue, reason: '3. Round Down < 4. Total Shift Revenue');
-      expect(totalRevIdx < totalCollIdx, isTrue, reason: '4. Total Shift Revenue < 5. Total Collection');
+      expect(roundDownIdx < netSalesIdx, isTrue, reason: '3. Round Down < 4. Net Sales');
+      expect(netSalesIdx < totalCollIdx, isTrue, reason: '4. Net Sales < 5. Total Collection');
     });
     test('buildShiftZReportLines for Today\'s Report in Reports Screen strictly maintains order: Round Off, Round Up, Round Down, Net Sales, Total Collection', () {
       final todaysSummary = {

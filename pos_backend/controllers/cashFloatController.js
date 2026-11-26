@@ -95,7 +95,7 @@ async function computeShiftMetrics(runner, shift, options = {}) {
                 COUNT(*) AS order_count,
                 COALESCE(SUM(o.payable_amount), 0) AS total_amount
            FROM (
-             SELECT id, payment_method, COALESCE(payable_amount, grand_total) AS payable_amount
+             SELECT id, payment_method, COALESCE(NULLIF(payable_amount, 0), grand_total) AS payable_amount
                FROM orders
               WHERE ${scope.clause}
                 AND order_status = 'Completed'
@@ -405,7 +405,6 @@ async function computeShiftMetrics(runner, shift, options = {}) {
     round_off: zReportRevenue.round_off,
     round_up: zReportRevenue.round_up,
     round_down: zReportRevenue.round_down,
-    total_shift_revenue: zReportRevenue.total_shift_revenue,
     total_collection: zReportRevenue.total_collection,
     z_report_revenue: zReportRevenue,
   };
@@ -413,8 +412,8 @@ async function computeShiftMetrics(runner, shift, options = {}) {
 
 /**
  * Computes refund-adjusted Discount, Categorized Coupon Breakdown (without double counting),
- * GST, Gross Sales, Round Off, Round Up, Round Down, Total Shift Revenue,
- * and Total Collection (= Net Sales + Round Off) from completed order rows.
+ * GST, Gross Sales, Round Off, Round Up, Round Down, Net Sales (= Gross - Discount - Coupons, excl. GST),
+ * and Total Collection (= Net Sales + GST + Round Off) from completed order rows.
  */
 function computeZReportRevenueFromOrders(orderRows = []) {
   const seenOrderIds = new Set();
@@ -577,10 +576,9 @@ function computeZReportRevenueFromOrders(orderRows = []) {
   const totalCouponVoucher = round2(voucherItems.reduce((s, item) => s + item.amount, 0));
   const totalCoupons = round2(totalCouponDiscount + totalCouponPromoCode + totalCouponVoucher);
 
-  const revNetSales = round2(revGrossSales - revDiscount - totalCoupons - revGst);
+  const revNetSales = round2(revGrossSales - revDiscount - totalCoupons);
   const revRoundOff = round2(revRoundUp + revRoundDown);
-  const totalShiftRevenue = revNetSales;
-  const totalCollection = round2(revNetSales + revRoundOff);
+  const totalCollection = round2(revNetSales + revGst + revRoundOff);
 
   return {
     gross_sales: revGrossSales,
@@ -589,7 +587,6 @@ function computeZReportRevenueFromOrders(orderRows = []) {
     credits: revCredits,
     gst: revGst,
     net_sales: revNetSales,
-    total_shift_revenue: totalShiftRevenue,
     round_off: revRoundOff,
     round_up: revRoundUp,
     round_down: revRoundDown,
@@ -655,10 +652,9 @@ function mergeZReportRevenues(revenues = []) {
   if (totalCoupons === 0 && revenues.some((r) => Number(r?.coupons || 0) > 0)) {
     totalCoupons = round2(revenues.reduce((s, r) => s + round2(r?.coupons || 0), 0));
   }
-  const netSales = round2(grossSales - discount - totalCoupons - gst);
+  const netSales = round2(grossSales - discount - totalCoupons);
   const roundOff = round2(roundUp + roundDown);
-  const totalShiftRevenue = netSales;
-  const totalCollection = round2(netSales + roundOff);
+  const totalCollection = round2(netSales + gst + roundOff);
 
   return {
     gross_sales: grossSales,
@@ -667,7 +663,6 @@ function mergeZReportRevenues(revenues = []) {
     credits,
     gst,
     net_sales: netSales,
-    total_shift_revenue: totalShiftRevenue,
     round_off: roundOff,
     round_up: roundUp,
     round_down: roundDown,
@@ -714,7 +709,6 @@ function formatEnrichedShiftRow(shift, m, selectedTerminal = null) {
     round_off: m.round_off,
     round_up: m.round_up,
     round_down: m.round_down,
-    total_shift_revenue: m.total_shift_revenue,
     total_collection: m.total_collection,
     cash_order_count: m.cash_order_count,
     card_order_count: m.card_order_count,
@@ -1880,7 +1874,6 @@ async function getShiftDetails(req, res) {
         round_off: m.round_off,
         round_up: m.round_up,
         round_down: m.round_down,
-        total_shift_revenue: m.total_shift_revenue,
         total_collection: m.total_collection,
         z_report_revenue: m.z_report_revenue,
         expected_cash: m.expected_cash,
@@ -1989,7 +1982,6 @@ async function getShiftSummary(req, res) {
         round_off: m.round_off,
         round_up: m.round_up,
         round_down: m.round_down,
-        total_shift_revenue: m.total_shift_revenue,
         total_collection: m.total_collection,
         z_report_revenue: m.z_report_revenue,
         expected_cash: m.expected_cash,
@@ -2125,7 +2117,6 @@ async function getDailyConsolidated(req, res) {
         round_off: dailyZRevenue.round_off,
         round_up: dailyZRevenue.round_up,
         round_down: dailyZRevenue.round_down,
-        total_shift_revenue: dailyZRevenue.total_shift_revenue,
         total_collection: dailyZRevenue.total_collection,
         z_report_revenue: dailyZRevenue,
       },
@@ -2321,7 +2312,6 @@ async function getTerminalShiftReport(req, res) {
           round_off: mergedZRevenue.round_off,
           round_up: mergedZRevenue.round_up,
           round_down: mergedZRevenue.round_down,
-          total_shift_revenue: mergedZRevenue.total_shift_revenue,
           total_collection: mergedZRevenue.total_collection,
           z_report_revenue: mergedZRevenue,
           expected_cash: expectedCash,

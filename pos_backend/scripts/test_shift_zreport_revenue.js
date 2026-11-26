@@ -147,9 +147,11 @@ async function runUnitTests() {
 
   // Remaining GST = 7.5 + 3 + 7 = 17.50
   approxEq(rev.gst, 17.5, 'Unit GST');
-  // Net Sales = Gross (410) - Discount (30) - Coupons (61) - GST (17.50) = 301.50
-  approxEq(rev.net_sales, 301.5, 'Unit Net Sales');
-  approxEq(rev.total_collection, 301.5, 'Unit Total Collection == Net Sales');
+  // Net Sales = Gross (410) - Discount (30) - Coupons (61) = 319.00 (excluding GST)
+  approxEq(rev.net_sales, 319.0, 'Unit Net Sales');
+  // Total Collection = Net Sales (319.00) + GST (17.50) = 336.50
+  approxEq(rev.total_collection, 336.5, 'Unit Total Collection incl GST');
+  assert.strictEqual(rev.total_shift_revenue, undefined, 'Unit omits total_shift_revenue');
   console.log('✅ Unit tests passed.');
 }
 
@@ -304,9 +306,11 @@ async function runDbTests() {
     approxEq(zRev.coupon_breakdown.voucher_items[0].amount, 50.0, 'VIP Voucher 50 amount');
     // GST = (12.50-4.17=8.33) + 10 + 19 = 37.33
     approxEq(zRev.gst, 37.33, 'Whole shift Z-Report GST');
-    // Net Sales = 800 - 40 - 78.33 - 37.33 = 644.34
-    approxEq(zRev.net_sales, 644.34, 'Whole shift Z-Report Net Sales');
-    approxEq(zRev.total_collection, 644.34, 'Whole shift Z-Report Total Collection');
+    // Net Sales = 800 - 40 - 78.33 = 681.67 (excl. GST)
+    approxEq(zRev.net_sales, 681.67, 'Whole shift Z-Report Net Sales');
+    // Total Collection = 681.67 + 37.33 = 719.00 (incl. GST)
+    approxEq(zRev.total_collection, 719.0, 'Whole shift Z-Report Total Collection');
+    assert.strictEqual(zRev.total_shift_revenue, undefined, 'Whole shift omits total_shift_revenue');
 
     // 2. Check getShiftDetails returns identical z_report_revenue
     const detRes = mockRes();
@@ -326,8 +330,8 @@ async function runDbTests() {
     approxEq(subZ.discount, 0.0, 'Subterminal Discount');
     approxEq(subZ.coupons, 15.0, 'Subterminal Coupons');
     approxEq(subZ.gst, 10.0, 'Subterminal GST');
-    approxEq(subZ.net_sales, 175.0, 'Subterminal Net Sales (200 - 0 - 15 - 10)');
-    approxEq(subZ.total_collection, 175.0, 'Subterminal Total Collection');
+    approxEq(subZ.net_sales, 185.0, 'Subterminal Net Sales (200 - 0 - 15)');
+    approxEq(subZ.total_collection, 195.0, 'Subterminal Total Collection (185 + 10 GST)');
 
     // 4. Check getTerminalShiftReport includes z_report_revenue
     const trRes = mockRes();
@@ -338,7 +342,8 @@ async function runDbTests() {
     assert.strictEqual(trRes.statusCode, 200);
     const subTermEntry = trRes.body.terminals.find((t) => Number(t.terminal_id) === Number(termSub.insertId));
     assert(subTermEntry, 'Subterminal present in terminal-report');
-    approxEq(subTermEntry.summary.z_report_revenue.net_sales, 175.0, 'Terminal report merged z_report_revenue net_sales');
+    approxEq(subTermEntry.summary.z_report_revenue.net_sales, 185.0, 'Terminal report merged z_report_revenue net_sales');
+    approxEq(subTermEntry.summary.z_report_revenue.total_collection, 195.0, 'Terminal report merged z_report_revenue total_collection');
 
     console.log('✅ DB integration tests passed.');
   } finally {

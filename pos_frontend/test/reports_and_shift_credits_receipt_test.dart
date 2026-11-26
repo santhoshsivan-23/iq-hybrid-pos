@@ -7,7 +7,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group("Customer Credits in ESC/POS Receipts", () {
-    test("buildShiftZReportLines includes C. CREDITS and TOTAL SHIFT REVENUE Credits row", () {
+    test("buildShiftZReportLines includes C. CREDITS and SALES SUMMARY Credits, Net Sales, and Total Collection rows", () {
       final summary = <String, dynamic>{
         'shift_number': 'SHIFT-001',
         'terminal_name': 'Main POS',
@@ -25,12 +25,11 @@ void main() {
           'coupons': 100.0,
           'credits': 150.0,
           'gst': 50.0,
-          'net_sales': 1200.0,
+          'net_sales': 1350.0,
           'round_off': 0.0,
           'round_up': 0.0,
           'round_down': 0.0,
-          'total_shift_revenue': 1200.0,
-          'total_collection': 1200.0,
+          'total_collection': 1400.0,
           'coupon_breakdown': {
             'discount_items': [
               {'title': 'VIP 10%', 'amount': 100.0}
@@ -58,9 +57,14 @@ void main() {
       expect(textDump, contains('TOTAL CREDITS:'));
       expect(textDump, contains('150.00'));
 
-      // 2. TOTAL SHIFT REVENUE Credits row
-      expect(textDump, contains('--- TOTAL SHIFT REVENUE ---'));
+      // 2. SALES SUMMARY Credits, Net Sales, Total Collection rows
+      expect(textDump, isNot(contains('--- TOTAL SHIFT REVENUE ---')));
+      expect(textDump, contains('--- SALES SUMMARY ---'));
       expect(textDump, contains('CREDITS:'));
+      expect(textDump, contains('NET SALES:'));
+      expect(textDump, contains('1350.00'));
+      expect(textDump, contains('TOTAL COLLECTION:'));
+      expect(textDump, contains('1400.00'));
 
       // 3. Other Payment Methods strictly excludes predefined/default methods (Credits, Credit Card, UPI)
       expect(textDump, isNot(contains('Credits (2 orders):')));

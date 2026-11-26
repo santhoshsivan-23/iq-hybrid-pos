@@ -80,8 +80,8 @@ Map<String, dynamic> _sampleSummaryWithCoupons() {
       'discount': 40.0,
       'coupons': 78.33,
       'gst': 37.33,
-      'net_sales': 644.34,
-      'total_collection': 644.34,
+      'net_sales': 681.67,
+      'total_collection': 719.0,
       'coupon_breakdown': {
         'discount_items': [
           {'title': 'Early Bird', 'amount': 13.33},
@@ -107,9 +107,9 @@ void main() {
     TerminalService.instance.client = http.Client();
   });
 
-  group('SHIFT Z-REPORT Discount, Coupon Breakdown & Total Shift Revenue', () {
+  group('SHIFT Z-REPORT Discount, Coupon Breakdown & Sales Summary', () {
     test(
-        'buildShiftZReportLines with includeDetailedRevenue=true adds Discount, categorized Coupons, and updated Total Shift Revenue below Expected in Drawer',
+        'buildShiftZReportLines with includeDetailedRevenue=true adds Discount, categorized Coupons, and Sales Summary with Net Sales & Total Collection below Expected in Drawer',
         () {
       final summary = _sampleSummaryWithCoupons();
       final lines = buildShiftZReportLines(
@@ -124,12 +124,13 @@ void main() {
       final expectedDrawerIdx = text.indexOf('Expected in Drawer:');
       final discountSecIdx = text.indexOf('--- DISCOUNT ---');
       final couponsSecIdx = text.indexOf('--- COUPONS ---');
-      final totalRevSecIdx = text.indexOf('--- TOTAL SHIFT REVENUE ---');
+      final totalRevSecIdx = text.indexOf('--- SALES SUMMARY ---');
 
       expect(expectedDrawerIdx, greaterThan(-1));
       expect(discountSecIdx, greaterThan(expectedDrawerIdx));
       expect(couponsSecIdx, greaterThan(discountSecIdx));
       expect(totalRevSecIdx, greaterThan(couponsSecIdx));
+      expect(text, isNot(contains('TOTAL SHIFT REVENUE')));
 
       expect(text, contains('Rs 1562.50')); // Expected & Actual cash preserved
       expect(text, contains('[BALANCED]'));
@@ -153,7 +154,7 @@ void main() {
       expect(text, contains('TOTAL COUPONS:'));
       expect(text, contains('Rs 78.33'));
 
-      // 3. Updated Total Shift Revenue section
+      // 3. Updated Sales Summary section
       final revBlock = text.substring(totalRevSecIdx);
       expect(revBlock, contains('GROSS SALES:'));
       expect(revBlock, contains('Rs 800.00'));
@@ -163,9 +164,10 @@ void main() {
       expect(revBlock, contains('Rs 78.33'));
       expect(revBlock, contains('GST:'));
       expect(revBlock, contains('Rs 37.33'));
-      expect(revBlock, contains('TOTAL SHIFT REVENUE:'));
-      expect(revBlock, contains('Rs 644.34'));
+      expect(revBlock, contains('NET SALES:'));
+      expect(revBlock, contains('Rs 681.67'));
       expect(revBlock, contains('TOTAL COLLECTION:'));
+      expect(revBlock, contains('Rs 719.00'));
 
       // Also verify mm58 narrow roll & long coupon title wrapping
       final narrowBytes = buildShiftZReport(
@@ -436,7 +438,11 @@ void main() {
       );
       expect(
         find.descendant(of: dialog, matching: find.text('TOTAL SHIFT REVENUE')),
-        findsNWidgets(2),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: dialog, matching: find.text('SALES SUMMARY')),
+        findsOneWidget,
       );
       expect(
         find.descendant(of: dialog, matching: find.text('GROSS SALES')),
@@ -455,6 +461,14 @@ void main() {
         findsOneWidget,
       );
       expect(
+        find.descendant(of: dialog, matching: find.text('NET SALES')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: dialog, matching: find.text('₹681.67')),
+        findsWidgets,
+      );
+      expect(
         find.descendant(of: dialog, matching: find.text('Round Off')),
         findsOneWidget,
       );
@@ -463,9 +477,207 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.descendant(of: dialog, matching: find.text('₹644.34')),
+        find.descendant(of: dialog, matching: find.text('₹719.00')),
         findsWidgets,
       );
+    });
+
+    testWidgets(
+        'Shift History, Daily Consolidated Report, and Terminal Shift Report tabs compute Net Sales (₹70) and Total Collection (₹84) without Total Shift Revenue',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({
+        AppConstants.prefToken: 'test-token',
+        AppConstants.prefUser: _user.toJsonString(),
+      });
+      PrinterService.instance.resetMigrationCache();
+      SettingsService.setMockSqliteDb(null);
+      ProductRepository.instance.cache = InMemoryProductCache();
+      FloorTableRepository.instance.cache = InMemoryFloorTableCache();
+      await ProductCatalog.instance.resetForTests();
+      await FloorPlanState.instance.resetForTests();
+      await TerminalService.instance.selectTerminal(_primaryTerminal);
+
+      final exRev = {
+        'gross_sales': 100.0,
+        'discount': 30.0,
+        'coupons': 0.0,
+        'credits': 0.0,
+        'gst': 14.0,
+        'net_sales': 70.0,
+        'round_off': 0.0,
+        'round_up': 0.0,
+        'round_down': 0.0,
+        'total_collection': 84.0,
+      };
+      final exShift = {
+        'id': 99,
+        'shift_number': 'SHIFT-EX-100',
+        'business_id': '988',
+        'terminal_id': 3,
+        'terminal_name': 'Counter POS',
+        'terminal_type': 'Primary',
+        'opened_by_user_id': 19,
+        'opened_by_username': 'admin',
+        'closed_by_user_id': 19,
+        'closed_by_username': 'admin',
+        'status': 'Closed',
+        'opened_at': '2026-11-26T08:00:00.000Z',
+        'closed_at': '2026-11-26T20:00:00.000Z',
+        'opening_float': 500.0,
+        'total_cash_in': 0.0,
+        'total_cash_out': 0.0,
+        'total_cash_sales': 84.0,
+        'total_cash_refunds': 0.0,
+        'total_card_sales': 0.0,
+        'total_upi_sales': 0.0,
+        'total_other_sales': 0.0,
+        'expected_cash': 584.0,
+        'actual_cash': 584.0,
+        'discrepancy': 0.0,
+        'round_off': 0.0,
+        'total_collection': 84.0,
+        'z_report_revenue': exRev,
+      };
+
+      final mockClient = MockClient((request) async {
+        final path = request.url.path;
+        if (path.endsWith('/api/terminals')) {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'terminals': [
+                {
+                  'id': 3,
+                  'business_id': '988',
+                  'terminal_name': 'Counter POS',
+                  'terminal_code': 'POS-1',
+                  'terminal_type': 'Primary',
+                  'status': 'Active',
+                  'print_receipt': 1,
+                }
+              ],
+            }),
+            200,
+          );
+        }
+        if (path.endsWith('/api/cash-float/shifts')) {
+          return http.Response(
+            jsonEncode({'success': true, 'total': 1, 'shifts': [exShift]}),
+            200,
+          );
+        }
+        if (path.endsWith('/api/cash-float/daily-consolidated')) {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'date': '2026-11-26',
+              'summary': {
+                'total_opening_float': 500.0,
+                'total_cash_sales': 84.0,
+                'total_expected_cash': 584.0,
+                'total_actual_cash': 584.0,
+                'total_discrepancy': 0.0,
+                'total_gross_sales': 84.0,
+                'total_net_sales': 84.0,
+                'round_off': 0.0,
+                'round_up': 0.0,
+                'round_down': 0.0,
+                'total_collection': 84.0,
+                'z_report_revenue': exRev,
+              },
+              'shifts': [exShift],
+            }),
+            200,
+          );
+        }
+        if (path.endsWith('/api/cash-float/terminal-report')) {
+          final termEntry = {
+            'terminal_id': 3,
+            'terminal_name': 'Counter POS',
+            'terminal_code': 'POS-1',
+            'terminal_type': 'Primary',
+            'status': 'Active',
+            'summary': {
+              'shift_count': 1,
+              'evaluated_shifts_count': 1,
+              'order_count': 1,
+              'opening_float': 500.0,
+              'cash_sales': 84.0,
+              'non_cash_sales': 0.0,
+              'expected_cash': 584.0,
+              'gross_sales': 84.0,
+              'net_sales': 84.0,
+              'round_off': 0.0,
+              'total_collection': 84.0,
+              'z_report_revenue': exRev,
+            },
+            'shifts': [exShift],
+          };
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'date': '2026-11-26',
+              'terminals': [termEntry],
+              'selected_terminal': request.url.queryParameters.containsKey('terminalId')
+                  ? termEntry
+                  : null,
+              'shifts': [exShift],
+              'transactions': [],
+              'orders': [],
+              'refunds': [],
+            }),
+            200,
+          );
+        }
+        return http.Response('{"success":false}', 404);
+      });
+
+      CashFloatService.instance.client = mockClient;
+      TerminalService.instance.client = mockClient;
+
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1400, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        const MaterialApp(home: CashShiftsScreen(showDrawerPill: false)),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Shift History tab: Net Sales (₹70.00) & Total Collection (₹84.00)
+      expect(find.text('Net Sales'), findsWidgets);
+      expect(find.text('₹70.00'), findsWidgets);
+      expect(find.text('Total Collection'), findsWidgets);
+      expect(find.text('₹84.00'), findsWidgets);
+      expect(find.text('TOTAL SHIFT REVENUE'), findsNothing);
+
+      // 2. Daily Consolidated Report tab
+      await tester.tap(find.text('Daily Consolidated Report'));
+      await tester.pumpAndSettle();
+      expect(find.text('SALES SUMMARY'), findsOneWidget);
+      expect(find.text('NET SALES'), findsOneWidget);
+      expect(find.text('TOTAL COLLECTION'), findsOneWidget);
+      expect(find.text('₹70.00'), findsWidgets);
+      expect(find.text('₹84.00'), findsWidgets);
+      expect(find.text('TOTAL SHIFT REVENUE'), findsNothing);
+
+      // 3. Terminal Shift Report tab (Overview + Filter to Terminal)
+      await tester.tap(find.text('Terminal Shift Report'));
+      await tester.pumpAndSettle();
+      expect(find.text('Net Sales'), findsWidgets);
+      expect(find.text('₹70.00'), findsWidgets);
+      expect(find.text('Total Collection'), findsWidgets);
+      expect(find.text('₹84.00'), findsWidgets);
+
+      await tester.tap(find.text('Filter to Terminal'));
+      await tester.pumpAndSettle();
+      expect(find.text('SALES SUMMARY'), findsOneWidget);
+      expect(find.text('NET SALES'), findsOneWidget);
+      expect(find.text('TOTAL COLLECTION'), findsOneWidget);
+      expect(find.text('₹70.00'), findsWidgets);
+      expect(find.text('₹84.00'), findsWidgets);
+      expect(find.text('TOTAL SHIFT REVENUE'), findsNothing);
     });
   });
 }

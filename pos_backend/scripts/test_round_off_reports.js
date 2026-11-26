@@ -113,7 +113,7 @@ async function runUnitMathTests() {
   approxEq(res.discount, 10.0, 'Discount');
   // Net sales = 270 - 10 = 260
   approxEq(res.net_sales, 260.0, 'Net sales');
-  approxEq(res.total_shift_revenue, 260.0, 'Total Shift Revenue');
+  assert.strictEqual(res.total_shift_revenue, undefined, 'Omits Total Shift Revenue');
 
   // Round Up = 0.05 + 0.08 = 0.13
   approxEq(res.round_up, 0.13, 'Round Up');
@@ -122,7 +122,7 @@ async function runUnitMathTests() {
   // Round Off = 0.13 + (-0.07) = 0.06
   approxEq(res.round_off, 0.06, 'Net Round Off');
 
-  // Total Collection = Net sales (260) + Round Off (0.06) = 260.06
+  // Total Collection = Net sales (260) + GST (0) + Round Off (0.06) = 260.06
   approxEq(res.total_collection, 260.06, 'Total Collection reflects round-off');
 
   console.log('✅ Unit Math Tests Passed!');
@@ -136,12 +136,11 @@ async function runMergeRevenueTests() {
     discount: 5,
     coupons: 10,
     gst: 4,
-    net_sales: 81,
-    total_shift_revenue: 81,
+    net_sales: 85,
     round_off: 0.04,
     round_up: 0.05,
     round_down: -0.01,
-    total_collection: 81.04,
+    total_collection: 89.04,
     coupon_breakdown: {},
   };
 
@@ -150,12 +149,11 @@ async function runMergeRevenueTests() {
     discount: 10,
     coupons: 0,
     gst: 8,
-    net_sales: 182,
-    total_shift_revenue: 182,
+    net_sales: 190,
     round_off: -0.03,
     round_up: 0.02,
     round_down: -0.05,
-    total_collection: 181.97,
+    total_collection: 197.97,
     coupon_breakdown: {},
   };
 
@@ -165,8 +163,9 @@ async function runMergeRevenueTests() {
   approxEq(merged.round_up, 0.07, 'Merged Round Up (0.05 + 0.02)');
   approxEq(merged.round_down, -0.06, 'Merged Round Down (-0.01 + -0.05)');
   approxEq(merged.round_off, 0.01, 'Merged Round Off (0.07 - 0.06)');
-  approxEq(merged.total_shift_revenue, 263, 'Merged Total Shift Revenue (81 + 182)');
-  approxEq(merged.total_collection, 263.01, 'Merged Total Collection (263 + 0.01)');
+  approxEq(merged.net_sales, 275, 'Merged Net Sales excl GST (85 + 190)');
+  assert.strictEqual(merged.total_shift_revenue, undefined, 'Merged omits total_shift_revenue');
+  approxEq(merged.total_collection, 287.01, 'Merged Total Collection incl GST + RoundOff (275 + 12 + 0.01)');
 
   console.log('✅ Merge Revenue Tests Passed!');
 }
@@ -240,6 +239,8 @@ async function runDbIntegrationTests() {
     approxEq(sum.z_report_revenue.round_up, 0.03, 'z_report_revenue Round Up');
     approxEq(sum.z_report_revenue.round_down, -0.02, 'z_report_revenue Round Down');
     approxEq(sum.z_report_revenue.round_off, 0.01, 'z_report_revenue Net Round Off');
+    approxEq(sum.z_report_revenue.net_sales, 290.0, 'ShiftDetails Net Sales excl. GST');
+    approxEq(sum.total_collection, 304.51, 'ShiftDetails Total Collection incl. GST + Round Off');
 
     // 2. Test getShiftSummary
     const reqSummary = { user: { business_id: BIZ }, params: { id: shiftId }, query: {} };
@@ -249,6 +250,8 @@ async function runDbIntegrationTests() {
     approxEq(resSummary.body.summary.round_up, 0.03, 'ShiftSummary Round Up');
     approxEq(resSummary.body.summary.round_down, -0.02, 'ShiftSummary Round Down');
     approxEq(resSummary.body.summary.round_off, 0.01, 'ShiftSummary Net Round Off');
+    approxEq(resSummary.body.summary.z_report_revenue.net_sales, 290.0, 'ShiftSummary Net Sales excl. GST');
+    approxEq(resSummary.body.summary.total_collection, 304.51, 'ShiftSummary Total Collection incl. GST + Round Off');
 
     // 3. Test getDailyConsolidated
     const reqDaily = { user: { business_id: BIZ }, query: { date: todayStr } };
@@ -260,6 +263,8 @@ async function runDbIntegrationTests() {
     approxEq(dailySum.round_down, -0.02, 'DailyConsolidated Round Down');
     approxEq(dailySum.round_off, 0.01, 'DailyConsolidated Net Round Off');
     assert(dailySum.z_report_revenue != null, 'DailyConsolidated z_report_revenue exists');
+    approxEq(dailySum.z_report_revenue.net_sales, 290.0, 'DailyConsolidated Net Sales excl. GST');
+    approxEq(dailySum.total_collection, 304.51, 'DailyConsolidated Total Collection incl. GST + Round Off');
 
     // 4. Test getTerminalShiftReport
     const reqTerm = { user: { business_id: BIZ }, query: { date: todayStr } };
@@ -273,6 +278,8 @@ async function runDbIntegrationTests() {
     approxEq(t1Report.summary.round_up, 0.03, 'TerminalReport Round Up');
     approxEq(t1Report.summary.round_down, -0.02, 'TerminalReport Round Down');
     approxEq(t1Report.summary.round_off, 0.01, 'TerminalReport Net Round Off');
+    approxEq(t1Report.summary.z_report_revenue.net_sales, 290.0, 'TerminalReport Net Sales excl. GST');
+    approxEq(t1Report.summary.total_collection, 304.51, 'TerminalReport Total Collection incl. GST + Round Off');
 
     // 5. Test getTodaysReport (Reports Screen - Today's Report)
     const reqToday = { user: { business_id: BIZ }, query: { date: todayStr } };
