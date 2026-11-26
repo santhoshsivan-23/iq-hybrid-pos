@@ -5,6 +5,7 @@ const {
   createDynamicQrToken,
   buildDynamicTableQrUrl,
 } = require('../services/dynamicQrService');
+const { getBusinessQrOrderType } = require('../utils/qrOrderTypeHelper');
 
 /** Get configured base URL for Smart Ordering */
 async function getBaseSmartOrderingUrl(businessId) {
@@ -16,7 +17,7 @@ async function getBaseSmartOrderingUrl(businessId) {
     if (rows.length > 0 && rows[0].setting_value) {
       return rows[0].setting_value.replace(/\/+$/, '');
     }
-  } catch (_) {}
+  } catch (_) { }
   return 'http://localhost:5173';
 }
 
@@ -177,7 +178,10 @@ async function getTables(req, res) {
     sql += ' ORDER BY t.id ASC';
 
     const [tables] = await db.execute(sql, params);
-    const baseUrl = await getBaseSmartOrderingUrl(businessId);
+    const [baseUrl, qrOrderType] = await Promise.all([
+      getBaseSmartOrderingUrl(businessId),
+      getBusinessQrOrderType(businessId),
+    ]);
 
     const formatted = tables.map((t) => ({
       ...t,
@@ -190,6 +194,8 @@ async function getTables(req, res) {
     return res.status(200).json({
       success: true,
       business_id: businessId,
+      order_type: qrOrderType,
+      qr_order_type: qrOrderType,
       tables: formatted,
     });
   } catch (error) {
@@ -562,7 +568,7 @@ async function updateTableStatus(req, res) {
     try {
       socket.emitToBusiness(businessId, 'table.updated', updated[0]);
       socket.emitToTable(id, 'table.updated', updated[0]);
-    } catch (_) {}
+    } catch (_) { }
 
     return res.status(200).json({
       success: true,

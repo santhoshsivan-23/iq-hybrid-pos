@@ -20,6 +20,7 @@
     editingTableId: null,
     page: 1,
     limit: 20,
+    qrOrderType: 0, // 0 = Dynamic QR (default), 1 = Static QR
   };
 
   var tableHost = document.getElementById('table-host');
@@ -55,12 +56,16 @@
   function loadData() {
     var bizQuery = user.business_id ? '?business_id=' + encodeURIComponent(user.business_id) : '';
     return Promise.all([
-      Api.get('/api/floors'),
+      Api.get('/api/floors' + bizQuery),
       Api.get('/api/tables' + bizQuery),
     ])
       .then(function (results) {
         tablesState.floors = results[0].floors || [];
         tablesState.tables = results[1].tables || [];
+        var rawOrderType = results[1].order_type !== undefined
+          ? results[1].order_type
+          : results[1].qr_order_type;
+        tablesState.qrOrderType = Number(rawOrderType) === 1 ? 1 : 0;
         renderFloorTabs();
         renderFloorSelect(tablesState.selectedFloorId !== 'all' ? tablesState.selectedFloorId : null);
         renderTables();
@@ -213,6 +218,7 @@
     var start = (page - 1) * limit;
     var pageItems = filtered.slice(start, start + limit);
 
+    var isStaticQr = Number(tablesState.qrOrderType) === 1;
     var rows = pageItems
       .map(function (t) {
         var statusBadge;
@@ -226,6 +232,11 @@
 
         var paxBadge = '<span class="badge" style="background:#f1f5f9;color:#334155;font-weight:600;"><span class="emoji" style="margin-right:3px;">👥</span>' + (t.pax !== undefined && t.pax !== null ? t.pax : 0) + ' Pax</span>';
 
+        var qrButtonsHtml = isStaticQr
+          ? '<button class="btn btn-secondary btn-sm" data-action="copy" data-id="' + t.id + '" title="Copy Smart Ordering Link">Copy Link</button>' +
+            '<button class="btn btn-primary btn-sm" data-action="qr" data-id="' + t.id + '" title="View QR Placard">QR Code</button>'
+          : '';
+
         return (
           '<tr>' +
           '<td><strong>#' + escapeHtml(String(t.id)) + '</strong></td>' +
@@ -235,8 +246,7 @@
           '<td>' + statusBadge + '</td>' +
           '<td class="actions-col">' +
           '<div class="row-actions">' +
-          '<button class="btn btn-secondary btn-sm" data-action="copy" data-id="' + t.id + '" title="Copy Smart Ordering Link">Copy Link</button>' +
-          '<button class="btn btn-primary btn-sm" data-action="qr" data-id="' + t.id + '" title="View QR Placard">QR Code</button>' +
+          qrButtonsHtml +
           '<button class="btn-link edit" data-action="edit" data-id="' + t.id + '">Edit</button>' +
           '<button class="btn-link danger" data-action="delete" data-id="' + t.id + '" data-name="' + escapeHtml(t.table_name) + '">Delete</button>' +
           '</div>' +

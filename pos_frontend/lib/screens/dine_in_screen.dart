@@ -301,6 +301,7 @@ class _DineInScreenState extends State<DineInScreen>
   int _gridColumns = 4;
   bool _showProductImages = true;
   bool _showPrintQrInCart = true;
+  int _qrOrderType = SettingsService.kQrOrderTypeDynamic;
 
   StreamSubscription<OrderEvent>? _orderSub;
   StreamSubscription<Map<String, dynamic>>? _tableSub;
@@ -671,6 +672,7 @@ class _DineInScreenState extends State<DineInScreen>
     final showImages = await SettingsService.instance.getShowProductImages();
     final viewPref = await SettingsService.instance.getDineInTableView();
     final showQr = await SettingsService.instance.getShowPrintQrInCart();
+    final qrOrderType = await SettingsService.instance.getQrOrderType();
 
     await FloorPlanState.instance.ensureLoaded();
 
@@ -687,6 +689,7 @@ class _DineInScreenState extends State<DineInScreen>
       _gridColumns = cols;
       _showProductImages = showImages;
       _showPrintQrInCart = showQr;
+      _qrOrderType = qrOrderType;
       _isFloorPlanView = (viewPref == SettingsService.kDineInViewFloorPlan);
       _floors = floors;
       if (_floors.isNotEmpty && _selectedFloor == null) {
@@ -4429,6 +4432,12 @@ class _DineInScreenState extends State<DineInScreen>
 
     final table = _cartTable!;
     final cartState = _stateFor(table.id);
+    // Display the Print QR icon in Dine-In Table Cart only when Dynamic QR (0) is active
+    // and hide it when Static QR (1) is enabled.
+    final bool showDynamicCartPrintQr =
+        (_qrOrderType == SettingsService.kQrOrderTypeDynamic) &&
+        _showPrintQrInCart &&
+        BusinessModuleService.instance.isSmartOrderingEnabled();
 
     return Container(
       decoration: const BoxDecoration(
@@ -4546,7 +4555,7 @@ class _DineInScreenState extends State<DineInScreen>
                     ],
                   ),
                 ),
-                if (_showPrintQrInCart && BusinessModuleService.instance.isSmartOrderingEnabled())
+                if (showDynamicCartPrintQr)
                   Tooltip(
                     message: 'Print Smart Ordering QR Code',
                     child: InkWell(
@@ -4568,7 +4577,7 @@ class _DineInScreenState extends State<DineInScreen>
                     ),
                   ),
                 if (cartState.isMovedToKitchenIn || (table.activeOrderId != null && table.activeOrderId! > 0)) ...[
-                  if (_showPrintQrInCart && BusinessModuleService.instance.isSmartOrderingEnabled()) const SizedBox(width: 8),
+                  if (showDynamicCartPrintQr) const SizedBox(width: 8),
                   InkWell(
                     onTap: () => _voidDineInOrder(table, cartState),
                     borderRadius: BorderRadius.circular(6),

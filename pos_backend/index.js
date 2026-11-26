@@ -54,6 +54,7 @@ const {
   ensureBusinessModulesSchema,
   ensureMandatoryBusinessIdSchema,
   ensureDynamicQrSchema,
+  ensureQrOrderTypeSchema,
 } = require('./config/ensureSchema');
 const cryptoUtil = require('./utils/cryptoUtil');
 const { requireAuth } = require('./middleware/requireAuth');
@@ -247,6 +248,8 @@ server.listen(PORT, async () => {
   await ensureBusinessModulesSchema();
   // Mandatory multi-tenant business_id schema & VIEW
   await ensureMandatoryBusinessIdSchema();
+  // Smart Ordering QR Order Type column & business defaults in settings table
+  await ensureQrOrderTypeSchema();
   // Dynamic QR single-session Dine-In token schema
   await ensureDynamicQrSchema();
 });

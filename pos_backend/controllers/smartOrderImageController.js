@@ -3,6 +3,11 @@ const path = require('path');
 const fs = require('fs');
 const db = require('../config/db');
 const { resolveBusinessIdFromReq } = require('../utils/businessValidator');
+const {
+  QR_ORDER_TYPE_KEY,
+  normalizeQrOrderType,
+  saveBusinessQrOrderType,
+} = require('../utils/qrOrderTypeHelper');
 
 // Ensure uploads directory exists
 const uploadDir = path.join(__dirname, '../uploads');
@@ -119,17 +124,18 @@ function formatImageRow(row, req) {
 }
 
 /**
- * Helper to fetch current headline & color config from settings table
+ * Helper to fetch current headline & color config (plus QR order type) from settings table
  */
 async function fetchHeadlineConfig(businessId = null) {
-  let sql = `SELECT setting_key, setting_value FROM settings 
-     WHERE setting_key IN (
-       'smart_order_heading_1', 
-       'smart_order_color_1', 
-       'smart_order_heading_2', 
-       'smart_order_color_2',
-       'smart_order_product_layout'
-     )`;
+  let sql = `SELECT setting_key, setting_value, order_type FROM settings 
+     WHERE setting_key IN(
+    'smart_order_heading_1',
+    'smart_order_color_1',
+    'smart_order_heading_2',
+    'smart_order_color_2',
+       'smart_order_product_layout',
+    'qr_order_type'
+  )`;
   const params = [];
   if (businessId) {
     sql += ' AND business_id = ?';
@@ -139,8 +145,15 @@ async function fetchHeadlineConfig(businessId = null) {
   const [rows] = await db.query(sql, params);
 
   const map = {};
+  let qrOrderType = 0; // Default: 0 = Dynamic QR
   for (const r of rows) {
     map[r.setting_key] = r.setting_value;
+    if (r.setting_key === QR_ORDER_TYPE_KEY) {
+      const rawOt = (r.order_type !== undefined && r.order_type !== null)
+        ? r.order_type
+        : r.setting_value;
+      qrOrderType = normalizeQrOrderType(rawOt);
+    }
   }
 
   return {
@@ -149,6 +162,8 @@ async function fetchHeadlineConfig(businessId = null) {
     heading_2: map['smart_order_heading_2'] || '',
     color_2: map['smart_order_color_2'] || '#16a34a',
     product_layout: map['smart_order_product_layout'] === 'layout_2' ? 'layout_2' : 'layout_1',
+    order_type: qrOrderType,
+    qr_order_type: qrOrderType,
   };
 }
 
@@ -170,8 +185,8 @@ async function getDisplayAssets(req, res) {
     // 1. Fetch active Landing Image (scoped to business if specified)
     const landingSql = bizId
       ? `SELECT * FROM smart_order_images 
-         WHERE image_type = 'landing' AND is_active = 1 AND (business_id = ? OR business_id IS NULL)
-         ORDER BY (business_id = ?) DESC, id DESC LIMIT 1`
+         WHERE image_type = 'landing' AND is_active = 1 AND(business_id = ? OR business_id IS NULL)
+         ORDER BY(business_id = ?) DESC, id DESC LIMIT 1`
       : `SELECT * FROM smart_order_images 
          WHERE image_type = 'landing' AND is_active = 1 
          ORDER BY id DESC LIMIT 1`;
@@ -182,8 +197,8 @@ async function getDisplayAssets(req, res) {
     // 2. Fetch active Logo (scoped to business if specified)
     const logoSql = bizId
       ? `SELECT * FROM smart_order_images 
-         WHERE image_type = 'logo' AND is_active = 1 AND (business_id = ? OR business_id IS NULL)
-         ORDER BY (business_id = ?) DESC, id DESC LIMIT 1`
+         WHERE image_type = 'logo' AND is_active = 1 AND(business_id = ? OR business_id IS NULL)
+         ORDER BY(business_id = ?) DESC, id DESC LIMIT 1`
       : `SELECT * FROM smart_order_images 
          WHERE image_type = 'logo' AND is_active = 1 
          ORDER BY id DESC LIMIT 1`;
@@ -194,8 +209,8 @@ async function getDisplayAssets(req, res) {
     // 3. Fetch active Banner Images (scoped to business if specified)
     const bannerSql = bizId
       ? `SELECT * FROM smart_order_images 
-         WHERE image_type = 'banner' AND is_active = 1 AND (business_id = ? OR business_id IS NULL)
-         ORDER BY (business_id = ?) DESC, display_order ASC, id DESC`
+         WHERE image_type = 'banner' AND is_active = 1 AND(business_id = ? OR business_id IS NULL)
+         ORDER BY(business_id = ?) DESC, display_order ASC, id DESC`
       : `SELECT * FROM smart_order_images 
          WHERE image_type = 'banner' AND is_active = 1 
          ORDER BY display_order ASC, id DESC`;
@@ -321,7 +336,7 @@ async function uploadImage(req, res) {
 
     const title = req.body.title ? String(req.body.title).trim() : null;
     const displayOrder = parseInt(req.body.display_order, 10) || 0;
-    const relativeUrl = `/uploads/${req.file.filename}`;
+    const relativeUrl = `/ uploads / ${ req.file.filename } `;
 
     const rawBiz = resolveBusinessIdFromReq(req);
     const bizId = rawBiz ? String(rawBiz).trim() : null;
@@ -353,8 +368,8 @@ async function uploadImage(req, res) {
 
     // Insert new image as active (is_active = 1) with business_id
     const [result] = await db.query(
-      `INSERT INTO smart_order_images (business_id, image_type, image_url, title, is_active, display_order)
-       VALUES (?, ?, ?, ?, 1, ?)`,
+      `INSERT INTO smart_order_images(business_id, image_type, image_url, title, is_active, display_order)
+  VALUES(?, ?, ?, ?, 1, ?)`,
       [bizId, normType, relativeUrl, title, displayOrder]
     );
 
@@ -365,7 +380,7 @@ async function uploadImage(req, res) {
 
     return res.status(201).json({
       success: true,
-      message: `${normType.charAt(0).toUpperCase() + normType.slice(1)} image uploaded successfully.`,
+      message: `${ normType.charAt(0).toUpperCase() + normType.slice(1) } image uploaded successfully.`,
       image: formatImageRow(newRows[0], req),
     });
   } catch (error) {
@@ -443,7 +458,7 @@ async function toggleImageStatus(req, res) {
 
     return res.status(200).json({
       success: true,
-      message: `Image ${newStatus ? 'activated' : 'deactivated'} successfully.`,
+      message: `Image ${ newStatus ? 'activated' : 'deactivated' } successfully.`,
       image: formatImageRow(updatedRows[0], req),
     });
   } catch (error) {
@@ -599,9 +614,15 @@ async function getConfig(req, res) {
 async function saveConfig(req, res) {
   try {
     const rawBiz = req.businessId || resolveBusinessIdFromReq(req);
-    const businessId = rawBiz ? String(rawBiz).trim() : '988';
+    if (!rawBiz) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business ID is required.',
+      });
+    }
+    const businessId = String(rawBiz).trim();
     const body = req.body.config || req.body;
-    const { heading_1, color_1, heading_2, color_2, product_layout } = body;
+    const { heading_1, color_1, heading_2, color_2, product_layout, order_type, qr_order_type } = body;
 
     const updates = [];
 
@@ -634,11 +655,16 @@ async function saveConfig(req, res) {
 
     for (const u of updates) {
       await db.execute(
-        `INSERT INTO settings (business_id, setting_key, setting_value)
-         VALUES (?, ?, ?)
-         ON DUPLICATE KEY UPDATE setting_value = ?`,
+        `INSERT INTO settings(business_id, setting_key, setting_value)
+  VALUES(?, ?, ?)
+         ON DUPLICATE KEY UPDATE setting_value = ? `,
         [businessId, u.key, u.val, u.val]
       );
+    }
+
+    const rawOrderType = order_type !== undefined ? order_type : qr_order_type;
+    if (rawOrderType !== undefined) {
+      await saveBusinessQrOrderType(businessId, rawOrderType);
     }
 
     const currentConfig = await fetchHeadlineConfig(businessId);
@@ -646,6 +672,8 @@ async function saveConfig(req, res) {
     return res.status(200).json({
       success: true,
       message: 'Configuration saved successfully.',
+      business_id: businessId,
+      order_type: currentConfig.order_type,
       config: currentConfig,
     });
   } catch (error) {

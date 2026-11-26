@@ -240,6 +240,10 @@ class SettingsService {
   static const String prefSyncedSettingsAt = 'synced_settings_at';
   static const String prefSyncedLanPrinterCountKey = 'synced_lan_printer_count';
   static const String prefShowPrintQrCartKey = 'show_print_qr_cart';
+  static const String prefQrOrderTypeKey = 'configured_qr_order_type';
+  static const String prefSyncedQrOrderTypeKey = 'synced_qr_order_type';
+  static const int kQrOrderTypeDynamic = 0;
+  static const int kQrOrderTypeStatic = 1;
 
   /// Incremented whenever [syncSettings] updates local synced data.
   final ValueNotifier<int> syncRevision = ValueNotifier<int>(0);
@@ -896,6 +900,44 @@ class SettingsService {
     }
   }
 
+  /// Normalizes a raw QR Order Type value (`0` = Dynamic QR, `1` = Static QR).
+  /// Defaults to `0` (Dynamic QR).
+  static int normalizeQrOrderType(dynamic raw) {
+    if (raw == null) return kQrOrderTypeDynamic;
+    if (raw == true || raw == 1) return kQrOrderTypeStatic;
+    final s = raw.toString().trim().toLowerCase();
+    if (s == '1' || s == 'static' || s == 'static_qr' || s == 'true') {
+      return kQrOrderTypeStatic;
+    }
+    return kQrOrderTypeDynamic;
+  }
+
+  /// Reads the synced QR Order Type (`0` = Dynamic QR, `1` = Static QR) from
+  /// local storage (SQLite / SharedPreferences) without making a network request.
+  /// Defaults to `0` (Dynamic QR).
+  Future<int> getQrOrderType() async {
+    final sqliteVal =
+        await _getSqliteValue('synced_qr_order_type') ??
+        await _getSqliteValue('qr_order_type');
+    if (sqliteVal != null && sqliteVal.trim().isNotEmpty) {
+      return normalizeQrOrderType(sqliteVal);
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.containsKey(prefSyncedQrOrderTypeKey)) {
+        final val = prefs.getInt(prefSyncedQrOrderTypeKey);
+        if (val != null) return normalizeQrOrderType(val);
+      }
+      if (prefs.containsKey(prefQrOrderTypeKey)) {
+        final val = prefs.getInt(prefQrOrderTypeKey);
+        if (val != null) return normalizeQrOrderType(val);
+      }
+    } catch (_) {}
+
+    return kQrOrderTypeDynamic;
+  }
+
   /// Resolves the current logged-in business ID dynamically without hardcoding.
   static Future<String> resolveCurrentBusinessId() async {
     try {
@@ -1331,6 +1373,7 @@ class SettingsService {
     bool? roundOffEnabled;
     String? roundOffType;
     double? roundOffValue;
+    int? qrOrderType;
     Map<String, dynamic>? settingsObj;
     List<FloorModel>? floors;
     List<TableModel>? tables;
@@ -1411,6 +1454,13 @@ class SettingsService {
                 .map((item) => Map<String, dynamic>.from(item as Map))
                 .toList();
           }
+
+          final rawOrderType = body['order_type'] ??
+              body['qr_order_type'] ??
+              settingsObj?['qr_order_type'];
+          if (rawOrderType != null) {
+            qrOrderType = normalizeQrOrderType(rawOrderType);
+          }
         } else {
           errors.add('Sync: ${body['message'] ?? 'unknown error'}');
         }
@@ -1443,6 +1493,12 @@ class SettingsService {
             settingsObj ??= s;
             final taxStr = s['tax_percentage']?.toString() ?? '5.0';
             tax = double.tryParse(taxStr) ?? 5.0;
+            final rawOt = body['order_type'] ??
+                body['qr_order_type'] ??
+                s['qr_order_type'];
+            if (qrOrderType == null && rawOt != null) {
+              qrOrderType = normalizeQrOrderType(rawOt);
+            }
           } else {
             errors.add('Settings: ${body['message'] ?? 'unknown error'}');
           }
@@ -1680,11 +1736,22 @@ class SettingsService {
       } catch (_) {}
     }
 
+    if (qrOrderType != null) {
+      final otStr = qrOrderType.toString();
+      await _setSqliteValue('qr_order_type', otStr);
+      await _setSqliteValue('synced_qr_order_type', otStr);
+      try {
+        await prefs?.setInt(prefQrOrderTypeKey, qrOrderType);
+        await prefs?.setInt(prefSyncedQrOrderTypeKey, qrOrderType);
+      } catch (_) {}
+    }
+
     final persistedAny = tax != null ||
         floors != null ||
         tables != null ||
         paymentMethods != null ||
         lanPrinters != null ||
+        qrOrderType != null ||
         roundOffEnabled != null ||
         roundOffType != null ||
         roundOffValue != null;
@@ -1729,6 +1796,8 @@ class SettingsService {
       'tableCount': tables?.length,
       'paymentMethodCount': paymentMethods?.length,
       'lanPrinterCount': lanPrinters?.length,
+      'order_type': qrOrderType,
+      'qrOrderType': qrOrderType,
     };
   }
 

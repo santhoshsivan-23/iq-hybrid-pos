@@ -317,7 +317,7 @@
       <div class="page-head">
         <div>
           <h2>Smart Ordering Configuration</h2>
-          <p>Configure customer ordering headline text lines and brand color scheme.</p>
+          <p>Configure customer ordering headline text lines, brand color scheme, product grid layout, and QR order type.</p>
         </div>
       </div>
 
@@ -457,6 +457,61 @@
                       </div>
                       <div style="font-size: 12px; color: #64748b; line-height: 1.35;">
                         Modern 2-column grid displaying products 2 in a row with image on top.
+                      </div>
+                    </label>
+                  </div>
+                </div>
+
+                <!-- 5.1.4 QR Order Type Selection (Dynamic QR = 0 Default vs Static QR = 1) -->
+                <div class="config-field-group">
+                  <div class="config-field-label">
+                    <span>QR Order Type:</span>
+                    <span id="qr-order-type-badge" style="font-size: 11px; font-weight: 700; color: #166534; background: #dcfce7; padding: 2px 8px; border-radius: 999px;">Dynamic QR (Default)</span>
+                  </div>
+
+                  <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px;">
+                    <!-- Dynamic QR Option (0 - Default) -->
+                    <label
+                      id="order-type-dynamic-card"
+                      class="layout-option-card active"
+                      style="border: 2px solid #16a34a; background: #f0fdf4; border-radius: 12px; padding: 14px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 8px; transition: all 0.2s ease; position: relative;"
+                    >
+                      <input
+                        type="radio"
+                        name="qr_order_type"
+                        id="order-type-dynamic-radio"
+                        value="0"
+                        checked
+                        style="position: absolute; top: 12px; right: 12px; accent-color: #16a34a;"
+                      />
+                      <div style="display: flex; align-items: center; gap: 8px;">
+                        <span style="font-size: 18px;">🔄</span>
+                        <span style="font-size: 14px; font-weight: 800; color: #0f172a;">Dynamic QR</span>
+                      </div>
+                      <div style="font-size: 12px; color: #64748b; line-height: 1.35;">
+                        Default (0). Unique session QR generated from POS Dine-In Table Cart; expires on completion.
+                      </div>
+                    </label>
+
+                    <!-- Static QR Option (1) -->
+                    <label
+                      id="order-type-static-card"
+                      class="layout-option-card"
+                      style="border: 2px solid #cbd5e1; background: #ffffff; border-radius: 12px; padding: 14px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 8px; transition: all 0.2s ease; position: relative;"
+                    >
+                      <input
+                        type="radio"
+                        name="qr_order_type"
+                        id="order-type-static-radio"
+                        value="1"
+                        style="position: absolute; top: 12px; right: 12px; accent-color: #16a34a;"
+                      />
+                      <div style="display: flex; align-items: center; gap: 8px;">
+                        <span style="font-size: 18px;">📌</span>
+                        <span style="font-size: 14px; font-weight: 800; color: #0f172a;">Static QR</span>
+                      </div>
+                      <div style="font-size: 12px; color: #64748b; line-height: 1.35;">
+                        Static (1). Permanent table QR codes shown in Admin Tables and POS Floor &amp; Table Management.
                       </div>
                     </label>
                   </div>

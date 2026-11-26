@@ -302,6 +302,13 @@ async function provisionFromRegistration(record) {
       `INSERT IGNORE INTO pos_modules (business_id, module_quick_sale) VALUES (?, 1)`,
       [businessId]
     );
+
+    // Default QR Order Type to Dynamic QR (0) for the new business
+    await db.execute(
+      `INSERT IGNORE INTO settings (business_id, setting_key, setting_value, order_type)
+       VALUES (?, 'qr_order_type', '0', 0)`,
+      [businessId]
+    );
   } catch (bizErr) {
     console.warn('Provision into businesses table warning:', bizErr.message);
   }

@@ -1973,6 +1973,49 @@ async function ensureDynamicQrSchema() {
   }
 }
 
+/**
+ * Ensures the `settings` table contains `business_id` and `order_type` columns,
+ * and initializes default QR Order Type (0 = Dynamic QR) per business without
+ * touching existing settings records.
+ */
+async function ensureQrOrderTypeSchema() {
+  try {
+    await ensureColumn('settings', 'business_id', "VARCHAR(50) NOT NULL DEFAULT '988'");
+    const orderTypeAdded = await ensureColumn('settings', 'order_type', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureIndex('settings', 'idx_settings_biz', 'business_id, setting_key');
+
+    if (orderTypeAdded) {
+      await db.execute(
+        `UPDATE settings
+            SET order_type = CASE WHEN TRIM(setting_value) = '1' THEN 1 ELSE 0 END
+          WHERE setting_key = 'qr_order_type'`
+      );
+    }
+
+    // Seed default Dynamic QR (0) for every business missing a qr_order_type row.
+    if (await tableExists('businesses')) {
+      await db.execute(
+        `INSERT IGNORE INTO settings (business_id, setting_key, setting_value, order_type)
+         SELECT DISTINCT business_id, 'qr_order_type', '0', 0
+           FROM businesses
+          WHERE business_id IS NOT NULL AND business_id != ''`
+      );
+    }
+    if (await tableExists('users')) {
+      await db.execute(
+        `INSERT IGNORE INTO settings (business_id, setting_key, setting_value, order_type)
+         SELECT DISTINCT business_id, 'qr_order_type', '0', 0
+           FROM users
+          WHERE business_id IS NOT NULL AND business_id != ''`
+      );
+    }
+
+    console.log('🛠️  Ensured settings.order_type schema & business defaults (0 = Dynamic QR)');
+  } catch (error) {
+    console.error('⚠️  ensureQrOrderTypeSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -2001,6 +2044,7 @@ module.exports = {
   ensureBusinessModulesSchema,
   ensureMandatoryBusinessIdSchema,
   ensureDynamicQrSchema,
+  ensureQrOrderTypeSchema,
 };
 
 

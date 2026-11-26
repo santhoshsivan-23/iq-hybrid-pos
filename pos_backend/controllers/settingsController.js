@@ -1,19 +1,32 @@
 const db = require('../config/db');
 const { formatPrinter } = require('./printerController');
+const {
+  QR_ORDER_TYPE_KEY,
+  normalizeQrOrderType,
+  saveBusinessQrOrderType,
+} = require('../utils/qrOrderTypeHelper');
 
 // GET /api/settings
 async function getSettings(req, res) {
   try {
     const businessId = req.businessId;
     const [rows] = await db.execute(
-      'SELECT setting_key, setting_value FROM settings WHERE business_id = ?',
+      'SELECT setting_key, setting_value, order_type FROM settings WHERE business_id = ?',
       [businessId]
     );
 
     const settingsObj = {};
+    let qrOrderType = 0; // Default: 0 = Dynamic QR
     rows.forEach((row) => {
       settingsObj[row.setting_key] = row.setting_value;
+      if (row.setting_key === QR_ORDER_TYPE_KEY) {
+        const rawOt = (row.order_type !== undefined && row.order_type !== null)
+          ? row.order_type
+          : row.setting_value;
+        qrOrderType = normalizeQrOrderType(rawOt);
+      }
     });
+    settingsObj[QR_ORDER_TYPE_KEY] = String(qrOrderType);
 
     const parsedTax = parseFloat(settingsObj.tax_percentage);
     const taxPercentage = Number.isFinite(parsedTax) ? parsedTax : 5.0;
@@ -22,6 +35,8 @@ async function getSettings(req, res) {
       success: true,
       business_id: businessId,
       tax_percentage: taxPercentage,
+      order_type: qrOrderType,
+      qr_order_type: qrOrderType,
       settings: settingsObj,
     });
   } catch (error) {
@@ -49,13 +64,18 @@ async function updateSetting(req, res) {
       }
 
       for (const k of keys) {
-        const valStr = String(settings[k] !== undefined && settings[k] !== null ? settings[k] : '').trim();
-        await db.execute(
-          `INSERT INTO settings (setting_key, setting_value, business_id) 
-           VALUES (?, ?, ?) 
-           ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-          [String(k).trim(), valStr, businessId]
-        );
+        const keyTrimmed = String(k).trim();
+        if (keyTrimmed === QR_ORDER_TYPE_KEY) {
+          await saveBusinessQrOrderType(businessId, settings[k]);
+        } else {
+          const valStr = String(settings[k] !== undefined && settings[k] !== null ? settings[k] : '').trim();
+          await db.execute(
+            `INSERT INTO settings (setting_key, setting_value, business_id) 
+             VALUES (?, ?, ?) 
+             ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+            [keyTrimmed, valStr, businessId]
+          );
+        }
       }
 
       return res.status(200).json({
@@ -75,6 +95,18 @@ async function updateSetting(req, res) {
 
     const keyStr = String(setting_key).trim();
     const valStr = String(setting_value).trim();
+
+    if (keyStr === QR_ORDER_TYPE_KEY) {
+      const savedOt = await saveBusinessQrOrderType(businessId, valStr);
+      return res.status(200).json({
+        success: true,
+        business_id: businessId,
+        message: 'Setting saved successfully.',
+        key: keyStr,
+        value: String(savedOt),
+        order_type: savedOt,
+      });
+    }
 
     await db.execute(
       `INSERT INTO settings (setting_key, setting_value, business_id) 
@@ -100,7 +132,7 @@ async function updateSetting(req, res) {
 }
 
 // GET /api/settings/sync
-// Fetches Taxes/Settings, Floors, Tables, Payment Types, and LAN Printers in one round trip
+// Fetches Taxes/Settings, Floors, Tables, Payment Types, QR Order Type, and LAN Printers in one round trip
 // for local POS storage (SharedPreferences).
 async function syncSettings(req, res) {
   try {
@@ -112,7 +144,7 @@ async function syncSettings(req, res) {
       [paymentMethods],
       [lanPrinters],
     ] = await Promise.all([
-      db.execute('SELECT setting_key, setting_value FROM settings WHERE business_id = ?', [businessId]),
+      db.execute('SELECT setting_key, setting_value, order_type FROM settings WHERE business_id = ?', [businessId]),
       db.execute(
         `SELECT f.*, COUNT(t.id) AS table_count
            FROM floors f
@@ -144,9 +176,17 @@ async function syncSettings(req, res) {
     ]);
 
     const settingsObj = {};
+    let qrOrderType = 0; // Default: 0 = Dynamic QR
     settingRows.forEach((row) => {
       settingsObj[row.setting_key] = row.setting_value;
+      if (row.setting_key === QR_ORDER_TYPE_KEY) {
+        const rawOt = (row.order_type !== undefined && row.order_type !== null)
+          ? row.order_type
+          : row.setting_value;
+        qrOrderType = normalizeQrOrderType(rawOt);
+      }
     });
+    settingsObj[QR_ORDER_TYPE_KEY] = String(qrOrderType);
 
     const parsedTax = parseFloat(settingsObj.tax_percentage);
     const taxPercentage = Number.isFinite(parsedTax) ? parsedTax : 5.0;
@@ -180,6 +220,8 @@ async function syncSettings(req, res) {
       round_off_enabled: roundOffEnabled,
       round_off_type: roundOffType,
       round_off_value: roundOffValue,
+      order_type: qrOrderType,
+      qr_order_type: qrOrderType,
       floors,
       tables: formattedTables,
       payment_methods: paymentMethods,

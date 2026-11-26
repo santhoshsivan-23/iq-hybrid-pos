@@ -74,6 +74,53 @@
     });
   }
 
+  // DOM Elements - QR Order Type Selection (0 = Dynamic QR Default, 1 = Static QR)
+  var orderTypeDynamicRadio = document.getElementById('order-type-dynamic-radio');
+  var orderTypeStaticRadio = document.getElementById('order-type-static-radio');
+  var orderTypeDynamicCard = document.getElementById('order-type-dynamic-card');
+  var orderTypeStaticCard = document.getElementById('order-type-static-card');
+  var qrOrderTypeBadge = document.getElementById('qr-order-type-badge');
+
+  function normalizeQrOrderType(val) {
+    if (val === 1 || val === '1' || val === true || String(val).trim().toLowerCase() === 'static') {
+      return 1;
+    }
+    return 0;
+  }
+
+  function updateQrOrderTypeUI(orderType) {
+    var isStatic = normalizeQrOrderType(orderType) === 1;
+    if (orderTypeDynamicRadio) orderTypeDynamicRadio.checked = !isStatic;
+    if (orderTypeStaticRadio) orderTypeStaticRadio.checked = isStatic;
+
+    if (orderTypeDynamicCard && orderTypeStaticCard) {
+      if (isStatic) {
+        orderTypeDynamicCard.style.borderColor = '#cbd5e1';
+        orderTypeDynamicCard.style.background = '#ffffff';
+        orderTypeStaticCard.style.borderColor = '#16a34a';
+        orderTypeStaticCard.style.background = '#f0fdf4';
+      } else {
+        orderTypeDynamicCard.style.borderColor = '#16a34a';
+        orderTypeDynamicCard.style.background = '#f0fdf4';
+        orderTypeStaticCard.style.borderColor = '#cbd5e1';
+        orderTypeStaticCard.style.background = '#ffffff';
+      }
+    }
+
+    if (qrOrderTypeBadge) {
+      qrOrderTypeBadge.textContent = isStatic ? 'Static QR (1)' : 'Dynamic QR (0 · Default)';
+    }
+  }
+
+  if (orderTypeDynamicRadio && orderTypeStaticRadio) {
+    orderTypeDynamicRadio.addEventListener('change', function () {
+      if (orderTypeDynamicRadio.checked) updateQrOrderTypeUI(0);
+    });
+    orderTypeStaticRadio.addEventListener('change', function () {
+      if (orderTypeStaticRadio.checked) updateQrOrderTypeUI(1);
+    });
+  }
+
   // DOM Elements - Actions
   var saveConfigBtn = document.getElementById('save-config-btn');
   var resetDefaultsBtn = document.getElementById('reset-defaults-btn');
@@ -149,8 +196,8 @@
       var rank = i + 1;
       var rankBadge =
         rank === 1 ? '🥇 #1' :
-        rank === 2 ? '🥈 #2' :
-        rank === 3 ? '🥉 #3' : '#' + rank;
+          rank === 2 ? '🥈 #2' :
+            rank === 3 ? '🥉 #3' : '#' + rank;
 
       var imgHtml = p.image_url
         ? '<img src="' + p.image_url + '" alt="' + (p.name || '') + '" style="width: 36px; height: 36px; border-radius: 8px; object-fit: cover; background: #f1f5f9; border: 1px solid #e2e8f0; flex-shrink: 0;" onerror="this.style.display=\'none\'" />'
@@ -160,20 +207,20 @@
         '<tr style="border-bottom: 1px solid #f1f5f9; transition: background 0.15s;">' +
         '<td style="padding: 12px 16px; font-weight: 800; color: #0f172a;">' + rankBadge + '</td>' +
         '<td style="padding: 12px 16px;">' +
-          '<div style="display: flex; align-items: center; gap: 12px;">' +
-            imgHtml +
-            '<div>' +
-              '<div style="font-weight: 700; color: #0f172a; font-size: 13.5px;">' + (p.name || 'Unnamed') + '</div>' +
-              (p.product_type && p.product_type !== 'normal' ? '<span style="font-size: 10.5px; font-weight: 700; color: #0284c7; background: #e0f2fe; padding: 2px 6px; border-radius: 4px; text-transform: uppercase;">' + p.product_type + '</span>' : '') +
-            '</div>' +
-          '</div>' +
+        '<div style="display: flex; align-items: center; gap: 12px;">' +
+        imgHtml +
+        '<div>' +
+        '<div style="font-weight: 700; color: #0f172a; font-size: 13.5px;">' + (p.name || 'Unnamed') + '</div>' +
+        (p.product_type && p.product_type !== 'normal' ? '<span style="font-size: 10.5px; font-weight: 700; color: #0284c7; background: #e0f2fe; padding: 2px 6px; border-radius: 4px; text-transform: uppercase;">' + p.product_type + '</span>' : '') +
+        '</div>' +
+        '</div>' +
         '</td>' +
         '<td style="padding: 12px 16px; color: #475569; font-weight: 600;">' + (p.category_name || '—') + '</td>' +
         '<td style="padding: 12px 16px; font-weight: 800; color: #059669;">₹' + (parseFloat(p.price) || 0).toFixed(2) + '</td>' +
         '<td style="padding: 12px 16px; text-align: right;">' +
-          '<span style="font-weight: 800; color: #0f172a; background: #f1f5f9; padding: 4px 10px; border-radius: 8px; font-size: 12.5px;">' +
-            (p.total_sold_qty || 0) + ' sold' +
-          '</span>' +
+        '<span style="font-weight: 800; color: #0f172a; background: #f1f5f9; padding: 4px 10px; border-radius: 8px; font-size: 12.5px;">' +
+        (p.total_sold_qty || 0) + ' sold' +
+        '</span>' +
         '</td>' +
         '</tr>';
     }
@@ -307,6 +354,7 @@
     color2Hex.value = '#16a34a';
 
     updateLayoutUI('layout_1');
+    updateQrOrderTypeUI(0);
     updateLivePreview();
     toast('Reset to default values. Click "Save Configuration" to persist.');
   });
@@ -320,6 +368,7 @@
     var heading2 = heading2Input.value.trim() || 'Great Mood';
     var color2 = color2Hex.value.trim() || '#16a34a';
     var productLayout = layout2Radio && layout2Radio.checked ? 'layout_2' : 'layout_1';
+    var orderType = (orderTypeStaticRadio && orderTypeStaticRadio.checked) ? 1 : 0;
 
     if (!isValidHex(color1)) {
       toast('Please enter a valid hex color code for Heading 1 (e.g. #111827)', 'error');
@@ -337,85 +386,92 @@
     saveConfigBtn.disabled = true;
     saveConfigBtn.innerHTML = '<span>⏳</span> Saving…';
 
-    Portal.Api.post('/api/smart-order/config', {
-      heading_1: heading1,
-      color_1: color1,
-      heading_2: heading2,
-      color_2: color2,
-      product_layout: productLayout,
-    })
-      .then(function (res) {
-        toast(res.message || 'Smart Ordering configuration saved successfully.', 'success');
-        if (res.config) {
-          applyConfigValues(res.config);
-        }
+      var bizQuery = user.business_id ? '?business_id=' + encodeURIComponent(user.business_id) : '';
+      Portal.Api.post('/api/smart-order/config' + bizQuery, {
+        business_id: user.business_id,
+        heading_1: heading1,
+        color_1: color1,
+        heading_2: heading2,
+        color_2: color2,
+        product_layout: productLayout,
+        order_type: orderType,
       })
-      .catch(function (err) {
-        toast(err.message || 'Failed to save configuration. Please try again.', 'error');
-      })
-      .finally(function () {
-        saveConfigBtn.disabled = false;
-        saveConfigBtn.innerHTML = originalBtnText;
-      });
-  });
+        .then(function (res) {
+          toast(res.message || 'Smart Ordering configuration saved successfully.', 'success');
+          if (res.config) {
+            applyConfigValues(res.config);
+          }
+        })
+        .catch(function (err) {
+          toast(err.message || 'Failed to save configuration. Please try again.', 'error');
+        })
+        .finally(function () {
+          saveConfigBtn.disabled = false;
+          saveConfigBtn.innerHTML = originalBtnText;
+        });
+    });
 
-  // ── Fetch Initial Configuration ───────────────────────────
-  function applyConfigValues(cfg) {
-    if (!cfg) return;
+    // ── Fetch Initial Configuration ───────────────────────────
+    function applyConfigValues(cfg) {
+      if (!cfg) return;
 
-    if (cfg.heading_1 !== undefined) {
-      heading1Input.value = cfg.heading_1;
+      if (cfg.heading_1 !== undefined) {
+        heading1Input.value = cfg.heading_1;
+      }
+      if (cfg.color_1) {
+        color1Picker.value = cfg.color_1;
+        color1Hex.value = cfg.color_1.toUpperCase();
+      }
+
+      if (cfg.heading_2 !== undefined) {
+        heading2Input.value = cfg.heading_2;
+      }
+      if (cfg.color_2) {
+        color2Picker.value = cfg.color_2;
+        color2Hex.value = cfg.color_2.toUpperCase();
+      }
+
+      if (cfg.product_layout) {
+        updateLayoutUI(cfg.product_layout);
+      } else {
+        updateLayoutUI('layout_1');
+      }
+
+      var rawOrderType = cfg.order_type !== undefined ? cfg.order_type : cfg.qr_order_type;
+      updateQrOrderTypeUI(normalizeQrOrderType(rawOrderType));
+
+      updateLivePreview();
     }
-    if (cfg.color_1) {
-      color1Picker.value = cfg.color_1;
-      color1Hex.value = cfg.color_1.toUpperCase();
-    }
 
-    if (cfg.heading_2 !== undefined) {
-      heading2Input.value = cfg.heading_2;
-    }
-    if (cfg.color_2) {
-      color2Picker.value = cfg.color_2;
-      color2Hex.value = cfg.color_2.toUpperCase();
-    }
+    function loadConfig() {
+      var bizQuery = user.business_id ? '?business_id=' + encodeURIComponent(user.business_id) : '';
+      // 1. Load Headline, Colors, Product Grid Layout & QR Order Type
+      Portal.Api.get('/api/smart-order/config' + bizQuery)
+        .then(function (res) {
+          if (res && res.config) {
+            applyConfigValues(res.config);
+          }
+        })
+        .catch(function (err) {
+          toast('Failed to load headline configuration: ' + (err.message || 'Network error'), 'error');
+        });
 
-    if (cfg.product_layout) {
-      updateLayoutUI(cfg.product_layout);
-    } else {
-      updateLayoutUI('layout_1');
-    }
-
-    updateLivePreview();
-  }
-
-  function loadConfig() {
-    // 1. Load Headline & Colors
-    Portal.Api.get('/api/smart-order/config')
-      .then(function (res) {
-        if (res && res.config) {
-          applyConfigValues(res.config);
-        }
-      })
-      .catch(function (err) {
-        toast('Failed to load headline configuration: ' + (err.message || 'Network error'), 'error');
-      });
-
-    // 2. Load Dedicated Recommended Products Configuration & Top 5 Preview
-    Portal.Api.get('/api/smart-order/recommended-config')
-      .then(function (res) {
-        if (res) {
-          cachedRecProducts = res.products || [];
-          updateRecUI(Boolean(res.enabled));
-        } else {
+      // 2. Load Dedicated Recommended Products Configuration & Top 5 Preview
+      Portal.Api.get('/api/smart-order/recommended-config' + bizQuery)
+        .then(function (res) {
+          if (res) {
+            cachedRecProducts = res.products || [];
+            updateRecUI(Boolean(res.enabled));
+          } else {
+            updateRecUI(false);
+          }
+        })
+        .catch(function (err) {
+          console.warn('Failed to load recommended products configuration:', err);
           updateRecUI(false);
-        }
-      })
-      .catch(function (err) {
-        console.warn('Failed to load recommended products configuration:', err);
-        updateRecUI(false);
-      });
-  }
+        });
+    }
 
-  // Initialize
-  loadConfig();
-})();
+    // Initialize
+    loadConfig();
+  })();

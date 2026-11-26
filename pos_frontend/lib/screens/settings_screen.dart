@@ -184,6 +184,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   FloorModel? _selectedFloor;
   bool _isLoadingTables = false;
   List<TableModel> _tables = [];
+  int _qrOrderType = SettingsService.kQrOrderTypeDynamic;
   _CardFeedback? _floorFeedback;
 
   // ── Floor Plan Management & Preview State ────────────────
@@ -261,12 +262,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadSmartOrderingSettings();
     _loadEmailSettings();
     _loadRoundOffSettings();
+    _loadQrOrderType();
   }
 
   void _onExternalSettingsSync() {
     _loadSyncSettingsStatus();
     _loadRoundOffSettings();
     _loadViewOrdersSettings();
+    _loadQrOrderType();
+  }
+
+  Future<void> _loadQrOrderType() async {
+    final ot = await SettingsService.instance.getQrOrderType();
+    if (!mounted) return;
+    if (_qrOrderType != ot) {
+      setState(() => _qrOrderType = ot);
+    }
   }
 
   @override
@@ -340,10 +351,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _syncSettingsFeedback = const _CardFeedback(
           'Settings synced and saved to local storage.',
         );
-        // Refresh the Tax, Floors, and Round-Off displayed values to match synced data.
+        // Refresh the Tax, Floors, Round-Off, and QR Order Type displayed values to match synced data.
         _loadTaxSettings();
         _loadFloors();
         _loadRoundOffSettings();
+        _loadQrOrderType();
       } else {
         _syncSettingsFeedback = _CardFeedback(
           res['message']?.toString() ?? 'Sync failed. Please try again.',
@@ -483,6 +495,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _loadFloors() async {
     setState(() => _isLoadingFloors = true);
+    _loadQrOrderType();
     final res = await FloorTableService.instance.getFloors();
     if (!mounted) return;
 
@@ -3256,11 +3269,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _buildTableTile(TableModel table) {
     final isSmartOrdering = BusinessModuleService.instance.isSmartOrderingEnabled();
+    final showStaticTableQr = isSmartOrdering && _qrOrderType == SettingsService.kQrOrderTypeStatic;
     return Material(
       color: table.isAvailable ? const Color(0xFFECFDF5) : const Color(0xFFFFF7ED),
       borderRadius: BorderRadius.circular(12),
       child: InkWell(
-        onTap: isSmartOrdering ? () => _openTableQRDialog(table) : null,
+        onTap: showStaticTableQr ? () => _openTableQRDialog(table) : null,
         borderRadius: BorderRadius.circular(12),
         hoverColor: (table.isAvailable ? const Color(0xFF10B981) : const Color(0xFFF97316)).withValues(alpha: 0.08),
         splashColor: (table.isAvailable ? const Color(0xFF10B981) : const Color(0xFFF97316)).withValues(alpha: 0.16),
@@ -3280,7 +3294,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 children: [
                   Expanded(
                     child: Tooltip(
-                      message: isSmartOrdering
+                      message: showStaticTableQr
                           ? 'Click to open Table – Smart Ordering'
                           : table.tableName,
                       child: Text(
@@ -3291,7 +3305,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ),
                   ),
-                  if (isSmartOrdering) ...[
+                  if (showStaticTableQr) ...[
                     const SizedBox(width: 4),
                     Tooltip(
                       message: 'View & Print QR Code',
@@ -3827,16 +3841,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
             : const Color(0xFFF0FDF4));
 
     final isSmartOrdering = BusinessModuleService.instance.isSmartOrderingEnabled();
+    final showStaticTableQr = isSmartOrdering && _qrOrderType == SettingsService.kQrOrderTypeStatic;
     return Material(
       color: Colors.transparent,
       shape: isCircle ? const CircleBorder() : RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: InkWell(
-        onTap: isSmartOrdering ? () => _openTableQRDialog(table) : null,
+        onTap: showStaticTableQr ? () => _openTableQRDialog(table) : null,
         customBorder: isCircle ? const CircleBorder() : RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         hoverColor: statusColor.withValues(alpha: 0.1),
         splashColor: statusColor.withValues(alpha: 0.2),
         child: Tooltip(
-          message: isSmartOrdering
+          message: showStaticTableQr
               ? 'Click to open Table – Smart Ordering'
               : table.tableName,
           child: Container(
