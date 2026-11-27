@@ -56,8 +56,9 @@ import SignUpView from './pages/SignUpView';
 import LoginView from './pages/LoginView';
 import CartView from './pages/CartView';
 import OrdersView from './pages/OrdersView';
+import AdminPortalApp from './admin/AdminPortalApp';
 
-function App() {
+function SmartOrderingApp() {
   // ── Takeaway Mode Detection (/?takeaway or path-based /menu, /cart) ──
   const [isTakeaway, setIsTakeaway] = useState(() => {
     if (typeof window === 'undefined') return false;
@@ -1908,6 +1909,14 @@ return (
 }
     </div >
   );
+}
+
+function App() {
+  const pathname = typeof window !== 'undefined' ? window.location.pathname.toLowerCase() : '';
+  if (pathname.startsWith('/admin/portal')) {
+    return <AdminPortalApp />;
+  }
+  return <SmartOrderingApp />;
 }
 
 export default App;
