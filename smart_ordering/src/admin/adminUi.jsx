@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import DatePicker from 'react-datepicker';
 import 'react-datepicker/dist/react-datepicker.css';
 import {
@@ -9,10 +10,230 @@ import {
   FiCalendar,
   FiTrash2,
   FiCheck,
+  FiChevronDown,
 } from 'react-icons/fi';
 import './AdminShared.css';
 
 const AdminFeedbackContext = createContext(null);
+
+export function AdminSelect({
+  value,
+  onChange,
+  options,
+  children,
+  id,
+  placeholder = 'Select option…',
+  disabled = false,
+  size = 'md',
+  style,
+}) {
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState({ top: 0, left: 0, width: 180, openUp: false });
+  const triggerRef = useRef(null);
+  const menuRef = useRef(null);
+
+  const items = useMemo(() => {
+    if (Array.isArray(options)) return options;
+    return React.Children.toArray(children)
+      .filter((child) => React.isValidElement(child) && child.type === 'option')
+      .map((child) => ({
+        value: child.props.value !== undefined ? String(child.props.value) : String(child.props.children ?? ''),
+        label: child.props.children,
+        disabled: Boolean(child.props.disabled),
+      }));
+  }, [options, children]);
+
+  const strVal = value === null || value === undefined ? '' : String(value);
+  const selectedItem = items.find((opt) => String(opt.value) === strVal);
+
+  const updatePosition = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const menuEst = Math.min(items.length * 38 + 14, 240);
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const openUp = spaceBelow < menuEst + 12 && rect.top > menuEst + 12;
+    setCoords({
+      top: openUp ? rect.top - 6 : rect.bottom + 6,
+      left: rect.left,
+      width: Math.max(rect.width, 130),
+      openUp,
+    });
+  }, [items.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    updatePosition();
+    const onDocDown = (e) => {
+      if (
+        triggerRef.current &&
+        !triggerRef.current.contains(e.target) &&
+        menuRef.current &&
+        !menuRef.current.contains(e.target)
+      ) {
+        setOpen(false);
+      }
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    const onScrollOrResize = () => updatePosition();
+    document.addEventListener('mousedown', onDocDown);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onScrollOrResize);
+    window.addEventListener('scroll', onScrollOrResize, true);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onScrollOrResize);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+    };
+  }, [open, updatePosition]);
+
+  return (
+    <div className={`adm-cselect ${size === 'sm' ? 'sm' : ''}`} style={style}>
+      <button
+        ref={triggerRef}
+        id={id}
+        type="button"
+        disabled={disabled}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        className={`adm-cselect-trigger ${open ? 'open' : ''}`}
+        onClick={() => {
+          if (!disabled) setOpen((prev) => !prev);
+        }}
+      >
+        <span className={`adm-cselect-value ${selectedItem ? '' : 'placeholder'}`}>
+          {selectedItem ? selectedItem.label : placeholder}
+        </span>
+        <span className="adm-cselect-chevron">
+          <FiChevronDown />
+        </span>
+      </button>
+
+      {open &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="listbox"
+            className="adm-cselect-menu"
+            style={{
+              position: 'fixed',
+              top: coords.openUp ? 'auto' : coords.top,
+              bottom: coords.openUp ? window.innerHeight - coords.top : 'auto',
+              left: Math.min(coords.left, window.innerWidth - coords.width - 12),
+              width: coords.width,
+            }}
+          >
+            {items.map((opt) => {
+              const isSel = String(opt.value) === strVal;
+              return (
+                <button
+                  key={String(opt.value)}
+                  type="button"
+                  role="option"
+                  aria-selected={isSel}
+                  disabled={opt.disabled}
+                  className={`adm-cselect-option ${isSel ? 'selected' : ''}`}
+                  onClick={() => {
+                    if (opt.disabled) return;
+                    setOpen(false);
+                    if (onChange) onChange(String(opt.value));
+                  }}
+                >
+                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {opt.label}
+                  </span>
+                  {isSel ? (
+                    <span className="adm-cselect-check">
+                      <FiCheck />
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>,
+          document.body,
+        )}
+    </div>
+  );
+}
+
+export function AdminCheckbox({
+  checked,
+  onChange,
+  label,
+  description,
+  disabled = false,
+  id,
+  name,
+  style,
+}) {
+  return (
+    <label className={`adm-check ${disabled ? 'disabled' : ''}`} style={style} htmlFor={id}>
+      <input
+        id={id}
+        name={name}
+        type="checkbox"
+        className="adm-check-input"
+        checked={Boolean(checked)}
+        disabled={disabled}
+        onChange={(e) => onChange && onChange(e.target.checked)}
+      />
+      <span className="adm-check-box" aria-hidden="true">
+        {checked ? <FiCheck size={13} strokeWidth={3} /> : null}
+      </span>
+      {(label || description) && (
+        <span className="adm-check-text">
+          {label ? <span className="adm-check-title">{label}</span> : null}
+          {description ? <span className="adm-check-desc">{description}</span> : null}
+        </span>
+      )}
+    </label>
+  );
+}
+
+export function AdminSwitch({
+  checked,
+  onChange,
+  disabled = false,
+  label,
+  description,
+  activeText = 'Active',
+  inactiveText = 'Inactive',
+  id,
+}) {
+  return (
+    <div className={`adm-switch-row ${checked ? 'enabled' : ''}`}>
+      {(label || description) && (
+        <div style={{ minWidth: 0 }}>
+          {label ? (
+            <div style={{ fontSize: 13.2, fontWeight: 700, color: '#111827', lineHeight: 1.3 }}>{label}</div>
+          ) : null}
+          {description ? (
+            <div style={{ fontSize: 11.8, color: '#6b7280', marginTop: 2, lineHeight: 1.4 }}>{description}</div>
+          ) : null}
+        </div>
+      )}
+      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+        <span className={`adm-switch-status ${checked ? 'on' : ''}`}>
+          {checked ? activeText : inactiveText}
+        </span>
+        <label className="adm-switch" htmlFor={id}>
+          <input
+            id={id}
+            type="checkbox"
+            checked={Boolean(checked)}
+            disabled={disabled}
+            onChange={(e) => onChange && onChange(e.target.checked)}
+          />
+          <span className="adm-switch-slider" />
+        </label>
+      </div>
+    </div>
+  );
+}
 
 function parseYmdLocal(val) {
   if (!val) return null;

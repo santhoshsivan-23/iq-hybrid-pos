@@ -18,7 +18,7 @@ import {
   FiX,
 } from 'react-icons/fi';
 import { AdminApi } from '../adminApi';
-import { AdminModal, useAdminFeedback } from '../adminUi';
+import { AdminCheckbox, AdminModal, AdminSelect, useAdminFeedback } from '../adminUi';
 import './BusinessSettingsPage.css';
 
 function fmtPct(v) {
@@ -1250,52 +1250,58 @@ export default function BusinessSettingsPage({ businessId }) {
         <form onSubmit={handleSaveTaxItem}>
           {taxFormErr ? <div className="adm-alert-error">{taxFormErr}</div> : null}
 
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="adm-tax-name">
-              <FiTag /> Tax Name *
-            </label>
-            <input
-              id="adm-tax-name"
-              className="adm-input"
-              type="text"
-              placeholder="e.g. CGST, SGST, Service Tax"
-              value={taxForm.name}
-              onChange={(e) => setTaxForm((p) => ({ ...p, name: e.target.value }))}
-              required
-            />
-          </div>
+          <div className="adm-modal-section" style={{ marginBottom: 0 }}>
+            <div className="adm-modal-section-title">
+              <FiPercent /> Individual Tax Rate Details
+            </div>
 
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="adm-tax-pct">
-              <FiPercent /> Percentage (%) *
-            </label>
-            <input
-              id="adm-tax-pct"
-              className="adm-input"
-              type="number"
-              step="0.01"
-              min="0"
-              max="100"
-              placeholder="e.g. 2.50"
-              value={taxForm.percentage}
-              onChange={(e) => setTaxForm((p) => ({ ...p, percentage: e.target.value }))}
-              required
-            />
-          </div>
+            <div className="adm-field">
+              <label className="adm-label" htmlFor="adm-tax-name">
+                <FiTag /> Tax Name *
+              </label>
+              <input
+                id="adm-tax-name"
+                className="adm-input"
+                type="text"
+                placeholder="e.g. CGST, SGST, Service Tax"
+                value={taxForm.name}
+                onChange={(e) => setTaxForm((p) => ({ ...p, name: e.target.value }))}
+                required
+              />
+            </div>
 
-          <div className="adm-field" style={{ marginBottom: 0 }}>
-            <label className="adm-label" htmlFor="adm-tax-status">
-              <FiActivityStatusIcon /> Status
-            </label>
-            <select
-              id="adm-tax-status"
-              className="adm-select"
-              value={taxForm.status}
-              onChange={(e) => setTaxForm((p) => ({ ...p, status: e.target.value }))}
-            >
-              <option value="Active">Active</option>
-              <option value="Inactive">Inactive</option>
-            </select>
+            <div className="adm-field">
+              <label className="adm-label" htmlFor="adm-tax-pct">
+                <FiPercent /> Percentage (%) *
+              </label>
+              <input
+                id="adm-tax-pct"
+                className="adm-input"
+                type="number"
+                step="0.01"
+                min="0"
+                max="100"
+                placeholder="e.g. 2.50"
+                value={taxForm.percentage}
+                onChange={(e) => setTaxForm((p) => ({ ...p, percentage: e.target.value }))}
+                required
+              />
+            </div>
+
+            <div className="adm-field" style={{ marginBottom: 0 }}>
+              <label className="adm-label" htmlFor="adm-tax-status">
+                <FiCheckCircle /> Status
+              </label>
+              <AdminSelect
+                id="adm-tax-status"
+                value={taxForm.status}
+                onChange={(val) => setTaxForm((p) => ({ ...p, status: val }))}
+                options={[
+                  { value: 'Active', label: 'Active' },
+                  { value: 'Inactive', label: 'Inactive' },
+                ]}
+              />
+            </div>
           </div>
         </form>
       </AdminModal>
@@ -1307,7 +1313,7 @@ export default function BusinessSettingsPage({ businessId }) {
         title={groupForm.id ? 'Edit Tax Group' : 'Create Tax Group'}
         subtitle="Combine multiple individual taxes into one reusable rule."
         icon={<FiLayers />}
-        iconColor="blue"
+        iconColor="green"
         size="md"
         footer={
           <>
@@ -1325,89 +1331,102 @@ export default function BusinessSettingsPage({ businessId }) {
         <form onSubmit={handleSaveTaxGroup}>
           {groupFormErr ? <div className="adm-alert-error">{groupFormErr}</div> : null}
 
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="adm-tg-name">
-              <FiTag /> Tax Group Name *
-            </label>
-            <input
-              id="adm-tg-name"
-              className="adm-input"
-              type="text"
-              placeholder="e.g. Food GST 5%, Beverage Tax 18%"
-              value={groupForm.name}
-              onChange={(e) => setGroupForm((p) => ({ ...p, name: e.target.value }))}
-              required
-            />
-          </div>
+          <div className="adm-modal-section">
+            <div className="adm-modal-section-title">
+              <FiLayers /> Group Identity
+            </div>
 
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="adm-tg-desc">
-              <FiEdit2 /> Description (Optional)
-            </label>
-            <input
-              id="adm-tg-desc"
-              className="adm-input"
-              type="text"
-              placeholder="Optional notes about where this group applies"
-              value={groupForm.description}
-              onChange={(e) => setGroupForm((p) => ({ ...p, description: e.target.value }))}
-            />
-          </div>
-
-          <div className="adm-field">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-              <label className="adm-label" style={{ margin: 0 }}>
-                <FiPercent /> Select Taxes to Combine *
+            <div className="adm-field">
+              <label className="adm-label" htmlFor="adm-tg-name">
+                <FiTag /> Tax Group Name *
               </label>
-              <span className="bs-channel-badge bs-ch-both">Total: {fmtPct(groupTotalPct)}%</span>
+              <input
+                id="adm-tg-name"
+                className="adm-input"
+                type="text"
+                placeholder="e.g. Food GST 5%, Beverage Tax 18%"
+                value={groupForm.name}
+                onChange={(e) => setGroupForm((p) => ({ ...p, name: e.target.value }))}
+                required
+              />
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 180px', gap: 12 }}>
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label" htmlFor="adm-tg-desc">
+                  <FiEdit2 /> Description (Optional)
+                </label>
+                <input
+                  id="adm-tg-desc"
+                  className="adm-input"
+                  type="text"
+                  placeholder="Optional notes about where this group applies"
+                  value={groupForm.description}
+                  onChange={(e) => setGroupForm((p) => ({ ...p, description: e.target.value }))}
+                />
+              </div>
+
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label" htmlFor="adm-tg-status">
+                  <FiCheckCircle /> Status
+                </label>
+                <AdminSelect
+                  id="adm-tg-status"
+                  value={groupForm.status}
+                  onChange={(val) => setGroupForm((p) => ({ ...p, status: val }))}
+                  options={[
+                    { value: 'Active', label: 'Active' },
+                    { value: 'Inactive', label: 'Inactive' },
+                  ]}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="adm-modal-section" style={{ marginBottom: 0 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <div className="adm-modal-section-title" style={{ marginBottom: 0 }}>
+                <FiPercent /> Select Taxes to Combine *
+              </div>
+              <span className="adm-badge adm-badge-green">Total: {fmtPct(groupTotalPct)}%</span>
             </div>
             <div className="bs-tg-list">
               {!taxesList.length ? (
-                <div style={{ color: '#64748b', fontSize: 12.5, padding: 6 }}>
+                <div style={{ color: '#6b7280', fontSize: 12.5, padding: 8 }}>
                   No taxes available yet. Please create Individual Taxes first.
                 </div>
               ) : (
                 taxesList.map((t) => {
                   const checked = groupForm.tax_ids.includes(Number(t.id));
                   return (
-                    <label key={t.id} className="bs-tg-item">
-                      <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600 }}>
-                        <input
-                          type="checkbox"
+                    <div
+                      key={t.id}
+                      className="bs-tg-item"
+                      style={checked ? { borderColor: '#86efac', background: '#f0fdf4' } : undefined}
+                      onClick={() => toggleGroupTaxId(t.id)}
+                    >
+                      <div onClick={(e) => e.stopPropagation()}>
+                        <AdminCheckbox
                           checked={checked}
                           onChange={() => toggleGroupTaxId(t.id)}
-                          style={{ width: 16, height: 16, accentColor: '#20b64b' }}
+                          label={
+                            <span>
+                              {t.name}
+                              {t.status === 'Inactive' ? (
+                                <span style={{ color: '#b45309', fontSize: 11, marginLeft: 6 }}>(Inactive)</span>
+                              ) : null}
+                            </span>
+                          }
                         />
-                        <span>
-                          {t.name}
-                          {t.status === 'Inactive' ? (
-                            <span style={{ color: '#b45309', fontSize: 11, marginLeft: 6 }}>(Inactive)</span>
-                          ) : null}
-                        </span>
-                      </span>
-                      <span style={{ fontSize: 12.5, fontWeight: 700, color: '#13943a' }}>
+                      </div>
+                      <span style={{ fontSize: 12.5, fontWeight: 700, color: '#16a34a' }}>
                         {fmtPct(t.percentage)}%
                       </span>
-                    </label>
+                    </div>
                   );
                 })
               )}
             </div>
-          </div>
-
-          <div className="adm-field" style={{ marginBottom: 0 }}>
-            <label className="adm-label" htmlFor="adm-tg-status">
-              <FiActivityStatusIcon /> Status
-            </label>
-            <select
-              id="adm-tg-status"
-              className="adm-select"
-              value={groupForm.status}
-              onChange={(e) => setGroupForm((p) => ({ ...p, status: e.target.value }))}
-            >
-              <option value="Active">Active</option>
-              <option value="Inactive">Inactive</option>
-            </select>
           </div>
         </form>
       </AdminModal>
@@ -1516,21 +1535,13 @@ export default function BusinessSettingsPage({ businessId }) {
             />
           </div>
 
-          <label style={{ display: 'flex', alignItems: 'center', gap: 9, cursor: 'pointer', fontSize: 13.5, fontWeight: 600 }}>
-            <input
-              type="checkbox"
-              checked={paymentForm.is_enabled}
-              onChange={(e) => setPaymentForm((p) => ({ ...p, is_enabled: e.target.checked }))}
-              style={{ width: 16, height: 16, accentColor: '#20b64b' }}
-            />
-            <span>Enabled (Active in selected platforms)</span>
-          </label>
+          <AdminCheckbox
+            checked={paymentForm.is_enabled}
+            onChange={(checked) => setPaymentForm((p) => ({ ...p, is_enabled: checked }))}
+            label="Enabled (Active in selected platforms)"
+          />
         </form>
       </AdminModal>
     </div>
   );
-}
-
-function FiActivityStatusIcon() {
-  return <FiCheck />;
 }

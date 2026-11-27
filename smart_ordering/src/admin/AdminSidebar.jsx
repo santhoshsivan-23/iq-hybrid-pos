@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { FiList } from 'react-icons/fi';
 import './AdminSidebar.css';
 import { buildAdminUrl } from './adminRoutes';
 
@@ -61,6 +62,25 @@ function SidebarIcon({ id }) {
           <rect x="14" y="3" width="7" height="7" rx="1" />
           <rect x="3" y="14" width="7" height="7" rx="1" />
           <path d="M14 14h3v3h-3zM19 14v2m-2 5h4v-3m-4 0v3" />
+        </svg>
+      );
+    case 'banner-img':
+      return (
+        <svg viewBox="0 0 24 24" style={{ width: '15px', height: '15px', stroke: 'currentColor', fill: 'none', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' }}>
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <circle cx="8.5" cy="9.5" r="1.5" />
+          <path d="m21 15-5-5L5 20" />
+        </svg>
+      );
+    case 'sliders':
+      return (
+        <svg viewBox="0 0 24 24" style={{ width: '15px', height: '15px', stroke: 'currentColor', fill: 'none', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' }}>
+          <line x1="4" y1="6" x2="20" y2="6" />
+          <line x1="4" y1="12" x2="20" y2="12" />
+          <line x1="4" y1="18" x2="20" y2="18" />
+          <circle cx="9" cy="6" r="2" />
+          <circle cx="15" cy="12" r="2" />
+          <circle cx="10" cy="18" r="2" />
         </svg>
       );
     case 'customers':
@@ -157,9 +177,9 @@ const SIDEBAR_ITEMS = [
     color: 'icon-purple',
     defaultOpen: true,
     children: [
-      { key: 'smart-ordering-qr', label: 'Generate QR' },
-      { key: 'smart-ordering-banners', label: 'Banner Image' },
-      { key: 'smart-ordering-config', label: 'Smart Ordering' },
+      { key: 'smart-ordering-qr', label: 'Generate QR', icon: 'qr' },
+      { key: 'smart-ordering-banners', label: 'Banner Image', icon: 'banner-img' },
+      { key: 'smart-ordering-config', label: 'Smart Ordering', icon: 'sliders' },
     ],
   },
   {
@@ -189,6 +209,7 @@ export default function AdminSidebar({
   user,
   collapsed,
   mobileOpen,
+  onToggleCollapse,
   onCloseMobile,
   onNavigate,
   onLogout,
@@ -261,6 +282,17 @@ export default function AdminSidebar({
             <h2>Admin Panel</h2>
             <p title={displayCompany}>{displayCompany}</p>
           </div>
+          {onToggleCollapse ? (
+            <button
+              type="button"
+              className={`sidebar-list-toggle ${collapsed ? 'active' : ''}`}
+              aria-label={collapsed ? 'Expand sidebar with labels' : 'Collapse sidebar to icons only'}
+              title={collapsed ? 'Expand Sidebar' : 'Icons Only'}
+              onClick={onToggleCollapse}
+            >
+              <FiList />
+            </button>
+          ) : null}
           <button
             type="button"
             className="sidebar-close-btn"
@@ -291,6 +323,7 @@ export default function AdminSidebar({
                           ? buildAdminUrl(item.key, displayBizId)
                           : '#'
                       }
+                      title={collapsed ? item.label : undefined}
                       className={`nav-link ${isParentActive ? 'active' : ''}`}
                       onClick={(e) => {
                         e.preventDefault();
@@ -306,7 +339,7 @@ export default function AdminSidebar({
                       <span className={`nav-icon ${item.color}`}>
                         <SidebarIcon id={item.icon} />
                       </span>
-                      <span>{item.label}</span>
+                      <span className="nav-label">{item.label}</span>
                       <button
                         type="button"
                         className="arrow-btn"
@@ -329,12 +362,17 @@ export default function AdminSidebar({
                             <li key={child.key}>
                               <a
                                 href={buildAdminUrl(child.key, displayBizId)}
+                                title={collapsed ? child.label : undefined}
                                 className={isChildActive ? 'active-sub' : ''}
                                 onClick={(e) => handleLinkClick(e, child.key)}
                               >
                                 <span className="submenu-icon">↳</span>
-                                {child.icon && <SidebarIcon id={child.icon} />}
-                                <span>{child.label}</span>
+                                {child.icon && (
+                                  <span className="submenu-svg-wrap">
+                                    <SidebarIcon id={child.icon} />
+                                  </span>
+                                )}
+                                <span className="submenu-label">{child.label}</span>
                               </a>
                             </li>
                           );
@@ -350,13 +388,14 @@ export default function AdminSidebar({
                 <li key={item.key} className="nav-item">
                   <a
                     href={buildAdminUrl(item.key, displayBizId)}
+                    title={collapsed ? item.label : undefined}
                     className={`nav-link ${isActive ? 'active' : ''}`}
                     onClick={(e) => handleLinkClick(e, item.key)}
                   >
                     <span className={`nav-icon ${item.color}`}>
                       <SidebarIcon id={item.icon} />
                     </span>
-                    <span>{item.label}</span>
+                    <span className="nav-label">{item.label}</span>
                   </a>
                 </li>
               );
@@ -368,6 +407,7 @@ export default function AdminSidebar({
         <div className="sidebar-footer">
           <a
             href={buildAdminUrl('business-details', displayBizId)}
+            title={collapsed ? `${displayUsername} · Business ${displayBizId}` : undefined}
             className="profile-card"
             onClick={(e) => handleLinkClick(e, 'business-details')}
           >
@@ -381,11 +421,12 @@ export default function AdminSidebar({
 
           <button
             type="button"
+            title={collapsed ? 'Logout' : undefined}
             className="logout-btn"
             onClick={onLogout}
           >
             <SidebarIcon id="logout" />
-            <span>Logout</span>
+            <span className="logout-label">Logout</span>
           </button>
         </div>
       </aside>

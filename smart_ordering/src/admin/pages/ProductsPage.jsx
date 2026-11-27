@@ -21,7 +21,7 @@ import {
   FiX,
 } from 'react-icons/fi';
 import { ADMIN_API_BASE, AdminApi, AdminSession } from '../adminApi';
-import { AdminModal, AdminPagination, useAdminFeedback } from '../adminUi';
+import { AdminModal, AdminPagination, AdminSelect, AdminSwitch, useAdminFeedback } from '../adminUi';
 import './ProductsPage.css';
 
 const PRODUCT_TYPES = [
@@ -684,153 +684,188 @@ export default function ProductsPage() {
           ) : null}
 
           <div className="prd-type-grid">
-            {PRODUCT_TYPES.map((t) => (
-              <button
-                key={t.value}
-                type="button"
-                className={`prd-type-btn ${draft.product_type === t.value ? 'on' : ''}`}
-                onClick={() => setDraft((p) => ({ ...p, product_type: t.value }))}
-              >
-                <strong style={{ fontSize: 13.5, color: '#0f172a' }}>{t.label}</strong>
-                <span style={{ fontSize: 11.5, color: '#64748b' }}>{t.hint}</span>
-              </button>
-            ))}
+            {PRODUCT_TYPES.map((t) => {
+              const Icon = t.value === 'combo' ? FiLayers : t.value === 'modifier' ? FiSliders : FiBox;
+              const active = draft.product_type === t.value;
+              return (
+                <button
+                  key={t.value}
+                  type="button"
+                  className={`prd-type-btn ${active ? 'on' : ''}`}
+                  onClick={() => setDraft((p) => ({ ...p, product_type: t.value }))}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span
+                      style={{
+                        width: 28,
+                        height: 28,
+                        borderRadius: 8,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        background: active ? '#16a34a' : '#dcfce7',
+                        color: active ? '#ffffff' : '#16a34a',
+                        fontSize: 14,
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Icon />
+                    </span>
+                    <strong style={{ fontSize: 13.5, color: '#111827' }}>{t.label}</strong>
+                  </div>
+                  <span style={{ fontSize: 11.8, color: '#6b7280' }}>{t.hint}</span>
+                </button>
+              );
+            })}
           </div>
 
-          <div className="prd-field-grid">
-            <div className="adm-field">
-              <label className="adm-label"><FiTag /> Product Name *</label>
-              <input
-                className="adm-input"
-                placeholder="Chicken Biryani"
-                value={draft.name}
-                onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value }))}
-                required
-              />
+          <div className="adm-modal-section">
+            <div className="adm-modal-section-title">
+              <FiTag /> Product Details &amp; Category
             </div>
 
-            <div className="adm-field">
-              <label className="adm-label"><FiDollarSign /> Price *</label>
-              <input
-                className="adm-input"
-                type="number"
-                step="0.01"
-                min="0"
-                placeholder="0.00"
-                value={draft.price}
-                onChange={(e) => setDraft((p) => ({ ...p, price: e.target.value }))}
-                required
-              />
+            <div className="prd-field-grid">
+              <div className="adm-field">
+                <label className="adm-label"><FiTag /> Product Name *</label>
+                <input
+                  className="adm-input"
+                  placeholder="Chicken Biryani"
+                  value={draft.name}
+                  onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value }))}
+                  required
+                />
+              </div>
+
+              <div className="adm-field">
+                <label className="adm-label"><FiDollarSign /> Price *</label>
+                <input
+                  className="adm-input"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  placeholder="0.00"
+                  value={draft.price}
+                  onChange={(e) => setDraft((p) => ({ ...p, price: e.target.value }))}
+                  required
+                />
+              </div>
+
+              <div className="adm-field">
+                <label className="adm-label"><FiFolder /> Category</label>
+                <AdminSelect
+                  value={draft.category_id}
+                  onChange={(val) => setDraft((p) => ({ ...p, category_id: val }))}
+                  options={[
+                    { value: '', label: 'No category' },
+                    ...categories.map((c) => ({ value: String(c.id), label: c.name })),
+                  ]}
+                />
+              </div>
+
+              <div className="adm-field">
+                <label className="adm-label"><FiEdit2 /> Subtitle</label>
+                <input
+                  className="adm-input"
+                  placeholder="Serves one"
+                  value={draft.subtitle}
+                  onChange={(e) => setDraft((p) => ({ ...p, subtitle: e.target.value }))}
+                />
+              </div>
+
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label"><FiHash /> SKU</label>
+                <input
+                  className="adm-input"
+                  placeholder="SKU-001"
+                  value={draft.sku}
+                  onChange={(e) => setDraft((p) => ({ ...p, sku: e.target.value }))}
+                />
+              </div>
+
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label"><FiLayers /> Brand</label>
+                <input
+                  className="adm-input"
+                  placeholder="House"
+                  value={draft.brand}
+                  onChange={(e) => setDraft((p) => ({ ...p, brand: e.target.value }))}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="adm-modal-section">
+            <div className="adm-modal-section-title">
+              <FiBox /> Stock, Availability &amp; Status
             </div>
 
-            <div className="adm-field">
-              <label className="adm-label"><FiFolder /> Category</label>
-              <select
-                className="adm-select"
-                value={draft.category_id}
-                onChange={(e) => setDraft((p) => ({ ...p, category_id: e.target.value }))}
-              >
-                <option value="">No category</option>
-                {categories.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="adm-field">
-              <label className="adm-label">Subtitle</label>
-              <input
-                className="adm-input"
-                placeholder="Serves one"
-                value={draft.subtitle}
-                onChange={(e) => setDraft((p) => ({ ...p, subtitle: e.target.value }))}
-              />
-            </div>
-
-            <div className="adm-field">
-              <label className="adm-label"><FiHash /> SKU</label>
-              <input
-                className="adm-input"
-                placeholder="SKU-001"
-                value={draft.sku}
-                onChange={(e) => setDraft((p) => ({ ...p, sku: e.target.value }))}
-              />
-            </div>
-
-            <div className="adm-field">
-              <label className="adm-label">Brand</label>
-              <input
-                className="adm-input"
-                placeholder="House"
-                value={draft.brand}
-                onChange={(e) => setDraft((p) => ({ ...p, brand: e.target.value }))}
-              />
-            </div>
-
-            <div className="adm-field">
-              <label className="adm-label"><FiBox /> Track Stock</label>
-              <select
-                className="adm-select"
-                value={draft.track_stock}
-                onChange={(e) =>
+            <div style={{ marginBottom: 12 }}>
+              <AdminSwitch
+                checked={draft.track_stock === 'true'}
+                activeText="Tracked"
+                inactiveText="Unlimited"
+                label="Track Stock Quantity"
+                description="Turn on to count unit stock or keep off for unlimited supply."
+                onChange={(checked) =>
                   setDraft((p) => ({
                     ...p,
-                    track_stock: e.target.value,
-                    stock: e.target.value === 'true' ? p.stock || '0' : '',
+                    track_stock: checked ? 'true' : 'false',
+                    stock: checked ? p.stock || '0' : '',
                   }))
                 }
-              >
-                <option value="false">Disabled (Unlimited Stock)</option>
-                <option value="true">Enabled (Track Stock Quantity)</option>
-              </select>
-            </div>
-
-            <div className="adm-field">
-              <label className="adm-label">
-                Stock Quantity {draft.track_stock === 'true' ? '*' : ''}
-              </label>
-              <input
-                className="adm-input"
-                type="number"
-                step="1"
-                min="0"
-                disabled={draft.track_stock !== 'true'}
-                placeholder={draft.track_stock === 'true' ? '0' : '∞ Unlimited'}
-                value={draft.stock}
-                onChange={(e) => setDraft((p) => ({ ...p, stock: e.target.value }))}
-                style={draft.track_stock !== 'true' ? { background: '#f3f4f6' } : undefined}
               />
             </div>
 
-            <div className="adm-field">
-              <label className="adm-label"><FiCheckCircle /> Status</label>
-              <select
-                className="adm-select"
-                value={draft.status}
-                onChange={(e) => setDraft((p) => ({ ...p, status: e.target.value }))}
-              >
-                <option value="Active">Active</option>
-                <option value="Inactive">Inactive</option>
-              </select>
-            </div>
+            <div className="prd-field-grid">
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label">
+                  <FiHash /> Stock Quantity {draft.track_stock === 'true' ? '*' : ''}
+                </label>
+                <input
+                  className="adm-input"
+                  type="number"
+                  step="1"
+                  min="0"
+                  disabled={draft.track_stock !== 'true'}
+                  placeholder={draft.track_stock === 'true' ? '0' : '∞ Unlimited'}
+                  value={draft.stock}
+                  onChange={(e) => setDraft((p) => ({ ...p, stock: e.target.value }))}
+                  style={draft.track_stock !== 'true' ? { background: '#f3f4f6' } : undefined}
+                />
+              </div>
 
-            <div className="adm-field">
-              <label className="adm-label">Availability</label>
-              <select
-                className="adm-select"
-                value={draft.stock_status}
-                onChange={(e) => setDraft((p) => ({ ...p, stock_status: e.target.value }))}
-              >
-                <option value="InStock">In Stock</option>
-                <option value="OutOfStock">Out of Stock</option>
-              </select>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div className="adm-field" style={{ marginBottom: 0 }}>
+                  <label className="adm-label"><FiCheckCircle /> Status</label>
+                  <AdminSelect
+                    value={draft.status}
+                    onChange={(val) => setDraft((p) => ({ ...p, status: val }))}
+                    options={[
+                      { value: 'Active', label: 'Active' },
+                      { value: 'Inactive', label: 'Inactive' },
+                    ]}
+                  />
+                </div>
+
+                <div className="adm-field" style={{ marginBottom: 0 }}>
+                  <label className="adm-label"><FiPackage /> Availability</label>
+                  <AdminSelect
+                    value={draft.stock_status}
+                    onChange={(val) => setDraft((p) => ({ ...p, stock_status: val }))}
+                    options={[
+                      { value: 'InStock', label: 'In Stock' },
+                      { value: 'OutOfStock', label: 'Out of Stock' },
+                    ]}
+                  />
+                </div>
+              </div>
             </div>
           </div>
 
-          <div className="adm-field">
-            <label className="adm-label"><FiImage /> Product Image</label>
+          <div className="adm-modal-section" style={{ marginBottom: draft.product_type === 'normal' ? 0 : 16 }}>
+            <div className="adm-modal-section-title">
+              <FiImage /> Product Image
+            </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
               <input
                 type="file"
@@ -841,16 +876,18 @@ export default function ProductsPage() {
                 <img
                   src={activePreviewImg}
                   alt="Preview"
-                  style={{ width: 52, height: 52, borderRadius: 8, objectFit: 'cover', border: '1px solid #cbd5e1' }}
+                  style={{ width: 52, height: 52, borderRadius: 10, objectFit: 'cover', border: '1px solid #e5e7eb' }}
                 />
               ) : null}
-              {draft._uploading > 0 ? <span style={{ fontSize: 12, color: '#2563eb' }}>Uploading…</span> : null}
+              {draft._uploading > 0 ? <span style={{ fontSize: 12, color: '#16a34a', fontWeight: 600 }}>Uploading…</span> : null}
             </div>
           </div>
 
           {draft.product_type === 'modifier' && (
-            <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: 14 }}>
-              <label className="adm-label"><FiSliders /> Modifiers *</label>
+            <div className="adm-modal-section" style={{ marginBottom: 0 }}>
+              <div className="adm-modal-section-title">
+                <FiSliders /> Modifiers *
+              </div>
               {draft.modifiers.map((m, idx) => (
                 <div key={idx} style={{ display: 'grid', gridTemplateColumns: '1fr 120px auto', gap: 8, marginBottom: 8 }}>
                   <input
@@ -882,7 +919,8 @@ export default function ProductsPage() {
                   />
                   <button
                     type="button"
-                    className="adm-btn adm-btn-danger adm-btn-sm"
+                    className="adm-act-btn delete"
+                    style={{ height: 40 }}
                     onClick={() =>
                       setDraft((p) => ({ ...p, modifiers: p.modifiers.filter((_, i) => i !== idx) }))
                     }
@@ -896,17 +934,19 @@ export default function ProductsPage() {
                 className="adm-btn adm-btn-secondary adm-btn-sm"
                 onClick={() => setDraft((p) => ({ ...p, modifiers: [...p.modifiers, { name: '', price: '' }] }))}
               >
-                <FiPlus /> Add Modifier
+                <FiPlus color="#16a34a" /> Add Modifier
               </button>
             </div>
           )}
 
           {draft.product_type === 'combo' && (
-            <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: 14 }}>
-              <label className="adm-label"><FiLayers /> Combo Items *</label>
+            <div className="adm-modal-section" style={{ marginBottom: 0 }}>
+              <div className="adm-modal-section-title">
+                <FiLayers /> Combo Items *
+              </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
                 {!draft._combo_items.length ? (
-                  <span style={{ fontSize: 12, color: '#64748b' }}>No items selected yet.</span>
+                  <span style={{ fontSize: 12, color: '#6b7280' }}>No items selected yet.</span>
                 ) : (
                   draft._combo_items.map((item) => (
                     <span key={item.id} className="prd-combo-chip">
@@ -920,7 +960,7 @@ export default function ProductsPage() {
                             _combo_items: p._combo_items.filter((x) => x.id !== item.id),
                           }))
                         }
-                        style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#1d4ed8', padding: 0 }}
+                        style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#15803d', padding: 0 }}
                       >
                         <FiX size={13} />
                       </button>
@@ -991,7 +1031,7 @@ export default function ProductsPage() {
         title="Bulk Add · Choose Product Type"
         subtitle="Select which product structure to batch enter."
         icon={<FiLayers />}
-        iconColor="blue"
+        iconColor="green"
         size="md"
         footer={
           <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setBulkTypeOpen(false)}>
@@ -1000,13 +1040,34 @@ export default function ProductsPage() {
           </button>
         }
       >
-        <div className="prd-type-grid">
-          {PRODUCT_TYPES.map((t) => (
-            <button key={t.value} type="button" className="prd-type-btn" onClick={() => startBulkGrid(t.value)}>
-              <strong style={{ fontSize: 14, color: '#0f172a' }}>{t.label}</strong>
-              <span style={{ fontSize: 12, color: '#64748b' }}>{t.hint}</span>
-            </button>
-          ))}
+        <div className="prd-type-grid" style={{ marginBottom: 0 }}>
+          {PRODUCT_TYPES.map((t) => {
+            const Icon = t.value === 'combo' ? FiLayers : t.value === 'modifier' ? FiSliders : FiBox;
+            return (
+              <button key={t.value} type="button" className="prd-type-btn" onClick={() => startBulkGrid(t.value)}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span
+                    style={{
+                      width: 30,
+                      height: 30,
+                      borderRadius: 8,
+                      background: '#dcfce7',
+                      color: '#16a34a',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: 15,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Icon />
+                  </span>
+                  <strong style={{ fontSize: 13.5, color: '#111827' }}>{t.label}</strong>
+                </div>
+                <span style={{ fontSize: 12, color: '#6b7280' }}>{t.hint}</span>
+              </button>
+            );
+          })}
         </div>
       </AdminModal>
 
@@ -1028,7 +1089,7 @@ export default function ProductsPage() {
               className="adm-btn adm-btn-secondary adm-btn-sm"
               onClick={() => setBulkRows((p) => [...p, emptyProduct(bulkType)])}
             >
-              <FiPlus /> +1 Row
+              <FiPlus color="#16a34a" /> +1 Row
             </button>
             <button
               type="button"
@@ -1037,7 +1098,7 @@ export default function ProductsPage() {
                 setBulkRows((p) => [...p, ...Array.from({ length: 10 }, () => emptyProduct(bulkType))])
               }
             >
-              <FiPlus /> +10 Rows
+              <FiPlus color="#16a34a" /> +10 Rows
             </button>
             <button
               type="button"
@@ -1045,7 +1106,8 @@ export default function ProductsPage() {
               disabled={bulkUploading}
               onClick={() => setBulkOpen(false)}
             >
-              Cancel
+              <FiX />
+              <span>Cancel</span>
             </button>
             <button
               type="button"
@@ -1126,20 +1188,18 @@ export default function ProductsPage() {
                     setBulkRows((p) => p.map((r, i) => (i === idx ? { ...r, price: e.target.value } : r)))
                   }
                 />
-                <select
-                  className="adm-select"
+                <AdminSelect
+                  size="sm"
+                  placeholder="No category"
                   value={row.category_id}
-                  onChange={(e) =>
-                    setBulkRows((p) => p.map((r, i) => (i === idx ? { ...r, category_id: e.target.value } : r)))
+                  onChange={(val) =>
+                    setBulkRows((p) => p.map((r, i) => (i === idx ? { ...r, category_id: val } : r)))
                   }
-                >
-                  <option value="">No category</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+                  options={[
+                    { value: '', label: 'No category' },
+                    ...categories.map((c) => ({ value: String(c.id), label: c.name })),
+                  ]}
+                />
                 <input
                   className="adm-input"
                   placeholder="SKU"

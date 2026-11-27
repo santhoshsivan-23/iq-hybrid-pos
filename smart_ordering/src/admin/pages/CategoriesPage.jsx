@@ -14,7 +14,7 @@ import {
   FiX,
 } from 'react-icons/fi';
 import { AdminApi } from '../adminApi';
-import { AdminModal, AdminPagination, useAdminFeedback } from '../adminUi';
+import { AdminModal, AdminPagination, AdminSelect, useAdminFeedback } from '../adminUi';
 import './CategoriesPage.css';
 
 export default function CategoriesPage() {
@@ -300,46 +300,52 @@ export default function CategoriesPage() {
         <form onSubmit={handleSave}>
           {formErr ? <div className="adm-alert-error">{formErr}</div> : null}
 
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="cat-form-name">
-              <FiTag /> Category Name *
-            </label>
-            <input
-              id="cat-form-name"
-              className="adm-input"
-              placeholder="e.g. Fast Food, Beverages"
-              value={form.name}
-              onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
-              required
-            />
-          </div>
+          <div className="adm-modal-section" style={{ marginBottom: 0 }}>
+            <div className="adm-modal-section-title">
+              <FiFolder /> Category Details
+            </div>
 
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="cat-form-desc">
-              <FiFileText /> Description
-            </label>
-            <input
-              id="cat-form-desc"
-              className="adm-input"
-              placeholder="Short description for staff"
-              value={form.description}
-              onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))}
-            />
-          </div>
+            <div className="adm-field">
+              <label className="adm-label" htmlFor="cat-form-name">
+                <FiTag /> Category Name *
+              </label>
+              <input
+                id="cat-form-name"
+                className="adm-input"
+                placeholder="e.g. Fast Food, Beverages"
+                value={form.name}
+                onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
+                required
+              />
+            </div>
 
-          <div className="adm-field" style={{ marginBottom: 0 }}>
-            <label className="adm-label" htmlFor="cat-form-status">
-              <FiCheckCircle /> Status
-            </label>
-            <select
-              id="cat-form-status"
-              className="adm-select"
-              value={form.status}
-              onChange={(e) => setForm((p) => ({ ...p, status: e.target.value }))}
-            >
-              <option value="Active">Active</option>
-              <option value="Inactive">Inactive</option>
-            </select>
+            <div className="adm-field">
+              <label className="adm-label" htmlFor="cat-form-desc">
+                <FiFileText /> Description
+              </label>
+              <input
+                id="cat-form-desc"
+                className="adm-input"
+                placeholder="Short description for staff"
+                value={form.description}
+                onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))}
+              />
+            </div>
+
+            <div className="adm-field" style={{ marginBottom: 0 }}>
+              <label className="adm-label" htmlFor="cat-form-status">
+                <FiCheckCircle /> Status
+              </label>
+              <AdminSelect
+                id="cat-form-status"
+                value={form.status}
+                onChange={(val) => setForm((p) => ({ ...p, status: val }))}
+                options={[
+                  { value: 'Active', label: 'Active' },
+                  { value: 'Inactive', label: 'Inactive' },
+                ]}
+              />
+            </div>
           </div>
         </form>
       </AdminModal>

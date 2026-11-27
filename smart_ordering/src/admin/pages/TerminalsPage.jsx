@@ -17,7 +17,7 @@ import {
   FiX,
 } from 'react-icons/fi';
 import { AdminApi } from '../adminApi';
-import { AdminModal, formatDate, useAdminFeedback } from '../adminUi';
+import { AdminModal, AdminSelect, formatDate, useAdminFeedback } from '../adminUi';
 import './TerminalsPage.css';
 
 export default function TerminalsPage() {
@@ -364,75 +364,87 @@ export default function TerminalsPage() {
         <form onSubmit={handleSave}>
           {formErr ? <div className="adm-alert-error">{formErr}</div> : null}
 
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="trm-name"><FiMonitor /> Terminal Name *</label>
-            <input
-              id="trm-name"
-              className="adm-input"
-              placeholder="Front Counter"
-              maxLength={100}
-              value={form.terminal_name}
-              onChange={(e) => setForm((p) => ({ ...p, terminal_name: e.target.value }))}
-              required
-            />
-          </div>
+          <div className="adm-modal-section">
+            <div className="adm-modal-section-title">
+              <FiMonitor /> Terminal Identity
+            </div>
 
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="trm-code"><FiHash /> Terminal Code *</label>
-            <input
-              id="trm-code"
-              className="adm-input"
-              placeholder="POS-01"
-              maxLength={50}
-              value={form.terminal_code}
-              onChange={(e) => setForm((p) => ({ ...p, terminal_code: e.target.value }))}
-              required
-            />
-            <span className="adm-hint">Saved in uppercase. Must be unique within your business.</span>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <div className="adm-field" style={{ marginBottom: 0 }}>
-              <label className="adm-label" htmlFor="trm-type"><FiLayers /> Terminal Type</label>
-              <select
-                id="trm-type"
-                className="adm-select"
-                value={form.terminal_type}
-                onChange={(e) => setForm((p) => ({ ...p, terminal_type: e.target.value }))}
-              >
-                <option value="Sub">Sub Terminal</option>
-                <option value="Primary">Primary Terminal</option>
-              </select>
+            <div className="adm-field">
+              <label className="adm-label" htmlFor="trm-name"><FiMonitor /> Terminal Name *</label>
+              <input
+                id="trm-name"
+                className="adm-input"
+                placeholder="Front Counter"
+                maxLength={100}
+                value={form.terminal_name}
+                onChange={(e) => setForm((p) => ({ ...p, terminal_name: e.target.value }))}
+                required
+              />
             </div>
 
             <div className="adm-field" style={{ marginBottom: 0 }}>
-              <label className="adm-label" htmlFor="trm-status"><FiCheckCircle /> Status</label>
-              <select
-                id="trm-status"
-                className="adm-select"
-                value={form.status}
-                onChange={(e) => setForm((p) => ({ ...p, status: e.target.value }))}
-              >
-                <option value="Active">Active</option>
-                <option value="Inactive">Inactive</option>
-              </select>
+              <label className="adm-label" htmlFor="trm-code"><FiHash /> Terminal Code *</label>
+              <input
+                id="trm-code"
+                className="adm-input"
+                placeholder="POS-01"
+                maxLength={50}
+                value={form.terminal_code}
+                onChange={(e) => setForm((p) => ({ ...p, terminal_code: e.target.value }))}
+                required
+              />
+              <span className="adm-hint">Saved in uppercase. Must be unique within your business.</span>
             </div>
           </div>
 
-          <div style={{ marginTop: 10, fontSize: 12, lineHeight: 1.45 }}>
-            {form.terminal_type === 'Primary' && otherPrimaryExists ? (
-              <span style={{ color: '#b91c1c', fontWeight: 600 }}>
-                A Primary terminal already exists. Change or remove it before assigning another.
-              </span>
-            ) : form.terminal_type === 'Primary' ? (
-              <span style={{ color: '#64748b' }}>
-                Primary handles receipt printing, kitchen printing and live order alerts.
-              </span>
-            ) : (
-              <span style={{ color: '#64748b' }}>
-                Sub terminals create and send orders. Used by extra cashier stations and the Mobile POS.
-              </span>
-            )}
+          <div className="adm-modal-section" style={{ marginBottom: 0 }}>
+            <div className="adm-modal-section-title">
+              <FiLayers /> Role &amp; Status
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label" htmlFor="trm-type"><FiLayers /> Terminal Type</label>
+                <AdminSelect
+                  id="trm-type"
+                  value={form.terminal_type}
+                  onChange={(val) => setForm((p) => ({ ...p, terminal_type: val }))}
+                  options={[
+                    { value: 'Sub', label: 'Sub Terminal' },
+                    { value: 'Primary', label: 'Primary Terminal' },
+                  ]}
+                />
+              </div>
+
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label" htmlFor="trm-status"><FiCheckCircle /> Status</label>
+                <AdminSelect
+                  id="trm-status"
+                  value={form.status}
+                  onChange={(val) => setForm((p) => ({ ...p, status: val }))}
+                  options={[
+                    { value: 'Active', label: 'Active' },
+                    { value: 'Inactive', label: 'Inactive' },
+                  ]}
+                />
+              </div>
+            </div>
+
+            <div style={{ marginTop: 10, fontSize: 12, lineHeight: 1.45 }}>
+              {form.terminal_type === 'Primary' && otherPrimaryExists ? (
+                <span style={{ color: '#b91c1c', fontWeight: 600 }}>
+                  A Primary terminal already exists. Change or remove it before assigning another.
+                </span>
+              ) : form.terminal_type === 'Primary' ? (
+                <span style={{ color: '#6b7280' }}>
+                  Primary handles receipt printing, kitchen printing and live order alerts.
+                </span>
+              ) : (
+                <span style={{ color: '#6b7280' }}>
+                  Sub terminals create and send orders. Used by extra cashier stations and the Mobile POS.
+                </span>
+              )}
+            </div>
           </div>
         </form>
       </AdminModal>

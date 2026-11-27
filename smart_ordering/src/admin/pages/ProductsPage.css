@@ -262,22 +262,27 @@
 
 .prd-type-btn {
   text-align: left;
-  padding: 11px 12px;
-  border: 1.5px solid #e2e8f0;
-  border-radius: 10px;
+  padding: 12px 13px;
+  border: 1.5px solid #e5e7eb;
+  border-radius: 12px;
   background: #ffffff;
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   font-family: inherit;
-  transition: all 0.15s;
+  transition: all 0.16s ease;
+}
+
+.prd-type-btn:hover {
+  border-color: #86efac;
+  background: #f0fdf4;
 }
 
 .prd-type-btn.on {
-  border-color: #20b64b;
-  background: #f0fdf4;
-  box-shadow: 0 0 0 2px rgba(32, 182, 75, 0.15);
+  border-color: #16a34a;
+  background: #dcfce7;
+  box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.14);
 }
 
 .prd-field-grid {
@@ -290,21 +295,22 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
+  padding: 5px 10px;
   border-radius: 999px;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  color: #1d4ed8;
+  background: #dcfce7;
+  border: 1px solid #86efac;
+  color: #15803d;
   font-size: 12px;
   font-weight: 600;
 }
 
 .prd-bulk-row {
-  border: 1px solid #e2e8f0;
+  border: 1px solid #e5e7eb;
   border-radius: 12px;
-  padding: 14px;
+  padding: 15px;
   background: #ffffff;
   margin-bottom: 12px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
 }
 
 .prd-bulk-grid {

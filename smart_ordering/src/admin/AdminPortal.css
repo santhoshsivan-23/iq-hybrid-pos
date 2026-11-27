@@ -25,7 +25,7 @@
 }
 
 .admin-main.sidebar-collapsed {
-  margin-left: 0;
+  margin-left: 78px;
 }
 
 /* Common Header */
@@ -286,7 +286,8 @@
 }
 
 @media (max-width: 860px) {
-  .admin-main {
+  .admin-main,
+  .admin-main.sidebar-collapsed {
     margin-left: 0;
   }
 

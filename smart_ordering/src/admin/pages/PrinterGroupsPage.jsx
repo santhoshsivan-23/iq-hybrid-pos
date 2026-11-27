@@ -15,7 +15,7 @@ import {
   FiX,
 } from 'react-icons/fi';
 import { AdminApi } from '../adminApi';
-import { AdminModal, useAdminFeedback } from '../adminUi';
+import { AdminCheckbox, AdminModal, useAdminFeedback } from '../adminUi';
 import './PrinterGroupsPage.css';
 
 export default function PrinterGroupsPage() {
@@ -423,253 +423,265 @@ export default function PrinterGroupsPage() {
         <form onSubmit={handleSubmit}>
           {formErr ? <div className="adm-alert-error">{formErr}</div> : null}
 
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="pg-name"><FiLayers /> Printer Group Name *</label>
-            <input
-              id="pg-name"
-              className="adm-input"
-              placeholder="e.g. Kitchen Hot Meals, Bar Drinks"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              required
-            />
-          </div>
+          <div className="adm-modal-section">
+            <div className="adm-modal-section-title">
+              <FiLayers /> Group Details &amp; Routing Type
+            </div>
 
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="pg-desc">Description (Optional)</label>
-            <input
-              id="pg-desc"
-              className="adm-input"
-              placeholder="e.g. Routes all appetizers and gravies to kitchen line"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-            />
-          </div>
-
-          <div className="adm-field">
-            <label className="adm-label">Assignment Type *</label>
-            <div className="pg-type-grid">
-              <label
-                className={`pg-type-card ${assignmentType === 'Category' ? 'selected' : ''}`}
-                onClick={() => setAssignmentType('Category')}
-              >
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+              <div className="adm-field">
+                <label className="adm-label" htmlFor="pg-name"><FiLayers /> Printer Group Name *</label>
                 <input
-                  type="radio"
-                  checked={assignmentType === 'Category'}
-                  readOnly
-                  style={{ accentColor: '#22b83e', marginTop: 3 }}
+                  id="pg-name"
+                  className="adm-input"
+                  placeholder="e.g. Kitchen Hot Meals, Bar Drinks"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  required
                 />
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <FiFolder color="#15803d" /> Category
-                  </div>
-                  <div style={{ fontSize: 11.5, color: '#64748b' }}>Print items belonging to chosen categories</div>
-                </div>
-              </label>
+              </div>
 
-              <label
-                className={`pg-type-card ${assignmentType === 'Product' ? 'selected' : ''}`}
-                onClick={() => setAssignmentType('Product')}
-              >
+              <div className="adm-field">
+                <label className="adm-label" htmlFor="pg-desc"><FiSettings /> Description (Optional)</label>
                 <input
-                  type="radio"
-                  checked={assignmentType === 'Product'}
-                  readOnly
-                  style={{ accentColor: '#22b83e', marginTop: 3 }}
+                  id="pg-desc"
+                  className="adm-input"
+                  placeholder="e.g. Routes all appetizers and gravies to kitchen line"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
                 />
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <FiPackage color="#2563eb" /> Product
+              </div>
+            </div>
+
+            <div className="adm-field" style={{ marginBottom: 0 }}>
+              <label className="adm-label"><FiPrinter /> Assignment Type *</label>
+              <div className="pg-type-grid">
+                <label
+                  className={`pg-type-card ${assignmentType === 'Category' ? 'selected' : ''}`}
+                  onClick={() => setAssignmentType('Category')}
+                >
+                  <input
+                    type="radio"
+                    checked={assignmentType === 'Category'}
+                    readOnly
+                    style={{ accentColor: '#16a34a', marginTop: 3 }}
+                  />
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6, color: '#111827' }}>
+                      <FiFolder color="#16a34a" /> Category
+                    </div>
+                    <div style={{ fontSize: 11.5, color: '#6b7280' }}>Print items belonging to chosen categories</div>
                   </div>
-                  <div style={{ fontSize: 11.5, color: '#64748b' }}>Print specific individual products</div>
-                </div>
-              </label>
+                </label>
+
+                <label
+                  className={`pg-type-card ${assignmentType === 'Product' ? 'selected' : ''}`}
+                  onClick={() => setAssignmentType('Product')}
+                >
+                  <input
+                    type="radio"
+                    checked={assignmentType === 'Product'}
+                    readOnly
+                    style={{ accentColor: '#16a34a', marginTop: 3 }}
+                  />
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6, color: '#111827' }}>
+                      <FiPackage color="#16a34a" /> Product
+                    </div>
+                    <div style={{ fontSize: 11.5, color: '#6b7280' }}>Print specific individual products</div>
+                  </div>
+                </label>
+              </div>
             </div>
           </div>
 
-          {assignmentType === 'Category' ? (
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <label className="adm-label" style={{ margin: 0 }}>Select Categories</label>
-                <span style={{ fontSize: 12, color: '#64748b', fontWeight: 600 }}>
-                  {selectedCatIds.length} selected
-                </span>
-              </div>
+          <div className="adm-modal-section" style={{ marginBottom: 0 }}>
+            {assignmentType === 'Category' ? (
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label className="adm-label" style={{ margin: 0 }}><FiFolder /> Select Categories</label>
+                  <span className="adm-badge adm-badge-green">
+                    {selectedCatIds.length} selected
+                  </span>
+                </div>
 
-              <div className="pg-picker-box">
-                <div className="pg-picker-toolbar">
-                  <input
-                    className="adm-input"
-                    style={{ height: 32, fontSize: 12.5, padding: '4px 10px' }}
-                    placeholder="Search categories…"
-                    value={catSearch}
-                    onChange={(e) => setCatSearch(e.target.value)}
-                  />
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button
-                      type="button"
-                      className="adm-btn adm-btn-secondary adm-btn-sm"
-                      onClick={() => setSelectedCatIds(filteredCats.map((c) => c.id))}
-                    >
-                      Select All
-                    </button>
-                    <button
-                      type="button"
-                      className="adm-btn adm-btn-secondary adm-btn-sm"
-                      onClick={() => setSelectedCatIds([])}
-                    >
-                      Clear
-                    </button>
+                <div className="pg-picker-box">
+                  <div className="pg-picker-toolbar">
+                    <input
+                      className="adm-input"
+                      style={{ height: 32, fontSize: 12.5, padding: '4px 10px' }}
+                      placeholder="Search categories…"
+                      value={catSearch}
+                      onChange={(e) => setCatSearch(e.target.value)}
+                    />
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="adm-btn adm-btn-secondary adm-btn-sm"
+                        onClick={() => setSelectedCatIds(filteredCats.map((c) => c.id))}
+                      >
+                        Select All
+                      </button>
+                      <button
+                        type="button"
+                        className="adm-btn adm-btn-secondary adm-btn-sm"
+                        onClick={() => setSelectedCatIds([])}
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="pg-picker-list">
+                    {filteredCats.map((c) => {
+                      const checked = selectedCatIds.includes(c.id);
+                      const toggleCat = () =>
+                        setSelectedCatIds((p) => (p.includes(c.id) ? p.filter((x) => x !== c.id) : [...p, c.id]));
+                      return (
+                        <div
+                          key={c.id}
+                          className={`pg-picker-item ${checked ? 'checked' : ''}`}
+                          onClick={toggleCat}
+                        >
+                          <div onClick={(e) => e.stopPropagation()} style={{ flex: 1 }}>
+                            <AdminCheckbox
+                              checked={checked}
+                              onChange={toggleCat}
+                              label={c.name}
+                            />
+                          </div>
+                          {c.status === 'Inactive' ? <span className="adm-badge adm-badge-gray">Inactive</span> : null}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
 
-                <div className="pg-picker-list">
-                  {filteredCats.map((c) => {
-                    const checked = selectedCatIds.includes(c.id);
+                <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {selectedCatIds.map((id) => {
+                    const nm = categories.find((c) => c.id === id)?.name || `Category #${id}`;
                     return (
-                      <div
-                        key={c.id}
-                        className={`pg-picker-item ${checked ? 'checked' : ''}`}
-                        onClick={() =>
-                          setSelectedCatIds((p) => (p.includes(c.id) ? p.filter((x) => x !== c.id) : [...p, c.id]))
-                        }
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          readOnly
-                          style={{ width: 16, height: 16, accentColor: '#22b83e' }}
+                      <span key={id} className="pg-tag-pill">
+                        <span>{nm}</span>
+                        <FiX
+                          size={13}
+                          style={{ cursor: 'pointer' }}
+                          onClick={() => setSelectedCatIds((p) => p.filter((x) => x !== id))}
                         />
-                        <span style={{ flex: 1, fontWeight: 600 }}>{c.name}</span>
-                        {c.status === 'Inactive' ? <span className="adm-badge adm-badge-gray">Inactive</span> : null}
-                      </div>
+                      </span>
                     );
                   })}
                 </div>
               </div>
+            ) : (
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label className="adm-label" style={{ margin: 0 }}><FiPackage /> Select Individual Products</label>
+                  <span className="adm-badge adm-badge-green">
+                    {selectedProdIds.length} selected
+                  </span>
+                </div>
 
-              <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                {selectedCatIds.map((id) => {
-                  const nm = categories.find((c) => c.id === id)?.name || `Category #${id}`;
-                  return (
-                    <span key={id} className="pg-tag-pill">
-                      <span>{nm}</span>
-                      <FiX
-                        size={13}
-                        style={{ cursor: 'pointer' }}
-                        onClick={() => setSelectedCatIds((p) => p.filter((x) => x !== id))}
-                      />
-                    </span>
-                  );
-                })}
-              </div>
-            </div>
-          ) : (
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <label className="adm-label" style={{ margin: 0 }}>Select Individual Products</label>
-                <span style={{ fontSize: 12, color: '#64748b', fontWeight: 600 }}>
-                  {selectedProdIds.length} selected
-                </span>
-              </div>
+                <div className="pg-picker-box">
+                  <div className="pg-picker-toolbar">
+                    <input
+                      className="adm-input"
+                      style={{ height: 32, fontSize: 12.5, padding: '4px 10px' }}
+                      placeholder="Search products by name or category…"
+                      value={prodSearch}
+                      onChange={(e) => setProdSearch(e.target.value)}
+                    />
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="adm-btn adm-btn-secondary adm-btn-sm"
+                        onClick={() => setSelectedProdIds(filteredProds.map((p) => p.id))}
+                      >
+                        Select All
+                      </button>
+                      <button
+                        type="button"
+                        className="adm-btn adm-btn-secondary adm-btn-sm"
+                        onClick={() => setSelectedProdIds([])}
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
 
-              <div className="pg-picker-box">
-                <div className="pg-picker-toolbar">
-                  <input
-                    className="adm-input"
-                    style={{ height: 32, fontSize: 12.5, padding: '4px 10px' }}
-                    placeholder="Search products by name or category…"
-                    value={prodSearch}
-                    onChange={(e) => setProdSearch(e.target.value)}
-                  />
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button
-                      type="button"
-                      className="adm-btn adm-btn-secondary adm-btn-sm"
-                      onClick={() => setSelectedProdIds(filteredProds.map((p) => p.id))}
-                    >
-                      Select All
-                    </button>
-                    <button
-                      type="button"
-                      className="adm-btn adm-btn-secondary adm-btn-sm"
-                      onClick={() => setSelectedProdIds([])}
-                    >
-                      Clear
-                    </button>
+                  <div className="pg-picker-list">
+                    {filteredProds.map((p) => {
+                      const checked = selectedProdIds.includes(p.id);
+                      const toggleProd = () =>
+                        setSelectedProdIds((prev) =>
+                          prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id],
+                        );
+                      return (
+                        <div
+                          key={p.id}
+                          className={`pg-picker-item ${checked ? 'checked' : ''}`}
+                          onClick={toggleProd}
+                        >
+                          <div onClick={(e) => e.stopPropagation()} style={{ flex: 1 }}>
+                            <AdminCheckbox
+                              checked={checked}
+                              onChange={toggleProd}
+                              label={
+                                <span>
+                                  {p.name}{' '}
+                                  {p.category_name ? (
+                                    <span style={{ fontSize: 11, color: '#6b7280' }}>({p.category_name})</span>
+                                  ) : null}
+                                </span>
+                              }
+                            />
+                          </div>
+                          <span style={{ fontSize: 12, color: '#6b7280', fontWeight: 600 }}>
+                            ₹{(parseFloat(p.price) || 0).toFixed(2)}
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
 
-                <div className="pg-picker-list">
-                  {filteredProds.map((p) => {
-                    const checked = selectedProdIds.includes(p.id);
+                <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {selectedProdIds.map((id) => {
+                    const nm = products.find((p) => p.id === id)?.name || `Product #${id}`;
                     return (
-                      <div
-                        key={p.id}
-                        className={`pg-picker-item ${checked ? 'checked' : ''}`}
-                        onClick={() =>
-                          setSelectedProdIds((prev) =>
-                            prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id],
-                          )
-                        }
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          readOnly
-                          style={{ width: 16, height: 16, accentColor: '#22b83e' }}
+                      <span key={id} className="pg-tag-pill">
+                        <span>{nm}</span>
+                        <FiX
+                          size={13}
+                          style={{ cursor: 'pointer' }}
+                          onClick={() => setSelectedProdIds((p) => p.filter((x) => x !== id))}
                         />
-                        <span style={{ flex: 1, fontWeight: 600 }}>
-                          {p.name}{' '}
-                          {p.category_name ? (
-                            <span style={{ fontSize: 11, color: '#64748b' }}>({p.category_name})</span>
-                          ) : null}
-                        </span>
-                        <span style={{ fontSize: 12, color: '#64748b' }}>
-                          ₹{(parseFloat(p.price) || 0).toFixed(2)}
-                        </span>
-                      </div>
+                      </span>
                     );
                   })}
                 </div>
               </div>
+            )}
 
-              <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                {selectedProdIds.map((id) => {
-                  const nm = products.find((p) => p.id === id)?.name || `Product #${id}`;
-                  return (
-                    <span key={id} className="pg-tag-pill">
-                      <span>{nm}</span>
-                      <FiX
-                        size={13}
-                        style={{ cursor: 'pointer' }}
-                        onClick={() => setSelectedProdIds((p) => p.filter((x) => x !== id))}
-                      />
-                    </span>
-                  );
-                })}
-              </div>
+            <div
+              style={{
+                marginTop: 12,
+                padding: '9px 12px',
+                background: '#f0fdf4',
+                border: '1px solid #bbf7d0',
+                borderRadius: 9,
+                fontSize: 12,
+                color: '#166534',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+              }}
+            >
+              <FiInfo color="#16a34a" style={{ flexShrink: 0 }} />
+              <span>
+                <strong>Default Printing:</strong> When nothing is selected, the printer prints all applicable products.
+              </span>
             </div>
-          )}
-
-          <div
-            style={{
-              marginTop: 12,
-              padding: '9px 12px',
-              background: '#fffbeb',
-              border: '1px solid #fef3c7',
-              borderRadius: 9,
-              fontSize: 12,
-              color: '#92400e',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-            }}
-          >
-            <FiInfo />
-            <span>
-              <strong>Default Printing:</strong> When nothing is selected, the printer prints all applicable products.
-            </span>
           </div>
         </form>
       </AdminModal>

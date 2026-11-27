@@ -19,7 +19,7 @@ import {
   FiXCircle,
 } from 'react-icons/fi';
 import { AdminApi } from '../adminApi';
-import { AdminModal, AdminPagination, formatDate, useAdminFeedback } from '../adminUi';
+import { AdminModal, AdminPagination, AdminSelect, formatDate, useAdminFeedback } from '../adminUi';
 import './UsersPage.css';
 
 export default function UsersPage({ user: currentUser }) {
@@ -384,64 +384,76 @@ export default function UsersPage({ user: currentUser }) {
         <form onSubmit={handleSave}>
           {formErr ? <div className="adm-alert-error">{formErr}</div> : null}
 
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="usr-username"><FiUser /> Username *</label>
-            <input
-              id="usr-username"
-              className="adm-input"
-              placeholder="waiter01"
-              autoComplete="off"
-              value={form.username}
-              onChange={(e) => setForm((p) => ({ ...p, username: e.target.value }))}
-              required
-            />
+          <div className="adm-modal-section">
+            <div className="adm-modal-section-title">
+              <FiUser /> Account Details
+            </div>
+
+            <div className="adm-field">
+              <label className="adm-label" htmlFor="usr-username"><FiUser /> Username *</label>
+              <input
+                id="usr-username"
+                className="adm-input"
+                placeholder="waiter01"
+                autoComplete="off"
+                value={form.username}
+                onChange={(e) => setForm((p) => ({ ...p, username: e.target.value }))}
+                required
+              />
+            </div>
+
+            <div className="adm-field" style={{ marginBottom: 0 }}>
+              <label className="adm-label" htmlFor="usr-email"><FiMail /> Email Address *</label>
+              <input
+                id="usr-email"
+                className="adm-input"
+                type="email"
+                placeholder="waiter01@business.com"
+                autoComplete="off"
+                value={form.email}
+                onChange={(e) => setForm((p) => ({ ...p, email: e.target.value }))}
+                required
+              />
+            </div>
           </div>
 
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="usr-email"><FiMail /> Email Address *</label>
-            <input
-              id="usr-email"
-              className="adm-input"
-              type="email"
-              placeholder="waiter01@business.com"
-              autoComplete="off"
-              value={form.email}
-              onChange={(e) => setForm((p) => ({ ...p, email: e.target.value }))}
-              required
-            />
-          </div>
+          <div className="adm-modal-section" style={{ marginBottom: 0 }}>
+            <div className="adm-modal-section-title">
+              <FiLock /> Credentials &amp; Access
+            </div>
 
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="usr-pass">
-              <FiLock /> Password {editingId ? '' : '*'}
-            </label>
-            <input
-              id="usr-pass"
-              className="adm-input"
-              type="password"
-              placeholder={editingId ? 'Leave blank to keep current password' : 'At least 8 characters'}
-              autoComplete="new-password"
-              value={form.password}
-              onChange={(e) => setForm((p) => ({ ...p, password: e.target.value }))}
-            />
-            <span className="adm-hint">
-              {editingId
-                ? 'Leave blank to keep the current password, or type a new one to reset it.'
-                : 'Minimum 8 characters, with at least one letter and one number.'}
-            </span>
-          </div>
+            <div className="adm-field">
+              <label className="adm-label" htmlFor="usr-pass">
+                <FiLock /> Password {editingId ? '' : '*'}
+              </label>
+              <input
+                id="usr-pass"
+                className="adm-input"
+                type="password"
+                placeholder={editingId ? 'Leave blank to keep current password' : 'At least 8 characters'}
+                autoComplete="new-password"
+                value={form.password}
+                onChange={(e) => setForm((p) => ({ ...p, password: e.target.value }))}
+              />
+              <span className="adm-hint">
+                {editingId
+                  ? 'Leave blank to keep the current password, or type a new one to reset it.'
+                  : 'Minimum 8 characters, with at least one letter and one number.'}
+              </span>
+            </div>
 
-          <div className="adm-field" style={{ marginBottom: 0 }}>
-            <label className="adm-label" htmlFor="usr-status"><FiCheckCircle /> Status</label>
-            <select
-              id="usr-status"
-              className="adm-select"
-              value={form.status}
-              onChange={(e) => setForm((p) => ({ ...p, status: e.target.value }))}
-            >
-              <option value="Active">Active — can sign in</option>
-              <option value="Inactive">Inactive — sign-in blocked</option>
-            </select>
+            <div className="adm-field" style={{ marginBottom: 0 }}>
+              <label className="adm-label" htmlFor="usr-status"><FiCheckCircle /> Status</label>
+              <AdminSelect
+                id="usr-status"
+                value={form.status}
+                onChange={(val) => setForm((p) => ({ ...p, status: val }))}
+                options={[
+                  { value: 'Active', label: 'Active — can sign in' },
+                  { value: 'Inactive', label: 'Inactive — sign-in blocked' },
+                ]}
+              />
+            </div>
           </div>
         </form>
       </AdminModal>

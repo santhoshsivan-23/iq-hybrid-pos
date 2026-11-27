@@ -5,6 +5,7 @@ import {
   FiClock,
   FiDollarSign,
   FiEdit2,
+  FiHash,
   FiInfo,
   FiLayers,
   FiPauseCircle,
@@ -16,10 +17,11 @@ import {
   FiShoppingBag,
   FiTag,
   FiTrash2,
+  FiX,
   FiZap,
 } from 'react-icons/fi';
 import { AdminApi } from '../adminApi';
-import { AdminDatePicker, AdminModal, useAdminFeedback } from '../adminUi';
+import { AdminDatePicker, AdminModal, AdminSelect, useAdminFeedback } from '../adminUi';
 import './CouponsPage.css';
 
 function pad2(n) {
@@ -571,7 +573,8 @@ export default function CouponsPage() {
         footer={
           <>
             <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setModalOpen(false)}>
-              Cancel
+              <FiX />
+              <span>Cancel</span>
             </button>
             <button type="button" className="adm-btn adm-btn-primary" disabled={saving} onClick={handleSave}>
               <FiSave />
@@ -583,177 +586,189 @@ export default function CouponsPage() {
         <form onSubmit={handleSave}>
           {formErr ? <div className="adm-alert-error">{formErr}</div> : null}
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <div className="adm-field">
-              <label className="adm-label" htmlFor="cpn-name">
-                <FiTag /> Coupon Name *
-              </label>
-              <input
-                id="cpn-name"
-                className="adm-input"
-                placeholder="e.g. Diwali Discount"
-                value={form.coupon_name}
-                onChange={(e) => setForm((p) => ({ ...p, coupon_name: e.target.value }))}
-                required
-              />
+          <div className="adm-modal-section">
+            <div className="adm-modal-section-title">
+              <FiTag /> Coupon Identity &amp; Type
             </div>
 
-            <div className="adm-field">
-              <label className="adm-label" htmlFor="cpn-code">
-                <FiTag /> Coupon Code *
-              </label>
-              <div style={{ display: 'flex', gap: 8 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+              <div className="adm-field">
+                <label className="adm-label" htmlFor="cpn-name">
+                  <FiTag /> Coupon Name *
+                </label>
                 <input
-                  id="cpn-code"
+                  id="cpn-name"
                   className="adm-input"
-                  style={{ fontFamily: 'monospace', fontWeight: 700 }}
-                  placeholder="DIWALI-2026"
-                  value={form.coupon_code}
-                  onChange={(e) =>
-                    setForm((p) => ({
-                      ...p,
-                      coupon_code: e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''),
-                    }))
-                  }
+                  placeholder="e.g. Diwali Discount"
+                  value={form.coupon_name}
+                  onChange={(e) => setForm((p) => ({ ...p, coupon_name: e.target.value }))}
                   required
                 />
-                <button type="button" className="adm-btn adm-btn-secondary adm-btn-sm" onClick={generateCode}>
-                  <FiRefreshCw /> Auto
-                </button>
+              </div>
+
+              <div className="adm-field">
+                <label className="adm-label" htmlFor="cpn-code">
+                  <FiHash /> Coupon Code *
+                </label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    id="cpn-code"
+                    className="adm-input"
+                    style={{ fontFamily: 'monospace', fontWeight: 700 }}
+                    placeholder="DIWALI-2026"
+                    value={form.coupon_code}
+                    onChange={(e) =>
+                      setForm((p) => ({
+                        ...p,
+                        coupon_code: e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''),
+                      }))
+                    }
+                    required
+                  />
+                  <button type="button" className="adm-btn adm-btn-secondary adm-btn-sm" onClick={generateCode}>
+                    <FiRefreshCw color="#16a34a" /> Auto
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <div className="adm-field">
-              <label className="adm-label" htmlFor="cpn-type">
-                <FiLayers /> Coupon Type *
-              </label>
-              <select
-                id="cpn-type"
-                className="adm-select"
-                value={form.coupon_type}
-                onChange={(e) => setForm((p) => ({ ...p, coupon_type: e.target.value }))}
-              >
-                <option value="Discount">Discount (Before GST)</option>
-                <option value="Promo Code">Promo Code (After GST)</option>
-                <option value="Voucher">Voucher (After GST)</option>
-              </select>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label" htmlFor="cpn-type">
+                  <FiLayers /> Coupon Type *
+                </label>
+                <AdminSelect
+                  id="cpn-type"
+                  value={form.coupon_type}
+                  onChange={(val) => setForm((p) => ({ ...p, coupon_type: val }))}
+                  options={[
+                    { value: 'Discount', label: 'Discount (Before GST)' },
+                    { value: 'Promo Code', label: 'Promo Code (After GST)' },
+                    { value: 'Voucher', label: 'Voucher (After GST)' },
+                  ]}
+                />
+              </div>
+
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label" htmlFor="cpn-status">
+                  <FiZap /> Status
+                </label>
+                <AdminSelect
+                  id="cpn-status"
+                  value={form.status}
+                  onChange={(val) => setForm((p) => ({ ...p, status: val }))}
+                  options={[
+                    { value: 'Active', label: 'Active' },
+                    { value: 'Inactive', label: 'Inactive' },
+                  ]}
+                />
+              </div>
             </div>
 
-            <div className="adm-field">
-              <label className="adm-label" htmlFor="cpn-status">
-                <FiZap /> Status
-              </label>
-              <select
-                id="cpn-status"
-                className="adm-select"
-                value={form.status}
-                onChange={(e) => setForm((p) => ({ ...p, status: e.target.value }))}
-              >
-                <option value="Active">Active</option>
-                <option value="Inactive">Inactive</option>
-              </select>
-            </div>
-          </div>
-
-          <div className={`cpn-gst-hint ${form.coupon_type === 'Discount' ? '' : 'after-gst'}`}>
-            <FiInfo style={{ marginTop: 2, flexShrink: 0 }} />
-            <span>
-              {form.coupon_type === 'Discount' ? (
-                <>
-                  <strong>Deduct Before GST:</strong> Coupon amount is deducted from Subtotal first, and GST is
-                  calculated on the remaining taxable subtotal.
-                </>
-              ) : (
-                <>
-                  <strong>Deduct After GST:</strong> GST is calculated on Subtotal first, and this{' '}
-                  {form.coupon_type} is deducted from the total including GST.
-                </>
-              )}
-            </span>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 14 }}>
-            <div className="adm-field">
-              <label className="adm-label" htmlFor="cpn-disc-type">
-                <FiPercent /> Discount Format
-              </label>
-              <select
-                id="cpn-disc-type"
-                className="adm-select"
-                value={form.discount_type}
-                onChange={(e) => setForm((p) => ({ ...p, discount_type: e.target.value }))}
-              >
-                <option value="fixed">Fixed Amount (₹)</option>
-                <option value="percentage">Percentage (%)</option>
-              </select>
-            </div>
-
-            <div className="adm-field">
-              <label className="adm-label" htmlFor="cpn-disc-val">
-                <FiDollarSign />{' '}
-                {form.discount_type === 'percentage' ? 'Discount Percentage (%) *' : 'Discount Value (₹) *'}
-              </label>
-              <input
-                id="cpn-disc-val"
-                className="adm-input"
-                type="number"
-                step="0.01"
-                min="0.01"
-                max={form.discount_type === 'percentage' ? '100' : undefined}
-                placeholder={form.discount_type === 'percentage' ? '15' : '100.00'}
-                value={form.discount_value}
-                onChange={(e) => setForm((p) => ({ ...p, discount_value: e.target.value }))}
-                required
-              />
+            <div className={`cpn-gst-hint ${form.coupon_type === 'Discount' ? '' : 'after-gst'}`} style={{ marginTop: 12 }}>
+              <FiInfo style={{ marginTop: 2, flexShrink: 0 }} />
+              <span>
+                {form.coupon_type === 'Discount' ? (
+                  <>
+                    <strong>Deduct Before GST:</strong> Coupon amount is deducted from Subtotal first, and GST is
+                    calculated on the remaining taxable subtotal.
+                  </>
+                ) : (
+                  <>
+                    <strong>Deduct After GST:</strong> GST is calculated on Subtotal first, and this{' '}
+                    {form.coupon_type} is deducted from the total including GST.
+                  </>
+                )}
+              </span>
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
-            <div className="adm-field">
-              <label className="adm-label" htmlFor="cpn-min-spend">
-                <FiShoppingBag /> Min Purchase (₹)
-              </label>
-              <input
-                id="cpn-min-spend"
-                className="adm-input"
-                type="number"
-                step="0.01"
-                min="0"
-                value={form.min_purchase_amount}
-                onChange={(e) => setForm((p) => ({ ...p, min_purchase_amount: e.target.value }))}
-              />
+          <div className="adm-modal-section">
+            <div className="adm-modal-section-title">
+              <FiPercent /> Discount Value &amp; Order Conditions
             </div>
 
-            <div className="adm-field">
-              <label className="adm-label" htmlFor="cpn-min-qty">
-                Min Item Qty
-              </label>
-              <input
-                id="cpn-min-qty"
-                className="adm-input"
-                type="number"
-                min="1"
-                step="1"
-                value={form.min_quantity}
-                onChange={(e) => setForm((p) => ({ ...p, min_quantity: e.target.value }))}
-              />
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+              <div className="adm-field">
+                <label className="adm-label" htmlFor="cpn-disc-type">
+                  <FiPercent /> Discount Format
+                </label>
+                <AdminSelect
+                  id="cpn-disc-type"
+                  value={form.discount_type}
+                  onChange={(val) => setForm((p) => ({ ...p, discount_type: val }))}
+                  options={[
+                    { value: 'fixed', label: 'Fixed Amount (₹)' },
+                    { value: 'percentage', label: 'Percentage (%)' },
+                  ]}
+                />
+              </div>
+
+              <div className="adm-field">
+                <label className="adm-label" htmlFor="cpn-disc-val">
+                  <FiDollarSign />{' '}
+                  {form.discount_type === 'percentage' ? 'Discount Percentage (%) *' : 'Discount Value (₹) *'}
+                </label>
+                <input
+                  id="cpn-disc-val"
+                  className="adm-input"
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  max={form.discount_type === 'percentage' ? '100' : undefined}
+                  placeholder={form.discount_type === 'percentage' ? '15' : '100.00'}
+                  value={form.discount_value}
+                  onChange={(e) => setForm((p) => ({ ...p, discount_value: e.target.value }))}
+                  required
+                />
+              </div>
             </div>
 
-            <div className="adm-field">
-              <label className="adm-label" htmlFor="cpn-total-qty">
-                Redemption Limit *
-              </label>
-              <input
-                id="cpn-total-qty"
-                className="adm-input"
-                type="number"
-                min={editingCoupon ? Math.max(1, parseInt(editingCoupon.redeemed_quantity, 10) || 0) : 1}
-                step="1"
-                value={form.total_quantity}
-                onChange={(e) => setForm((p) => ({ ...p, total_quantity: e.target.value }))}
-              />
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12 }}>
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label" htmlFor="cpn-min-spend">
+                  <FiShoppingBag /> Min Purchase (₹)
+                </label>
+                <input
+                  id="cpn-min-spend"
+                  className="adm-input"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={form.min_purchase_amount}
+                  onChange={(e) => setForm((p) => ({ ...p, min_purchase_amount: e.target.value }))}
+                />
+              </div>
+
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label" htmlFor="cpn-min-qty">
+                  <FiLayers /> Min Item Qty
+                </label>
+                <input
+                  id="cpn-min-qty"
+                  className="adm-input"
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={form.min_quantity}
+                  onChange={(e) => setForm((p) => ({ ...p, min_quantity: e.target.value }))}
+                />
+              </div>
+
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label" htmlFor="cpn-total-qty">
+                  <FiHash /> Redemption Limit *
+                </label>
+                <input
+                  id="cpn-total-qty"
+                  className="adm-input"
+                  type="number"
+                  min={editingCoupon ? Math.max(1, parseInt(editingCoupon.redeemed_quantity, 10) || 0) : 1}
+                  step="1"
+                  value={form.total_quantity}
+                  onChange={(e) => setForm((p) => ({ ...p, total_quantity: e.target.value }))}
+                />
+              </div>
             </div>
           </div>
 

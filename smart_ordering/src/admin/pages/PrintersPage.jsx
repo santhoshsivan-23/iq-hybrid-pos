@@ -24,7 +24,7 @@ import {
 } from 'react-icons/fi';
 import { MdKitchen } from 'react-icons/md';
 import { AdminApi } from '../adminApi';
-import { AdminModal, useAdminFeedback } from '../adminUi';
+import { AdminCheckbox, AdminModal, AdminSelect, AdminSwitch, useAdminFeedback } from '../adminUi';
 import './PrintersPage.css';
 
 const EMPTY_FORM = {
@@ -513,203 +513,222 @@ export default function PrintersPage({ businessId }) {
         <form onSubmit={handleSubmit}>
           {formErr ? <div className="adm-alert-error">{formErr}</div> : null}
 
-          <div className="prn-section-divider">
-            <FiWifi /> Device &amp; Connection Details
-          </div>
-
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="prn-name">
-              <FiPrinter /> Printer Name *
-            </label>
-            <input
-              id="prn-name"
-              className="adm-input"
-              placeholder="e.g. Counter Bill Printer, Kitchen Hot Line"
-              value={form.printer_name}
-              onChange={(e) => setForm((p) => ({ ...p, printer_name: e.target.value }))}
-              required
-            />
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <div className="adm-field">
-              <label className="adm-label" htmlFor="prn-conn">Connection Type *</label>
-              <select
-                id="prn-conn"
-                className="adm-select"
-                value={form.connection_type}
-                onChange={(e) => setForm((p) => ({ ...p, connection_type: e.target.value }))}
-              >
-                <option value="lan">LAN (Ethernet)</option>
-                <option value="wifi">Wi-Fi</option>
-                <option value="usb">USB</option>
-                <option value="bluetooth">Bluetooth</option>
-              </select>
+          <div className="adm-modal-section">
+            <div className="adm-modal-section-title">
+              <FiWifi /> Device &amp; Connection Details
             </div>
 
             <div className="adm-field">
-              <label className="adm-label" htmlFor="prn-paper">Paper Width *</label>
-              <select
-                id="prn-paper"
-                className="adm-select"
-                value={form.paper_size}
-                onChange={(e) => setForm((p) => ({ ...p, paper_size: e.target.value }))}
-              >
-                <option value="mm80">80mm (Standard Thermal Roll)</option>
-                <option value="mm58">58mm (Compact Roll)</option>
-              </select>
+              <label className="adm-label" htmlFor="prn-name">
+                <FiPrinter /> Printer Name *
+              </label>
+              <input
+                id="prn-name"
+                className="adm-input"
+                placeholder="e.g. Counter Bill Printer, Kitchen Hot Line"
+                value={form.printer_name}
+                onChange={(e) => setForm((p) => ({ ...p, printer_name: e.target.value }))}
+                required
+              />
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="adm-field" style={{ marginBottom: isNetworkConn ? 14 : 0 }}>
+                <label className="adm-label" htmlFor="prn-conn"><FiWifi /> Connection Type *</label>
+                <AdminSelect
+                  id="prn-conn"
+                  value={form.connection_type}
+                  onChange={(val) => setForm((p) => ({ ...p, connection_type: val }))}
+                  options={[
+                    { value: 'lan', label: 'LAN (Ethernet)' },
+                    { value: 'wifi', label: 'Wi-Fi' },
+                    { value: 'usb', label: 'USB' },
+                    { value: 'bluetooth', label: 'Bluetooth' },
+                  ]}
+                />
+              </div>
+
+              <div className="adm-field" style={{ marginBottom: isNetworkConn ? 14 : 0 }}>
+                <label className="adm-label" htmlFor="prn-paper"><FiFileText /> Paper Width *</label>
+                <AdminSelect
+                  id="prn-paper"
+                  value={form.paper_size}
+                  onChange={(val) => setForm((p) => ({ ...p, paper_size: val }))}
+                  options={[
+                    { value: 'mm80', label: '80mm (Standard Thermal Roll)' },
+                    { value: 'mm58', label: '58mm (Compact Roll)' },
+                  ]}
+                />
+              </div>
+            </div>
+
+            {isNetworkConn && (
+              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 12 }}>
+                <div className="adm-field" style={{ marginBottom: 0 }}>
+                  <label className="adm-label" htmlFor="prn-ip"><FiGlobe /> IP Address *</label>
+                  <input
+                    id="prn-ip"
+                    className="adm-input"
+                    placeholder="e.g. 192.168.1.51"
+                    value={form.ip_address}
+                    onChange={(e) => setForm((p) => ({ ...p, ip_address: e.target.value }))}
+                  />
+                </div>
+
+                <div className="adm-field" style={{ marginBottom: 0 }}>
+                  <label className="adm-label" htmlFor="prn-port"><FiHash /> Port</label>
+                  <input
+                    id="prn-port"
+                    className="adm-input"
+                    type="number"
+                    min="1"
+                    max="65535"
+                    value={form.port}
+                    onChange={(e) => setForm((p) => ({ ...p, port: e.target.value }))}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="adm-modal-section">
+            <div className="adm-modal-section-title">
+              <FiLayers /> Printer Group Selection
+            </div>
+
+            <div className="adm-field" style={{ marginBottom: 0 }}>
+              <label className="adm-label" htmlFor="prn-group"><FiFolder /> Assigned Printer Group</label>
+              <AdminSelect
+                id="prn-group"
+                value={form.printer_group_id ? String(form.printer_group_id) : ''}
+                onChange={(val) => setForm((p) => ({ ...p, printer_group_id: val }))}
+                options={[
+                  { value: '', label: 'None (Prints All Items / Default)' },
+                  ...groups.map((g) => ({
+                    value: String(g.id),
+                    label: `${g.name}${g.assignment_type ? ` (${g.assignment_type} Based)` : ''}`,
+                  })),
+                ]}
+              />
             </div>
           </div>
 
-          {isNetworkConn && (
-            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 12 }}>
+          <div className="adm-modal-section">
+            <div className="adm-modal-section-title">
+              <FiCheckSquare /> Printing Capabilities &amp; Roles
+            </div>
+
+            <div style={{ marginBottom: 10 }}>
+              <AdminSwitch
+                id="prn-enabled-toggle"
+                checked={Boolean(form.is_enabled)}
+                activeText="Enabled"
+                inactiveText="Disabled"
+                label="Enable Printer"
+                description="Printer is active and ready to process print jobs."
+                onChange={(checked) => setForm((p) => ({ ...p, is_enabled: checked }))}
+              />
+            </div>
+
+            {[
+              { key: 'is_default', title: 'Set as Default / Primary Printer', desc: 'Acts as the primary fallback printer.' },
+              { key: 'order_receipt_enabled', title: 'Customer Bill Receipts', desc: 'Print sales & bill receipts.' },
+              { key: 'kitchen_receipt_enabled', title: 'Kitchen Orders (KOT)', desc: 'Print kitchen order tickets.' },
+              { key: 'print_reports', title: 'Daily Reports & Shift Summaries', desc: 'Print Z-reports & shift closes.' },
+            ].map((chk, idx, arr) => (
+              <div
+                key={chk.key}
+                className={`prn-check-card ${form[chk.key] ? 'checked' : ''}`}
+                style={idx === arr.length - 1 ? { marginBottom: 0 } : undefined}
+              >
+                <AdminCheckbox
+                  checked={Boolean(form[chk.key])}
+                  onChange={(checked) => setForm((p) => ({ ...p, [chk.key]: checked }))}
+                  label={chk.title}
+                  description={chk.desc}
+                  style={{ width: '100%' }}
+                />
+              </div>
+            ))}
+          </div>
+
+          <div className="adm-modal-section" style={{ marginBottom: 0 }}>
+            <div className="adm-modal-section-title">
+              <FiFileText /> Receipt Header Customization (Optional)
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
               <div className="adm-field">
-                <label className="adm-label" htmlFor="prn-ip"><FiGlobe /> IP Address *</label>
+                <label className="adm-label"><FiPrinter /> Receipt Business Name</label>
                 <input
-                  id="prn-ip"
                   className="adm-input"
-                  placeholder="e.g. 192.168.1.51"
-                  value={form.ip_address}
-                  onChange={(e) => setForm((p) => ({ ...p, ip_address: e.target.value }))}
+                  placeholder="Default business name"
+                  value={form.business_name}
+                  onChange={(e) => setForm((p) => ({ ...p, business_name: e.target.value }))}
                 />
               </div>
 
               <div className="adm-field">
-                <label className="adm-label" htmlFor="prn-port"><FiHash /> Port</label>
+                <label className="adm-label"><FiPhone /> Receipt Contact Phone</label>
                 <input
-                  id="prn-port"
                   className="adm-input"
-                  type="number"
-                  min="1"
-                  max="65535"
-                  value={form.port}
-                  onChange={(e) => setForm((p) => ({ ...p, port: e.target.value }))}
+                  placeholder="e.g. +91 9876543210"
+                  value={form.phone_number}
+                  onChange={(e) => setForm((p) => ({ ...p, phone_number: e.target.value }))}
                 />
               </div>
             </div>
-          )}
 
-          <div className="prn-section-divider">
-            <FiLayers /> Printer Group Selection
-          </div>
-
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="prn-group"><FiFolder /> Assigned Printer Group</label>
-            <select
-              id="prn-group"
-              className="adm-select"
-              value={form.printer_group_id}
-              onChange={(e) => setForm((p) => ({ ...p, printer_group_id: e.target.value }))}
-            >
-              <option value="">None (Prints All Items / Default)</option>
-              {groups.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name} {g.assignment_type ? `(${g.assignment_type} Based)` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="prn-section-divider">
-            <FiCheckSquare /> Printing Capabilities &amp; Roles
-          </div>
-
-          {[
-            { key: 'is_enabled', title: 'Enable Printer', desc: 'Printer is active and ready to process print jobs.' },
-            { key: 'is_default', title: 'Set as Default / Primary Printer', desc: 'Acts as the primary fallback printer.' },
-            { key: 'order_receipt_enabled', title: 'Customer Bill Receipts', desc: 'Print sales & bill receipts.' },
-            { key: 'kitchen_receipt_enabled', title: 'Kitchen Orders (KOT)', desc: 'Print kitchen order tickets.' },
-            { key: 'print_reports', title: 'Daily Reports & Shift Summaries', desc: 'Print Z-reports & shift closes.' },
-          ].map((chk) => (
-            <label key={chk.key} className={`prn-check-card ${form[chk.key] ? 'checked' : ''}`}>
+            <div className="adm-field">
+              <label className="adm-label"><FiMapPin /> Address Line 1</label>
               <input
-                type="checkbox"
-                checked={Boolean(form[chk.key])}
-                onChange={(e) => setForm((p) => ({ ...p, [chk.key]: e.target.checked }))}
-                style={{ width: 16, height: 16, marginTop: 2, accentColor: '#2fba43' }}
+                className="adm-input"
+                placeholder="123 Main Street"
+                value={form.addr_line1}
+                onChange={(e) => setForm((p) => ({ ...p, addr_line1: e.target.value }))}
               />
-              <div>
-                <div style={{ fontWeight: 700, fontSize: 13, color: '#0f172a' }}>{chk.title}</div>
-                <div style={{ fontSize: 11.5, color: '#64748b' }}>{chk.desc}</div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="adm-field">
+                <label className="adm-label"><FiMapPin /> Address Line 2</label>
+                <input
+                  className="adm-input"
+                  placeholder="Suite / Area"
+                  value={form.addr_line2}
+                  onChange={(e) => setForm((p) => ({ ...p, addr_line2: e.target.value }))}
+                />
               </div>
-            </label>
-          ))}
-
-          <div className="prn-section-divider">
-            <FiFileText /> Receipt Header Customization (Optional)
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <div className="adm-field">
-              <label className="adm-label">Receipt Business Name</label>
-              <input
-                className="adm-input"
-                placeholder="Default business name"
-                value={form.business_name}
-                onChange={(e) => setForm((p) => ({ ...p, business_name: e.target.value }))}
-              />
+              <div className="adm-field">
+                <label className="adm-label"><FiMapPin /> Address Line 3 / City</label>
+                <input
+                  className="adm-input"
+                  placeholder="City, State"
+                  value={form.addr_line3}
+                  onChange={(e) => setForm((p) => ({ ...p, addr_line3: e.target.value }))}
+                />
+              </div>
             </div>
 
-            <div className="adm-field">
-              <label className="adm-label"><FiPhone /> Receipt Contact Phone</label>
-              <input
-                className="adm-input"
-                placeholder="e.g. +91 9876543210"
-                value={form.phone_number}
-                onChange={(e) => setForm((p) => ({ ...p, phone_number: e.target.value }))}
-              />
-            </div>
-          </div>
-
-          <div className="adm-field">
-            <label className="adm-label"><FiMapPin /> Address Line 1</label>
-            <input
-              className="adm-input"
-              placeholder="123 Main Street"
-              value={form.addr_line1}
-              onChange={(e) => setForm((p) => ({ ...p, addr_line1: e.target.value }))}
-            />
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <div className="adm-field">
-              <label className="adm-label">Address Line 2</label>
-              <input
-                className="adm-input"
-                placeholder="Suite / Area"
-                value={form.addr_line2}
-                onChange={(e) => setForm((p) => ({ ...p, addr_line2: e.target.value }))}
-              />
-            </div>
-            <div className="adm-field">
-              <label className="adm-label">Address Line 3 / City</label>
-              <input
-                className="adm-input"
-                placeholder="City, State"
-                value={form.addr_line3}
-                onChange={(e) => setForm((p) => ({ ...p, addr_line3: e.target.value }))}
-              />
-            </div>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <div className="adm-field" style={{ marginBottom: 0 }}>
-              <label className="adm-label">Address Line 4 / Postal Code</label>
-              <input
-                className="adm-input"
-                placeholder="PIN / ZIP"
-                value={form.addr_line4}
-                onChange={(e) => setForm((p) => ({ ...p, addr_line4: e.target.value }))}
-              />
-            </div>
-            <div className="adm-field" style={{ marginBottom: 0 }}>
-              <label className="adm-label"><FiImage /> Store Logo URL / Path</label>
-              <input
-                className="adm-input"
-                placeholder="/uploads/logo.png"
-                value={form.store_logo_path}
-                onChange={(e) => setForm((p) => ({ ...p, store_logo_path: e.target.value }))}
-              />
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label"><FiHash /> Address Line 4 / Postal Code</label>
+                <input
+                  className="adm-input"
+                  placeholder="PIN / ZIP"
+                  value={form.addr_line4}
+                  onChange={(e) => setForm((p) => ({ ...p, addr_line4: e.target.value }))}
+                />
+              </div>
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label"><FiImage /> Store Logo URL / Path</label>
+                <input
+                  className="adm-input"
+                  placeholder="/uploads/logo.png"
+                  value={form.store_logo_path}
+                  onChange={(e) => setForm((p) => ({ ...p, store_logo_path: e.target.value }))}
+                />
+              </div>
             </div>
           </div>
         </form>

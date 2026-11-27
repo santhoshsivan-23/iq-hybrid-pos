@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { FiList } from 'react-icons/fi';
 import './AdminPortal.css';
 import './AdminShared.css';
 import AdminSidebar from './AdminSidebar';
@@ -250,6 +251,7 @@ export default function AdminPortalApp() {
                 user={user}
                 collapsed={sidebarCollapsed}
                 mobileOpen={mobileSidebarOpen}
+                onToggleCollapse={handleToggleSidebar}
                 onCloseMobile={() => setMobileSidebarOpen(false)}
                 onNavigate={navigateAdmin}
                 onLogout={handleLogout}
@@ -268,7 +270,7 @@ export default function AdminPortalApp() {
                           title="Toggle Sidebar"
                           onClick={handleToggleSidebar}
                         >
-                          ☰
+                          <FiList />
                         </button>
                         <span className="admin-topbar-title">{routeMeta.title}</span>
                       </div>

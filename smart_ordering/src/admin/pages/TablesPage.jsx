@@ -19,7 +19,7 @@ import {
 } from 'react-icons/fi';
 import { MdQrCode2, MdTableRestaurant } from 'react-icons/md';
 import { AdminApi } from '../adminApi';
-import { AdminModal, AdminPagination, useAdminFeedback } from '../adminUi';
+import { AdminModal, AdminPagination, AdminSelect, useAdminFeedback } from '../adminUi';
 import './TablesPage.css';
 
 const CANVAS_W = 1200;
@@ -697,20 +697,13 @@ export default function TablesPage({ businessId }) {
               <label className="adm-label" htmlFor="tbl-floor">
                 <FiLayout /> Floor *
               </label>
-              <select
+              <AdminSelect
                 id="tbl-floor"
-                className="adm-select"
+                placeholder="Select Floor"
                 value={formState.floor_id}
-                onChange={(e) => setFormState((p) => ({ ...p, floor_id: e.target.value }))}
-                required
-              >
-                <option value="" disabled>Select Floor</option>
-                {floors.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setFormState((p) => ({ ...p, floor_id: val }))}
+                options={floors.map((f) => ({ value: String(f.id), label: f.name }))}
+              />
             </div>
 
             <div className="adm-field" style={{ marginBottom: 0 }}>
@@ -757,16 +750,16 @@ export default function TablesPage({ businessId }) {
                 <label className="adm-label" htmlFor="tbl-shape">
                   <FiGrid /> Table Shape
                 </label>
-                <select
+                <AdminSelect
                   id="tbl-shape"
-                  className="adm-select"
                   value={formState.shape}
-                  onChange={(e) => setFormState((p) => ({ ...p, shape: e.target.value }))}
-                >
-                  <option value="Square">Square (Default)</option>
-                  <option value="Rectangle">Rectangle</option>
-                  <option value="Circle">Circle</option>
-                </select>
+                  onChange={(val) => setFormState((p) => ({ ...p, shape: val }))}
+                  options={[
+                    { value: 'Square', label: 'Square (Default)' },
+                    { value: 'Rectangle', label: 'Rectangle' },
+                    { value: 'Circle', label: 'Circle' },
+                  ]}
+                />
               </div>
             </div>
 
@@ -774,15 +767,15 @@ export default function TablesPage({ businessId }) {
               <label className="adm-label" htmlFor="tbl-status">
                 <FiCheckSquare /> Initial Status
               </label>
-              <select
+              <AdminSelect
                 id="tbl-status"
-                className="adm-select"
                 value={formState.status}
-                onChange={(e) => setFormState((p) => ({ ...p, status: e.target.value }))}
-              >
-                <option value="Available">Available</option>
-                <option value="Reserved">Reserved</option>
-              </select>
+                onChange={(val) => setFormState((p) => ({ ...p, status: val }))}
+                options={[
+                  { value: 'Available', label: 'Available' },
+                  { value: 'Reserved', label: 'Reserved' },
+                ]}
+              />
             </div>
           </div>
         </form>
@@ -867,27 +860,23 @@ export default function TablesPage({ businessId }) {
         <div className="tbl-fp-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setFpOpen(false); }}>
           <div className="tbl-fp-modal">
             <div className="tbl-fp-head">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <div className="tbl-card-title-icon">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <div className="tbl-card-title-icon" style={{ background: '#dcfce7', color: '#16a34a' }}>
                   <FiLayout />
                 </div>
-                <strong style={{ fontSize: 16 }}>Floor Plan Editor</strong>
-                <select
-                  className="adm-select"
-                  style={{ width: 'auto', padding: '5px 12px', fontSize: 13 }}
-                  value={fpFloorId}
-                  onChange={(e) => {
-                    setFpFloorId(e.target.value);
-                    setFpSelectedId(null);
-                    setFpTables(initFloorTables(e.target.value, true));
-                  }}
-                >
-                  {floors.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.name}
-                    </option>
-                  ))}
-                </select>
+                <strong style={{ fontSize: 16.5, color: '#111827' }}>Floor Plan Editor</strong>
+                <div style={{ width: 190 }}>
+                  <AdminSelect
+                    size="sm"
+                    value={fpFloorId}
+                    onChange={(val) => {
+                      setFpFloorId(val);
+                      setFpSelectedId(null);
+                      setFpTables(initFloorTables(val, true));
+                    }}
+                    options={floors.map((f) => ({ value: String(f.id), label: f.name }))}
+                  />
+                </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <button
@@ -898,7 +887,7 @@ export default function TablesPage({ businessId }) {
                 >
                   <FiSave /> {fpSaving ? 'Saving…' : 'Save Floor Plan'}
                 </button>
-                <button type="button" className="adm-modal-close" onClick={() => setFpOpen(false)}>
+                <button type="button" className="admin-modal-close" onClick={() => setFpOpen(false)} aria-label="Close">
                   <FiX />
                 </button>
               </div>
@@ -907,15 +896,32 @@ export default function TablesPage({ businessId }) {
             <div className="tbl-fp-toolbar">
               <div className="tbl-fp-tool-group">
                 <button type="button" className="adm-btn adm-btn-secondary adm-btn-sm" onClick={autoArrangeFp}>
-                  <FiGrid /> Auto Arrange
+                  <FiGrid color="#16a34a" /> Auto Arrange
                 </button>
-                <button
-                  type="button"
-                  className="adm-btn adm-btn-secondary adm-btn-sm"
-                  onClick={() => setFpSnap((s) => !s)}
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '4px 10px',
+                    border: '1px solid #e5e7eb',
+                    borderRadius: 8,
+                    background: '#ffffff',
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    color: '#111827',
+                    cursor: 'pointer',
+                  }}
                 >
-                  Grid Snap: <strong style={{ color: fpSnap ? '#15803d' : '#64748b' }}>{fpSnap ? 'ON' : 'OFF'}</strong>
-                </button>
+                  <span>Grid Snap</span>
+                  <span className="adm-switch" style={{ width: 36, height: 20 }}>
+                    <input type="checkbox" checked={fpSnap} onChange={(e) => setFpSnap(e.target.checked)} />
+                    <span className="adm-switch-slider" />
+                  </span>
+                  <span style={{ fontSize: 11.5, fontWeight: 700, color: fpSnap ? '#16a34a' : '#6b7280' }}>
+                    {fpSnap ? 'ON' : 'OFF'}
+                  </span>
+                </label>
               </div>
 
               <div className="tbl-fp-sep" />
@@ -939,37 +945,38 @@ export default function TablesPage({ businessId }) {
                 className="tbl-fp-tool-group"
                 style={{ opacity: fpSelectedTable ? 1 : 0.45, pointerEvents: fpSelectedTable ? 'auto' : 'none' }}
               >
-                <span style={{ fontSize: 12, fontWeight: 700 }}>
+                <span style={{ fontSize: 12, fontWeight: 700, color: '#111827' }}>
                   Table: {fpSelectedTable?.table_name || '—'}
                 </span>
-                <select
-                  className="adm-select"
-                  style={{ width: 'auto', padding: '4px 8px', fontSize: 12 }}
-                  value={fpSelectedTable?.shape || 'Square'}
-                  onChange={(e) => {
-                    const nextShape = e.target.value;
-                    setFpTables((prev) =>
-                      prev.map((t) => {
-                        if (t.id !== fpSelectedId) return t;
-                        let w = t.width;
-                        let h = t.height;
-                        if (nextShape === 'Rectangle' && w === h) {
-                          w = 140;
-                          h = 90;
-                        } else if (nextShape !== 'Rectangle' && w !== h) {
-                          const s = Math.max(w, h);
-                          w = s;
-                          h = s;
-                        }
-                        return { ...t, shape: nextShape, width: w, height: h };
-                      }),
-                    );
-                  }}
-                >
-                  <option value="Square">Square</option>
-                  <option value="Rectangle">Rectangle</option>
-                  <option value="Circle">Circle</option>
-                </select>
+                <div style={{ width: 122 }}>
+                  <AdminSelect
+                    size="sm"
+                    value={fpSelectedTable?.shape || 'Square'}
+                    onChange={(nextShape) => {
+                      setFpTables((prev) =>
+                        prev.map((t) => {
+                          if (t.id !== fpSelectedId) return t;
+                          let w = t.width;
+                          let h = t.height;
+                          if (nextShape === 'Rectangle' && w === h) {
+                            w = 140;
+                            h = 90;
+                          } else if (nextShape !== 'Rectangle' && w !== h) {
+                            const s = Math.max(w, h);
+                            w = s;
+                            h = s;
+                          }
+                          return { ...t, shape: nextShape, width: w, height: h };
+                        }),
+                      );
+                    }}
+                    options={[
+                      { value: 'Square', label: 'Square' },
+                      { value: 'Rectangle', label: 'Rectangle' },
+                      { value: 'Circle', label: 'Circle' },
+                    ]}
+                  />
+                </div>
                 {[
                   { key: 'width', label: 'W', min: 50, max: 400 },
                   { key: 'height', label: 'H', min: 50, max: 400 },

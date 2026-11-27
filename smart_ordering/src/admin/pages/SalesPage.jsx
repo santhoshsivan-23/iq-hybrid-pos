@@ -14,13 +14,17 @@ import {
   FiCheckSquare,
   FiFileText,
   FiDollarSign,
+  FiPackage,
+  FiX,
 } from 'react-icons/fi';
 import { AdminApi } from '../adminApi';
 import {
+  AdminCheckbox,
   AdminDatePicker,
   AdminDrawer,
   AdminModal,
   AdminPagination,
+  AdminSelect,
   formatDateTime,
   formatMoney,
   useAdminFeedback,
@@ -686,7 +690,7 @@ export default function SalesPage() {
         onClose={() => setRefundOpen(false)}
         size="lg"
         icon={<FiRotateCcw />}
-        iconColor="orange"
+        iconColor="green"
         title={
           refundOrder
             ? `Process Refund — #${refundOrder.order_number || `ORD-${refundOrder.id}`}`
@@ -709,190 +713,191 @@ export default function SalesPage() {
           <>
             <button
               type="button"
-              className="am-btn am-btn-secondary"
+              className="adm-btn adm-btn-secondary"
               onClick={() => setRefundOpen(false)}
             >
-              Cancel
+              <FiX />
+              <span>Cancel</span>
             </button>
             <button
               type="button"
-              className="am-btn am-btn-warning"
+              className="adm-btn adm-btn-primary"
               disabled={!refundCalc || refundCalc.totalUnits <= 0}
               onClick={handleOpenConfirmRefund}
             >
               <FiRotateCcw />
-              Process Refund (
-              {formatMoney(refundCalc ? refundCalc.snap.currentReduction.finalTotal : 0)})
+              <span>
+                Process Refund ({formatMoney(refundCalc ? refundCalc.snap.currentReduction.finalTotal : 0)})
+              </span>
             </button>
           </>
         }
       >
         {refundLoading || !refundOrder ? (
-          <div style={{ textAlign: 'center', padding: '36px 10px', color: '#64748b' }}>
+          <div style={{ textAlign: 'center', padding: '36px 10px', color: '#6b7280' }}>
             Loading refundable items…
           </div>
         ) : (
           <>
-            <div className="refund-mode-group">
-              <button
-                type="button"
-                className={`refund-mode-btn ${refundMode === 'Partial' ? 'active' : ''}`}
-                onClick={() => switchRefundMode('Partial')}
-              >
-                <span className="refund-mode-icon">
-                  <FiSliders />
-                </span>
-                <div>
-                  <span className="refund-mode-title">Partial Refund</span>
-                  <span className="refund-mode-desc">Select specific products or quantities</span>
-                </div>
-              </button>
+            <div className="adm-modal-section">
+              <div className="adm-modal-section-title">
+                <FiSliders /> Refund Scope &amp; Items
+              </div>
 
-              <button
-                type="button"
-                className={`refund-mode-btn ${refundMode === 'Full' ? 'active' : ''}`}
-                onClick={() => switchRefundMode('Full')}
-              >
-                <span className="refund-mode-icon">
-                  <FiCheckSquare />
-                </span>
-                <div>
-                  <span className="refund-mode-title">Full Refund</span>
-                  <span className="refund-mode-desc">Refund all remaining products</span>
-                </div>
-              </button>
+              <div className="refund-mode-group">
+                <button
+                  type="button"
+                  className={`refund-mode-btn ${refundMode === 'Partial' ? 'active' : ''}`}
+                  onClick={() => switchRefundMode('Partial')}
+                >
+                  <span className="refund-mode-icon">
+                    <FiSliders />
+                  </span>
+                  <div>
+                    <span className="refund-mode-title">Partial Refund</span>
+                    <span className="refund-mode-desc">Select specific products or quantities</span>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  className={`refund-mode-btn ${refundMode === 'Full' ? 'active' : ''}`}
+                  onClick={() => switchRefundMode('Full')}
+                >
+                  <span className="refund-mode-icon">
+                    <FiCheckSquare />
+                  </span>
+                  <div>
+                    <span className="refund-mode-title">Full Refund</span>
+                    <span className="refund-mode-desc">Refund all remaining products</span>
+                  </div>
+                </button>
+              </div>
+
+              <div className="refund-table-wrap" style={{ marginBottom: 0 }}>
+                <table className="refund-table">
+                  <thead>
+                    <tr>
+                      <th>Item Name</th>
+                      <th style={{ textAlign: 'right' }}>Unit Price</th>
+                      <th style={{ textAlign: 'center' }}>Orig / Prev</th>
+                      <th style={{ textAlign: 'center' }}>Available</th>
+                      <th style={{ textAlign: 'center' }}>Refund Qty</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(refundOrder.items || []).map((it) => {
+                      const remQty = parseInt(it.remaining_quantity, 10) || 0;
+                      const selQty = refundQuantities[it.id] || 0;
+                      const mainName = (it.product_name || 'Product').split('\n')[0];
+                      return (
+                        <tr key={it.id}>
+                          <td style={{ fontWeight: 700, color: '#111827' }}>{mainName}</td>
+                          <td style={{ textAlign: 'right', fontWeight: 600, color: '#111827' }}>
+                            {formatMoney(it.price)}
+                          </td>
+                          <td style={{ textAlign: 'center', color: '#6b7280' }}>
+                            {it.quantity} / {it.refunded_quantity || 0}
+                          </td>
+                          <td
+                            style={{
+                              textAlign: 'center',
+                              fontWeight: 700,
+                              color: remQty > 0 ? '#16a34a' : '#9ca3af',
+                            }}
+                          >
+                            {remQty}
+                          </td>
+                          <td style={{ textAlign: 'center' }}>
+                            {remQty <= 0 ? (
+                              <span className="adm-badge adm-badge-gray">Refunded</span>
+                            ) : (
+                              <div className="refund-stepper">
+                                <button
+                                  type="button"
+                                  className="stepper-btn"
+                                  disabled={refundMode === 'Full' || selQty <= 0}
+                                  onClick={() => updateItemQty(it.id, -1, remQty)}
+                                >
+                                  −
+                                </button>
+                                <span className={`stepper-val ${selQty > 0 ? 'active-qty' : ''}`}>
+                                  {selQty}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="stepper-btn"
+                                  disabled={refundMode === 'Full' || selQty >= remQty}
+                                  onClick={() => updateItemQty(it.id, 1, remQty)}
+                                >
+                                  +
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
 
-            <div className="refund-table-wrap">
-              <table className="refund-table">
-                <thead>
-                  <tr>
-                    <th>Item Name</th>
-                    <th style={{ textAlign: 'right' }}>Unit Price</th>
-                    <th style={{ textAlign: 'center' }}>Orig / Prev</th>
-                    <th style={{ textAlign: 'center' }}>Available</th>
-                    <th style={{ textAlign: 'center' }}>Refund Qty</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(refundOrder.items || []).map((it) => {
-                    const remQty = parseInt(it.remaining_quantity, 10) || 0;
-                    const selQty = refundQuantities[it.id] || 0;
-                    const mainName = (it.product_name || 'Product').split('\n')[0];
-                    return (
-                      <tr key={it.id}>
-                        <td style={{ fontWeight: 700, color: '#111827' }}>{mainName}</td>
-                        <td style={{ textAlign: 'right', fontWeight: 600 }}>
-                          {formatMoney(it.price)}
-                        </td>
-                        <td style={{ textAlign: 'center', color: '#64748b' }}>
-                          {it.quantity} / {it.refunded_quantity || 0}
-                        </td>
-                        <td
-                          style={{
-                            textAlign: 'center',
-                            fontWeight: 700,
-                            color: remQty > 0 ? '#16a34a' : '#94a3b8',
-                          }}
-                        >
-                          {remQty}
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
-                          {remQty <= 0 ? (
-                            <span className="sales-status-pill">Refunded</span>
-                          ) : (
-                            <div className="refund-stepper">
-                              <button
-                                type="button"
-                                className="stepper-btn"
-                                disabled={refundMode === 'Full' || selQty <= 0}
-                                onClick={() => updateItemQty(it.id, -1, remQty)}
-                              >
-                                −
-                              </button>
-                              <span className={`stepper-val ${selQty > 0 ? 'active-qty' : ''}`}>
-                                {selQty}
-                              </span>
-                              <button
-                                type="button"
-                                className="stepper-btn"
-                                disabled={refundMode === 'Full' || selQty >= remQty}
-                                onClick={() => updateItemQty(it.id, 1, remQty)}
-                              >
-                                +
-                              </button>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+            <div className="adm-modal-section">
+              <div className="adm-modal-section-title">
+                <FiCreditCard /> Reason, Return Method &amp; Inventory
+              </div>
 
-            <div className="am-form-grid">
-              <div className="am-form-group">
-                <label className="am-label">Refund Reason *</label>
-                <select
-                  className="am-select"
-                  value={refundReason}
-                  onChange={(e) => setRefundReason(e.target.value)}
-                >
-                  {REFUND_REASONS.map((r) => (
-                    <option key={r} value={r}>
-                      {r}
-                    </option>
-                  ))}
-                </select>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+                <div className="adm-field">
+                  <label className="adm-label" htmlFor="refund-reason-select">
+                    <FiTag /> Refund Reason *
+                  </label>
+                  <AdminSelect
+                    id="refund-reason-select"
+                    value={refundReason}
+                    onChange={setRefundReason}
+                    options={REFUND_REASONS.map((r) => ({ value: r, label: r }))}
+                  />
+                </div>
+
+                <div className="adm-field">
+                  <label className="adm-label" htmlFor="refund-method-select">
+                    <FiCreditCard /> Return Method *
+                  </label>
+                  <AdminSelect
+                    id="refund-method-select"
+                    value={refundPaymentMethod}
+                    onChange={setRefundPaymentMethod}
+                    options={paymentMethods.map((m) => ({ value: m, label: m }))}
+                  />
+                </div>
               </div>
-              <div className="am-form-group">
-                <label className="am-label">Return Method *</label>
-                <select
-                  className="am-select"
-                  value={refundPaymentMethod}
-                  onChange={(e) => setRefundPaymentMethod(e.target.value)}
-                >
-                  {paymentMethods.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="am-form-group full">
-                <label className="am-label">
-                  Staff Notes / Remarks ({refundReason === 'Other' ? 'Required' : 'Optional'})
+
+              <div className="adm-field">
+                <label className="adm-label" htmlFor="refund-notes-input">
+                  <FiFileText /> Staff Notes / Remarks ({refundReason === 'Other' ? 'Required' : 'Optional'})
                 </label>
                 <textarea
-                  className="am-textarea"
+                  id="refund-notes-input"
+                  className="adm-textarea"
                   rows={2}
                   value={refundNotes}
                   onChange={(e) => setRefundNotes(e.target.value)}
                   placeholder="e.g. Customer reported item was overcooked..."
                 />
               </div>
-            </div>
 
-            <label
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                marginTop: 12,
-                fontSize: 13,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={refundRestock}
-                onChange={(e) => setRefundRestock(e.target.checked)}
-                style={{ accentColor: '#27b943', width: 16, height: 16 }}
-              />
-              Restock refunded items to inventory
-            </label>
+              <div className={`refund-restock-box ${refundRestock ? 'checked' : ''}`}>
+                <AdminCheckbox
+                  checked={refundRestock}
+                  onChange={setRefundRestock}
+                  label="Restock refunded items to inventory"
+                  description="Adds refunded item quantities back into tracked product stock."
+                  style={{ width: '100%' }}
+                />
+              </div>
+            </div>
 
             {refundCalc && <RefundBreakdownTable snap={refundCalc.snap} order={refundOrder} />}
           </>
@@ -904,8 +909,8 @@ export default function SalesPage() {
         open={confirmOpen}
         onClose={() => setConfirmOpen(false)}
         zIndex={2200}
-        icon={<FiDollarSign />}
-        iconColor="orange"
+        icon={<FiCheckCircle />}
+        iconColor="green"
         title="Confirm Refund"
         subtitle={
           refundOrder
@@ -921,15 +926,17 @@ export default function SalesPage() {
               className="adm-btn adm-btn-secondary"
               onClick={() => setConfirmOpen(false)}
             >
-              <FiXCircle /> Back / Cancel
+              <FiX />
+              <span>Back / Cancel</span>
             </button>
             <button
               type="button"
-              className="adm-btn adm-btn-warning"
+              className="adm-btn adm-btn-primary"
               disabled={submittingRefund}
               onClick={handleExecuteRefund}
             >
-              <FiCheckCircle /> {submittingRefund ? 'Processing…' : 'Confirm Refund'}
+              <FiCheckCircle />
+              <span>{submittingRefund ? 'Processing…' : 'Confirm Refund'}</span>
             </button>
           </>
         }
@@ -937,10 +944,15 @@ export default function SalesPage() {
         {refundCalc && (
           <>
             <div className="confirm-highlight-card">
-              <div>
-                <div className="lbl">TOTAL REFUND AMOUNT</div>
-                <div className="sub">
-                  {refundCalc.totalUnits} unit(s) across {refundCalc.selectedList.length} item(s)
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <div className="confirm-highlight-icon">
+                  <FiDollarSign />
+                </div>
+                <div>
+                  <div className="lbl">TOTAL REFUND AMOUNT</div>
+                  <div className="sub">
+                    {refundCalc.totalUnits} unit(s) across {refundCalc.selectedList.length} item(s)
+                  </div>
                 </div>
               </div>
               <div className="amount">
@@ -949,20 +961,37 @@ export default function SalesPage() {
             </div>
 
             <div className="confirm-details-card">
-              <div className="drawer-meta-row" style={{ marginBottom: 8 }}>
-                <span style={{ color: '#64748b', fontSize: 12.5 }}>Return Method</span>
-                <span style={{ fontWeight: 700, color: '#166534' }}>
-                  <FiCreditCard style={{ verticalAlign: 'middle', marginRight: 5 }} />
+              <div className="confirm-detail-row">
+                <span className="confirm-detail-key">
+                  <FiCreditCard /> Return Method
+                </span>
+                <span className="adm-badge adm-badge-green">
+                  <span className="adm-status-dot" />
                   {refundPaymentMethod}
                 </span>
               </div>
-              <div className="drawer-meta-row" style={{ marginBottom: 8 }}>
-                <span style={{ color: '#64748b', fontSize: 12.5 }}>Refund Reason</span>
-                <span style={{ fontWeight: 600, fontSize: 12.5 }}>{refundReason}</span>
+              <div className="confirm-detail-row">
+                <span className="confirm-detail-key">
+                  <FiTag /> Refund Reason
+                </span>
+                <span style={{ fontWeight: 600, fontSize: 12.8, color: '#111827', textAlign: 'right' }}>
+                  {refundReason}
+                </span>
               </div>
-              <div className="drawer-meta-row">
-                <span style={{ color: '#64748b', fontSize: 12.5 }}>Remaining Order Total</span>
-                <span style={{ fontWeight: 700 }}>
+              <div className="confirm-detail-row">
+                <span className="confirm-detail-key">
+                  <FiPackage /> Inventory Restock
+                </span>
+                <span className={`adm-badge ${refundRestock ? 'adm-badge-green' : 'adm-badge-gray'}`}>
+                  <span className="adm-status-dot" />
+                  {refundRestock ? 'Restock Items' : 'No Restock'}
+                </span>
+              </div>
+              <div className="confirm-detail-row" style={{ borderBottom: 'none', paddingBottom: 0 }}>
+                <span className="confirm-detail-key">
+                  <FiDollarSign /> Remaining Order Total
+                </span>
+                <span style={{ fontWeight: 800, fontSize: 14, color: '#111827' }}>
                   {formatMoney(refundCalc.snap.newRemaining.payableAmount)}
                 </span>
               </div>
