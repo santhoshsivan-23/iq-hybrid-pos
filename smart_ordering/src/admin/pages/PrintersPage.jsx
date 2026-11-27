@@ -1,0 +1,711 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  FiCheck,
+  FiCheckSquare,
+  FiEdit2,
+  FiFileText,
+  FiFolder,
+  FiGlobe,
+  FiHash,
+  FiImage,
+  FiLayers,
+  FiMapPin,
+  FiPauseCircle,
+  FiPhone,
+  FiPlayCircle,
+  FiPlus,
+  FiPrinter,
+  FiSave,
+  FiSearch,
+  FiSettings,
+  FiTrash2,
+  FiWifi,
+} from 'react-icons/fi';
+import { MdKitchen } from 'react-icons/md';
+import { AdminApi } from '../adminApi';
+import { AdminModal, useAdminFeedback } from '../adminUi';
+import './PrintersPage.css';
+
+const EMPTY_FORM = {
+  printer_name: '',
+  connection_type: 'lan',
+  paper_size: 'mm80',
+  ip_address: '',
+  port: '9100',
+  printer_group_id: '',
+  is_enabled: true,
+  is_default: false,
+  order_receipt_enabled: true,
+  kitchen_receipt_enabled: true,
+  print_reports: false,
+  business_name: '',
+  phone_number: '',
+  addr_line1: '',
+  addr_line2: '',
+  addr_line3: '',
+  addr_line4: '',
+  store_logo_path: '',
+};
+
+export default function PrintersPage({ businessId }) {
+  const { toast, confirm } = useAdminFeedback();
+
+  const [printers, setPrinters] = useState([]);
+  const [groups, setGroups] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState('');
+  const [connFilter, setConnFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+
+  // Modal state
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [formErr, setFormErr] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const bizParam = businessId ? encodeURIComponent(businessId) : '';
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const [prnRes, grpRes] = await Promise.all([
+        AdminApi.get(`/api/printers?business_id=${bizParam}`),
+        AdminApi.get(`/api/printer-groups?business_id=${bizParam}`),
+      ]);
+      setPrinters(prnRes.printers || []);
+      setGroups(grpRes.printer_groups || grpRes.groups || []);
+    } catch (err) {
+      toast(err.message || 'Failed to load printer data.', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [businessId]);
+
+  const stats = useMemo(() => {
+    let enabled = 0;
+    let receipt = 0;
+    let kitchen = 0;
+    printers.forEach((p) => {
+      if (p.is_enabled) enabled += 1;
+      if (p.order_receipt_enabled) receipt += 1;
+      if (p.kitchen_receipt_enabled) kitchen += 1;
+    });
+    return { total: printers.length, enabled, receipt, kitchen };
+  }, [printers]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return printers.filter((p) => {
+      const matchesSearch =
+        !q ||
+        (p.printer_name && p.printer_name.toLowerCase().includes(q)) ||
+        (p.ip_address && p.ip_address.toLowerCase().includes(q)) ||
+        (p.printer_group_name && p.printer_group_name.toLowerCase().includes(q)) ||
+        (p.business_name && p.business_name.toLowerCase().includes(q));
+      const matchesConn = !connFilter || (p.connection_type || 'lan').toLowerCase() === connFilter.toLowerCase();
+      const matchesStatus =
+        !statusFilter ||
+        (statusFilter === 'enabled' && p.is_enabled) ||
+        (statusFilter === 'disabled' && !p.is_enabled);
+      return matchesSearch && matchesConn && matchesStatus;
+    });
+  }, [printers, search, connFilter, statusFilter]);
+
+  const openCreate = () => {
+    setEditingId(null);
+    setFormErr('');
+    setForm(EMPTY_FORM);
+    setModalOpen(true);
+  };
+
+  const openEdit = (p) => {
+    setEditingId(p.id);
+    setFormErr('');
+    setForm({
+      printer_name: p.printer_name || '',
+      connection_type: p.connection_type || 'lan',
+      paper_size: p.paper_size || 'mm80',
+      ip_address: p.ip_address || '',
+      port: p.port ? String(p.port) : '9100',
+      printer_group_id: p.printer_group_id != null ? String(p.printer_group_id) : '',
+      is_enabled: Boolean(p.is_enabled),
+      is_default: Boolean(p.is_default),
+      order_receipt_enabled: Boolean(p.order_receipt_enabled),
+      kitchen_receipt_enabled: Boolean(p.kitchen_receipt_enabled),
+      print_reports: Boolean(p.print_reports),
+      business_name: p.business_name || '',
+      phone_number: p.phone_number || '',
+      addr_line1: p.addr_line1 || '',
+      addr_line2: p.addr_line2 || '',
+      addr_line3: p.addr_line3 || '',
+      addr_line4: p.addr_line4 || '',
+      store_logo_path: p.store_logo_path || '',
+    });
+    setModalOpen(true);
+  };
+
+  const handleSubmit = async (e) => {
+    e?.preventDefault();
+    setFormErr('');
+    const name = form.printer_name.trim();
+    const conn = form.connection_type;
+    const ip = form.ip_address.trim();
+    if (!name) return setFormErr('Printer name is required.');
+    if ((conn === 'lan' || conn === 'wifi') && !ip) {
+      return setFormErr('IP address is required for LAN/Wi-Fi printers.');
+    }
+
+    const cleanGroupId =
+      form.printer_group_id && !Number.isNaN(parseInt(form.printer_group_id, 10))
+        ? parseInt(form.printer_group_id, 10)
+        : null;
+
+    const payload = {
+      business_id: businessId,
+      printer_name: name,
+      connection_type: conn,
+      paper_size: form.paper_size,
+      ip_address: ip || (conn !== 'lan' ? conn.toUpperCase() : ''),
+      port: parseInt(form.port, 10) || 9100,
+      printer_group_id: cleanGroupId,
+      is_enabled: form.is_enabled ? 1 : 0,
+      is_default: form.is_default ? 1 : 0,
+      order_receipt_enabled: form.order_receipt_enabled ? 1 : 0,
+      kitchen_receipt_enabled: form.kitchen_receipt_enabled ? 1 : 0,
+      print_reports: form.print_reports ? 1 : 0,
+      business_name: form.business_name.trim(),
+      phone_number: form.phone_number.trim(),
+      addr_line1: form.addr_line1.trim(),
+      addr_line2: form.addr_line2.trim(),
+      addr_line3: form.addr_line3.trim(),
+      addr_line4: form.addr_line4.trim(),
+      store_logo_path: form.store_logo_path.trim() || null,
+    };
+
+    setSaving(true);
+    try {
+      if (editingId) {
+        await AdminApi.put(`/api/printers/${editingId}`, payload);
+        toast('Printer updated successfully.', 'success');
+      } else {
+        await AdminApi.post('/api/printers', payload);
+        toast('Printer added successfully.', 'success');
+      }
+      setModalOpen(false);
+      await loadData();
+    } catch (err) {
+      setFormErr(err.message || 'Failed to save printer.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggle = async (p) => {
+    const nextStatus = p.is_enabled ? 0 : 1;
+    try {
+      await AdminApi.put(`/api/printers/${p.id}`, {
+        business_id: businessId,
+        printer_name: p.printer_name,
+        connection_type: p.connection_type,
+        ip_address: p.ip_address,
+        port: p.port,
+        paper_size: p.paper_size,
+        is_enabled: nextStatus,
+        is_default: p.is_default ? 1 : 0,
+        order_receipt_enabled: p.order_receipt_enabled ? 1 : 0,
+        kitchen_receipt_enabled: p.kitchen_receipt_enabled ? 1 : 0,
+        print_reports: p.print_reports ? 1 : 0,
+        printer_group_id: p.printer_group_id,
+        business_name: p.business_name,
+        phone_number: p.phone_number,
+        addr_line1: p.addr_line1,
+        addr_line2: p.addr_line2,
+        addr_line3: p.addr_line3,
+        addr_line4: p.addr_line4,
+        store_logo_path: p.store_logo_path,
+      });
+      toast(`Printer ${nextStatus ? 'enabled' : 'disabled'} successfully.`, 'success');
+      await loadData();
+    } catch (err) {
+      toast(err.message || 'Failed to toggle printer status.', 'error');
+    }
+  };
+
+  const handleDelete = async (p) => {
+    const ok = await confirm({
+      title: 'Delete Printer',
+      message: `Are you sure you want to delete printer "${p.printer_name}"? Active terminals using this printer will lose connection.`,
+      confirmLabel: 'Delete Printer',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await AdminApi.del(`/api/printers/${p.id}?business_id=${bizParam}`);
+      toast('Printer deleted successfully.', 'success');
+      await loadData();
+    } catch (err) {
+      toast(err.message || 'Failed to delete printer.', 'error');
+    }
+  };
+
+  const isNetworkConn = form.connection_type === 'lan' || form.connection_type === 'wifi';
+
+  return (
+    <div className="prn-page">
+      <header className="prn-header">
+        <div className="prn-header-left">
+          <div className="prn-header-icon">
+            <FiPrinter />
+          </div>
+          <div>
+            <h1>Printers</h1>
+            <p>Configure receipt and kitchen thermal printers, connection settings, receipt headers, and printer groups.</p>
+          </div>
+        </div>
+        <button type="button" className="adm-btn adm-btn-primary" onClick={openCreate}>
+          <FiPlus />
+          <span>Add Printer</span>
+        </button>
+      </header>
+
+      <section className="prn-stats-grid">
+        <div className="prn-stat-card green">
+          <div className="prn-stat-icon">
+            <FiPrinter />
+          </div>
+          <div className="prn-stat-info">
+            <p>Total Printers</p>
+            <h2>{stats.total}</h2>
+          </div>
+        </div>
+
+        <div className="prn-stat-card blue">
+          <div className="prn-stat-icon">
+            <FiCheck />
+          </div>
+          <div className="prn-stat-info">
+            <p>Enabled Printers</p>
+            <h2>{stats.enabled}</h2>
+          </div>
+        </div>
+
+        <div className="prn-stat-card purple">
+          <div className="prn-stat-icon">
+            <FiFileText />
+          </div>
+          <div className="prn-stat-info">
+            <p>Receipt Printers</p>
+            <h2>{stats.receipt}</h2>
+          </div>
+        </div>
+
+        <div className="prn-stat-card orange">
+          <div className="prn-stat-icon">
+            <MdKitchen />
+          </div>
+          <div className="prn-stat-info">
+            <p>Kitchen KOT Printers</p>
+            <h2>{stats.kitchen}</h2>
+          </div>
+        </div>
+      </section>
+
+      <section className="prn-main-card">
+        <div className="prn-card-header">
+          <div className="prn-card-title">
+            <div className="prn-card-title-icon">
+              <FiSettings />
+            </div>
+            <h2>Configured Printers</h2>
+          </div>
+
+          <div className="prn-filters">
+            <select className="prn-filter-select" value={connFilter} onChange={(e) => setConnFilter(e.target.value)}>
+              <option value="">All Connections</option>
+              <option value="lan">LAN / Ethernet</option>
+              <option value="wifi">Wi-Fi</option>
+              <option value="usb">USB</option>
+              <option value="bluetooth">Bluetooth</option>
+            </select>
+
+            <select className="prn-filter-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="">All Statuses</option>
+              <option value="enabled">Enabled Only</option>
+              <option value="disabled">Disabled Only</option>
+            </select>
+
+            <div className="prn-search-wrap">
+              <FiSearch />
+              <input
+                type="text"
+                className="prn-search-input"
+                placeholder="Search printer name, IP, group..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="prn-table-wrap">
+          {loading ? (
+            <div style={{ padding: 36, textAlign: 'center', color: '#64748b' }}>Loading printers…</div>
+          ) : !printers.length ? (
+            <div style={{ padding: 40, textAlign: 'center', color: '#64748b' }}>
+              <h4>No printers configured yet</h4>
+              <p>Add your receipt and kitchen printers to start printing bills and KOTs.</p>
+              <button type="button" className="adm-btn adm-btn-primary" onClick={openCreate}>
+                <FiPlus /> Add Printer
+              </button>
+            </div>
+          ) : !filtered.length ? (
+            <div style={{ padding: 40, textAlign: 'center', color: '#64748b' }}>
+              No matching printers found. Try adjusting filters.
+            </div>
+          ) : (
+            <table className="prn-table">
+              <thead>
+                <tr>
+                  <th>Printer Name</th>
+                  <th>Connection &amp; IP</th>
+                  <th>Paper</th>
+                  <th>Routing Roles</th>
+                  <th>Printer Group</th>
+                  <th>Status</th>
+                  <th style={{ textAlign: 'right' }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((p) => {
+                  const conn = (p.connection_type || 'lan').toLowerCase();
+                  return (
+                    <tr key={p.id}>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 13 }}>
+                          <div className="prn-avatar">
+                            <FiPrinter />
+                          </div>
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <strong style={{ fontSize: 14, color: '#14203a' }}>{p.printer_name}</strong>
+                              {p.is_default ? <span className="adm-badge adm-badge-amber">Default</span> : null}
+                            </div>
+                            <div style={{ fontSize: 12, color: '#8390a8', marginTop: 3 }}>ID: #{p.id}</div>
+                            {p.business_name ? (
+                              <div style={{ fontSize: 11.5, color: '#64748b' }}>{p.business_name}</div>
+                            ) : null}
+                          </div>
+                        </div>
+                      </td>
+
+                      <td>
+                        <div>
+                          <span className={`adm-badge ${conn === 'wifi' || conn === 'lan' ? 'adm-badge-blue' : 'adm-badge-amber'}`}>
+                            {conn === 'lan' ? 'LAN (Ethernet)' : conn === 'wifi' ? 'Wi-Fi' : conn.toUpperCase()}
+                          </span>
+                          {conn === 'lan' || conn === 'wifi' ? (
+                            <div>
+                              <span className="prn-ip-chip">
+                                {p.ip_address || '—'}:{p.port || 9100}
+                              </span>
+                            </div>
+                          ) : null}
+                        </div>
+                      </td>
+
+                      <td>
+                        <span className="adm-badge adm-badge-gray">
+                          {p.paper_size === 'mm58' ? '58mm' : '80mm'}
+                        </span>
+                      </td>
+
+                      <td>
+                        <div className="prn-roles">
+                          {p.order_receipt_enabled ? <span className="adm-badge adm-badge-green">Bill Receipt</span> : null}
+                          {p.kitchen_receipt_enabled ? <span className="adm-badge adm-badge-blue">Kitchen KOT</span> : null}
+                          {p.print_reports ? <span className="adm-badge adm-badge-amber">Reports</span> : null}
+                          {!p.order_receipt_enabled && !p.kitchen_receipt_enabled && !p.print_reports ? (
+                            <span style={{ color: '#94a3b8', fontSize: 12 }}>No roles assigned</span>
+                          ) : null}
+                        </div>
+                      </td>
+
+                      <td>
+                        {p.printer_group_id && p.printer_group_name ? (
+                          <span className="adm-badge adm-badge-green">
+                            <FiFolder size={12} /> {p.printer_group_name}
+                          </span>
+                        ) : (
+                          <span className="adm-badge adm-badge-gray">
+                            <FiGlobe size={12} /> All Items (Default)
+                          </span>
+                        )}
+                      </td>
+
+                      <td>
+                        <span className={`adm-badge ${p.is_enabled ? 'adm-badge-green' : 'adm-badge-red'}`}>
+                          {p.is_enabled ? 'Enabled' : 'Disabled'}
+                        </span>
+                      </td>
+
+                      <td>
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 7 }}>
+                          <button type="button" className="adm-btn adm-btn-secondary adm-btn-sm" onClick={() => openEdit(p)}>
+                            <FiEdit2 /> Edit
+                          </button>
+                          <button type="button" className="adm-btn adm-btn-secondary adm-btn-sm" onClick={() => handleToggle(p)}>
+                            {p.is_enabled ? <FiPauseCircle /> : <FiPlayCircle />}
+                            {p.is_enabled ? 'Disable' : 'Enable'}
+                          </button>
+                          <button type="button" className="adm-btn adm-btn-danger adm-btn-sm" onClick={() => handleDelete(p)}>
+                            <FiTrash2 /> Delete
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        <div style={{ padding: '14px 20px', borderTop: '1px solid #edf0f5', fontSize: 12.5, color: '#64748b' }}>
+          Showing {filtered.length} of {printers.length} printer{printers.length === 1 ? '' : 's'}
+        </div>
+      </section>
+
+      {/* ADD / EDIT PRINTER MODAL */}
+      <AdminModal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={editingId ? `Edit Printer: ${form.printer_name}` : 'Add Printer'}
+        subtitle="Configure thermal printer connection, group routing, and custom store headers."
+        icon={<FiPrinter />}
+        iconColor="green"
+        size="lg"
+        footer={
+          <>
+            <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setModalOpen(false)}>
+              Cancel
+            </button>
+            <button type="button" className="adm-btn adm-btn-primary" disabled={saving} onClick={handleSubmit}>
+              <FiSave />
+              <span>{saving ? 'Saving…' : editingId ? 'Update Printer' : 'Save Printer'}</span>
+            </button>
+          </>
+        }
+      >
+        <form onSubmit={handleSubmit}>
+          {formErr ? <div className="adm-alert-error">{formErr}</div> : null}
+
+          <div className="prn-section-divider">
+            <FiWifi /> Device &amp; Connection Details
+          </div>
+
+          <div className="adm-field">
+            <label className="adm-label" htmlFor="prn-name">
+              <FiPrinter /> Printer Name *
+            </label>
+            <input
+              id="prn-name"
+              className="adm-input"
+              placeholder="e.g. Counter Bill Printer, Kitchen Hot Line"
+              value={form.printer_name}
+              onChange={(e) => setForm((p) => ({ ...p, printer_name: e.target.value }))}
+              required
+            />
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div className="adm-field">
+              <label className="adm-label" htmlFor="prn-conn">Connection Type *</label>
+              <select
+                id="prn-conn"
+                className="adm-select"
+                value={form.connection_type}
+                onChange={(e) => setForm((p) => ({ ...p, connection_type: e.target.value }))}
+              >
+                <option value="lan">LAN (Ethernet)</option>
+                <option value="wifi">Wi-Fi</option>
+                <option value="usb">USB</option>
+                <option value="bluetooth">Bluetooth</option>
+              </select>
+            </div>
+
+            <div className="adm-field">
+              <label className="adm-label" htmlFor="prn-paper">Paper Width *</label>
+              <select
+                id="prn-paper"
+                className="adm-select"
+                value={form.paper_size}
+                onChange={(e) => setForm((p) => ({ ...p, paper_size: e.target.value }))}
+              >
+                <option value="mm80">80mm (Standard Thermal Roll)</option>
+                <option value="mm58">58mm (Compact Roll)</option>
+              </select>
+            </div>
+          </div>
+
+          {isNetworkConn && (
+            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 12 }}>
+              <div className="adm-field">
+                <label className="adm-label" htmlFor="prn-ip"><FiGlobe /> IP Address *</label>
+                <input
+                  id="prn-ip"
+                  className="adm-input"
+                  placeholder="e.g. 192.168.1.51"
+                  value={form.ip_address}
+                  onChange={(e) => setForm((p) => ({ ...p, ip_address: e.target.value }))}
+                />
+              </div>
+
+              <div className="adm-field">
+                <label className="adm-label" htmlFor="prn-port"><FiHash /> Port</label>
+                <input
+                  id="prn-port"
+                  className="adm-input"
+                  type="number"
+                  min="1"
+                  max="65535"
+                  value={form.port}
+                  onChange={(e) => setForm((p) => ({ ...p, port: e.target.value }))}
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="prn-section-divider">
+            <FiLayers /> Printer Group Selection
+          </div>
+
+          <div className="adm-field">
+            <label className="adm-label" htmlFor="prn-group"><FiFolder /> Assigned Printer Group</label>
+            <select
+              id="prn-group"
+              className="adm-select"
+              value={form.printer_group_id}
+              onChange={(e) => setForm((p) => ({ ...p, printer_group_id: e.target.value }))}
+            >
+              <option value="">None (Prints All Items / Default)</option>
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name} {g.assignment_type ? `(${g.assignment_type} Based)` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="prn-section-divider">
+            <FiCheckSquare /> Printing Capabilities &amp; Roles
+          </div>
+
+          {[
+            { key: 'is_enabled', title: 'Enable Printer', desc: 'Printer is active and ready to process print jobs.' },
+            { key: 'is_default', title: 'Set as Default / Primary Printer', desc: 'Acts as the primary fallback printer.' },
+            { key: 'order_receipt_enabled', title: 'Customer Bill Receipts', desc: 'Print sales & bill receipts.' },
+            { key: 'kitchen_receipt_enabled', title: 'Kitchen Orders (KOT)', desc: 'Print kitchen order tickets.' },
+            { key: 'print_reports', title: 'Daily Reports & Shift Summaries', desc: 'Print Z-reports & shift closes.' },
+          ].map((chk) => (
+            <label key={chk.key} className={`prn-check-card ${form[chk.key] ? 'checked' : ''}`}>
+              <input
+                type="checkbox"
+                checked={Boolean(form[chk.key])}
+                onChange={(e) => setForm((p) => ({ ...p, [chk.key]: e.target.checked }))}
+                style={{ width: 16, height: 16, marginTop: 2, accentColor: '#2fba43' }}
+              />
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 13, color: '#0f172a' }}>{chk.title}</div>
+                <div style={{ fontSize: 11.5, color: '#64748b' }}>{chk.desc}</div>
+              </div>
+            </label>
+          ))}
+
+          <div className="prn-section-divider">
+            <FiFileText /> Receipt Header Customization (Optional)
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div className="adm-field">
+              <label className="adm-label">Receipt Business Name</label>
+              <input
+                className="adm-input"
+                placeholder="Default business name"
+                value={form.business_name}
+                onChange={(e) => setForm((p) => ({ ...p, business_name: e.target.value }))}
+              />
+            </div>
+
+            <div className="adm-field">
+              <label className="adm-label"><FiPhone /> Receipt Contact Phone</label>
+              <input
+                className="adm-input"
+                placeholder="e.g. +91 9876543210"
+                value={form.phone_number}
+                onChange={(e) => setForm((p) => ({ ...p, phone_number: e.target.value }))}
+              />
+            </div>
+          </div>
+
+          <div className="adm-field">
+            <label className="adm-label"><FiMapPin /> Address Line 1</label>
+            <input
+              className="adm-input"
+              placeholder="123 Main Street"
+              value={form.addr_line1}
+              onChange={(e) => setForm((p) => ({ ...p, addr_line1: e.target.value }))}
+            />
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div className="adm-field">
+              <label className="adm-label">Address Line 2</label>
+              <input
+                className="adm-input"
+                placeholder="Suite / Area"
+                value={form.addr_line2}
+                onChange={(e) => setForm((p) => ({ ...p, addr_line2: e.target.value }))}
+              />
+            </div>
+            <div className="adm-field">
+              <label className="adm-label">Address Line 3 / City</label>
+              <input
+                className="adm-input"
+                placeholder="City, State"
+                value={form.addr_line3}
+                onChange={(e) => setForm((p) => ({ ...p, addr_line3: e.target.value }))}
+              />
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div className="adm-field" style={{ marginBottom: 0 }}>
+              <label className="adm-label">Address Line 4 / Postal Code</label>
+              <input
+                className="adm-input"
+                placeholder="PIN / ZIP"
+                value={form.addr_line4}
+                onChange={(e) => setForm((p) => ({ ...p, addr_line4: e.target.value }))}
+              />
+            </div>
+            <div className="adm-field" style={{ marginBottom: 0 }}>
+              <label className="adm-label"><FiImage /> Store Logo URL / Path</label>
+              <input
+                className="adm-input"
+                placeholder="/uploads/logo.png"
+                value={form.store_logo_path}
+                onChange={(e) => setForm((p) => ({ ...p, store_logo_path: e.target.value }))}
+              />
+            </div>
+          </div>
+        </form>
+      </AdminModal>
+    </div>
+  );
+}

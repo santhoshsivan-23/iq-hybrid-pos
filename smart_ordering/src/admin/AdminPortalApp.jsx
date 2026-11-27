@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import './AdminPortal.css';
+import './AdminShared.css';
 import AdminSidebar from './AdminSidebar';
 import AdminLogin from './AdminLogin';
+import { AdminFeedbackProvider } from './adminUi';
 import {
   AdminApi,
   AdminSession,
@@ -13,6 +15,26 @@ import {
   buildAdminUrl,
   resolveAdminRouteKey,
 } from './adminRoutes';
+
+import DashboardPage from './pages/DashboardPage';
+import SalesPage from './pages/SalesPage';
+import ReportsPage from './pages/ReportsPage';
+import AnalyticsPage from './pages/AnalyticsPage';
+import BusinessDetailsPage from './pages/BusinessDetailsPage';
+import BusinessSettingsPage from './pages/BusinessSettingsPage';
+import TablesPage from './pages/TablesPage';
+import SmartOrderingQrPage from './pages/SmartOrderingQrPage';
+import SmartOrderingBannersPage from './pages/SmartOrderingBannersPage';
+import SmartOrderingConfigPage from './pages/SmartOrderingConfigPage';
+import CustomersPage from './pages/CustomersPage';
+import CustomerCreditsPage from './pages/CustomerCreditsPage';
+import CouponsPage from './pages/CouponsPage';
+import CategoriesPage from './pages/CategoriesPage';
+import ProductsPage from './pages/ProductsPage';
+import PrintersPage from './pages/PrintersPage';
+import PrinterGroupsPage from './pages/PrinterGroupsPage';
+import TerminalsPage from './pages/TerminalsPage';
+import UsersPage from './pages/UsersPage';
 
 export default function AdminPortalApp() {
   const [businessId, setBusinessId] = useState(() => {
@@ -61,7 +83,7 @@ export default function AdminPortalApp() {
   // Load business company name if business_id is present
   useEffect(() => {
     const biz = businessId || user?.business_id;
-    if (!biz) return;
+    if (!biz || !user) return;
     let cancelled = false;
     AdminApi.get(`/api/account/modules?business_id=${encodeURIComponent(biz)}`)
       .then((res) => {
@@ -89,17 +111,17 @@ export default function AdminPortalApp() {
   }, []);
 
   const navigateAdmin = useCallback(
-    (routeKey) => {
-      const targetBiz = businessId || user?.business_id || '';
-      const targetUrl = buildAdminUrl(routeKey, targetBiz);
-      setActiveKey(routeKey);
-      try {
-        window.history.pushState(null, '', targetUrl);
-      } catch {
-        // ignore
-      }
-    },
-    [businessId, user]
+      (routeKey, extraParams = null) => {
+        const targetBiz = businessId || user?.business_id || '';
+        const targetUrl = buildAdminUrl(routeKey, targetBiz, extraParams);
+        setActiveKey(routeKey);
+        try {
+          window.history.pushState(null, '', targetUrl);
+        } catch {
+          // ignore
+        }
+      },
+        [businessId, user]
   );
 
   const handleToggleSidebar = () => {
@@ -147,91 +169,143 @@ export default function AdminPortalApp() {
   const routeMeta = ADMIN_ROUTE_META[activeKey] || ADMIN_ROUTE_META.dashboard;
   const effectiveBizId = businessId || user.business_id || '';
 
+  const renderPage = () => {
+    switch (activeKey) {
+      case 'dashboard':
+        return (
+          <DashboardPage
+            user={user}
+            businessId={effectiveBizId}
+            onNavigate={navigateAdmin}
+          />
+        );
+      case 'sales':
+        return <SalesPage user={user} businessId={effectiveBizId} />;
+      case 'reports':
+        return <ReportsPage user={user} businessId={effectiveBizId} />;
+      case 'analytics':
+        return <AnalyticsPage user={user} businessId={effectiveBizId} />;
+      case 'business-details':
+        return <BusinessDetailsPage user={user} businessId={effectiveBizId} />;
+      case 'business-settings':
+      case 'payments':
+        return <BusinessSettingsPage user={user} businessId={effectiveBizId} />;
+      case 'tables':
+        return <TablesPage user={user} businessId={effectiveBizId} />;
+      case 'smart-ordering-qr':
+        return <SmartOrderingQrPage user={user} businessId={effectiveBizId} />;
+      case 'smart-ordering-banners':
+        return <SmartOrderingBannersPage user={user} businessId={effectiveBizId} />;
+      case 'smart-ordering-config':
+        return <SmartOrderingConfigPage user={user} businessId={effectiveBizId} />;
+      case 'customers':
+        return (
+          <CustomersPage
+            user={user}
+            businessId={effectiveBizId}
+            onNavigate={navigateAdmin}
+          />
+        );
+      case 'customer-credits':
+        return (
+          <CustomerCreditsPage
+            user={user}
+            businessId={effectiveBizId}
+            onNavigate={navigateAdmin}
+          />
+        );
+      case 'coupons':
+        return <CouponsPage user={user} businessId={effectiveBizId} />;
+      case 'categories':
+        return <CategoriesPage user={user} businessId={effectiveBizId} />;
+      case 'products':
+        return <ProductsPage user={user} businessId={effectiveBizId} />;
+      case 'printers':
+        return <PrintersPage user={user} businessId={effectiveBizId} />;
+      case 'printer-groups':
+        return <PrinterGroupsPage user={user} businessId={effectiveBizId} />;
+      case 'terminals':
+        return <TerminalsPage user={user} businessId={effectiveBizId} />;
+      case 'users':
+        return <UsersPage user={user} businessId={effectiveBizId} />;
+      default:
+        return (
+          <DashboardPage
+            user={user}
+            businessId={effectiveBizId}
+            onNavigate={navigateAdmin}
+          />
+        );
+    }
+  };
+
   return (
-    <div className="admin-portal-root">
-      <div className="admin-shell">
-        <AdminSidebar
-          activeKey={activeKey}
-          businessId={effectiveBizId}
-          businessName={businessName}
-          user={user}
-          collapsed={sidebarCollapsed}
-          mobileOpen={mobileSidebarOpen}
-          onCloseMobile={() => setMobileSidebarOpen(false)}
-          onNavigate={navigateAdmin}
-          onLogout={handleLogout}
-        />
+        <AdminFeedbackProvider>
+          <div className="admin-portal-root">
+            <div className="admin-shell">
+              <AdminSidebar
+                activeKey={activeKey}
+                businessId={effectiveBizId}
+                businessName={businessName}
+                user={user}
+                collapsed={sidebarCollapsed}
+                mobileOpen={mobileSidebarOpen}
+                onCloseMobile={() => setMobileSidebarOpen(false)}
+                onNavigate={navigateAdmin}
+                onLogout={handleLogout}
+              />
 
-        <main
-          className={`admin-main ${
-            sidebarCollapsed ? 'sidebar-collapsed' : ''
-          }`}
-        >
-          <header className="admin-topbar">
-            <div className="admin-topbar-left">
-              <button
-                type="button"
-                className="admin-sidebar-toggle"
-                aria-label="Toggle Sidebar"
-                title="Toggle Sidebar"
-                onClick={handleToggleSidebar}
-              >
-                ☰
-              </button>
-              <span className="admin-topbar-title">{routeMeta.title}</span>
-            </div>
-
-            <div className="admin-topbar-right">
-              {effectiveBizId && (
-                <span className="admin-biz-pill">
-                  Business {effectiveBizId}
-                </span>
-              )}
-              <div className="admin-user-pill">
-                <div className="admin-user-avatar" title="User Profile">
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
+                  <main
+                    className={`admin-main ${sidebarCollapsed ? 'sidebar-collapsed' : ''
+                      }`}
                   >
-                    <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-                    <circle cx="12" cy="7" r="4" />
-                  </svg>
-                </div>
-                <span className="admin-user-name">
-                  {user.username || 'Admin'}
-                </span>
-              </div>
-            </div>
-          </header>
+                    <header className="admin-topbar">
+                      <div className="admin-topbar-left">
+                        <button
+                          type="button"
+                          className="admin-sidebar-toggle"
+                          aria-label="Toggle Sidebar"
+                          title="Toggle Sidebar"
+                          onClick={handleToggleSidebar}
+                        >
+                          ☰
+                        </button>
+                        <span className="admin-topbar-title">{routeMeta.title}</span>
+                      </div>
 
-          <section className="admin-content">
-            <div className="admin-page-head">
-              <h1>{routeMeta.title}</h1>
-              <p>
-                Signed in as {user.username}
-                {effectiveBizId ? ` · Business ${effectiveBizId}` : ''}
-              </p>
-            </div>
+                            <div className="admin-topbar-right">
+                              {effectiveBizId && (
+                                <span className="admin-biz-pill">
+                                  Business {effectiveBizId}
+                                </span>
+                              )}
+                              <div className="admin-user-pill">
+                                <div className="admin-user-avatar" title="User Profile">
+                                  <svg
+                                    width="15"
+                                    height="15"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="2"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  >
+                                    <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                                    <circle cx="12" cy="7" r="4" />
+                                  </svg>
+                                </div>
+                                <span className="admin-user-name">
+                                  {user.username || 'Admin'}
+                                </span>
+                              </div>
+                            </div>
+                    </header>
 
-            <div className="admin-placeholder-card">
-              <h3>{routeMeta.title}</h3>
-              <p>
-                Sidebar navigation and route shell are active for this section.
-                Ready to connect the full page layout and functionality.
-              </p>
-              <span className="admin-route-badge">
-                {routeMeta.backendRoute}
-              </span>
+                  <section className="admin-content">{renderPage()}</section>
+              </main>
             </div>
-          </section>
-        </main>
-      </div>
-    </div>
+          </div>
+    </AdminFeedbackProvider>
   );
 }

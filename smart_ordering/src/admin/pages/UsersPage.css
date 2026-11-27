@@ -1,0 +1,228 @@
+.usr-page {
+  color: #17213b;
+}
+
+.usr-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
+}
+
+.usr-header-left {
+  display: flex;
+  align-items: center;
+  gap: 17px;
+}
+
+.usr-header-icon {
+  width: 60px;
+  height: 60px;
+  border-radius: 15px;
+  background: #25bd43;
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28px;
+  flex-shrink: 0;
+}
+
+.usr-header h1 {
+  font-size: 26px;
+  font-weight: 700;
+  color: #111a32;
+  margin: 0 0 6px 0;
+}
+
+.usr-header p {
+  font-size: 13.5px;
+  color: #64748b;
+  margin: 0;
+}
+
+.usr-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 17px;
+  margin-bottom: 24px;
+}
+
+.usr-stat-card {
+  min-height: 118px;
+  padding: 20px;
+  background: #ffffff;
+  border: 1px solid #e1e7ef;
+  border-radius: 15px;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  box-shadow: 0 2px 8px rgba(20, 40, 70, 0.04);
+}
+
+.usr-stat-card.green { background: #f0fff5; border-color: #c9f0d7; }
+.usr-stat-card.blue { background: #f1f8ff; border-color: #d0e6ff; }
+.usr-stat-card.orange { background: #fff8f1; border-color: #ffe1c8; }
+
+.usr-stat-icon {
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 27px;
+  flex-shrink: 0;
+}
+
+.usr-stat-card.green .usr-stat-icon { background: #d8f9e1; color: #18ad3b; }
+.usr-stat-card.blue .usr-stat-icon { background: #dceeff; color: #1684e7; }
+.usr-stat-card.orange .usr-stat-icon { background: #ffead5; color: #ec810c; }
+
+.usr-stat-card p {
+  font-size: 12.5px;
+  color: #64748b;
+  font-weight: 600;
+  margin: 0 0 8px 0;
+  text-transform: uppercase;
+}
+
+.usr-stat-card h2 {
+  font-size: 28px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.usr-main-card {
+  background: #ffffff;
+  border: 1px solid #e1e7ef;
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: 0 3px 12px rgba(20, 40, 70, 0.045);
+}
+
+.usr-card-header {
+  padding: 18px 23px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px solid #e9edf3;
+  flex-wrap: wrap;
+}
+
+.usr-card-title {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+}
+
+.usr-card-title-icon {
+  width: 45px;
+  height: 45px;
+  background: #e7f9ec;
+  color: #19a83a;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 21px;
+}
+
+.usr-card-title h2 {
+  font-size: 18.5px;
+  font-weight: 700;
+  color: #15203a;
+  margin: 0;
+}
+
+.usr-search-wrap {
+  position: relative;
+}
+
+.usr-search-wrap svg {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #71809a;
+  pointer-events: none;
+}
+
+.usr-search-input {
+  width: 300px;
+  height: 42px;
+  border: 1px solid #dce3ee;
+  border-radius: 10px;
+  padding: 0 14px 0 36px;
+  font-size: 13.5px;
+  color: #334155;
+  outline: none;
+  font-family: inherit;
+}
+
+.usr-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.usr-table {
+  width: 100%;
+  min-width: 880px;
+  border-collapse: collapse;
+}
+
+.usr-table thead {
+  background: #eaf8ee;
+}
+
+.usr-table th {
+  padding: 16px 20px;
+  text-align: left;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #53637c;
+  text-transform: uppercase;
+  white-space: nowrap;
+  border-bottom: 1px solid #dfede3;
+}
+
+.usr-table td {
+  padding: 16px 20px;
+  border-bottom: 1px solid #edf0f5;
+  vertical-align: middle;
+  font-size: 13.5px;
+  color: #26344e;
+}
+
+.usr-table tbody tr:hover {
+  background: #f8fcf9;
+}
+
+.usr-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 17px;
+  font-weight: 700;
+  flex-shrink: 0;
+  text-transform: uppercase;
+}
+
+.usr-av-0 { background: #f0e2ff; color: #7738bd; }
+.usr-av-1 { background: #e0f1ff; color: #1675c7; }
+.usr-av-2 { background: #ffe2ee; color: #c33c78; }
+
+@media (max-width: 700px) {
+  .usr-stats-grid {
+    grid-template-columns: 1fr;
+  }
+  .usr-search-input {
+    width: 100%;
+  }
+}

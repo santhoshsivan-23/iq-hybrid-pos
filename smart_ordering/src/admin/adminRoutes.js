@@ -43,40 +43,49 @@ export function resolveAdminRouteKey(pathname = '') {
   return aliasMap[sub] || 'dashboard';
 }
 
-export function buildAdminUrl(routeKey, businessId) {
-  const slug =
-    !routeKey || routeKey === 'dashboard'
-      ? ''
-      : routeKey === 'smart-ordering-qr'
-        ? 'smart-ordering'
-        : routeKey;
+  export function buildAdminUrl(routeKey, businessId, extraParams = null) {
+    const slug =
+      !routeKey || routeKey === 'dashboard'
+        ? ''
+        : routeKey === 'smart-ordering-qr'
+          ? 'smart-ordering'
+          : routeKey;
 
-  const basePath = slug ? `${ADMIN_BASE_PATH}/${slug}` : `${ADMIN_BASE_PATH}/`;
-  if (businessId && String(businessId).trim()) {
-    return `${basePath}?business_id=${encodeURIComponent(String(businessId).trim())}`;
+    const basePath = slug ? `${ADMIN_BASE_PATH}/${slug}` : `${ADMIN_BASE_PATH}/`;
+    const params = new URLSearchParams();
+    if (businessId && String(businessId).trim()) {
+      params.set('business_id', String(businessId).trim());
+    }
+    if (extraParams && typeof extraParams === 'object') {
+      Object.entries(extraParams).forEach(([k, v]) => {
+        if (v !== undefined && v !== null && String(v).trim() !== '') {
+          params.set(k, String(v));
+        }
+      });
+    }
+    const qs = params.toString();
+    return qs ? `${basePath}?${qs}` : basePath;
   }
-  return basePath;
-}
 
-export const ADMIN_ROUTE_META = {
-  dashboard: { title: 'Dashboard', backendRoute: 'portal/dashboard.html' },
-  sales: { title: 'Sales', backendRoute: 'portal/sales.html' },
-  reports: { title: 'Reports', backendRoute: 'portal/reports.html' },
-  analytics: { title: 'Analytics Dashboard', backendRoute: 'portal/analytics.html' },
-  'business-details': { title: 'Business Details', backendRoute: 'portal/business-details.html' },
-  'business-settings': { title: 'Business Settings', backendRoute: 'portal/business-settings.html' },
-  tables: { title: 'Tables & QR Codes', backendRoute: 'portal/tables.html' },
-  'smart-ordering-qr': { title: 'Generate QR', backendRoute: 'portal/smart-ordering.html' },
-  'smart-ordering-banners': { title: 'Banner Image', backendRoute: 'portal/smart-ordering-banners.html' },
-  'smart-ordering-config': { title: 'Smart Ordering', backendRoute: 'portal/smart-ordering-config.html' },
-  customers: { title: 'Customers', backendRoute: 'portal/customers.html' },
-  'customer-credits': { title: 'View Credits', backendRoute: 'portal/customer-credits.html' },
-  coupons: { title: 'Coupon Management', backendRoute: 'portal/coupons.html' },
-  categories: { title: 'Category Management', backendRoute: 'portal/categories.html' },
-  products: { title: 'Product Inventory', backendRoute: 'portal/products.html' },
-  printers: { title: 'Printers', backendRoute: 'portal/printers.html' },
-  'printer-groups': { title: 'Printer Groups', backendRoute: 'portal/printer-groups.html' },
-  terminals: { title: 'Terminal Management', backendRoute: 'portal/terminals.html' },
-  users: { title: 'Users', backendRoute: 'portal/users.html' },
-  payments: { title: 'Payments', backendRoute: 'portal/payments.html' },
-};
+  export const ADMIN_ROUTE_META = {
+    dashboard: { title: 'Dashboard', backendRoute: 'portal/dashboard.html' },
+    sales: { title: 'Sales', backendRoute: 'portal/sales.html' },
+    reports: { title: 'Reports', backendRoute: 'portal/reports.html' },
+    analytics: { title: 'Analytics Dashboard', backendRoute: 'portal/analytics.html' },
+    'business-details': { title: 'Business Details', backendRoute: 'portal/business-details.html' },
+    'business-settings': { title: 'Business Settings', backendRoute: 'portal/business-settings.html' },
+    tables: { title: 'Tables & QR Codes', backendRoute: 'portal/tables.html' },
+    'smart-ordering-qr': { title: 'Generate QR', backendRoute: 'portal/smart-ordering.html' },
+    'smart-ordering-banners': { title: 'Banner Image', backendRoute: 'portal/smart-ordering-banners.html' },
+    'smart-ordering-config': { title: 'Smart Ordering', backendRoute: 'portal/smart-ordering-config.html' },
+    customers: { title: 'Customers', backendRoute: 'portal/customers.html' },
+    'customer-credits': { title: 'View Credits', backendRoute: 'portal/customer-credits.html' },
+    coupons: { title: 'Coupon Management', backendRoute: 'portal/coupons.html' },
+    categories: { title: 'Category Management', backendRoute: 'portal/categories.html' },
+    products: { title: 'Product Inventory', backendRoute: 'portal/products.html' },
+    printers: { title: 'Printers', backendRoute: 'portal/printers.html' },
+    'printer-groups': { title: 'Printer Groups', backendRoute: 'portal/printer-groups.html' },
+    terminals: { title: 'Terminal Management', backendRoute: 'portal/terminals.html' },
+    users: { title: 'Users', backendRoute: 'portal/users.html' },
+    payments: { title: 'Payments', backendRoute: 'portal/payments.html' },
+  };

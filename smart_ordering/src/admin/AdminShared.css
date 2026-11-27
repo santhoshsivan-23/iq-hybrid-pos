@@ -1,0 +1,457 @@
+/* Shared Admin Portal UI components: modals, drawers, toasts, pagination, buttons */
+
+.admin-toast-stack {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 9999;
+  pointer-events: none;
+}
+
+.admin-toast {
+  pointer-events: auto;
+  min-width: 260px;
+  max-width: 400px;
+  background: #ffffff;
+  border: 1px solid #d1fae5;
+  border-left: 4px solid #22b53c;
+  border-radius: 12px;
+  padding: 12px 15px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #17213b;
+  animation: adminToastIn 0.2s ease;
+}
+
+.admin-toast.error {
+  border-color: #fecaca;
+  border-left-color: #ef4444;
+}
+
+.admin-toast-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: #eaf8ed;
+  color: #16a34a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 15px;
+}
+
+.admin-toast.error .admin-toast-icon {
+  background: #fff0f0;
+  color: #ef4444;
+}
+
+@keyframes adminToastIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ── Unified Modal Design (matches page aesthetic) ───────────────────── */
+
+.admin-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 2000;
+  animation: adminFadeIn 0.15s ease;
+}
+
+.admin-modal {
+  width: 100%;
+  max-width: 520px;
+  max-height: 90vh;
+  background: #ffffff;
+  border: 1px solid #e0e5eb;
+  border-radius: 16px;
+  box-shadow: 0 22px 48px rgba(15, 23, 42, 0.2);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: adminScaleIn 0.18s ease;
+}
+
+.admin-modal.modal-sm {
+  max-width: 420px;
+}
+
+.admin-modal.modal-lg {
+  max-width: 720px;
+}
+
+.admin-modal.modal-xl {
+  max-width: 860px;
+}
+
+@keyframes adminFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes adminScaleIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.admin-modal-head {
+  padding: 18px 22px;
+  border-bottom: 1px solid #edf0f5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  background: #ffffff;
+  flex-shrink: 0;
+}
+
+.admin-modal-head-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.admin-modal-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 19px;
+  flex-shrink: 0;
+  background: #eaf8ed;
+  color: #16a34a;
+}
+
+.admin-modal-icon.blue {
+  background: #edf3ff;
+  color: #2563eb;
+}
+
+.admin-modal-icon.purple {
+  background: #f3edff;
+  color: #7c3aed;
+}
+
+.admin-modal-icon.orange {
+  background: #fff4df;
+  color: #d97706;
+}
+
+.admin-modal-icon.red {
+  background: #fff0f0;
+  color: #ef4444;
+}
+
+.admin-modal-title {
+  font-size: 16.5px;
+  font-weight: 700;
+  color: #111827;
+  margin: 0;
+  line-height: 1.25;
+}
+
+.admin-modal-subtitle {
+  font-size: 12.5px;
+  color: #64748b;
+  margin: 2px 0 0;
+}
+
+.admin-modal-close {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid #e5e7eb;
+  background: #f8fafc;
+  color: #64748b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 17px;
+  transition: 0.15s ease;
+  flex-shrink: 0;
+}
+
+.admin-modal-close:hover {
+  background: #fee2e2;
+  border-color: #fecaca;
+  color: #dc2626;
+}
+
+.admin-modal-body {
+  padding: 20px 22px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.admin-modal-foot {
+  padding: 15px 22px;
+  border-top: 1px solid #edf0f5;
+  background: #f8fafc;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+/* ── Slide-Over Right Drawer ────────────────────────────────────────── */
+
+.admin-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(1.5px);
+  display: flex;
+  justify-content: flex-end;
+  z-index: 1800;
+  animation: adminFadeIn 0.15s ease;
+}
+
+.admin-drawer-panel {
+  width: 100%;
+  max-width: 490px;
+  height: 100vh;
+  background: #ffffff;
+  box-shadow: -12px 0 36px rgba(15, 23, 42, 0.18);
+  display: flex;
+  flex-direction: column;
+  animation: adminDrawerSlide 0.22s ease;
+}
+
+@keyframes adminDrawerSlide {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+
+.admin-drawer-head {
+  padding: 18px 22px;
+  border-bottom: 1px solid #edf0f5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.admin-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 22px;
+}
+
+.admin-drawer-foot {
+  padding: 14px 22px;
+  border-top: 1px solid #edf0f5;
+  background: #f8fafc;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* ── Form Controls inside Admin Pages & Modals ─────────────────────── */
+
+.am-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+.am-form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.am-form-grid .am-form-group {
+  margin-bottom: 0;
+}
+
+.am-form-group.full {
+  grid-column: 1 / -1;
+}
+
+.am-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #334155;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.am-input,
+.am-select,
+.am-textarea {
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid #dce2e9;
+  border-radius: 9px;
+  font-size: 13.5px;
+  color: #111827;
+  background: #ffffff;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.am-input,
+.am-select {
+  height: 41px;
+}
+
+.am-input:focus,
+.am-select:focus,
+.am-textarea:focus {
+  border-color: #27b943;
+  box-shadow: 0 0 0 3px rgba(39, 185, 67, 0.12);
+}
+
+.am-btn {
+  height: 40px;
+  padding: 0 18px;
+  border-radius: 9px;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  transition: 0.15s ease;
+}
+
+.am-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.am-btn-primary {
+  background: #27b943;
+  color: #ffffff;
+}
+
+.am-btn-primary:hover:not(:disabled) {
+  background: #1b9b34;
+}
+
+.am-btn-secondary {
+  background: #ffffff;
+  color: #334155;
+  border-color: #dce2e9;
+}
+
+.am-btn-secondary:hover:not(:disabled) {
+  background: #f5f7fa;
+}
+
+.am-btn-danger {
+  background: #ef4444;
+  color: #ffffff;
+}
+
+.am-btn-danger:hover:not(:disabled) {
+  background: #dc2626;
+}
+
+.am-btn-warning {
+  background: #f59e0b;
+  color: #ffffff;
+}
+
+.am-btn-warning:hover:not(:disabled) {
+  background: #d97706;
+}
+
+/* ── Pagination ────────────────────────────────────────────────────── */
+
+.admin-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 20px;
+  border-top: 1px solid #edf0f2;
+  background: #ffffff;
+}
+
+.admin-pagination-info {
+  font-size: 13px;
+  color: #64748b;
+}
+
+.admin-pagination-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.admin-page-btn {
+  min-width: 34px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #dce2e9;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.admin-page-btn:hover:not(:disabled) {
+  background: #f5f8f6;
+  border-color: #27b943;
+  color: #159b35;
+}
+
+.admin-page-btn.active {
+  background: #27b943;
+  border-color: #27b943;
+  color: #ffffff;
+}
+
+.admin-page-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.admin-page-ellipsis {
+  padding: 0 4px;
+  color: #94a3b8;
+}
+
+@media (max-width: 640px) {
+  .am-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
