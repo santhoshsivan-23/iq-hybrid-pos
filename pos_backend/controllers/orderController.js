@@ -8,6 +8,7 @@ const {
   computeNormalDiscount,
   computeOrderTotals,
   validateCouponForCart,
+  validateCouponsForCart,
   formatCouponRow,
   getDeductionMode,
 } = require('../utils/couponValidator');
@@ -669,7 +670,16 @@ function buildCouponFailurePayload(validation) {
 
 function formatSnapshotRow(row, orderDeductionMode = null) {
   if (!row) return null;
-  const deductionMode = orderDeductionMode || getDeductionMode(row.coupon_type);
+  const qty = Math.max(1, parseInt(row.quantity ?? 1, 10) || 1);
+  const actualDisc = round2(row.actual_discount_amount);
+  const unitDisc = row.unit_discount_amount != null && Number(row.unit_discount_amount) > 0
+    ? round2(row.unit_discount_amount)
+    : round2(actualDisc / qty);
+  const explicitMode =
+    orderDeductionMode === 'before_gst' || orderDeductionMode === 'after_gst'
+      ? orderDeductionMode
+      : null;
+  const deductionMode = explicitMode || getDeductionMode(row.coupon_type);
   return {
     id: row.id,
     sale_id: row.sale_id,
@@ -680,29 +690,43 @@ function formatSnapshotRow(row, orderDeductionMode = null) {
     coupon_type: row.coupon_type,
     discount_type: row.discount_type,
     coupon_value: round2(row.coupon_value),
-    actual_discount_amount: round2(row.actual_discount_amount),
+    quantity: qty,
+    unit_discount_amount: unitDisc,
+    actual_discount_amount: actualDisc,
     deduction_mode: deductionMode,
     applied_at: row.applied_at,
     is_staged: false,
   };
 }
 
-function buildStagedCouponDetails(order, couponRow) {
+function buildStagedCouponDetails(order, couponRow, entryOverride = null) {
   if (!order) return null;
   const c = couponRow ? formatCouponRow(couponRow) : null;
+  const entry = entryOverride || {};
+  const qty = Math.max(1, parseInt(entry.quantity ?? 1, 10) || 1);
+  const actualDisc = round2(entry.actual_discount_amount ?? order.coupon_discount_amount);
+  const unitDisc = entry.unit_discount_amount != null && Number(entry.unit_discount_amount) > 0
+    ? round2(entry.unit_discount_amount)
+    : round2(actualDisc / qty);
+
   if (!c) {
-    if (!order.applied_coupon_id && !order.applied_coupon_code) return null;
+    const cid = entry.coupon_id ?? order.applied_coupon_id ?? null;
+    const ccode = entry.coupon_code ?? order.applied_coupon_code ?? '';
+    if (!cid && !ccode && !entry.coupon_name) return null;
+    const cType = entry.coupon_type || (order.coupon_deduction_mode === 'after_gst' ? 'Voucher' : 'Discount');
     return {
       sale_id: order.id,
-      coupon_id: order.applied_coupon_id || null,
-      business_id: String(order.business_id || ''),
-      coupon_name: order.applied_coupon_code || 'Applied Coupon',
-      coupon_code: order.applied_coupon_code || '',
-      coupon_type: order.coupon_deduction_mode === 'after_gst' ? 'Voucher' : 'Discount',
-      discount_type: 'fixed',
-      coupon_value: round2(order.coupon_discount_amount),
-      actual_discount_amount: round2(order.coupon_discount_amount),
-      deduction_mode: order.coupon_deduction_mode || null,
+      coupon_id: cid,
+      business_id: String(entry.business_id || order.business_id || ''),
+      coupon_name: entry.coupon_name || ccode || 'Applied Coupon',
+      coupon_code: ccode,
+      coupon_type: cType,
+      discount_type: entry.discount_type || 'fixed',
+      coupon_value: round2(entry.coupon_value ?? unitDisc),
+      quantity: qty,
+      unit_discount_amount: unitDisc,
+      actual_discount_amount: actualDisc,
+      deduction_mode: entry.deduction_mode || getDeductionMode(cType),
       applied_at: null,
       is_staged: true,
     };
@@ -716,17 +740,45 @@ function buildStagedCouponDetails(order, couponRow) {
     coupon_type: c.coupon_type,
     discount_type: c.discount_type,
     coupon_value: c.discount_value,
-    actual_discount_amount: round2(order.coupon_discount_amount),
-    deduction_mode: order.coupon_deduction_mode || c.deduction_mode,
+    quantity: qty,
+    unit_discount_amount: unitDisc,
+    actual_discount_amount: actualDisc,
+    deduction_mode: entry.deduction_mode || c.deduction_mode,
     applied_at: null,
     is_staged: true,
     coupon: c,
   };
 }
 
+function serializeAppliedCouponsJson(appliedCouponsList = []) {
+  if (!Array.isArray(appliedCouponsList) || appliedCouponsList.length === 0) return null;
+  return JSON.stringify(
+    appliedCouponsList.map((e) => ({
+      coupon_id: e.coupon_id ?? e.coupon?.id ?? null,
+      coupon_name: e.coupon_name || e.coupon?.coupon_name || '',
+      coupon_code: e.coupon_code || e.coupon?.coupon_code || '',
+      coupon_type: e.coupon_type || e.coupon?.coupon_type || 'Discount',
+      discount_type: e.discount_type || e.coupon?.discount_type || 'fixed',
+      coupon_value: round2(e.coupon_value ?? e.coupon?.discount_value ?? 0),
+      quantity: Math.max(1, parseInt(e.quantity ?? 1, 10) || 1),
+      unit_discount_amount: round2(e.unit_discount_amount ?? 0),
+      actual_discount_amount: round2(e.actual_discount_amount ?? 0),
+      deduction_mode: e.deduction_mode || getDeductionMode(e.coupon_type || e.coupon?.coupon_type),
+    }))
+  );
+}
+
+function buildStagedCouponListFromValidated(order, appliedEntries = []) {
+  if (!Array.isArray(appliedEntries) || appliedEntries.length === 0) return [];
+  return appliedEntries.map((entry) =>
+    buildStagedCouponDetails(order, entry.coupon || entry, entry)
+  ).filter(Boolean);
+}
+
 /**
  * Batch-load immutable `sales_coupon_details` for completed orders, or staged
  * coupon metadata for open Pending / KitchenIn orders.
+ * Sets `ord.coupon_details_list`, `ord.applied_coupons`, and backward-compatible `ord.coupon_details`.
  */
 async function attachCouponDetails(orders, runner = db) {
   if (!Array.isArray(orders) || orders.length === 0) return;
@@ -741,14 +793,28 @@ async function attachCouponDetails(orders, runner = db) {
 
   const bySaleId = new Map();
   for (const row of snapshotRows) {
-    bySaleId.set(parseInt(row.sale_id, 10), row);
+    const sid = parseInt(row.sale_id, 10);
+    if (!bySaleId.has(sid)) bySaleId.set(sid, []);
+    bySaleId.get(sid).push(row);
   }
 
   const missingCouponIds = [];
   for (const ord of orders) {
     const oId = parseInt(ord.id, 10);
-    if (!bySaleId.has(oId) && ord.applied_coupon_id) {
-      missingCouponIds.push(parseInt(ord.applied_coupon_id, 10));
+    if (ord.applied_coupons_json !== undefined && ord.applied_coupons_json !== null) {
+      ord.applied_coupons_json = parseJsonField(ord.applied_coupons_json, null);
+    }
+    if (!bySaleId.has(oId)) {
+      if (Array.isArray(ord.applied_coupons_json)) {
+        for (const entry of ord.applied_coupons_json) {
+          if (entry && entry.coupon_id) {
+            missingCouponIds.push(parseInt(entry.coupon_id, 10));
+          }
+        }
+      }
+      if (ord.applied_coupon_id) {
+        missingCouponIds.push(parseInt(ord.applied_coupon_id, 10));
+      }
     }
   }
 
@@ -768,79 +834,133 @@ async function attachCouponDetails(orders, runner = db) {
 
   for (const ord of orders) {
     const oId = parseInt(ord.id, 10);
-    const snap = bySaleId.get(oId);
-    if (snap) {
-      ord.coupon_details = formatSnapshotRow(snap, ord.coupon_deduction_mode || null);
+    const snaps = bySaleId.get(oId);
+    if (snaps && snaps.length > 0) {
+      const singleMode = snaps.length === 1 ? (ord.coupon_deduction_mode || null) : null;
+      const list = snaps.map((s) => formatSnapshotRow(s, singleMode));
+      ord.coupon_details_list = list;
+      ord.applied_coupons = list;
+      ord.coupon_details = list[0] || null;
+    } else if (Array.isArray(ord.applied_coupons_json) && ord.applied_coupons_json.length > 0) {
+      const list = ord.applied_coupons_json
+        .map((entry) => {
+          const cid = entry && entry.coupon_id ? parseInt(entry.coupon_id, 10) : null;
+          const cRow = cid ? couponsById.get(cid) : null;
+          return buildStagedCouponDetails(ord, cRow, entry);
+        })
+        .filter(Boolean);
+      ord.coupon_details_list = list;
+      ord.applied_coupons = list;
+      ord.coupon_details = list[0] || null;
     } else if (ord.applied_coupon_id || ord.applied_coupon_code) {
       const cRow = ord.applied_coupon_id ? couponsById.get(parseInt(ord.applied_coupon_id, 10)) : null;
-      ord.coupon_details = buildStagedCouponDetails(ord, cRow);
+      const single = buildStagedCouponDetails(ord, cRow);
+      ord.coupon_details_list = single ? [single] : [];
+      ord.applied_coupons = ord.coupon_details_list;
+      ord.coupon_details = single;
     } else {
+      ord.coupon_details_list = [];
+      ord.applied_coupons = [];
       ord.coupon_details = null;
     }
   }
 }
 
 /**
- * Atomically increment `coupons.redeemed_quantity` and write the immutable
- * `sales_coupon_details` snapshot inside the caller's transaction.
+ * Atomically increment `coupons.redeemed_quantity` by each entry's quantity and
+ * write immutable `sales_coupon_details` snapshot rows inside caller's transaction.
  */
-async function redeemAndSnapshotCoupon(conn, { orderId, businessId, coupon, actualDiscountAmount }) {
+async function redeemAndSnapshotCoupons(conn, { orderId, businessId, appliedEntries = [] }) {
   const [existingSnap] = await conn.execute(
-    'SELECT * FROM sales_coupon_details WHERE sale_id = ? LIMIT 1',
+    'SELECT * FROM sales_coupon_details WHERE sale_id = ? ORDER BY id ASC',
     [orderId]
   );
   if (existingSnap.length > 0) {
+    const snapshots = existingSnap.map((r) => formatSnapshotRow(r));
     return {
       ok: true,
-      snapshot: formatSnapshotRow(existingSnap[0], coupon.deduction_mode),
+      snapshots,
+      snapshot: snapshots[0] || null,
     };
   }
 
   const targetBiz = String(businessId || '').trim();
-  const [redeemRes] = await conn.execute(
-    `UPDATE coupons
-        SET redeemed_quantity = redeemed_quantity + 1
-      WHERE id = ? AND (business_id = ? OR ? = '') AND redeemed_quantity < total_quantity`,
-    [coupon.id, targetBiz, targetBiz]
-  );
+  for (const entry of appliedEntries) {
+    const coupon = entry.coupon || entry;
+    const qty = Math.max(1, parseInt(entry.quantity ?? 1, 10) || 1);
+    const couponId = coupon.id ?? entry.coupon_id;
+    const unitDisc = round2(entry.unit_discount_amount ?? (Number(entry.actual_discount_amount || 0) / qty));
+    const actualDisc = round2(entry.actual_discount_amount ?? 0);
 
-  if (!redeemRes || redeemRes.affectedRows !== 1) {
-    return {
-      ok: false,
-      statusCode: 409,
-      error_code: 'COUPON_OUT_OF_STOCK',
-      title: 'Coupon Limit Reached',
-      message: `Coupon "${coupon.coupon_name}" has no remaining redemptions available.`,
-    };
+    const [redeemRes] = await conn.execute(
+      `UPDATE coupons
+          SET redeemed_quantity = redeemed_quantity + ?
+        WHERE id = ? AND (business_id = ? OR ? = '') AND (total_quantity - redeemed_quantity) >= ?`,
+      [qty, couponId, targetBiz, targetBiz, qty]
+    );
+
+    if (!redeemRes || redeemRes.affectedRows !== 1) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error_code: qty > 1 ? 'COUPON_QUANTITY_EXCEEDED' : 'COUPON_OUT_OF_STOCK',
+        title: 'Coupon Limit Reached',
+        message: qty > 1
+          ? `Coupon "${coupon.coupon_name}" does not have ${qty} remaining redemptions available.`
+          : `Coupon "${coupon.coupon_name}" has no remaining redemptions available.`,
+      };
+    }
+
+    await conn.execute(
+      `INSERT INTO sales_coupon_details
+         (sale_id, coupon_id, business_id, coupon_name, coupon_code, coupon_type,
+          discount_type, coupon_value, quantity, unit_discount_amount, actual_discount_amount, applied_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      [
+        orderId,
+        couponId,
+        targetBiz,
+        coupon.coupon_name,
+        coupon.coupon_code,
+        coupon.coupon_type,
+        coupon.discount_type,
+        round2(coupon.discount_value ?? entry.coupon_value),
+        qty,
+        unitDisc,
+        actualDisc,
+      ]
+    );
   }
 
-  const [insRes] = await conn.execute(
-    `INSERT INTO sales_coupon_details
-       (sale_id, coupon_id, business_id, coupon_name, coupon_code, coupon_type,
-        discount_type, coupon_value, actual_discount_amount, applied_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
-    [
-      orderId,
-      coupon.id,
-      targetBiz,
-      coupon.coupon_name,
-      coupon.coupon_code,
-      coupon.coupon_type,
-      coupon.discount_type,
-      round2(coupon.discount_value),
-      round2(actualDiscountAmount),
-    ]
+  const [createdSnaps] = await conn.execute(
+    'SELECT * FROM sales_coupon_details WHERE sale_id = ? ORDER BY id ASC',
+    [orderId]
   );
 
-  const [createdSnap] = await conn.execute(
-    'SELECT * FROM sales_coupon_details WHERE id = ? LIMIT 1',
-    [insRes.insertId]
-  );
-
+  const snapshots = createdSnaps.map((r) => formatSnapshotRow(r));
   return {
     ok: true,
-    snapshot: formatSnapshotRow(createdSnap[0], coupon.deduction_mode),
+    snapshots,
+    snapshot: snapshots[0] || null,
   };
+}
+
+/**
+ * Backward-compatible single-coupon wrapper around redeemAndSnapshotCoupons.
+ */
+async function redeemAndSnapshotCoupon(conn, { orderId, businessId, coupon, actualDiscountAmount, quantity = 1 }) {
+  return redeemAndSnapshotCoupons(conn, {
+    orderId,
+    businessId,
+    appliedEntries: [
+      {
+        coupon,
+        quantity,
+        unit_discount_amount: round2(Number(actualDiscountAmount || 0) / Math.max(1, quantity)),
+        actual_discount_amount: round2(actualDiscountAmount),
+      },
+    ],
+  });
 }
 
 // POST /api/orders - Create Order (QuickSale or DineIn)
@@ -868,6 +988,8 @@ async function createOrder(req, res) {
       terminal_id = null,
       coupon_id = null,
       coupon_code = null,
+      coupon_quantity = 1,
+      coupons = null,
     } = req.body;
 
     if (!Array.isArray(items) || items.length === 0) {
@@ -1079,9 +1201,15 @@ async function createOrder(req, res) {
       return res.status(400).json(buildRegisterClosedError(termType));
     }
 
-    const hasCouponInput =
-      (coupon_code !== null && coupon_code !== undefined && String(coupon_code).trim() !== '') ||
-      (coupon_id !== null && coupon_id !== undefined && String(coupon_id).trim() !== '');
+    const rawCouponsInput = Array.isArray(coupons)
+      ? coupons
+      : (
+        ((coupon_code !== null && coupon_code !== undefined && String(coupon_code).trim() !== '') ||
+          (coupon_id !== null && coupon_id !== undefined && String(coupon_id).trim() !== ''))
+          ? [{ coupon_id, coupon_code, quantity: parseInt(coupon_quantity, 10) || 1 }]
+          : []
+      );
+    const hasCouponInput = rawCouponsInput.length > 0;
 
     conn = await db.getConnection();
     await conn.beginTransaction();
@@ -1097,16 +1225,15 @@ async function createOrder(req, res) {
     const customerVal = resolvedCustomer.customerName;
     const customerPhoneVal = resolvedCustomer.customerPhone;
 
-    // Server-side coupon validation (never trust client-computed discount or totals).
-    // Lock the coupon row with FOR UPDATE only when the order is actually completing
+    // Server-side multi-coupon validation (never trust client-computed discount or totals).
+    // Lock coupon rows with FOR UPDATE only when the order is actually completing
     // and consuming inventory right now.
-    let appliedCoupon = null;
+    let appliedCouponEntries = [];
     if (hasCouponInput && statusVal !== 'Cancelled') {
-      const validation = await validateCouponForCart({
+      const validation = await validateCouponsForCart({
         runner: conn,
         businessId,
-        couponCode: coupon_code,
-        couponId: coupon_id,
+        couponsInput: rawCouponsInput,
         subtotal: serverSubtotal,
         totalQuantity: serverTotalQty,
         normalDiscountAmount: normalDiscountAmt,
@@ -1116,7 +1243,7 @@ async function createOrder(req, res) {
         await conn.rollback();
         return res.status(validation.statusCode || 400).json(buildCouponFailurePayload(validation));
       }
-      appliedCoupon = validation.coupon;
+      appliedCouponEntries = validation.appliedCoupons || [];
     }
 
     // Resolve business/cart-level Tax Group (or fallback default tax rate when none is active).
@@ -1136,7 +1263,7 @@ async function createOrder(req, res) {
       normalDiscountAmountOverride: normalDiscountAmt,
       taxPercentage: effectiveFallbackTaxPct,
       taxGroup: bizTaxCfg.activeTaxGroup,
-      coupon: appliedCoupon,
+      coupons: appliedCouponEntries,
       items: normalizedItems,
     });
 
@@ -1153,9 +1280,13 @@ async function createOrder(req, res) {
     const itemTaxBreakdowns = Array.isArray(totals.item_tax_breakdowns) ? totals.item_tax_breakdowns : [];
     const totalVal = totals.grand_total;
     const couponDiscountAmt = totals.coupon_discount_amount;
+    const couponBeforeGstAmt = totals.coupon_before_gst_amount || 0;
+    const couponAfterGstAmt = totals.coupon_after_gst_amount || 0;
     const couponDeductionMode = totals.deduction_mode;
-    const appliedCouponId = appliedCoupon ? appliedCoupon.id : null;
-    const appliedCouponCode = appliedCoupon ? appliedCoupon.coupon_code : null;
+    const appliedCouponsJson = serializeAppliedCouponsJson(totals.applied_coupons);
+    const primaryAppliedCoupon = appliedCouponEntries[0]?.coupon || null;
+    const appliedCouponId = primaryAppliedCoupon ? primaryAppliedCoupon.id : null;
+    const appliedCouponCode = primaryAppliedCoupon ? primaryAppliedCoupon.coupon_code : null;
 
     // Apply Round-Off matching POS calculation
     const roundOffSettings = await getBusinessRoundOffSettings(conn, businessId);
@@ -1230,7 +1361,7 @@ async function createOrder(req, res) {
             original_amount = ?, round_off_amount = ?, payable_amount = ?,
             round_off_enabled = ?, round_off_type = ?, round_off_value = ?,
             applied_coupon_id = ?, applied_coupon_code = ?,
-            coupon_discount_amount = ?, coupon_deduction_mode = ?,
+            coupon_discount_amount = ?, coupon_before_gst_amount = ?, coupon_after_gst_amount = ?, coupon_deduction_mode = ?, applied_coupons_json = ?,
             pax = CASE WHEN ? > 0 THEN ? ELSE pax END,
             customer_id = COALESCE(?, customer_id),
             payment_method = ?,
@@ -1245,7 +1376,7 @@ async function createOrder(req, res) {
             orderTaxGroupId, orderTaxGroupName, effectiveTaxPctVal, taxAmt, taxBreakdownJson, finalGrandTotalVal,
             originalAmountVal, roundOffAmountVal, payableAmountVal,
             roEnabledFlag, roTypeVal, roStepVal,
-            appliedCouponId, appliedCouponCode, couponDiscountAmt, couponDeductionMode,
+            appliedCouponId, appliedCouponCode, couponDiscountAmt, couponBeforeGstAmt, couponAfterGstAmt, couponDeductionMode, appliedCouponsJson,
             paxVal, paxVal,
             resolvedCustomerId, finalPaymentMethod, splitJson,
             termId, termName, termType, userId, userName,
@@ -1275,12 +1406,12 @@ async function createOrder(req, res) {
           (order_number, business_id, subtotal, discount_type, discount_value, discount_amount,
            tax_group_id, tax_group_name, tax_percentage, tax_amount, tax_breakdown, grand_total, original_amount, round_off_amount, payable_amount,
            round_off_enabled, round_off_type, round_off_value,
-           applied_coupon_id, applied_coupon_code, coupon_discount_amount, coupon_deduction_mode,
+           applied_coupon_id, applied_coupon_code, coupon_discount_amount, coupon_before_gst_amount, coupon_after_gst_amount, coupon_deduction_mode, applied_coupons_json,
            payment_status, order_status,
            floor_id, floor_name, table_id, table_name, pax, order_type,
            customer_id, payment_method, split_payments,
            terminal_id, terminal_name, terminal_type, user_id, username, cash_shift_id, order_source)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           finalOrderNum,
           businessId,
@@ -1303,7 +1434,10 @@ async function createOrder(req, res) {
           appliedCouponId,
           appliedCouponCode,
           couponDiscountAmt,
+          couponBeforeGstAmt,
+          couponAfterGstAmt,
           couponDeductionMode,
+          appliedCouponsJson,
           statusVal,
           fId,
           fName,
@@ -1363,30 +1497,28 @@ async function createOrder(req, res) {
 
     // Consume coupon inventory and write immutable snapshot ONLY when Completed
     let couponDetails = null;
-    if (statusVal === 'Completed' && appliedCoupon) {
-      const redeemRes = await redeemAndSnapshotCoupon(conn, {
+    let couponDetailsList = [];
+    if (statusVal === 'Completed' && appliedCouponEntries.length > 0) {
+      const redeemRes = await redeemAndSnapshotCoupons(conn, {
         orderId,
         businessId,
-        coupon: appliedCoupon,
-        actualDiscountAmount: couponDiscountAmt,
+        appliedEntries: totals.applied_coupons,
       });
       if (!redeemRes.ok) {
         await conn.rollback();
         return res.status(redeemRes.statusCode || 409).json(buildCouponFailurePayload(redeemRes));
       }
-      couponDetails = redeemRes.snapshot;
-    } else if (appliedCoupon) {
-      couponDetails = buildStagedCouponDetails(
+      couponDetailsList = redeemRes.snapshots || [];
+      couponDetails = redeemRes.snapshot || couponDetailsList[0] || null;
+    } else if (appliedCouponEntries.length > 0) {
+      couponDetailsList = buildStagedCouponListFromValidated(
         {
           id: orderId,
           business_id: businessId,
-          applied_coupon_id: appliedCouponId,
-          applied_coupon_code: appliedCouponCode,
-          coupon_discount_amount: couponDiscountAmt,
-          coupon_deduction_mode: couponDeductionMode,
         },
-        appliedCoupon
+        totals.applied_coupons
       );
+      couponDetails = couponDetailsList[0] || null;
     }
 
     // Deduct stock for tracked products (or adjust delta for existing DineIn orders)
@@ -1572,8 +1704,12 @@ async function createOrder(req, res) {
         subtotal: subtotalVal,
         discount_amount: discountAmt,
         coupon_discount_amount: couponDiscountAmt,
+        coupon_before_gst_amount: couponBeforeGstAmt,
+        coupon_after_gst_amount: couponAfterGstAmt,
         coupon_deduction_mode: couponDeductionMode,
         applied_coupon_code: appliedCouponCode,
+        applied_coupons: couponDetailsList,
+        coupon_details_list: couponDetailsList,
         coupon_details: couponDetails,
         tax_amount: taxAmt,
         grand_total: totalVal,
@@ -1596,7 +1732,11 @@ async function createOrder(req, res) {
       applied_coupon_id: appliedCouponId,
       applied_coupon_code: appliedCouponCode,
       coupon_discount_amount: couponDiscountAmt,
+      coupon_before_gst_amount: couponBeforeGstAmt,
+      coupon_after_gst_amount: couponAfterGstAmt,
       coupon_deduction_mode: couponDeductionMode,
+      applied_coupons: couponDetailsList,
+      coupon_details_list: couponDetailsList,
       coupon_details: couponDetails,
       tax_group_id: orderTaxGroupId,
       tax_group_name: orderTaxGroupName,
@@ -1634,7 +1774,11 @@ async function createOrder(req, res) {
         applied_coupon_id: appliedCouponId,
         applied_coupon_code: appliedCouponCode,
         coupon_discount_amount: couponDiscountAmt,
+        coupon_before_gst_amount: couponBeforeGstAmt,
+        coupon_after_gst_amount: couponAfterGstAmt,
         coupon_deduction_mode: couponDeductionMode,
+        applied_coupons: couponDetailsList,
+        coupon_details_list: couponDetailsList,
         coupon_details: couponDetails,
         tax_group_id: orderTaxGroupId,
         tax_group_name: orderTaxGroupName,
@@ -2213,8 +2357,16 @@ async function updateOrderStatus(req, res) {
     let nextAppliedCouponId = orderRow.applied_coupon_id || null;
     let nextAppliedCouponCode = orderRow.applied_coupon_code || null;
     let nextCouponDiscountAmount = round2(orderRow.coupon_discount_amount);
+    let nextCouponBeforeGstAmount = round2(orderRow.coupon_before_gst_amount);
+    let nextCouponAfterGstAmount = round2(orderRow.coupon_after_gst_amount);
     let nextCouponDeductionMode = orderRow.coupon_deduction_mode || null;
+    const parsedExistingCouponsJson = parseJsonField(orderRow.applied_coupons_json, null);
+    let nextAppliedCouponsJson =
+      Array.isArray(parsedExistingCouponsJson) && parsedExistingCouponsJson.length > 0
+        ? JSON.stringify(parsedExistingCouponsJson)
+        : null;
     let couponDetails = null;
+    let couponDetailsList = [];
 
     if (!wasCompleted && order_status !== 'Cancelled') {
       const [orderItemRows] = await conn.execute(
@@ -2267,21 +2419,47 @@ async function updateOrderStatus(req, res) {
       }
 
       const removeCouponFlag = req.body?.remove_coupon === true;
-      const hasCouponInBody =
+      const hasCouponsArrayInBody = Array.isArray(req.body?.coupons);
+      const hasSingleCouponInBody =
         (req.body?.coupon_code !== undefined &&
           req.body?.coupon_code !== null &&
           String(req.body.coupon_code).trim() !== '') ||
         (req.body?.coupon_id !== undefined &&
           req.body?.coupon_id !== null &&
           String(req.body.coupon_id).trim() !== '');
+      const hasCouponInBody = hasCouponsArrayInBody || hasSingleCouponInBody;
 
-      let appliedCoupon = null;
-      if (!removeCouponFlag && (hasCouponInBody || nextAppliedCouponId || nextAppliedCouponCode)) {
-        const validation = await validateCouponForCart({
+      let couponInputsToValidate = [];
+      if (!removeCouponFlag) {
+        if (hasCouponsArrayInBody) {
+          couponInputsToValidate = req.body.coupons;
+        } else if (hasSingleCouponInBody) {
+          couponInputsToValidate = [
+            {
+              coupon_id: req.body.coupon_id,
+              coupon_code: req.body.coupon_code,
+              quantity: parseInt(req.body.coupon_quantity, 10) || 1,
+            },
+          ];
+        } else if (Array.isArray(parsedExistingCouponsJson) && parsedExistingCouponsJson.length > 0) {
+          couponInputsToValidate = parsedExistingCouponsJson;
+        } else if (nextAppliedCouponId || nextAppliedCouponCode) {
+          couponInputsToValidate = [
+            {
+              coupon_id: nextAppliedCouponId,
+              coupon_code: nextAppliedCouponCode,
+              quantity: 1,
+            },
+          ];
+        }
+      }
+
+      let appliedCouponEntries = [];
+      if (couponInputsToValidate.length > 0) {
+        const validation = await validateCouponsForCart({
           runner: conn,
           businessId: orderBusinessId,
-          couponCode: hasCouponInBody ? req.body.coupon_code : nextAppliedCouponCode,
-          couponId: hasCouponInBody ? req.body.coupon_id : nextAppliedCouponId,
+          couponsInput: couponInputsToValidate,
           subtotal: effectiveSubtotal,
           totalQuantity: effectiveTotalQty,
           normalDiscountAmount: nextDiscountAmount,
@@ -2291,11 +2469,11 @@ async function updateOrderStatus(req, res) {
           await conn.rollback();
           return res.status(validation.statusCode || 400).json(buildCouponFailurePayload(validation));
         }
-        appliedCoupon = validation.coupon;
+        appliedCouponEntries = validation.appliedCoupons || [];
       }
 
       const shouldRecalculateTotals =
-        hasItems || hasDiscountOverride || hasCouponInBody || removeCouponFlag || appliedCoupon !== null;
+        hasItems || hasDiscountOverride || hasCouponInBody || removeCouponFlag || appliedCouponEntries.length > 0;
 
       let nextTaxGroupId = orderRow.tax_group_id ?? null;
       let nextTaxGroupName = orderRow.tax_group_name ?? null;
@@ -2305,6 +2483,7 @@ async function updateOrderStatus(req, res) {
         : null;
       let nextItemTaxBreakdowns = null;
 
+      let computedAppliedCoupons = appliedCouponEntries;
       if (shouldRecalculateTotals) {
         const updateBizTaxCfg = await getBusinessTaxConfig(conn, orderBusinessId, {
           overrideTaxGroupId: orderRow.tax_group_id != null ? orderRow.tax_group_id : undefined,
@@ -2327,7 +2506,7 @@ async function updateOrderStatus(req, res) {
           normalDiscountAmountOverride: nextDiscountAmount,
           taxPercentage: nextTaxPct,
           taxGroup: taxGroupForCalc,
-          coupon: appliedCoupon,
+          coupons: appliedCouponEntries,
           items: hasItems ? itemCalcInputs : null,
         });
         nextSubtotal = totals.subtotal;
@@ -2343,43 +2522,48 @@ async function updateOrderStatus(req, res) {
         nextItemTaxBreakdowns = Array.isArray(totals.item_tax_breakdowns) ? totals.item_tax_breakdowns : null;
         nextGrandTotal = totals.grand_total;
         nextCouponDiscountAmount = totals.coupon_discount_amount;
+        nextCouponBeforeGstAmount = totals.coupon_before_gst_amount || 0;
+        nextCouponAfterGstAmount = totals.coupon_after_gst_amount || 0;
         nextCouponDeductionMode = totals.deduction_mode;
+        computedAppliedCoupons = totals.applied_coupons || [];
+        nextAppliedCouponsJson = serializeAppliedCouponsJson(computedAppliedCoupons);
       }
 
-      if (appliedCoupon) {
-        nextAppliedCouponId = appliedCoupon.id;
-        nextAppliedCouponCode = appliedCoupon.coupon_code;
-      } else if (removeCouponFlag) {
+      if (appliedCouponEntries.length > 0) {
+        const primaryCoupon = appliedCouponEntries[0]?.coupon || null;
+        nextAppliedCouponId = primaryCoupon ? primaryCoupon.id : null;
+        nextAppliedCouponCode = primaryCoupon ? primaryCoupon.coupon_code : null;
+      } else if (removeCouponFlag || hasCouponsArrayInBody) {
         nextAppliedCouponId = null;
         nextAppliedCouponCode = null;
         nextCouponDiscountAmount = 0;
+        nextCouponBeforeGstAmount = 0;
+        nextCouponAfterGstAmount = 0;
         nextCouponDeductionMode = null;
+        nextAppliedCouponsJson = null;
       }
 
-      if (isCompletingNow && appliedCoupon) {
-        const redeemRes = await redeemAndSnapshotCoupon(conn, {
+      if (isCompletingNow && appliedCouponEntries.length > 0) {
+        const redeemRes = await redeemAndSnapshotCoupons(conn, {
           orderId: orderIdNum,
           businessId: orderBusinessId,
-          coupon: appliedCoupon,
-          actualDiscountAmount: nextCouponDiscountAmount,
+          appliedEntries: computedAppliedCoupons,
         });
         if (!redeemRes.ok) {
           await conn.rollback();
           return res.status(redeemRes.statusCode || 409).json(buildCouponFailurePayload(redeemRes));
         }
-        couponDetails = redeemRes.snapshot;
-      } else if (appliedCoupon) {
-        couponDetails = buildStagedCouponDetails(
+        couponDetailsList = redeemRes.snapshots || [];
+        couponDetails = redeemRes.snapshot || couponDetailsList[0] || null;
+      } else if (appliedCouponEntries.length > 0) {
+        couponDetailsList = buildStagedCouponListFromValidated(
           {
             id: orderIdNum,
             business_id: orderBusinessId,
-            applied_coupon_id: nextAppliedCouponId,
-            applied_coupon_code: nextAppliedCouponCode,
-            coupon_discount_amount: nextCouponDiscountAmount,
-            coupon_deduction_mode: nextCouponDeductionMode,
           },
-          appliedCoupon
+          computedAppliedCoupons
         );
+        couponDetails = couponDetailsList[0] || null;
       }
     }
 
@@ -2484,7 +2668,10 @@ async function updateOrderStatus(req, res) {
               applied_coupon_id = ?,
               applied_coupon_code = ?,
               coupon_discount_amount = ?,
+              coupon_before_gst_amount = ?,
+              coupon_after_gst_amount = ?,
               coupon_deduction_mode = ?,
+              applied_coupons_json = ?,
               terminal_id = COALESCE(terminal_id, ?),
               terminal_name = COALESCE(terminal_name, ?),
               terminal_type = COALESCE(terminal_type, ?)
@@ -2516,7 +2703,10 @@ async function updateOrderStatus(req, res) {
         nextAppliedCouponId,
         nextAppliedCouponCode,
         nextCouponDiscountAmount,
+        nextCouponBeforeGstAmount,
+        nextCouponAfterGstAmount,
         nextCouponDeductionMode,
+        nextAppliedCouponsJson,
         actingTermOnUpdate?.id ?? null,
         actingTermOnUpdate?.terminal_name ?? null,
         actingTermOnUpdate?.terminal_type ?? null,
@@ -2634,10 +2824,13 @@ async function updateOrderStatus(req, res) {
       );
       if (existingRows.length > 0) {
         const ord = existingRows[0];
-        if (!couponDetails) {
+        if (!couponDetails && (!Array.isArray(couponDetailsList) || couponDetailsList.length === 0)) {
           await attachCouponDetails([ord]);
+          couponDetailsList = ord.coupon_details_list || [];
           couponDetails = ord.coupon_details || null;
         } else {
+          ord.coupon_details_list = couponDetailsList;
+          ord.applied_coupons = couponDetailsList;
           ord.coupon_details = couponDetails;
         }
         const bId = ord.business_id || (await getDefaultBusinessId());
@@ -2733,8 +2926,12 @@ async function updateOrderStatus(req, res) {
               subtotal: nextSubtotal,
               discount_amount: nextDiscountAmount,
               coupon_discount_amount: nextCouponDiscountAmount,
+              coupon_before_gst_amount: nextCouponBeforeGstAmount,
+              coupon_after_gst_amount: nextCouponAfterGstAmount,
               coupon_deduction_mode: nextCouponDeductionMode,
               applied_coupon_code: nextAppliedCouponCode,
+              applied_coupons: couponDetailsList,
+              coupon_details_list: couponDetailsList,
               coupon_details: couponDetails,
               tax_amount: nextTaxAmount,
               grand_total: nextGrandTotal,
@@ -2774,7 +2971,11 @@ async function updateOrderStatus(req, res) {
           applied_coupon_id: nextAppliedCouponId,
           applied_coupon_code: nextAppliedCouponCode,
           coupon_discount_amount: nextCouponDiscountAmount,
+          coupon_before_gst_amount: nextCouponBeforeGstAmount,
+          coupon_after_gst_amount: nextCouponAfterGstAmount,
           coupon_deduction_mode: nextCouponDeductionMode,
+          applied_coupons: couponDetailsList,
+          coupon_details_list: couponDetailsList,
           coupon_details: couponDetails,
           tax_percentage: nextTaxPct,
           tax_amount: nextTaxAmount,
@@ -3614,20 +3815,40 @@ async function claimKitchenPrint(req, res) {
         });
         const taxPct = appendBizTaxCfg.fallbackTaxPercentage;
 
-        let appliedCoupon = null;
-        if (order.applied_coupon_id || order.applied_coupon_code) {
-          const validation = await validateCouponForCart({
-            runner: db,
-            businessId: bId,
-            couponId: order.applied_coupon_id,
-            couponCode: order.applied_coupon_code,
-            subtotal: newSubtotal,
-            totalQuantity: newTotalQty,
-            normalDiscountAmount: normalDiscountAmt,
-            lockForUpdate: false,
-          });
-          if (validation.ok) {
-            appliedCoupon = validation.coupon;
+        const rawStagedAppend = parseJsonField(order.applied_coupons_json, null);
+        const appendCouponInputs =
+          Array.isArray(rawStagedAppend) && rawStagedAppend.length > 0
+            ? rawStagedAppend
+            : (order.applied_coupon_id || order.applied_coupon_code
+              ? [{ coupon_id: order.applied_coupon_id, coupon_code: order.applied_coupon_code, quantity: 1 }]
+              : []);
+
+        let appliedEntries = [];
+        if (appendCouponInputs.length > 0) {
+          let accumOther = 0;
+          for (const item of appendCouponInputs) {
+            const v = await validateCouponForCart({
+              runner: db,
+              businessId: bId,
+              couponId: item.coupon_id,
+              couponCode: item.coupon_code,
+              quantity: Math.max(1, parseInt(item.quantity ?? 1, 10) || 1),
+              otherCouponsDiscountAmount: accumOther,
+              subtotal: newSubtotal,
+              totalQuantity: newTotalQty,
+              normalDiscountAmount: normalDiscountAmt,
+              lockForUpdate: false,
+            });
+            if (v.ok) {
+              accumOther = round2(accumOther + v.coupon_discount_amount);
+              appliedEntries.push({
+                coupon: v.coupon,
+                quantity: v.quantity,
+                unit_discount_amount: v.unit_discount_amount,
+                actual_discount_amount: v.coupon_discount_amount,
+                deduction_mode: v.deduction_mode,
+              });
+            }
           }
         }
 
@@ -3638,9 +3859,11 @@ async function claimKitchenPrint(req, res) {
           normalDiscountAmountOverride: normalDiscountAmt,
           taxPercentage: taxPct,
           taxGroup: appendBizTaxCfg.activeTaxGroup,
-          coupon: appliedCoupon,
+          coupons: appliedEntries,
           items: calcAppendItems,
         });
+        const appendPrimaryCoupon = appliedEntries[0]?.coupon || null;
+        const appendAppliedCouponsJson = serializeAppliedCouponsJson(totals.applied_coupons);
 
         const appendTaxGroupId = totals.tax_group_id ?? null;
         const appendTaxGroupName = totals.tax_group_name ?? null;
@@ -3717,7 +3940,10 @@ async function claimKitchenPrint(req, res) {
         applied_coupon_id = ?,
         applied_coupon_code = ?,
         coupon_discount_amount = ?,
+        coupon_before_gst_amount = ?,
+        coupon_after_gst_amount = ?,
         coupon_deduction_mode = ?,
+        applied_coupons_json = ?,
         customer_id = COALESCE(?, customer_id),
         payment_method = ?,
         business_id = COALESCE(NULLIF(business_id, ''), ?),
@@ -3739,10 +3965,13 @@ async function claimKitchenPrint(req, res) {
             appendRoEnabledFlag,
             appendRoTypeVal,
             appendRoStepVal,
-            appliedCoupon ? appliedCoupon.id : null,
-            appliedCoupon ? appliedCoupon.coupon_code : null,
+            appendPrimaryCoupon ? appendPrimaryCoupon.id : null,
+            appendPrimaryCoupon ? appendPrimaryCoupon.coupon_code : null,
             totals.coupon_discount_amount,
+            totals.coupon_before_gst_amount || 0,
+            totals.coupon_after_gst_amount || 0,
             totals.deduction_mode,
+            appendAppliedCouponsJson,
             resolvedAppendCustomerId,
             paymentVal,
             bId,
@@ -4560,10 +4789,14 @@ async function claimKitchenPrint(req, res) {
             round_off_type: order.round_off_type || snapshot.round_off_type || null,
             round_off_value: order.round_off_value != null ? parseFloat(order.round_off_value) : snapshot.round_off_value,
             tax_percentage: snapshot.tax_percentage,
-            coupon_name: order.coupon_details?.coupon_name || order.coupon_name || null,
+            coupon_name: (Array.isArray(order.applied_coupons) && order.applied_coupons.length > 0)
+              ? order.applied_coupons.map((c) => c.coupon_name).filter(Boolean).join(', ')
+              : (order.coupon_details?.coupon_name || order.coupon_name || null),
             coupon_code: order.coupon_details?.coupon_code || order.applied_coupon_code || null,
             coupon_type: order.coupon_details?.coupon_type || null,
             coupon_deduction_mode: snapshot.deduction_mode,
+            applied_coupons: Array.isArray(order.applied_coupons) ? order.applied_coupons : [],
+            coupon_details_list: Array.isArray(order.coupon_details_list) ? order.coupon_details_list : [],
             refund_reason: refund_reason,
             refund_payment_method: refund_payment_method,
             refund_status: newRefundStatus,

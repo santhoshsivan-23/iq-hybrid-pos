@@ -8,6 +8,7 @@ import 'cash_float_service.dart';
 import 'receipt_auto_print.dart';
 import 'settings_service.dart';
 import 'terminal_service.dart';
+import '../models/coupon_model.dart';
 import '../models/tax_model.dart';
 
 /// A kitchen print this terminal has claimed and now owes an answer for.
@@ -114,6 +115,7 @@ class OrderService {
     List<Map<String, dynamic>>? splitPayments,
     int? couponId,
     String? couponCode,
+    List<AppliedCouponEntry>? coupons,
     int? shiftId,
   }) async {
     try {
@@ -125,6 +127,15 @@ class OrderService {
       final activeShiftId = shiftId ??
           CashFloatService.instance.currentShift.value?.id ??
           await SettingsService.instance.getLastSyncedShiftId();
+      final effectiveCoupons = coupons != null && coupons.isNotEmpty
+          ? coupons
+          : null;
+      final effectivePrimaryId = effectiveCoupons != null
+          ? (effectiveCoupons.first.id > 0 ? effectiveCoupons.first.id : couponId)
+          : couponId;
+      final effectivePrimaryCode = effectiveCoupons != null
+          ? effectiveCoupons.first.couponCode
+          : couponCode;
       final response = await client
           .post(
             uri,
@@ -159,9 +170,12 @@ class OrderService {
               'payment_method': paymentMethod,
               if (splitPayments != null && splitPayments.isNotEmpty)
                 'split_payments': splitPayments,
-              if (couponId != null && couponId > 0) 'coupon_id': couponId,
-              if (couponCode != null && couponCode.trim().isNotEmpty)
-                'coupon_code': couponCode.trim().toUpperCase(),
+              if (effectivePrimaryId != null && effectivePrimaryId > 0)
+                'coupon_id': effectivePrimaryId,
+              if (effectivePrimaryCode != null && effectivePrimaryCode.trim().isNotEmpty)
+                'coupon_code': effectivePrimaryCode.trim().toUpperCase(),
+              if (effectiveCoupons != null)
+                'coupons': effectiveCoupons.map((c) => c.toOrderJson()).toList(),
             }),
           )
           .timeout(const Duration(seconds: 15));
@@ -706,6 +720,7 @@ class OrderService {
     double? discountValue,
     int? couponId,
     String? couponCode,
+    List<AppliedCouponEntry>? coupons,
     bool removeCoupon = false,
     int? shiftId,
     int? customerId,
@@ -725,6 +740,14 @@ class OrderService {
       final activeShiftId = shiftId ??
           CashFloatService.instance.currentShift.value?.id ??
           await SettingsService.instance.getLastSyncedShiftId();
+      final hasCouponsList = coupons != null;
+      final effectivePrimaryId = hasCouponsList && coupons.isNotEmpty
+          ? (coupons.first.id > 0 ? coupons.first.id : couponId)
+          : couponId;
+      final effectivePrimaryCode = hasCouponsList && coupons.isNotEmpty
+          ? coupons.first.couponCode
+          : couponCode;
+      final effectiveRemoveCoupon = removeCoupon || (hasCouponsList && coupons.isEmpty);
       final response = await client
           .put(
             uri,
@@ -742,10 +765,14 @@ class OrderService {
               if (currentTerminal != null) 'terminal_id': currentTerminal.id,
               'discount_type': ?discountType,
               'discount_value': ?discountValue,
-              if (couponId != null && couponId > 0) 'coupon_id': couponId,
-              if (couponCode != null && couponCode.trim().isNotEmpty)
-                'coupon_code': couponCode.trim().toUpperCase(),
-              if (removeCoupon) 'remove_coupon': true,
+              if (!effectiveRemoveCoupon && effectivePrimaryId != null && effectivePrimaryId > 0)
+                'coupon_id': effectivePrimaryId,
+              if (!effectiveRemoveCoupon && effectivePrimaryCode != null && effectivePrimaryCode.trim().isNotEmpty)
+                'coupon_code': effectivePrimaryCode.trim().toUpperCase(),
+              if (!effectiveRemoveCoupon && hasCouponsList && coupons.isNotEmpty)
+                'coupons': coupons.map((c) => c.toOrderJson()).toList(),
+              if (effectiveRemoveCoupon) 'remove_coupon': true,
+              if (effectiveRemoveCoupon && hasCouponsList) 'coupons': const [],
               if (customerId != null && customerId > 0)
                 'customer_id': customerId,
               if (customerName != null && customerName.trim().isNotEmpty)

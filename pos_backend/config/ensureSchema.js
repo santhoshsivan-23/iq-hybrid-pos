@@ -1244,10 +1244,38 @@ async function ensureCouponSchema() {
       );
       await ensureColumn(
         'orders',
+        'coupon_before_gst_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'orders',
+        'coupon_after_gst_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'orders',
         'coupon_deduction_mode',
-        "ENUM('before_gst', 'after_gst') NULL"
+        'VARCHAR(32) NULL'
+      );
+      await ensureColumn(
+        'orders',
+        'applied_coupons_json',
+        'JSON NULL'
       );
       await ensureIndex('orders', 'idx_orders_applied_coupon', 'applied_coupon_id');
+
+      // Widen legacy ENUM('before_gst', 'after_gst') -> VARCHAR(32) to support 'mixed'
+      const [modeCols] = await db.execute(
+        `SELECT DATA_TYPE
+           FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE()
+            AND TABLE_NAME   = 'orders'
+            AND COLUMN_NAME  = 'coupon_deduction_mode'`
+      );
+      if (modeCols.length > 0 && String(modeCols[0].DATA_TYPE || '').toLowerCase() === 'enum') {
+        await db.query('ALTER TABLE `orders` MODIFY COLUMN `coupon_deduction_mode` VARCHAR(32) NULL');
+        console.log('🛠️  Widened orders.coupon_deduction_mode ENUM -> VARCHAR(32)');
+      }
     }
 
     // 3. Ensure sales_coupon_details snapshot table exists (depends on orders & coupons)
@@ -1267,9 +1295,11 @@ async function ensureCouponSchema() {
           coupon_type            ENUM('Discount', 'Promo Code', 'Voucher') NOT NULL,
           discount_type          ENUM('fixed', 'percentage') NOT NULL,
           coupon_value           DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          quantity               INT NOT NULL DEFAULT 1,
+          unit_discount_amount   DECIMAL(10,2) NOT NULL DEFAULT 0.00,
           actual_discount_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
           applied_at             DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          UNIQUE KEY uq_sale_coupon (sale_id),
+          KEY idx_scd_sale (sale_id),
           KEY idx_scd_coupon (coupon_id),
           KEY idx_scd_biz_applied (business_id, applied_at),
           CONSTRAINT fk_scd_sale FOREIGN KEY (sale_id) REFERENCES orders(id) ON DELETE CASCADE,
@@ -1277,6 +1307,25 @@ async function ensureCouponSchema() {
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
       console.log('🛠️  Created table sales_coupon_details');
+    }
+
+    // 4. Multi-coupon migration for existing databases
+    if (await tableExists('sales_coupon_details')) {
+      // Ensure non-unique idx_scd_sale BEFORE dropping uq_sale_coupon (FK requires an index on sale_id)
+      await ensureIndex('sales_coupon_details', 'idx_scd_sale', 'sale_id');
+      const [uqRows] = await db.execute(
+        `SELECT COUNT(*) AS cnt
+           FROM information_schema.STATISTICS
+          WHERE TABLE_SCHEMA = DATABASE()
+            AND TABLE_NAME   = 'sales_coupon_details'
+            AND INDEX_NAME   = 'uq_sale_coupon'`
+      );
+      if ((uqRows[0] && uqRows[0].cnt) > 0) {
+        await db.query('ALTER TABLE `sales_coupon_details` DROP INDEX `uq_sale_coupon`');
+        console.log('🛠️  Dropped unique index uq_sale_coupon on sales_coupon_details');
+      }
+      await ensureColumn('sales_coupon_details', 'quantity', 'INT NOT NULL DEFAULT 1 AFTER coupon_value');
+      await ensureColumn('sales_coupon_details', 'unit_discount_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00 AFTER quantity');
     }
   } catch (error) {
     console.error('⚠️  ensureCouponSchema failed:', error.message);
@@ -2120,7 +2169,7 @@ async function ensureMultiTaxSchema() {
           if (oiColRows.length > 0) {
             await db.execute(`ALTER TABLE order_items DROP COLUMN ${obsoleteCol}`);
           }
-        } catch (_) {}
+        } catch (_) { }
       }
       await ensureColumn('order_items', 'tax_breakdown', 'JSON NULL DEFAULT NULL');
       await ensureColumn('order_items', 'refunded_tax_amount', 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00');

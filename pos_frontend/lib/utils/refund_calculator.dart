@@ -222,7 +222,7 @@ class RefundCalculator {
             ?.toString()
             .trim()
             .toLowerCase();
-    if (explicit == 'before_gst' || explicit == 'after_gst') {
+    if (explicit == 'before_gst' || explicit == 'after_gst' || explicit == 'mixed') {
       return explicit!;
     }
 
@@ -236,11 +236,90 @@ class RefundCalculator {
     return 'after_gst';
   }
 
+  static ({double beforeGst, double afterGst, String mode}) extractCouponSplitAmounts(
+    Map<String, dynamic> order,
+    double totalCouponAmount,
+    String fallbackMode,
+  ) {
+    final total = round2(totalCouponAmount.clamp(0.0, double.infinity));
+    if (total <= 0.0001) {
+      return (beforeGst: 0.0, afterGst: 0.0, mode: fallbackMode);
+    }
+    final hasBefore = order['coupon_before_gst_amount'] != null;
+    final hasAfter = order['coupon_after_gst_amount'] != null;
+    if (hasBefore || hasAfter) {
+      final b = round2(_parseDouble(order['coupon_before_gst_amount']).clamp(0.0, total));
+      final a = round2(_parseDouble(order['coupon_after_gst_amount']).clamp(0.0, total));
+      if ((b > 0 || a > 0) && ((b + a) - total).abs() <= 0.02) {
+        final remA = round2((total - b).clamp(0.0, double.infinity));
+        final resolvedMode = (b > 0 && remA > 0)
+            ? 'mixed'
+            : (b > 0 ? 'before_gst' : 'after_gst');
+        return (beforeGst: b, afterGst: remA, mode: resolvedMode);
+      }
+    }
+    final rawList = order['applied_coupons'] ?? order['coupon_details_list'];
+    if (rawList is List && rawList.isNotEmpty) {
+      var sumB = 0.0;
+      var sumA = 0.0;
+      for (final rawEntry in rawList) {
+        if (rawEntry is! Map) continue;
+        final m = Map<String, dynamic>.from(rawEntry);
+        final amt = round2(
+          _parseDouble(m['actual_discount_amount'] ?? m['coupon_discount_amount'])
+              .clamp(0.0, double.infinity),
+        );
+        final rawMode = m['deduction_mode']?.toString().trim().toLowerCase();
+        final cType = m['coupon_type']?.toString().trim().toLowerCase() ?? '';
+        final dMode = (rawMode == 'before_gst' || rawMode == 'after_gst')
+            ? rawMode!
+            : (cType == 'discount' ? 'before_gst' : 'after_gst');
+        if (dMode == 'before_gst') {
+          sumB = round2(sumB + amt);
+        } else {
+          sumA = round2(sumA + amt);
+        }
+      }
+      if (sumB > 0 || sumA > 0) {
+        final cb = round2(sumB.clamp(0.0, total));
+        final ca = round2((total - cb).clamp(0.0, double.infinity));
+        final resolvedMode = (cb > 0 && ca > 0)
+            ? 'mixed'
+            : (cb > 0 ? 'before_gst' : 'after_gst');
+        return (beforeGst: cb, afterGst: ca, mode: resolvedMode);
+      }
+    }
+    if (fallbackMode == 'before_gst') {
+      return (beforeGst: total, afterGst: 0.0, mode: 'before_gst');
+    }
+    return (beforeGst: 0.0, afterGst: total, mode: 'after_gst');
+  }
+
+  static ({double beforeGst, double afterGst}) splitCouponAmountProportional(
+    double couponAmt,
+    double origBefore,
+    double origAfter,
+    String fallbackMode,
+  ) {
+    final amt = round2(couponAmt.clamp(0.0, double.infinity));
+    if (amt <= 0.0001) return (beforeGst: 0.0, afterGst: 0.0);
+    final origTotal = round2(origBefore + origAfter);
+    if (origTotal <= 0.0001) {
+      return fallbackMode == 'before_gst'
+          ? (beforeGst: amt, afterGst: 0.0)
+          : (beforeGst: 0.0, afterGst: amt);
+    }
+    if (origAfter <= 0.0001) return (beforeGst: amt, afterGst: 0.0);
+    if (origBefore <= 0.0001) return (beforeGst: 0.0, afterGst: amt);
+    final b = round2((amt * (origBefore / origTotal)).clamp(0.0, amt));
+    return (beforeGst: b, afterGst: round2((amt - b).clamp(0.0, double.infinity)));
+  }
+
   static RefundSummaryValues extractOriginalSummary(
     Map<String, dynamic> order, {
     String? deductionMode,
   }) {
-    final mode = deductionMode ?? resolveDeductionMode(order);
+    final rawMode = deductionMode ?? resolveDeductionMode(order);
     final subtotal = round2(_parseDouble(order['subtotal']).clamp(0.0, double.infinity));
     final discount = round2(
       _parseDouble(order['discount_amount']).clamp(0.0, double.infinity),
@@ -248,18 +327,19 @@ class RefundCalculator {
     final coupon = round2(
       _parseDouble(order['coupon_discount_amount']).clamp(0.0, double.infinity),
     );
+    final split = extractCouponSplitAmounts(order, coupon, rawMode);
     final taxAmount = round2(
       _parseDouble(order['tax_amount']).clamp(0.0, double.infinity),
     );
 
-    final taxableSubtotal = mode == 'before_gst'
-        ? round2((subtotal - discount - coupon).clamp(0.0, double.infinity))
-        : round2((subtotal - discount).clamp(0.0, double.infinity));
+    final taxableSubtotal = round2(
+      (subtotal - discount - split.beforeGst).clamp(0.0, double.infinity),
+    );
 
     final totalInclGst = round2(taxableSubtotal + taxAmount);
-    final preRoundFallback = mode == 'before_gst'
-        ? totalInclGst
-        : round2((totalInclGst - coupon).clamp(0.0, double.infinity));
+    final preRoundFallback = round2(
+      (totalInclGst - split.afterGst).clamp(0.0, double.infinity),
+    );
 
     final rawRo = round2(_parseDouble(order['round_off_amount']));
     final hasPay = order['payable_amount'] != null && _parseDouble(order['payable_amount']) > 0;
@@ -298,6 +378,8 @@ class RefundCalculator {
     required RefundSummaryValues original,
     required double taxPercentage,
     required String deductionMode,
+    double beforeGstCouponAmount = 0.0,
+    double afterGstCouponAmount = 0.0,
     required double refundedSubtotal,
     bool isAllRefunded = false,
     bool roundOffEnabled = false,
@@ -325,15 +407,27 @@ class RefundCalculator {
 
     final couponReductionCum = c0 > 0 ? round2(ratio * c0) : 0.0;
     final remCoupon = round2((c0 - couponReductionCum).clamp(0.0, double.infinity));
+    final effOrigBefore = (beforeGstCouponAmount == 0.0 && afterGstCouponAmount == 0.0)
+        ? (deductionMode == 'before_gst' ? c0 : 0.0)
+        : beforeGstCouponAmount;
+    final effOrigAfter = (beforeGstCouponAmount == 0.0 && afterGstCouponAmount == 0.0)
+        ? (deductionMode == 'before_gst' ? 0.0 : c0)
+        : afterGstCouponAmount;
+    final remSplit = splitCouponAmountProportional(
+      remCoupon,
+      effOrigBefore,
+      effOrigAfter,
+      deductionMode,
+    );
 
-    final remTaxable = deductionMode == 'before_gst'
-        ? round2((remSubtotal - remDiscount - remCoupon).clamp(0.0, double.infinity))
-        : round2((remSubtotal - remDiscount).clamp(0.0, double.infinity));
+    final remTaxable = round2(
+      (remSubtotal - remDiscount - remSplit.beforeGst).clamp(0.0, double.infinity),
+    );
     final remTax = round2(remTaxable * (taxPercentage / 100.0));
     final remTotalInclGst = round2(remTaxable + remTax);
-    final remPreRound = deductionMode == 'before_gst'
-        ? remTotalInclGst
-        : round2((remTotalInclGst - remCoupon).clamp(0.0, double.infinity));
+    final remPreRound = round2(
+      (remTotalInclGst - remSplit.afterGst).clamp(0.0, double.infinity),
+    );
     final ro = applyRoundOff(
       remPreRound,
       enabled: roundOffEnabled,
@@ -654,6 +748,8 @@ class RefundCalculator {
     RefundSummaryValues baseSum,
     double taxAmt,
     String deductionMode, {
+    double beforeGstCouponAmount = 0.0,
+    double afterGstCouponAmount = 0.0,
     bool isZero = false,
     bool roundOffEnabled = false,
     String roundOffType = 'Round Up',
@@ -661,9 +757,13 @@ class RefundCalculator {
   }) {
     if (isZero) return RefundSummaryValues.zero;
     final inclGst = round2(baseSum.taxableSubtotal + taxAmt);
-    final preRo = deductionMode == 'before_gst'
-        ? inclGst
-        : round2((inclGst - baseSum.couponAmount).clamp(0.0, double.infinity));
+    final split = splitCouponAmountProportional(
+      baseSum.couponAmount,
+      beforeGstCouponAmount,
+      afterGstCouponAmount,
+      deductionMode,
+    );
+    final preRo = round2((inclGst - split.afterGst).clamp(0.0, double.infinity));
     final ro = applyRoundOff(
       preRo,
       enabled: roundOffEnabled,
@@ -713,10 +813,17 @@ class RefundCalculator {
         order['refund_status'] == 'Fully Refunded' ||
         (original.subtotal > 0 && prevRefSub >= original.subtotal - 0.001);
 
+    final origCouponSplit = extractCouponSplitAmounts(order, original.couponAmount, deductionMode);
+    final effDeductionMode = origCouponSplit.mode;
+    final origBeforeCoupon = origCouponSplit.beforeGst;
+    final origAfterCoupon = origCouponSplit.afterGst;
+
     var formulaPrevRemaining = computeRemainingAt(
       original: original,
       taxPercentage: taxPct,
-      deductionMode: deductionMode,
+      deductionMode: effDeductionMode,
+      beforeGstCouponAmount: origBeforeCoupon,
+      afterGstCouponAmount: origAfterCoupon,
       refundedSubtotal: prevRefSub,
       isAllRefunded: prevAlreadyAllRefunded,
       roundOffEnabled: roCfg.enabled,
@@ -756,7 +863,9 @@ class RefundCalculator {
         : computeRemainingAt(
             original: original,
             taxPercentage: taxPct,
-            deductionMode: deductionMode,
+            deductionMode: effDeductionMode,
+            beforeGstCouponAmount: origBeforeCoupon,
+            afterGstCouponAmount: origAfterCoupon,
             refundedSubtotal: cumulativeSubtotal,
             isAllRefunded: nowAllRefunded,
             roundOffEnabled: roCfg.enabled,
@@ -781,7 +890,9 @@ class RefundCalculator {
           : _rebuildSummaryWithTax(
               formulaPrevRemaining,
               multiTax.prevRemTaxSum,
-              deductionMode,
+              effDeductionMode,
+              beforeGstCouponAmount: origBeforeCoupon,
+              afterGstCouponAmount: origAfterCoupon,
               roundOffEnabled: roCfg.enabled,
               roundOffType: roCfg.type,
               roundOffValue: roCfg.value,
@@ -808,18 +919,24 @@ class RefundCalculator {
       final remCoup = round2(
         (original.couponAmount - prevStoredCoup).clamp(0.0, double.infinity),
       );
+      final remCoupSplit = splitCouponAmountProportional(
+        remCoup,
+        origBeforeCoupon,
+        origAfterCoupon,
+        effDeductionMode,
+      );
       final remTax = multiTax != null
           ? multiTax.prevRemTaxSum
           : round2(
               (original.taxAmount - prevStoredTax).clamp(0.0, double.infinity),
             );
-      final remTaxable = deductionMode == 'before_gst'
-          ? round2((remSub - remDisc - remCoup).clamp(0.0, double.infinity))
-          : round2((remSub - remDisc).clamp(0.0, double.infinity));
+      final remTaxable = round2(
+        (remSub - remDisc - remCoupSplit.beforeGst).clamp(0.0, double.infinity),
+      );
       final remInclGst = round2(remTaxable + remTax);
-      final remPreRo = deductionMode == 'before_gst'
-          ? remInclGst
-          : round2((remInclGst - remCoup).clamp(0.0, double.infinity));
+      final remPreRo = round2(
+        (remInclGst - remCoupSplit.afterGst).clamp(0.0, double.infinity),
+      );
       final remRo = applyRoundOff(
         remPreRo,
         enabled: roCfg.enabled,
@@ -854,7 +971,9 @@ class RefundCalculator {
           : _rebuildSummaryWithTax(
               prelimNewRemaining,
               multiTax.remTaxSum,
-              deductionMode,
+              effDeductionMode,
+              beforeGstCouponAmount: origBeforeCoupon,
+              afterGstCouponAmount: origAfterCoupon,
               roundOffEnabled: roCfg.enabled,
               roundOffType: roCfg.type,
               roundOffValue: roCfg.value,

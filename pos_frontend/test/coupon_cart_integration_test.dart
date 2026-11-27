@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_frontend/constants/app_constants.dart';
 import 'package:flutter_frontend/data/floor_table_cache.dart';
 import 'package:flutter_frontend/data/floor_table_repository.dart';
+import 'package:flutter_frontend/data/order_sqlite.dart';
 import 'package:flutter_frontend/data/product_cache.dart';
 import 'package:flutter_frontend/data/product_repository.dart';
 import 'package:flutter_frontend/models/category_model.dart';
@@ -65,7 +66,7 @@ class _MockFloorTableRepository extends FloorTableRepository {
       floors: [FloorModel(id: 1, name: 'Main Hall', tableCount: 2)],
       tables: [
         TableModel(id: 1, floorId: 1, floorName: 'Main Hall', tableName: 'Table 1', status: 'Available'),
-        TableModel(id: 2, floorId: 1, floorName: 'Main Hall', tableName: 'Table 2', status: 'Reserved'),
+        TableModel(id: 2, floorId: 1, floorName: 'Main Hall', tableName: 'Table 2', status: 'Reserved', hasActiveOrder: true, activeOrderId: 888),
       ],
       syncedAt: DateTime.now(),
     );
@@ -77,7 +78,7 @@ class _MockFloorTableRepository extends FloorTableRepository {
       floors: [FloorModel(id: 1, name: 'Main Hall', tableCount: 2)],
       tables: [
         TableModel(id: 1, floorId: 1, floorName: 'Main Hall', tableName: 'Table 1', status: 'Available'),
-        TableModel(id: 2, floorId: 1, floorName: 'Main Hall', tableName: 'Table 2', status: 'Reserved'),
+        TableModel(id: 2, floorId: 1, floorName: 'Main Hall', tableName: 'Table 2', status: 'Reserved', hasActiveOrder: true, activeOrderId: 888),
       ],
       syncedAt: DateTime.now(),
     );
@@ -138,6 +139,8 @@ Future<void> _setupPosEnvironment({
   required MockClient client,
   List<ProductModel>? products,
 }) async {
+  OrderSqlite.instance.skipDbOpenForTest = true;
+  await OrderSqlite.instance.clear();
   SettingsService.setMockSqliteDb(null);
   CouponService.instance.client = client;
   OrderService.instance.client = client;
@@ -706,11 +709,14 @@ void main() {
       await _settle(tester);
       await tester.tap(find.text('Diwali Offer'));
       await _settle(tester);
+      await tester.tap(find.textContaining('Done ('));
+      await _settle(tester);
 
       expect(find.text('Change Coupon'), findsOneWidget);
-      expect(find.text('Diwali Offer (DIWALI100)'), findsOneWidget);
-      expect(find.text('Remove Coupon'), findsOneWidget);
-      expect(find.text('Coupon (Discount · DIWALI100)'), findsOneWidget);
+      expect(find.text('Diwali Offer (DIWALI100)'), findsNothing);
+      expect(find.text('Remove Coupon'), findsNothing);
+      expect(find.text('Coupon (Discount · DIWALI100)'), findsNothing);
+      expect(find.text('Coupon Discount'), findsOneWidget);
       expect(find.text('-₹100.00'), findsOneWidget);
       expect(find.text('Taxable Subtotal'), findsOneWidget);
       expect(find.text('₹900.00'), findsOneWidget);
@@ -720,25 +726,42 @@ void main() {
       // 2. Switch to After-GST Promo Code PROMO100 (₹100) -> Tax ₹50, Total Incl GST ₹1,050, Grand Total ₹950.00
       await tester.tap(find.text('Change Coupon'));
       await _settle(tester);
+      await tester.tap(
+        find.descendant(of: find.byType(Dialog), matching: find.text('Clear All')),
+      );
+      await _settle(tester);
       await tester.tap(find.text('Festival Promo'));
       await _settle(tester);
+      await tester.tap(find.textContaining('Done ('));
+      await _settle(tester);
 
-      expect(find.text('Festival Promo (PROMO100)'), findsOneWidget);
+      expect(find.text('Festival Promo (PROMO100)'), findsNothing);
+      expect(find.text('Coupon Promo'), findsOneWidget);
       expect(find.text('Total Including GST'), findsOneWidget);
       expect(find.text('₹1050.00'), findsOneWidget);
       expect(find.text('₹50.00'), findsOneWidget);
       expect(find.text('₹950.00'), findsOneWidget);
 
-      // 3. Remove Coupon restores total to ₹1,050.00
-      await tester.tap(find.text('Remove Coupon'));
+      // 3. Remove Coupon via Change Coupon -> Clear All -> Done restores total to ₹1,050.00
+      await tester.tap(find.text('Change Coupon'));
+      await _settle(tester);
+      await tester.tap(
+        find.descendant(of: find.byType(Dialog), matching: find.text('Clear All')),
+      );
+      await _settle(tester);
+      await tester.tap(
+        find.descendant(of: find.byType(Dialog), matching: find.text('Done')),
+      );
       await _settle(tester);
       expect(find.text('Apply Coupon'), findsOneWidget);
-      expect(find.text('Remove Coupon'), findsNothing);
+      expect(find.text('Coupon Promo'), findsNothing);
       expect(find.text('₹1050.00'), findsOneWidget);
 
       // Clear cart for combined discount revalidation test: 3 x Small Bowl = ₹30.00
-      await tester.tap(find.text('Clear All'));
-      await _settle(tester);
+      while (find.byIcon(Icons.delete_outline_rounded).evaluate().isNotEmpty) {
+        await tester.tap(find.byIcon(Icons.delete_outline_rounded).first);
+        await _settle(tester);
+      }
 
       for (int i = 0; i < 3; i++) {
         await tester.tap(find.text('Small Bowl').first);
@@ -761,7 +784,10 @@ void main() {
       );
       await tester.tap(find.text('Save 20'));
       await _settle(tester);
-      expect(find.text('Save 20 (SAVE20)'), findsOneWidget);
+      await tester.tap(find.textContaining('Done ('));
+      await _settle(tester);
+      expect(find.text('Save 20 (SAVE20)'), findsNothing);
+      expect(find.text('Coupon Voucher'), findsOneWidget);
 
       // Open Add Discount -> pick ₹20 preset -> Apply -> remaining becomes ₹10 < ₹20 coupon -> auto-removes + popup!
       await tester.tap(find.text('Add Discount'));
@@ -776,14 +802,16 @@ void main() {
       await tester.tap(find.text('OK'));
       await _settle(tester);
 
-      expect(find.text('Remove Coupon'), findsNothing);
+      expect(find.text('Coupon Voucher'), findsNothing);
       expect(find.text('Apply Coupon'), findsOneWidget);
       // Remaining ₹10 + 5% GST ₹0.50 = ₹10.50
       expect(find.text('₹10.50'), findsOneWidget);
 
       // 4. Item decrement revalidation: clear -> 2 x Pasta Dish (₹200) -> apply MIN150 -> decrement to 1 (₹100) -> popup
-      await tester.tap(find.text('Clear All'));
-      await _settle(tester);
+      while (find.byIcon(Icons.delete_outline_rounded).evaluate().isNotEmpty) {
+        await tester.tap(find.byIcon(Icons.delete_outline_rounded).first);
+        await _settle(tester);
+      }
       await tester.tap(find.text('Pasta Dish').first);
       await _settle(tester);
       await tester.tap(find.text('Pasta Dish').first);
@@ -804,15 +832,18 @@ void main() {
       );
       await tester.tap(find.text('Min 150 Deal'));
       await _settle(tester);
-      expect(find.text('Min 150 Deal (MIN150)'), findsOneWidget);
+      await tester.tap(find.textContaining('Done ('));
+      await _settle(tester);
+      expect(find.text('Min 150 Deal (MIN150)'), findsNothing);
+      expect(find.text('Coupon Discount'), findsOneWidget);
 
       // Decrement quantity from 2 to 1 via '-' button in cart
-      await tester.tap(find.byIcon(Icons.remove).last);
+      await tester.tap(find.byIcon(Icons.remove).first);
       await _settle(tester);
       expect(find.text('Minimum Purchase Required'), findsOneWidget);
       await tester.tap(find.text('OK'));
       await _settle(tester);
-      expect(find.text('Remove Coupon'), findsNothing);
+      expect(find.text('Coupon Discount'), findsNothing);
 
       // 5. Re-apply MIN150 on 2 x Pasta Dish (₹200), test backend race rejection preserves cart, then place Pending Order
       await tester.tap(find.text('Pasta Dish').first);
@@ -832,6 +863,8 @@ void main() {
       );
       await tester.tap(find.text('Min 150 Deal'));
       await _settle(tester);
+      await tester.tap(find.textContaining('Done ('));
+      await _settle(tester);
 
       rejectNextOrderCoupon = true;
       await tester.tap(find.text('Place Order'));
@@ -843,7 +876,8 @@ void main() {
       expect(find.text('Coupon Limit Reached'), findsOneWidget);
       await tester.tap(find.text('OK'));
       await _settle(tester);
-      expect(find.text('Remove Coupon'), findsNothing);
+      expect(find.text('Coupon Discount'), findsNothing);
+      expect(find.text('Apply Coupon'), findsOneWidget);
       expect(find.text('Place Order'), findsOneWidget);
 
       // Re-apply MIN150 and place successfully
@@ -861,6 +895,8 @@ void main() {
         ),
       );
       await tester.tap(find.text('Min 150 Deal'));
+      await _settle(tester);
+      await tester.tap(find.textContaining('Done ('));
       await _settle(tester);
 
       await tester.tap(find.text('Place Order'));
@@ -1010,13 +1046,23 @@ void main() {
       await tester.tap(find.text('Table 2'));
       await _settle(tester);
 
-      expect(find.text('Dine Promo (DINE100)'), findsOneWidget);
-      expect(find.text('Remove Coupon'), findsOneWidget);
+      expect(find.text('Dine Promo (DINE100)'), findsNothing);
+      expect(find.text('Change Coupon'), findsOneWidget);
+      expect(find.text('Coupon Discount'), findsOneWidget);
       expect(find.text('₹945.00'), findsOneWidget);
 
-      // Remove staged coupon and Complete -> sends remove_coupon: true
-      await tester.tap(find.text('Remove Coupon'));
+      // Remove staged coupon via Change Coupon -> Clear All -> Done, then Complete -> sends remove_coupon: true
+      await tester.tap(find.text('Change Coupon'));
       await _settle(tester);
+      await tester.tap(
+        find.descendant(of: find.byType(Dialog), matching: find.text('Clear All')),
+      );
+      await _settle(tester);
+      await tester.tap(
+        find.descendant(of: find.byType(Dialog), matching: find.text('Done')),
+      );
+      await _settle(tester);
+      expect(find.text('Apply Coupon'), findsOneWidget);
       expect(find.text('₹1050.00'), findsOneWidget);
 
       await tester.tap(find.text('Complete'));
@@ -1024,6 +1070,9 @@ void main() {
       await tester.tap(find.text('Cash'));
       await _settle(tester);
       await tester.tap(find.text('Confirm & Complete'));
+      await _settle(tester);
+      // Dine-In opens Receipt Preview before finalizing status + Order Completed popup
+      await tester.tap(find.text('Done'));
       await _settle(tester);
 
       expect(statusUpdates.length, 1);
@@ -1040,12 +1089,18 @@ void main() {
       // 2. Open Available Table 1, add Royal Platter (₹1,000), apply DINE100, and send Kitchen In
       await tester.tap(find.text('Table 1'));
       await _settle(tester);
+      if (find.text('Proceed').evaluate().isNotEmpty) {
+        await tester.tap(find.text('Proceed'));
+        await _settle(tester);
+      }
       await tester.tap(find.text('Royal Platter').first);
       await _settle(tester);
 
       await tester.tap(find.text('Apply Coupon'));
       await _settle(tester);
       await tester.tap(find.text('Dine Promo'));
+      await _settle(tester);
+      await tester.tap(find.textContaining('Done ('));
       await _settle(tester);
       expect(find.text('₹945.00'), findsOneWidget);
 
@@ -1057,7 +1112,8 @@ void main() {
       expect(postedOrders[0]['coupon_code'], 'DINE100');
       expect(find.text('Sent to Kitchen!'), findsOneWidget);
       // Verifies savedTotal snapshot bugfix displays discounted total instead of ₹0.00
-      expect(find.text('Total: ₹945.00'), findsOneWidget);
+      expect(find.text('Total Amount'), findsOneWidget);
+      expect(find.text('₹945.00'), findsWidgets);
 
       await tester.tap(find.text('Done'));
       await _settle(tester);
@@ -1341,6 +1397,10 @@ void main() {
         // 1. BEFORE Kitchen In on Table 1: adding/removing items keeps BOTH Normal Discount & Coupon
         await tester.tap(find.text('Table 1'));
         await _settle(tester);
+        if (find.text('Proceed').evaluate().isNotEmpty) {
+          await tester.tap(find.text('Proceed'));
+          await _settle(tester);
+        }
         await tester.tap(find.text('Royal Platter').first);
         await _settle(tester);
 
@@ -1356,19 +1416,23 @@ void main() {
         await _settle(tester);
         await tester.tap(find.text('Dine Promo'));
         await _settle(tester);
-        expect(find.text('Dine Promo (DINE100)'), findsOneWidget);
+        await tester.tap(find.textContaining('Done ('));
+        await _settle(tester);
+        expect(find.text('Change Coupon'), findsOneWidget);
+        expect(find.text('Coupon Discount'), findsOneWidget);
+        expect(find.text('Dine Promo (DINE100)'), findsNothing);
 
         // Add Pasta Dish before Kitchen In -> discount and coupon remain
         await tester.tap(find.text('Pasta Dish').first);
         await _settle(tester);
         expect(find.text('Discount: ₹50.0'), findsOneWidget);
-        expect(find.text('Dine Promo (DINE100)'), findsOneWidget);
+        expect(find.text('Coupon Discount'), findsOneWidget);
 
         // Remove Pasta Dish before Kitchen In -> discount and coupon remain
         await tester.tap(find.byIcon(Icons.delete_outline_rounded).last);
         await _settle(tester);
         expect(find.text('Discount: ₹50.0'), findsOneWidget);
-        expect(find.text('Dine Promo (DINE100)'), findsOneWidget);
+        expect(find.text('Coupon Discount'), findsOneWidget);
 
         // Move Table 1 to Kitchen In with both Normal Discount & Coupon applied
         await tester.tap(find.text('Kitchen In'));
@@ -1384,13 +1448,13 @@ void main() {
         await tester.tap(find.text('Table 1'));
         await _settle(tester);
         expect(find.text('Discount: ₹50.0'), findsOneWidget);
-        expect(find.text('Dine Promo (DINE100)'), findsOneWidget);
+        expect(find.text('Coupon Discount'), findsOneWidget);
 
         await tester.tap(find.byIcon(Icons.add).first);
         await _settle(tester);
         expect(find.text('Discount: ₹50.0'), findsNothing);
         expect(find.text('Add Discount'), findsOneWidget);
-        expect(find.text('Dine Promo (DINE100)'), findsNothing);
+        expect(find.text('Coupon Discount'), findsNothing);
         expect(find.text('Apply Coupon'), findsOneWidget);
         expect(
           find.text('Discount and coupon removed because items were modified after Kitchen In.'),
@@ -1414,13 +1478,13 @@ void main() {
         await tester.tap(find.text('Table 2'));
         await _settle(tester);
         expect(find.text('Discount: ₹50.0'), findsOneWidget);
-        expect(find.text('Dine Promo (DINE100)'), findsOneWidget);
+        expect(find.text('Coupon Discount'), findsOneWidget);
 
         // Tap Small Bowl card -> removes BOTH discount & coupon
         await tester.tap(find.text('Small Bowl').first);
         await _settle(tester);
         expect(find.text('Add Discount'), findsOneWidget);
-        expect(find.text('Dine Promo (DINE100)'), findsNothing);
+        expect(find.text('Coupon Discount'), findsNothing);
         expect(find.text('Apply Coupon'), findsOneWidget);
 
         // Decrement Small Bowl back to 0 (so cart matches kitchenSent again -> alreadySentToKitchen == true)
@@ -1436,6 +1500,9 @@ void main() {
         await _settle(tester);
         await tester.tap(find.text('Confirm & Complete'));
         await _settle(tester);
+        // Dine-In opens Receipt Preview before finalizing status + Order Completed popup
+        await tester.tap(find.text('Done'));
+        await _settle(tester);
         expect(statusUpdates.length, 1);
         expect(statusUpdates[0]['discount_type'], 'none');
         expect(statusUpdates[0]['discount_value'], 0.0);
@@ -1447,14 +1514,18 @@ void main() {
         table2Scenario = 2;
         await tester.tap(find.text('Table 2'));
         await _settle(tester);
+        if (find.text('Proceed').evaluate().isNotEmpty) {
+          await tester.tap(find.text('Proceed'));
+          await _settle(tester);
+        }
         expect(find.text('Discount: 10.0%'), findsOneWidget);
-        expect(find.text('Dine Promo (DINE100)'), findsOneWidget);
+        expect(find.text('Coupon Discount'), findsOneWidget);
 
         await tester.tap(find.byIcon(Icons.remove).first);
         await _settle(tester);
         expect(find.text('Discount: 10.0%'), findsNothing);
         expect(find.text('Add Discount'), findsOneWidget);
-        expect(find.text('Dine Promo (DINE100)'), findsNothing);
+        expect(find.text('Coupon Discount'), findsNothing);
         expect(find.text('Apply Coupon'), findsOneWidget);
         await tester.tap(find.byTooltip('Back to tables'));
         await _settle(tester);
@@ -1463,6 +1534,10 @@ void main() {
         table2Scenario = 3;
         await tester.tap(find.text('Table 2'));
         await _settle(tester);
+        if (find.text('Proceed').evaluate().isNotEmpty) {
+          await tester.tap(find.text('Proceed'));
+          await _settle(tester);
+        }
         expect(find.text('Discount: ₹50.0'), findsOneWidget);
         await tester.tap(find.byIcon(Icons.delete_outline_rounded).last);
         await _settle(tester);
@@ -1478,10 +1553,14 @@ void main() {
         table2Scenario = 4;
         await tester.tap(find.text('Table 2'));
         await _settle(tester);
-        expect(find.text('Dine Promo (DINE100)'), findsOneWidget);
+        if (find.text('Proceed').evaluate().isNotEmpty) {
+          await tester.tap(find.text('Proceed'));
+          await _settle(tester);
+        }
+        expect(find.text('Coupon Discount'), findsOneWidget);
         await tester.tap(find.text('Small Bowl').first);
         await _settle(tester);
-        expect(find.text('Dine Promo (DINE100)'), findsNothing);
+        expect(find.text('Coupon Discount'), findsNothing);
         expect(find.text('Apply Coupon'), findsOneWidget);
         expect(
           find.text('Coupon removed because items were modified after Kitchen In.'),
@@ -1567,22 +1646,26 @@ void main() {
         await _settle(tester);
         await tester.tap(find.text('Dine Promo'));
         await _settle(tester);
+        await tester.tap(find.textContaining('Done ('));
+        await _settle(tester);
         expect(validateCount, 1);
         expect(find.text('Change Coupon'), findsOneWidget);
 
-        // Click coupon button again ("Change Coupon")
+        // Click coupon button again ("Change Coupon") -> shows single summary row + View Coupons button in multi-coupon dialog
         await tester.tap(find.text('Change Coupon').first);
         await _settle(tester);
-        expect(
-          find.text('Currently Applied: Dine Promo (DINE100)'),
-          findsOneWidget,
-        );
-        await tester.tap(find.text('Applied'));
-        await _settle(tester);
-        expect(find.byType(Dialog), findsOneWidget);
+        expect(find.text('Applied Coupons (1)'), findsOneWidget);
+        expect(find.text('View Coupons'), findsOneWidget);
         expect(validateCount, 1);
 
-        await tester.tap(find.text('Remove'));
+        // Clear all coupons and tap Done -> removes from cart cleanly
+        await tester.tap(
+          find.descendant(of: find.byType(Dialog), matching: find.text('Clear All')),
+        );
+        await _settle(tester);
+        await tester.tap(
+          find.descendant(of: find.byType(Dialog), matching: find.text('Done')),
+        );
         await _settle(tester);
         expect(find.byType(Dialog), findsNothing);
         expect(find.text('Apply Coupon'), findsOneWidget);
@@ -1598,32 +1681,760 @@ void main() {
 
         await tester.tap(find.text('Table 1'));
         await _settle(tester);
+        if (find.text('Proceed').evaluate().isNotEmpty) {
+          await tester.tap(find.text('Proceed'));
+          await _settle(tester);
+        }
         await tester.tap(find.text('Royal Platter').first);
         await _settle(tester);
         await tester.tap(find.text('Apply Coupon'));
         await _settle(tester);
         await tester.tap(find.text('Dine Promo'));
         await _settle(tester);
+        await tester.tap(find.textContaining('Done ('));
+        await _settle(tester);
         expect(validateCount, 2);
 
-        // Click coupon button again ("Change Coupon")
+        // Reopen Change Coupon in DineIn -> shows summary row; apply second coupon alongside Dine Promo
         await tester.tap(find.text('Change Coupon').first);
         await _settle(tester);
-        expect(
-          find.text('Currently Applied: Dine Promo (DINE100)'),
-          findsOneWidget,
-        );
-        await tester.tap(find.text('Applied'));
-        await _settle(tester);
-        expect(find.byType(Dialog), findsOneWidget);
-        expect(validateCount, 2);
+        expect(find.text('Applied Coupons (1)'), findsOneWidget);
+        expect(find.text('View Coupons'), findsOneWidget);
 
-        // Switch to another coupon cleanly
         await tester.tap(find.text('Festival Promo'));
+        await _settle(tester);
+        expect(find.text('Done (2 Applied)'), findsOneWidget);
+        await tester.tap(find.text('Done (2 Applied)'));
         await _settle(tester);
         expect(find.byType(Dialog), findsNothing);
         expect(validateCount, 3);
-        expect(find.text('Festival Promo (PROMO50)'), findsOneWidget);
+        expect(find.text('Change Coupon (2)'), findsOneWidget);
+        expect(find.text('Coupon Discount'), findsOneWidget);
+        expect(find.text('Coupon Promo'), findsOneWidget);
+        expect(find.text('Dine Promo (DINE100)'), findsNothing);
+        expect(find.text('Festival Promo (PROMO50)'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'QuickSaleScreen Multi-Coupon: applies multiple coupons + stacks same-coupon quantity + submits coupons array',
+      (tester) async {
+        final postedOrders = <Map<String, dynamic>>[];
+
+        final diwali100 = _couponJson(
+          id: 31,
+          name: 'Diwali Offer',
+          code: 'DIWALI100',
+          couponType: 'Discount',
+          discountValue: 100.0,
+          minPurchaseAmount: 100.0,
+          minQuantity: 1,
+        );
+        final promo100 = _couponJson(
+          id: 32,
+          name: 'Festival Promo',
+          code: 'PROMO100',
+          couponType: 'Promo Code',
+          discountValue: 100.0,
+          minPurchaseAmount: 100.0,
+          minQuantity: 1,
+        );
+
+        final client = MockClient((request) async {
+          final path = request.url.path;
+          if (path.startsWith('/api/settings')) {
+            return _json({
+              'success': true,
+              'settings': {
+                'tax_percentage': '5.0',
+                'product_grid_columns': 4,
+              },
+            });
+          }
+          if (path.startsWith('/api/taxes')) {
+            return _json({'success': true, 'taxes': [], 'tax_groups': []});
+          }
+          if (path.endsWith('/api/coupons/available') && request.method == 'GET') {
+            return _json({'success': true, 'coupons': [diwali100, promo100]});
+          }
+          if (path.endsWith('/api/coupons/validate')) {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            final code = (body['coupon_code'] ?? '').toString().toUpperCase();
+            return _json({
+              'success': true,
+              'coupon': code == 'PROMO100' ? promo100 : diwali100,
+            });
+          }
+          if (path == '/api/orders' && request.method == 'POST') {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            postedOrders.add(body);
+            return _json({
+              'success': true,
+              'order_id': 9101,
+              'order_number': 'ORD-9101',
+              'order': {
+                'id': 9101,
+                'order_number': 'ORD-9101',
+                ...body,
+              },
+            }, statusCode: 201);
+          }
+          return _json({'success': true});
+        });
+
+        await _setupPosEnvironment(client: client);
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(1500, 950);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.dark(),
+            home: const Scaffold(body: QuickSaleScreen()),
+          ),
+        );
+        await _settle(tester);
+
+        await tester.tap(find.text('Royal Platter').first);
+        await _settle(tester);
+
+        // Apply Diwali Offer (qty=1 -> increment via + in dialog to qty=2) + Festival Promo (qty=1)
+        await tester.tap(find.text('Apply Coupon'));
+        await _settle(tester);
+        await tester.tap(find.text('Diwali Offer'));
+        await _settle(tester);
+        await tester.tap(
+          find.descendant(of: find.byType(Dialog), matching: find.byIcon(Icons.add)).first,
+        );
+        await _settle(tester);
+        await tester.tap(find.text('Festival Promo'));
+        await _settle(tester);
+
+        expect(find.text('Done (3 Applied)'), findsOneWidget);
+        await tester.tap(find.text('Done (3 Applied)'));
+        await _settle(tester);
+
+        // Cart shows only category totals (Coupon Discount -₹200.00 + Coupon Promo -₹100.00), no individual coupon entries
+        // Subtotal ₹1,000 -> Taxable ₹800 -> GST ₹40 -> Total Incl GST ₹840 -> Grand Total ₹740.00
+        expect(find.text('Change Coupon (3)'), findsOneWidget);
+        expect(find.text('Diwali Offer (DIWALI100)'), findsNothing);
+        expect(find.text('Festival Promo (PROMO100)'), findsNothing);
+        expect(find.text('Coupon Discount'), findsOneWidget);
+        expect(find.text('-₹200.00'), findsOneWidget);
+        expect(find.text('₹800.00'), findsOneWidget);
+        expect(find.text('₹40.00'), findsOneWidget);
+        expect(find.text('₹840.00'), findsOneWidget);
+        expect(find.text('Coupon Promo'), findsOneWidget);
+        expect(find.text('-₹100.00'), findsOneWidget);
+        expect(find.text('₹740.00'), findsOneWidget);
+
+        // Decrement Diwali qty inside Change Coupon -> View Coupons popup (from 2 to 1) -> Total ₹845.00
+        await tester.tap(find.text('Change Coupon (3)'));
+        await _settle(tester);
+        await tester.tap(find.text('View Coupons'));
+        await _settle(tester);
+        await tester.tap(
+          find.descendant(
+            of: find.byType(Dialog).last,
+            matching: find.byTooltip('Decrease quantity'),
+          ).first,
+        );
+        await _settle(tester);
+        await tester.tap(find.text('Close'));
+        await _settle(tester);
+        await tester.tap(find.text('Done (2 Applied)'));
+        await _settle(tester);
+        expect(find.text('Change Coupon (2)'), findsOneWidget);
+        expect(find.text('₹845.00'), findsOneWidget);
+
+        // Place Pending Order -> sends coupons array
+        await tester.tap(find.text('Place Order'));
+        await _settle(tester);
+        await tester.tap(find.text('Pending Order'));
+        await _settle(tester);
+
+        expect(postedOrders.length, 1);
+        final sentCoupons = postedOrders.first['coupons'] as List<dynamic>;
+        expect(sentCoupons.length, 2);
+        expect(sentCoupons[0]['coupon_code'], 'DIWALI100');
+        expect(sentCoupons[0]['quantity'], 1);
+        expect(sentCoupons[1]['coupon_code'], 'PROMO100');
+        expect(sentCoupons[1]['quantity'], 1);
+      },
+    );
+
+    testWidgets(
+      'DineInScreen Multi-Coupon: applies multiple coupons + qty stacking on KitchenIn and restores on reopen',
+      (tester) async {
+        final postedOrders = <Map<String, dynamic>>[];
+        Map<String, dynamic>? savedTable1Order;
+
+        final dinePromo = _couponJson(
+          id: 41,
+          name: 'Dine Promo',
+          code: 'DINE100',
+          couponType: 'Discount',
+          discountValue: 100.0,
+          minPurchaseAmount: 100.0,
+          minQuantity: 1,
+        );
+        final festivalPromo = _couponJson(
+          id: 42,
+          name: 'Festival Promo',
+          code: 'PROMO50',
+          couponType: 'Promo Code',
+          discountValue: 50.0,
+          minPurchaseAmount: 100.0,
+          minQuantity: 1,
+        );
+
+        final client = MockClient((request) async {
+          final path = request.url.path;
+          final query = request.url.queryParameters;
+          if (path.startsWith('/api/settings')) {
+            return _json({
+              'success': true,
+              'settings': {
+                'tax_percentage': '5.0',
+                'product_grid_columns': 4,
+              },
+            });
+          }
+          if (path.startsWith('/api/taxes')) {
+            return _json({'success': true, 'taxes': [], 'tax_groups': []});
+          }
+          if (path.endsWith('/api/coupons/available') && request.method == 'GET') {
+            return _json({'success': true, 'coupons': [dinePromo, festivalPromo]});
+          }
+          if (path.endsWith('/api/coupons/validate')) {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            final code = (body['coupon_code'] ?? '').toString().toUpperCase();
+            return _json({
+              'success': true,
+              'coupon': code == 'PROMO50' ? festivalPromo : dinePromo,
+            });
+          }
+          if (path == '/api/orders' && request.method == 'GET') {
+            if (query['table_id'] == '1' && savedTable1Order != null) {
+              return _json({'success': true, 'orders': [savedTable1Order]});
+            }
+            return _json({'success': true, 'orders': []});
+          }
+          if (path == '/api/orders' && request.method == 'POST') {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            postedOrders.add(body);
+            savedTable1Order = {
+              'id': 9201,
+              'order_number': 'ORD-9201',
+              'table_id': 1,
+              'table_name': 'Table 1',
+              'order_status': 'KitchenIn',
+              'discount_type': 'none',
+              'discount_value': 0.0,
+              'coupon_deduction_mode': 'mixed',
+              'applied_coupons': [
+                {
+                  'coupon_id': 41,
+                  'coupon_name': 'Dine Promo',
+                  'coupon_code': 'DINE100',
+                  'coupon_type': 'Discount',
+                  'discount_type': 'fixed',
+                  'coupon_value': 100.0,
+                  'quantity': 2,
+                  'deduction_mode': 'before_gst',
+                  'coupon': dinePromo,
+                },
+                {
+                  'coupon_id': 42,
+                  'coupon_name': 'Festival Promo',
+                  'coupon_code': 'PROMO50',
+                  'coupon_type': 'Promo Code',
+                  'discount_type': 'fixed',
+                  'coupon_value': 50.0,
+                  'quantity': 1,
+                  'deduction_mode': 'after_gst',
+                  'coupon': festivalPromo,
+                },
+              ],
+              'items': body['items'],
+            };
+            return _json({
+              'success': true,
+              'order_id': 9201,
+              'order_number': 'ORD-9201',
+              'order': savedTable1Order,
+            }, statusCode: 201);
+          }
+          if (path.startsWith('/api/tables/') && request.method == 'PUT') {
+            return _json({'success': true});
+          }
+          return _json({'success': true});
+        });
+
+        await _setupPosEnvironment(client: client);
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(1500, 950);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.dark(),
+            home: const Scaffold(body: DineInScreen()),
+          ),
+        );
+        await _settle(tester);
+
+        await tester.tap(find.text('Table 1'));
+        await _settle(tester);
+        if (find.text('Proceed').evaluate().isNotEmpty) {
+          await tester.tap(find.text('Proceed'));
+          await _settle(tester);
+        }
+        await tester.tap(find.text('Royal Platter').first);
+        await _settle(tester);
+
+        await tester.tap(find.text('Apply Coupon'));
+        await _settle(tester);
+        await tester.tap(find.text('Dine Promo'));
+        await _settle(tester);
+        await tester.tap(
+          find.descendant(of: find.byType(Dialog), matching: find.byIcon(Icons.add)).first,
+        );
+        await _settle(tester);
+        await tester.tap(find.text('Festival Promo'));
+        await _settle(tester);
+        expect(find.text('Done (3 Applied)'), findsOneWidget);
+        await tester.tap(find.text('Done (3 Applied)'));
+        await _settle(tester);
+
+        // 1000 - 200 (DINE100 x2) = 800 -> +5% 40 = 840 - 50 (PROMO50) = ₹790.00
+        expect(find.text('₹790.00'), findsOneWidget);
+
+        await tester.tap(find.text('Kitchen In'));
+        await _settle(tester);
+        expect(postedOrders.length, 1);
+        final sentCoupons = postedOrders.first['coupons'] as List<dynamic>;
+        expect(sentCoupons.length, 2);
+        expect(sentCoupons[0]['quantity'], 2);
+        expect(sentCoupons[1]['quantity'], 1);
+        expect(find.text('Total Amount'), findsOneWidget);
+        expect(find.text('₹790.00'), findsWidgets);
+        await tester.tap(find.text('Done'));
+        await _settle(tester);
+
+        // Reopen Table 1 -> restores both coupons and qty=2 cleanly
+        await tester.tap(find.text('Table 1'));
+        await _settle(tester);
+        if (find.text('Proceed').evaluate().isNotEmpty) {
+          await tester.tap(find.text('Proceed'));
+          await _settle(tester);
+        }
+        expect(find.text('Change Coupon (3)'), findsOneWidget);
+        expect(find.text('Coupon Discount'), findsOneWidget);
+        expect(find.text('Coupon Promo'), findsOneWidget);
+        expect(find.text('Dine Promo (DINE100)'), findsNothing);
+        expect(find.text('Festival Promo (PROMO50)'), findsNothing);
+        expect(find.text('₹790.00'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Coupon Management Popup shows single summary row and opens View Coupons expandable popup with vertical scroll beyond 6 items',
+      (tester) async {
+        final coupons = <Map<String, dynamic>>[
+          _couponJson(
+            id: 101,
+            name: 'Disc One',
+            code: 'DISC1',
+            couponType: 'Discount',
+            discountValue: 20.0,
+            minPurchaseAmount: 10.0,
+            minQuantity: 1,
+          ),
+          _couponJson(
+            id: 102,
+            name: 'Vouch Two',
+            code: 'VOUCH2',
+            couponType: 'Voucher',
+            discountValue: 30.0,
+            minPurchaseAmount: 10.0,
+            minQuantity: 1,
+          ),
+          _couponJson(
+            id: 103,
+            name: 'Promo Three',
+            code: 'PROMO3',
+            couponType: 'Promo Code',
+            discountValue: 40.0,
+            minPurchaseAmount: 10.0,
+            minQuantity: 1,
+          ),
+          _couponJson(
+            id: 104,
+            name: 'Promo Four',
+            code: 'PROMO4',
+            couponType: 'Promo Code',
+            discountValue: 15.0,
+            minPurchaseAmount: 10.0,
+            minQuantity: 1,
+          ),
+          _couponJson(
+            id: 105,
+            name: 'Disc Five',
+            code: 'DISC5',
+            couponType: 'Discount',
+            discountValue: 10.0,
+            minPurchaseAmount: 10.0,
+            minQuantity: 1,
+          ),
+          _couponJson(
+            id: 106,
+            name: 'Vouch Six',
+            code: 'VOUCH6',
+            couponType: 'Voucher',
+            discountValue: 25.0,
+            minPurchaseAmount: 10.0,
+            minQuantity: 1,
+          ),
+          _couponJson(
+            id: 107,
+            name: 'Promo Seven',
+            code: 'PROMO7',
+            couponType: 'Promo Code',
+            discountValue: 5.0,
+            minPurchaseAmount: 10.0,
+            minQuantity: 1,
+          ),
+        ];
+
+        CouponService.instance.client = MockClient((request) async {
+          if (request.url.path.endsWith('/api/coupons/available')) {
+            return _json({'success': true, 'coupons': coupons});
+          }
+          if (request.url.path.endsWith('/api/coupons/validate')) {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            final cid = AppConstants.parseInt(body['coupon_id'], 0);
+            final matched = coupons.firstWhere(
+              (c) => c['id'] == cid,
+              orElse: () => coupons.first,
+            );
+            return _json({'success': true, 'coupon': matched});
+          }
+          return _json({'success': true});
+        });
+
+        final initialEntries = coupons
+            .map((c) => AppliedCouponEntry(coupon: CouponModel.fromJson(c), quantity: 1))
+            .toList();
+
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(1280, 900);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => ElevatedButton(
+                  onPressed: () => showApplyMultiCouponDialog(
+                    ctx,
+                    subtotal: 1000.0,
+                    totalQuantity: 5,
+                    normalDiscountType: 'none',
+                    normalDiscountValue: 0.0,
+                    normalDiscountAmount: 0.0,
+                    taxPercentage: 5.0,
+                    initialCoupons: initialEntries,
+                  ),
+                  child: const Text('Open Coupons'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Open Coupons'));
+        await _settle(tester);
+
+        // Single summary row at top: title + combined ₹145.00 + View Coupons button
+        expect(find.text('Applied Coupons (7)'), findsOneWidget);
+        expect(find.text('-₹145.00'), findsOneWidget);
+        expect(find.text('View Coupons'), findsOneWidget);
+
+        // Open View Coupons popup -> distinct GST timing badges, expandable details, and scrollbar for >6 items
+        await tester.tap(find.text('View Coupons'));
+        await _settle(tester);
+
+        expect(find.text('Applied Coupons (7)'), findsWidgets);
+        expect(find.text('Discount · Applied Before GST'), findsWidgets);
+        expect(find.text('Voucher · Applied After GST'), findsWidgets);
+        expect(find.text('Promo Code · Applied After GST'), findsWidgets);
+        expect(find.byType(Scrollbar), findsOneWidget);
+
+        // First 6 coupons are visible; 7th coupon is reachable via scroll
+        for (final name in ['Disc One', 'Vouch Two', 'Promo Three', 'Promo Four', 'Disc Five', 'Vouch Six']) {
+          expect(
+            find.descendant(of: find.byType(Dialog).last, matching: find.text(name)),
+            findsOneWidget,
+          );
+        }
+
+        // Expand first coupon to inspect Before GST detail row, then collapse
+        await tester.tap(
+          find.descendant(of: find.byType(Dialog).last, matching: find.text('Disc One')).first,
+        );
+        await _settle(tester);
+        expect(find.text('Discount applied before GST'), findsOneWidget);
+        await tester.tap(
+          find.descendant(of: find.byType(Dialog).last, matching: find.text('Disc One')).first,
+        );
+        await _settle(tester);
+
+        // Scroll to inspect Promo Seven (7th item beyond 6-item viewport), then expand Promo Three
+        await tester.scrollUntilVisible(
+          find.descendant(of: find.byType(Dialog).last, matching: find.text('Promo Seven')),
+          80,
+          scrollable: find.descendant(
+            of: find.byType(Dialog).last,
+            matching: find.byType(Scrollable),
+          ),
+        );
+        expect(
+          find.descendant(of: find.byType(Dialog).last, matching: find.text('Promo Seven')),
+          findsOneWidget,
+        );
+
+        await tester.scrollUntilVisible(
+          find.descendant(of: find.byType(Dialog).last, matching: find.text('Promo Three')),
+          -80,
+          scrollable: find.descendant(
+            of: find.byType(Dialog).last,
+            matching: find.byType(Scrollable),
+          ),
+        );
+        await tester.tap(
+          find.descendant(of: find.byType(Dialog).last, matching: find.text('Promo Three')),
+        );
+        await _settle(tester);
+        expect(find.text('Discount applied after GST'), findsOneWidget);
+
+        // Increment Promo Three via '+' inside its View Coupons row -> updates count from 7 to 8 and total to ₹185.00
+        await tester.tap(
+          find.descendant(
+            of: find.ancestor(
+              of: find.descendant(
+                of: find.byType(Dialog).last,
+                matching: find.text('Promo Three'),
+              ).first,
+              matching: find.byType(InkWell),
+            ).first,
+            matching: find.byTooltip('Increase quantity'),
+          ),
+        );
+        await _settle(tester);
+        expect(find.text('Applied Coupons (8)'), findsWidgets);
+        expect(find.text('-₹185.00'), findsWidgets);
+
+        await tester.tap(find.text('Close'));
+        await _settle(tester);
+        expect(find.text('Done (8 Applied)'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Cart displays combined category totals (4 promo codes ₹40+₹100+₹15+₹0 = ₹155 under Coupon Promo, plus separate Coupon Discount and Coupon Voucher)',
+      (tester) async {
+        final discCoupon = _couponJson(
+          id: 201,
+          name: 'Cart Disc',
+          code: 'DISC50',
+          couponType: 'Discount',
+          discountValue: 50.0,
+          minPurchaseAmount: 100.0,
+          minQuantity: 1,
+        );
+        final voucherCoupon = _couponJson(
+          id: 202,
+          name: 'Cart Vouch',
+          code: 'VOUCH30',
+          couponType: 'Voucher',
+          discountValue: 30.0,
+          minPurchaseAmount: 100.0,
+          minQuantity: 1,
+        );
+        final promo40 = _couponJson(
+          id: 203,
+          name: 'Promo Forty',
+          code: 'P40',
+          couponType: 'Promo Code',
+          discountValue: 40.0,
+          minPurchaseAmount: 100.0,
+          minQuantity: 1,
+        );
+        final promo100 = _couponJson(
+          id: 204,
+          name: 'Promo Hundred',
+          code: 'P100',
+          couponType: 'Promo Code',
+          discountValue: 100.0,
+          minPurchaseAmount: 100.0,
+          minQuantity: 1,
+        );
+        final promo15 = _couponJson(
+          id: 205,
+          name: 'Promo Fifteen',
+          code: 'P15',
+          couponType: 'Promo Code',
+          discountValue: 15.0,
+          minPurchaseAmount: 100.0,
+          minQuantity: 1,
+        );
+        final promo0 = _couponJson(
+          id: 206,
+          name: 'Promo Zero',
+          code: 'P0',
+          couponType: 'Promo Code',
+          discountValue: 0.0,
+          minPurchaseAmount: 100.0,
+          minQuantity: 1,
+        );
+        final selectableCoupons = [discCoupon, voucherCoupon, promo40, promo100, promo15];
+        final restoredTableCoupons = [
+          discCoupon,
+          voucherCoupon,
+          promo40,
+          promo100,
+          promo15,
+          promo0,
+        ]
+            .map(
+              (c) => {
+                'coupon_id': c['id'],
+                'coupon_name': c['coupon_name'],
+                'coupon_code': c['coupon_code'],
+                'coupon_type': c['coupon_type'],
+                'discount_type': c['discount_type'],
+                'coupon_value': c['discount_value'],
+                'deduction_mode': c['deduction_mode'],
+                'quantity': 1,
+                'coupon': c,
+              },
+            )
+            .toList();
+
+        final client = MockClient((request) async {
+          final path = request.url.path;
+          final query = request.url.queryParameters;
+          if (path.startsWith('/api/settings')) {
+            return _json({
+              'success': true,
+              'settings': {'tax_percentage': '5.0', 'product_grid_columns': 4},
+            });
+          }
+          if (path.startsWith('/api/taxes')) {
+            return _json({'success': true, 'taxes': [], 'tax_groups': []});
+          }
+          if (path.endsWith('/api/coupons/available')) {
+            return _json({'success': true, 'coupons': selectableCoupons});
+          }
+          if (path.endsWith('/api/coupons/validate')) {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            final code = (body['coupon_code'] ?? '').toString().toUpperCase();
+            final matched = selectableCoupons.firstWhere(
+              (c) => c['coupon_code'] == code,
+              orElse: () => discCoupon,
+            );
+            return _json({'success': true, 'coupon': matched});
+          }
+          if (path == '/api/orders' && request.method == 'GET' && query['table_id'] == '2') {
+            return _json({
+              'success': true,
+              'orders': [
+                {
+                  'id': 888,
+                  'order_number': 'ORD-888',
+                  'order_type': 'DineIn',
+                  'order_status': 'KitchenIn',
+                  'discount_type': 'none',
+                  'discount_value': 0.0,
+                  'coupon_deduction_mode': 'mixed',
+                  'applied_coupons': restoredTableCoupons,
+                  'items': [
+                    {
+                      'product_id': 1,
+                      'product_name': 'Royal Platter',
+                      'quantity': 1,
+                      'price': 1000.0,
+                    },
+                  ],
+                },
+              ],
+            });
+          }
+          return _json({'success': true});
+        });
+
+        await _setupPosEnvironment(client: client);
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(1500, 950);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        // 1. QuickSaleScreen: apply Discount + Voucher + 3 Promo Codes -> separate combined category rows
+        await tester.pumpWidget(const MaterialApp(home: Scaffold(body: QuickSaleScreen())));
+        await _settle(tester);
+
+        await tester.tap(find.text('Royal Platter').first);
+        await _settle(tester);
+
+        await tester.tap(find.text('Apply Coupon'));
+        await _settle(tester);
+        for (final label in ['Cart Disc', 'Cart Vouch', 'Promo Forty', 'Promo Hundred', 'Promo Fifteen']) {
+          await tester.scrollUntilVisible(
+            find.text(label),
+            120,
+            scrollable: find.descendant(
+              of: find.descendant(of: find.byType(Dialog), matching: find.byType(ListView)),
+              matching: find.byType(Scrollable),
+            ),
+          );
+          await tester.tap(find.text(label));
+          await _settle(tester);
+        }
+        expect(find.text('Done (5 Applied)'), findsOneWidget);
+        await tester.tap(find.text('Done (5 Applied)'));
+        await _settle(tester);
+
+        expect(find.text('Change Coupon (5)'), findsOneWidget);
+        expect(find.text('Coupon Discount'), findsOneWidget);
+        expect(find.text('-₹50.00'), findsOneWidget);
+        expect(find.text('Coupon Voucher'), findsOneWidget);
+        expect(find.text('-₹30.00'), findsOneWidget);
+        expect(find.text('Coupon Promo'), findsOneWidget);
+        expect(find.text('-₹155.00'), findsOneWidget);
+        expect(find.text('₹812.50'), findsOneWidget);
+        expect(find.textContaining('Promo Forty'), findsNothing);
+        expect(find.textContaining('Promo Hundred'), findsNothing);
+
+        // 2. DineInScreen: restore 4 promo codes (₹40+₹100+₹15+₹0 = ₹155) + Discount (₹50) + Voucher (₹30)
+        await tester.pumpWidget(const MaterialApp(home: Scaffold(body: DineInScreen())));
+        await _settle(tester);
+        await tester.tap(find.text('Table 2'));
+        await _settle(tester);
+
+        expect(find.text('Change Coupon (6)'), findsOneWidget);
+        expect(find.text('Coupon Discount'), findsOneWidget);
+        expect(find.text('-₹50.00'), findsOneWidget);
+        expect(find.text('Coupon Voucher'), findsOneWidget);
+        expect(find.text('-₹30.00'), findsOneWidget);
+        expect(find.text('Coupon Promo'), findsOneWidget);
+        expect(find.text('-₹155.00'), findsOneWidget);
+        expect(find.text('₹812.50'), findsOneWidget);
+        expect(find.textContaining('Promo Zero'), findsNothing);
+        expect(find.textContaining('P40'), findsNothing);
       },
     );
   });

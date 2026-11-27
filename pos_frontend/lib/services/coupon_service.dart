@@ -82,11 +82,14 @@ class CouponService {
     }
   }
 
-  /// Validates a coupon authoritatively on the backend, checking all 8 coupon
-  /// conditions plus the combined Normal Discount cap.
+  /// Validates a coupon authoritatively on the backend, checking all coupon
+  /// conditions plus the combined Normal Discount & multi-coupon cap.
   Future<CouponValidationResult> validateCoupon({
     String? couponCode,
     int? couponId,
+    int quantity = 1,
+    List<AppliedCouponEntry> existingCoupons = const [],
+    List<AppliedCouponEntry>? coupons,
     required double subtotal,
     required int totalQuantity,
     required String normalDiscountType,
@@ -104,6 +107,11 @@ class CouponService {
         if (couponCode != null && couponCode.trim().isNotEmpty)
           'coupon_code': CouponModel.normalizeCouponCode(couponCode),
         if (couponId != null && couponId > 0) 'coupon_id': couponId,
+        'quantity': quantity < 1 ? 1 : quantity,
+        if (existingCoupons.isNotEmpty)
+          'existing_coupons': existingCoupons.map((e) => e.toOrderJson()).toList(),
+        if (coupons != null)
+          'coupons': coupons.map((e) => e.toOrderJson()).toList(),
         'subtotal': OrderPricing.round2(subtotal),
         'total_quantity': totalQuantity,
         'normal_discount_type': normalDiscountType,
@@ -134,10 +142,17 @@ class CouponService {
         );
       }
 
-      if (decoded['success'] == true && decoded['coupon'] is Map) {
-        final coupon = CouponModel.fromJson(
-          Map<String, dynamic>.from(decoded['coupon'] as Map),
-        );
+      if (decoded['success'] == true &&
+          (decoded['coupon'] is Map || decoded['applied_coupons'] is List)) {
+        final coupon = decoded['coupon'] is Map
+            ? CouponModel.fromJson(
+                Map<String, dynamic>.from(decoded['coupon'] as Map),
+              )
+            : null;
+        final combinedForFallback = <AppliedCouponEntry>[
+          ...existingCoupons,
+          if (coupon != null) AppliedCouponEntry(coupon: coupon, quantity: quantity),
+        ];
         final pricing = decoded['pricing'] is Map
             ? OrderPricingBreakdown.fromJson(
                 Map<String, dynamic>.from(decoded['pricing'] as Map),
@@ -149,19 +164,23 @@ class CouponService {
                 normalDiscountAmountOverride: normalDiscountAmount,
                 taxPercentage: taxPercentage,
                 taxGroup: taxGroup,
-                coupon: coupon,
+                coupons: combinedForFallback,
                 items: items,
               );
 
         return CouponValidationResult(
           ok: true,
           title: 'Coupon Applied',
-          message: 'Coupon "${coupon.couponName}" applied successfully.',
+          message: coupon != null
+              ? 'Coupon "${coupon.couponName}" applied successfully.'
+              : 'Coupons validated successfully.',
           coupon: coupon,
           pricing: pricing,
           remainingEligibleAmount: pricing.remainingEligibleAmount,
           existingDiscountAmount: pricing.normalDiscountAmount,
-          couponDiscountAmount: pricing.couponDiscountAmount,
+          couponDiscountAmount: decoded['coupon_discount_amount'] != null
+              ? AppConstants.parseDouble(decoded['coupon_discount_amount'])
+              : pricing.couponDiscountAmount,
         );
       }
 

@@ -26,12 +26,34 @@ class OrderPricingItem {
       };
 }
 
+class AppliedCouponLineBreakdown {
+  final CouponModel coupon;
+  final int quantity;
+  final double unitDiscountAmount;
+  final double totalDiscountAmount;
+  final String deductionMode;
+
+  const AppliedCouponLineBreakdown({
+    required this.coupon,
+    required this.quantity,
+    required this.unitDiscountAmount,
+    required this.totalDiscountAmount,
+    required this.deductionMode,
+  });
+
+  bool get isBeforeGst => deductionMode == 'before_gst';
+  bool get isAfterGst => deductionMode != 'before_gst';
+}
+
 class OrderPricingBreakdown {
   final double subtotal;
   final double normalDiscountAmount;
   final double remainingEligibleAmount;
   final double couponDiscountAmount;
-  final String? deductionMode; // 'before_gst' | 'after_gst' | null
+  final double beforeGstCouponDiscount;
+  final double afterGstCouponDiscount;
+  final String? deductionMode; // 'before_gst' | 'after_gst' | 'mixed' | null
+  final List<AppliedCouponLineBreakdown> appliedCoupons;
   final double taxableSubtotal;
   final double taxPercentage;
   final double taxAmount;
@@ -50,7 +72,10 @@ class OrderPricingBreakdown {
     required this.normalDiscountAmount,
     required this.remainingEligibleAmount,
     required this.couponDiscountAmount,
+    double? beforeGstCouponDiscount,
+    double? afterGstCouponDiscount,
     required this.deductionMode,
+    this.appliedCoupons = const [],
     required this.taxableSubtotal,
     required this.taxPercentage,
     required this.taxAmount,
@@ -63,12 +88,19 @@ class OrderPricingBreakdown {
     this.taxGroupName,
     this.taxBreakdown = const [],
     this.itemTaxBreakdowns = const [],
-  })  : originalAmount = originalAmount ?? grandTotal,
+  })  : beforeGstCouponDiscount = beforeGstCouponDiscount ??
+            (deductionMode == 'before_gst' ? couponDiscountAmount : 0.0),
+        afterGstCouponDiscount = afterGstCouponDiscount ??
+            (deductionMode == 'after_gst' ? couponDiscountAmount : 0.0),
+        originalAmount = originalAmount ?? grandTotal,
         roundOffAmount = roundOffAmount ?? 0.0,
         payableAmount = payableAmount ?? grandTotal;
 
   bool get isBeforeGst => deductionMode == 'before_gst';
   bool get isAfterGst => deductionMode == 'after_gst';
+  bool get isMixedCoupon => deductionMode == 'mixed';
+  bool get hasBeforeGstCoupon => beforeGstCouponDiscount > 0;
+  bool get hasAfterGstCoupon => afterGstCouponDiscount > 0;
   bool get hasCoupon => deductionMode != null && couponDiscountAmount > 0;
   bool get hasRoundOff => roundOffAmount.abs() > 0.0001;
   bool get hasDetailedTaxes => hasDetailedTaxBreakdown(taxBreakdown);
@@ -94,7 +126,10 @@ class OrderPricingBreakdown {
       normalDiscountAmount: normalDiscountAmount,
       remainingEligibleAmount: remainingEligibleAmount,
       couponDiscountAmount: couponDiscountAmount,
+      beforeGstCouponDiscount: beforeGstCouponDiscount,
+      afterGstCouponDiscount: afterGstCouponDiscount,
       deductionMode: deductionMode,
+      appliedCoupons: appliedCoupons,
       taxableSubtotal: taxableSubtotal,
       taxPercentage: taxPercentage,
       taxAmount: taxAmount,
@@ -134,6 +169,14 @@ class OrderPricingBreakdown {
     final rawGroupId = json['tax_group_id'] != null
         ? int.tryParse(json['tax_group_id'].toString())
         : null;
+    final couponTotal = AppConstants.parseDouble(json['coupon_discount_amount']);
+    final dMode = json['deduction_mode']?.toString();
+    final beforeGst = json['coupon_before_gst_amount'] != null
+        ? AppConstants.parseDouble(json['coupon_before_gst_amount'])
+        : (dMode == 'before_gst' ? couponTotal : 0.0);
+    final afterGst = json['coupon_after_gst_amount'] != null
+        ? AppConstants.parseDouble(json['coupon_after_gst_amount'])
+        : (dMode == 'after_gst' ? couponTotal : 0.0);
 
     return OrderPricingBreakdown(
       subtotal: AppConstants.parseDouble(json['subtotal']),
@@ -141,9 +184,10 @@ class OrderPricingBreakdown {
           AppConstants.parseDouble(json['normal_discount_amount']),
       remainingEligibleAmount:
           AppConstants.parseDouble(json['remaining_eligible_amount']),
-      couponDiscountAmount:
-          AppConstants.parseDouble(json['coupon_discount_amount']),
-      deductionMode: json['deduction_mode']?.toString(),
+      couponDiscountAmount: couponTotal,
+      beforeGstCouponDiscount: beforeGst,
+      afterGstCouponDiscount: afterGst,
+      deductionMode: dMode,
       taxableSubtotal: AppConstants.parseDouble(json['taxable_subtotal']),
       taxPercentage: AppConstants.parseDouble(json['tax_percentage']),
       taxAmount: AppConstants.parseDouble(json['tax_amount']),
@@ -404,17 +448,19 @@ class OrderPricing {
   static double computeCouponDiscountAmount({
     required double subtotal,
     required CouponModel? coupon,
+    int quantity = 1,
   }) {
     if (coupon == null) return 0.0;
     final s = round2(math.max(0.0, subtotal));
+    final qty = quantity < 1 ? 1 : quantity;
     final val = math.max(0.0, coupon.discountValue);
+    var unit = 0.0;
     if (coupon.isFixed) {
-      return round2(val);
+      unit = round2(val);
+    } else if (coupon.isPercentage) {
+      unit = round2(s * (val / 100.0));
     }
-    if (coupon.isPercentage) {
-      return round2(s * (val / 100.0));
-    }
-    return 0.0;
+    return round2(unit * qty);
   }
 
   /// Compute integer-cents exact round-off matching backend rule.
@@ -459,6 +505,7 @@ class OrderPricing {
     double taxPercentage = 5.0,
     TaxGroupModel? taxGroup,
     CouponModel? coupon,
+    List<AppliedCouponEntry>? coupons,
     bool roundOffEnabled = false,
     String roundOffType = 'Round Up',
     double roundOffValue = 0.05,
@@ -475,7 +522,14 @@ class OrderPricing {
     final remainingEligible = round2(math.max(0.0, s - dNorm));
     final tPct = round2(math.max(0.0, taxPercentage));
 
-    if (coupon == null) {
+    final effectiveEntries = <AppliedCouponEntry>[];
+    if (coupons != null && coupons.isNotEmpty) {
+      effectiveEntries.addAll(coupons);
+    } else if (coupon != null) {
+      effectiveEntries.add(AppliedCouponEntry(coupon: coupon, quantity: 1));
+    }
+
+    if (effectiveEntries.isEmpty) {
       final taxableSubtotal = remainingEligible;
       final taxCalc = computeMultiTaxBreakdown(
         taxGroup: taxGroup,
@@ -496,7 +550,10 @@ class OrderPricing {
         normalDiscountAmount: dNorm,
         remainingEligibleAmount: remainingEligible,
         couponDiscountAmount: 0.0,
+        beforeGstCouponDiscount: 0.0,
+        afterGstCouponDiscount: 0.0,
         deductionMode: null,
+        appliedCoupons: const [],
         taxableSubtotal: taxableSubtotal,
         taxPercentage: taxCalc.effectiveTaxPercentage,
         taxAmount: taxAmount,
@@ -512,49 +569,39 @@ class OrderPricing {
       );
     }
 
-    final mode = coupon.deductionMode;
-    final dCoupon = computeCouponDiscountAmount(subtotal: s, coupon: coupon);
+    var beforeGstCoupon = 0.0;
+    var afterGstCoupon = 0.0;
+    var hasBefore = false;
+    var hasAfter = false;
+    final lineBreakdowns = <AppliedCouponLineBreakdown>[];
 
-    if (mode == 'before_gst') {
-      final taxableSubtotal = round2(math.max(0.0, s - dNorm - dCoupon));
-      final taxCalc = computeMultiTaxBreakdown(
-        taxGroup: taxGroup,
-        items: items,
-        taxableSubtotal: taxableSubtotal,
-        fallbackTaxPercentage: tPct,
-      );
-      final taxAmount = taxCalc.taxAmount;
-      final totalIncludingGst = round2(taxableSubtotal + taxAmount);
-      final ro = computeRoundOff(
-        amount: totalIncludingGst,
-        enabled: roundOffEnabled,
-        type: roundOffType,
-        value: roundOffValue,
-      );
-      return OrderPricingBreakdown(
-        subtotal: s,
-        normalDiscountAmount: dNorm,
-        remainingEligibleAmount: remainingEligible,
-        couponDiscountAmount: dCoupon,
-        deductionMode: mode,
-        taxableSubtotal: taxableSubtotal,
-        taxPercentage: taxCalc.effectiveTaxPercentage,
-        taxAmount: taxAmount,
-        totalIncludingGst: totalIncludingGst,
-        grandTotal: ro.payableAmount,
-        originalAmount: ro.originalAmount,
-        roundOffAmount: ro.roundOffAmount,
-        payableAmount: ro.payableAmount,
-        taxGroupId: taxCalc.taxGroupId,
-        taxGroupName: taxCalc.taxGroupName,
-        taxBreakdown: taxCalc.taxBreakdown,
-        itemTaxBreakdowns: taxCalc.itemBreakdowns,
-      );
+    for (final entry in effectiveEntries) {
+      final qty = entry.quantity < 1 ? 1 : entry.quantity;
+      final unitAmt = entry.unitDiscountForSubtotal(s);
+      final totalAmt = round2(unitAmt * qty);
+      final entryMode = entry.deductionMode;
+      if (entryMode == 'before_gst') {
+        hasBefore = true;
+        beforeGstCoupon = round2(beforeGstCoupon + totalAmt);
+      } else {
+        hasAfter = true;
+        afterGstCoupon = round2(afterGstCoupon + totalAmt);
+      }
+      lineBreakdowns.add(AppliedCouponLineBreakdown(
+        coupon: entry.coupon,
+        quantity: qty,
+        unitDiscountAmount: unitAmt,
+        totalDiscountAmount: totalAmt,
+        deductionMode: entryMode,
+      ));
     }
 
-    // 'after_gst': Voucher / Promo Code -> calculate GST after normal discount,
-    // then deduct the coupon amount from Total Including GST.
-    final taxableSubtotal = remainingEligible;
+    final dCoupon = round2(beforeGstCoupon + afterGstCoupon);
+    final mode = (hasBefore && hasAfter)
+        ? 'mixed'
+        : (hasBefore ? 'before_gst' : 'after_gst');
+
+    final taxableSubtotal = round2(math.max(0.0, s - dNorm - beforeGstCoupon));
     final taxCalc = computeMultiTaxBreakdown(
       taxGroup: taxGroup,
       items: items,
@@ -563,7 +610,7 @@ class OrderPricing {
     );
     final taxAmount = taxCalc.taxAmount;
     final totalIncludingGst = round2(taxableSubtotal + taxAmount);
-    final rawGrandTotal = round2(math.max(0.0, totalIncludingGst - dCoupon));
+    final rawGrandTotal = round2(math.max(0.0, totalIncludingGst - afterGstCoupon));
     final ro = computeRoundOff(
       amount: rawGrandTotal,
       enabled: roundOffEnabled,
@@ -575,7 +622,10 @@ class OrderPricing {
       normalDiscountAmount: dNorm,
       remainingEligibleAmount: remainingEligible,
       couponDiscountAmount: dCoupon,
+      beforeGstCouponDiscount: beforeGstCoupon,
+      afterGstCouponDiscount: afterGstCoupon,
       deductionMode: mode,
+      appliedCoupons: lineBreakdowns,
       taxableSubtotal: taxableSubtotal,
       taxPercentage: taxCalc.effectiveTaxPercentage,
       taxAmount: taxAmount,
@@ -623,6 +673,8 @@ class OrderPricing {
     String normalDiscountType = 'none',
     double normalDiscountValue = 0.0,
     double? normalDiscountAmountOverride,
+    List<AppliedCouponEntry> existingCoupons = const [],
+    int? targetQuantity,
     double taxPercentage = 5.0,
     TaxGroupModel? taxGroup,
     List<OrderPricingItem>? items,
@@ -695,7 +747,21 @@ class OrderPricing {
       }
     }
 
-    // Check 6: Remaining quantity available
+    final targetKey = AppliedCouponEntry.keyForCoupon(coupon);
+    var existingSameQty = 0;
+    var otherCouponsDiscount = 0.0;
+    final otherEntries = <AppliedCouponEntry>[];
+    for (final entry in existingCoupons) {
+      if (entry.uniqueKey == targetKey) {
+        existingSameQty += entry.quantity;
+      } else {
+        otherEntries.add(entry);
+      }
+    }
+    final reqQty = (targetQuantity ?? (existingSameQty > 0 ? existingSameQty + 1 : 1))
+        .clamp(1, 999999);
+
+    // Check 6: Remaining quantity available (>= requested quantity)
     if (coupon.remainingQuantity <= 0) {
       return CouponValidationResult(
         ok: false,
@@ -703,6 +769,15 @@ class OrderPricing {
         title: 'Coupon Limit Reached',
         message:
             'Coupon "${coupon.couponName}" has no remaining redemptions available.',
+      );
+    }
+    if (reqQty > coupon.remainingQuantity) {
+      return CouponValidationResult(
+        ok: false,
+        errorCode: 'COUPON_QUANTITY_EXCEEDED',
+        title: 'Coupon Limit Reached',
+        message:
+            'Coupon "${coupon.couponName}" only has ${coupon.remainingQuantity} redemption(s) remaining (requested $reqQty).',
       );
     }
 
@@ -730,7 +805,7 @@ class OrderPricing {
       );
     }
 
-    // Combined discount check against existing normal discount
+    // Combined discount check against existing normal discount + other applied coupons
     final dNorm = normalDiscountAmountOverride != null
         ? round2(math.min(s, math.max(0.0, normalDiscountAmountOverride)))
         : computeNormalDiscount(
@@ -738,9 +813,12 @@ class OrderPricing {
             discountType: normalDiscountType,
             discountValue: normalDiscountValue,
           );
-    final remainingEligible = round2(math.max(0.0, s - dNorm));
-    final couponDiscountAmount =
-        computeCouponDiscountAmount(subtotal: s, coupon: coupon);
+    for (final o in otherEntries) {
+      otherCouponsDiscount = round2(otherCouponsDiscount + o.totalDiscountForSubtotal(s));
+    }
+    final remainingEligible = round2(math.max(0.0, s - dNorm - otherCouponsDiscount));
+    final unitDiscount = computeCouponDiscountAmount(subtotal: s, coupon: coupon);
+    final couponDiscountAmount = round2(unitDiscount * reqQty);
 
     if (couponDiscountAmount <= 0) {
       return const CouponValidationResult(
@@ -756,12 +834,19 @@ class OrderPricing {
         ok: false,
         errorCode: 'EXCEEDS_REMAINING_AFTER_DISCOUNT',
         title: exceededDiscountTitle,
-        message: exceededDiscountMessage,
+        message: otherCouponsDiscount > 0
+            ? 'The combined coupon discounts exceed the remaining eligible cart amount after the existing discount.\n\nPlease reduce coupon quantity, remove a coupon, or adjust the normal discount.'
+            : exceededDiscountMessage,
         remainingEligibleAmount: remainingEligible,
-        existingDiscountAmount: dNorm,
+        existingDiscountAmount: round2(dNorm + otherCouponsDiscount),
         couponDiscountAmount: couponDiscountAmount,
       );
     }
+
+    final combinedEntries = <AppliedCouponEntry>[
+      ...otherEntries,
+      AppliedCouponEntry(coupon: coupon, quantity: reqQty),
+    ];
 
     final breakdown = computeTotals(
       subtotal: s,
@@ -770,7 +855,7 @@ class OrderPricing {
       normalDiscountAmountOverride: dNorm,
       taxPercentage: taxPercentage,
       taxGroup: taxGroup,
-      coupon: coupon,
+      coupons: combinedEntries,
       items: items,
     );
 
@@ -781,7 +866,7 @@ class OrderPricing {
       coupon: coupon,
       pricing: breakdown,
       remainingEligibleAmount: remainingEligible,
-      existingDiscountAmount: dNorm,
+      existingDiscountAmount: round2(dNorm + otherCouponsDiscount),
       couponDiscountAmount: couponDiscountAmount,
     );
   }

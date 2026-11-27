@@ -9,6 +9,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_frontend/constants/app_constants.dart';
+import 'package:flutter_frontend/data/order_sqlite.dart';
 import 'package:flutter_frontend/models/receipt_model.dart';
 import 'package:flutter_frontend/models/terminal_model.dart';
 import 'package:flutter_frontend/models/user_model.dart';
@@ -208,6 +209,8 @@ Future<void> _setupSalesHistoryEnv(MockClient client) async {
     AppConstants.prefUser: jsonEncode(_testUser.toJson()),
     AppConstants.prefTerminal: jsonEncode(_testTerminal.toJson()),
   });
+  OrderSqlite.instance.skipDbOpenForTest = true;
+  await OrderSqlite.instance.clear();
   PrinterService.instance.resetMigrationCache();
   SettingsService.setMockSqliteDb(null);
   await TerminalService.instance.loadStoredTerminal();
@@ -331,20 +334,19 @@ void main() {
         final text = utf8.decode(bytes, allowMalformed: true);
 
         final idxSub = text.indexOf('Subtotal');
-        final idxCoupon = text.indexOf('Coupon (Discount)');
         final idxName = text.indexOf('Diwali Offer');
-        final idxCode = text.indexOf('Code: DIWALI100 [Discount]');
         final idxTaxable = text.indexOf('Taxable Subtotal');
         final idxTax = text.indexOf('Tax (5%)');
         final idxTotal = text.lastIndexOf('Total');
 
         expect(idxSub, greaterThan(0));
-        expect(idxCoupon, greaterThan(idxSub));
-        expect(idxName, greaterThan(idxCoupon));
-        expect(idxCode, greaterThan(idxName));
-        expect(idxTaxable, greaterThan(idxCode));
+        expect(idxName, greaterThan(idxSub));
+        expect(idxTaxable, greaterThan(idxName));
         expect(idxTax, greaterThan(idxTaxable));
         expect(idxTotal, greaterThan(idxTax));
+        expect(text.contains('DIWALI100'), isFalse);
+        expect(text.contains('Code:'), isFalse);
+        expect(text.contains('Coupon (Discount)'), isFalse);
         expect(text, contains('- Rs 100.00'));
         expect(text, contains('Rs 900.00'));
         expect(text, contains('+ Rs 45.00'));
@@ -370,9 +372,7 @@ void main() {
       final idxTaxable = text.indexOf('Taxable Subtotal');
       final idxTax = text.indexOf('Tax (10%)');
       final idxIncl = text.indexOf('Total Incl. GST');
-      final idxCoupon = text.indexOf('Coupon (Promo Code)');
       final idxName = text.indexOf('Lunch Promo');
-      final idxCode = text.indexOf('Code: PROMO15 [Promo Code]');
       final idxTotal = text.lastIndexOf('Total');
 
       expect(idxSub, greaterThan(0));
@@ -380,10 +380,11 @@ void main() {
       expect(idxTaxable, greaterThan(idxDisc));
       expect(idxTax, greaterThan(idxTaxable));
       expect(idxIncl, greaterThan(idxTax));
-      expect(idxCoupon, greaterThan(idxIncl));
-      expect(idxName, greaterThan(idxCoupon));
-      expect(idxCode, greaterThan(idxName));
-      expect(idxTotal, greaterThan(idxCode));
+      expect(idxName, greaterThan(idxIncl));
+      expect(idxTotal, greaterThan(idxName));
+      expect(text.contains('PROMO15'), isFalse);
+      expect(text.contains('Code:'), isFalse);
+      expect(text.contains('Coupon (Promo Code)'), isFalse);
       expect(text, contains('- Rs 15.00'));
       expect(text, contains('Rs 22.00'));
       expect(text, contains('Rs 7.00'));
@@ -413,8 +414,9 @@ void main() {
       await tester.pumpAndSettle();
       _assertNoException(tester, 'Before-GST ReceiptPreviewDialog');
 
-      expect(find.text('Coupon (Discount)'), findsOneWidget);
-      expect(find.textContaining('Diwali Offer · DIWALI100 · [Discount]'), findsOneWidget);
+      expect(find.text('Diwali Offer'), findsOneWidget);
+      expect(find.textContaining('DIWALI100'), findsNothing);
+      expect(find.textContaining('Coupon ('), findsNothing);
       expect(find.text('Taxable Subtotal'), findsOneWidget);
       expect(find.text('− ₹100.00'), findsOneWidget);
       expect(find.text('₹945.00'), findsOneWidget);
@@ -437,8 +439,9 @@ void main() {
       _assertNoException(tester, 'After-GST ReceiptPreviewDialog');
 
       expect(find.text('Total Incl. GST'), findsOneWidget);
-      expect(find.text('Coupon (Voucher)'), findsOneWidget);
-      expect(find.textContaining('Festive Gift Voucher · VOUCH100 · [Voucher]'), findsOneWidget);
+      expect(find.text('Festive Gift Voucher'), findsOneWidget);
+      expect(find.textContaining('VOUCH100'), findsNothing);
+      expect(find.textContaining('Coupon ('), findsNothing);
       expect(find.text('₹1050.00'), findsOneWidget);
       expect(find.text('₹950.00'), findsOneWidget);
     });
@@ -529,7 +532,13 @@ void main() {
           expect(find.text('Order Details — #ORD-700101'), findsOneWidget);
           expect(find.text('Before GST'), findsOneWidget);
           expect(find.text('Taxable Subtotal'), findsOneWidget);
-          expect(find.text('Coupon (Discount · DIWALI100)'), findsOneWidget);
+          expect(
+            find.descendant(
+              of: find.byType(AlertDialog),
+              matching: find.text('Diwali Offer'),
+            ),
+            findsWidgets,
+          );
           expect(find.text('₹945.00'), findsWidgets);
 
           await tester.tap(find.text('Close'));
@@ -543,7 +552,13 @@ void main() {
           expect(find.text('Order Details — #ORD-700102'), findsOneWidget);
           expect(find.text('After GST'), findsOneWidget);
           expect(find.text('Total Including GST'), findsOneWidget);
-          expect(find.text('Coupon (Voucher · VOUCH100)'), findsOneWidget);
+          expect(
+            find.descendant(
+              of: find.byType(AlertDialog),
+              matching: find.text('Festive Gift Voucher'),
+            ),
+            findsWidgets,
+          );
           expect(find.text('₹950.00'), findsWidgets);
 
           await tester.tap(find.text('Close'));
@@ -557,9 +572,264 @@ void main() {
           expect(find.text('Pending Order — #ORD-700103'), findsOneWidget);
           expect(find.text('Normal Discount'), findsOneWidget);
           expect(find.text('Total Including GST'), findsOneWidget);
-          expect(find.text('Coupon (Promo Code · PROMO15)'), findsOneWidget);
+          expect(
+            find.descendant(
+              of: find.byType(AlertDialog),
+              matching: find.text('Lunch Promo'),
+            ),
+            findsWidgets,
+          );
         },
       );
     }
+  });
+
+  group('Multi-Coupon Receipt & Qty Expansion (Name Only, No Code)', () {
+    Map<String, dynamic> threeDistinctCouponsOrderMap() => {
+      'id': 700901,
+      'order_number': 'ORD-700901',
+      'order_type': 'QuickSale',
+      'order_status': 'Completed',
+      'payment_method': 'Card',
+      'created_at': '2026-11-15T12:00:00.000Z',
+      'subtotal': 1000.0,
+      'discount_amount': 0.0,
+      'coupon_discount_amount': 200.0,
+      'coupon_before_gst_amount': 100.0,
+      'coupon_after_gst_amount': 100.0,
+      'coupon_deduction_mode': 'mixed',
+      'tax_percentage': 5.0,
+      'tax_amount': 45.0,
+      'grand_total': 845.0,
+      'applied_coupons': [
+        {
+          'coupon_id': 1,
+          'coupon_name': 'Festival Discount',
+          'coupon_code': 'FEST100',
+          'coupon_type': 'Discount',
+          'discount_type': 'fixed',
+          'coupon_value': 100.0,
+          'unit_discount_amount': 100.0,
+          'actual_discount_amount': 100.0,
+          'quantity': 1,
+          'deduction_mode': 'before_gst',
+        },
+        {
+          'coupon_id': 2,
+          'coupon_name': 'Gift Card 60',
+          'coupon_code': 'GIFT60',
+          'coupon_type': 'Voucher',
+          'discount_type': 'fixed',
+          'coupon_value': 60.0,
+          'unit_discount_amount': 60.0,
+          'actual_discount_amount': 60.0,
+          'quantity': 1,
+          'deduction_mode': 'after_gst',
+        },
+        {
+          'coupon_id': 3,
+          'coupon_name': 'Member Perk 40',
+          'coupon_code': 'PERK40',
+          'coupon_type': 'Promo Code',
+          'discount_type': 'fixed',
+          'coupon_value': 40.0,
+          'unit_discount_amount': 40.0,
+          'actual_discount_amount': 40.0,
+          'quantity': 1,
+          'deduction_mode': 'after_gst',
+        },
+      ],
+      'items': [
+        {
+          'id': 1,
+          'product_name': 'Chef Platter',
+          'quantity': 1,
+          'price': 1000.0,
+        },
+      ],
+    };
+
+    Map<String, dynamic> singleCouponQtyThreeOrderMap() => {
+      'id': 700902,
+      'order_number': 'ORD-700902',
+      'order_type': 'DineIn',
+      'table_name': 'Table 5',
+      'order_status': 'Completed',
+      'payment_method': 'Cash',
+      'created_at': '2026-11-15T13:00:00.000Z',
+      'subtotal': 1000.0,
+      'discount_amount': 0.0,
+      'coupon_discount_amount': 150.0,
+      'coupon_before_gst_amount': 150.0,
+      'coupon_after_gst_amount': 0.0,
+      'coupon_deduction_mode': 'before_gst',
+      'tax_percentage': 5.0,
+      'tax_amount': 42.5,
+      'grand_total': 892.5,
+      'applied_coupons': [
+        {
+          'coupon_id': 5,
+          'coupon_name': 'Dine Stack Deal',
+          'coupon_code': 'STACK50',
+          'coupon_type': 'Discount',
+          'discount_type': 'fixed',
+          'coupon_value': 50.0,
+          'unit_discount_amount': 50.0,
+          'actual_discount_amount': 150.0,
+          'quantity': 3,
+          'deduction_mode': 'before_gst',
+        },
+      ],
+      'items': [
+        {
+          'id': 2,
+          'product_name': 'Family Combo',
+          'quantity': 1,
+          'price': 1000.0,
+        },
+      ],
+    };
+
+    test('3 distinct coupons print 3 separate entries on ESC/POS with Coupon Name only and NO codes', () async {
+      final map = threeDistinctCouponsOrderMap();
+      final order = ReceiptOrder.fromOrderMap(map);
+      final items = ReceiptData.itemsFromOrderMap(map);
+
+      expect(order.expandedCoupons.length, 3);
+      expect(order.beforeGstExpandedCoupons.length, 1);
+      expect(order.afterGstExpandedCoupons.length, 2);
+
+      final bytes = await buildReceiptBuffer(ReceiptData(
+        businessName: 'Spice Garden',
+        paperSize: PaperSize.mm80,
+        order: order,
+        items: items,
+      ));
+      final text = latin1.decode(bytes);
+
+      expect(text, contains('Festival Discount'));
+      expect(text, contains('- Rs 100.00'));
+      expect(text, contains('Gift Card 60'));
+      expect(text, contains('- Rs 60.00'));
+      expect(text, contains('Member Perk 40'));
+      expect(text, contains('- Rs 40.00'));
+      expect(text, contains('Taxable Subtotal'));
+      expect(text, contains('Total Incl. GST'));
+
+      // Receipt MUST NEVER expose coupon codes or generic Code: prefix
+      expect(text.contains('FEST100'), isFalse);
+      expect(text.contains('GIFT60'), isFalse);
+      expect(text.contains('PERK40'), isFalse);
+      expect(text.contains('Code:'), isFalse);
+    });
+
+    test('same coupon applied qty=3 expands into 3 separate receipt lines on ESC/POS without code', () async {
+      final map = singleCouponQtyThreeOrderMap();
+      final order = ReceiptOrder.fromOrderMap(map);
+      final items = ReceiptData.itemsFromOrderMap(map);
+
+      expect(order.expandedCoupons.length, 3);
+      for (final e in order.expandedCoupons) {
+        expect(e.couponName, 'Dine Stack Deal');
+        expect(e.actualDiscountAmount, 50.0);
+      }
+
+      final bytes = await buildReceiptBuffer(ReceiptData(
+        businessName: 'Spice Garden',
+        paperSize: PaperSize.mm58,
+        order: order,
+        items: items,
+      ));
+      final text = latin1.decode(bytes);
+
+      expect(RegExp('Dine Stack Deal').allMatches(text).length, 3);
+      expect(RegExp(r'- Rs 50\.00').allMatches(text).length, 3);
+      expect(text.contains('STACK50'), isFalse);
+      expect(text.contains('Code:'), isFalse);
+    });
+
+    testWidgets('ReceiptPreviewDialog renders all 3 coupon entries separately with Coupon Name only and NO codes', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      OrderSqlite.instance.skipDbOpenForTest = true;
+      await OrderSqlite.instance.clear();
+      PrinterService.instance.resetMigrationCache();
+      SettingsService.setMockSqliteDb(null);
+
+      // Case A: 3 distinct mixed coupons
+      final distinctMap = threeDistinctCouponsOrderMap();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ReceiptPreviewDialog(
+              order: ReceiptOrder.fromOrderMap(distinctMap),
+              items: ReceiptData.itemsFromOrderMap(distinctMap),
+              businessName: 'Spice Garden',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      _assertNoException(tester, '3 distinct coupons ReceiptPreviewDialog');
+
+      expect(find.text('Festival Discount'), findsOneWidget);
+      expect(find.text('Gift Card 60'), findsOneWidget);
+      expect(find.text('Member Perk 40'), findsOneWidget);
+      expect(find.textContaining('FEST100'), findsNothing);
+      expect(find.textContaining('GIFT60'), findsNothing);
+      expect(find.textContaining('PERK40'), findsNothing);
+      expect(find.text('₹845.00'), findsOneWidget);
+
+      // Case B: 1 coupon with quantity = 3 -> 3 separate rows on ReceiptPreviewDialog
+      final qtyThreeMap = singleCouponQtyThreeOrderMap();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ReceiptPreviewDialog(
+              order: ReceiptOrder.fromOrderMap(qtyThreeMap),
+              items: ReceiptData.itemsFromOrderMap(qtyThreeMap),
+              businessName: 'Spice Garden',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      _assertNoException(tester, 'qty 3 coupon ReceiptPreviewDialog');
+
+      expect(find.text('Dine Stack Deal'), findsNWidgets(3));
+      expect(find.text('− ₹50.00'), findsNWidgets(3));
+      expect(find.textContaining('STACK50'), findsNothing);
+      expect(find.text('₹892.50'), findsOneWidget);
+    });
+
+    test('OrderPdfService generates valid PDFs for 3 distinct coupons and qty=3 stacked coupon orders', () async {
+      final tempDir = await Directory.systemTemp.createTemp('multi_coupon_pdf_');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        (call) async => tempDir.path,
+      );
+      try {
+        final pdfDistinct = await OrderPdfService.instance.generateOrderPdf(
+          threeDistinctCouponsOrderMap(),
+        );
+        expect(pdfDistinct.existsSync(), isTrue);
+        expect((await pdfDistinct.readAsBytes()).length, greaterThan(1000));
+
+        final pdfQty3 = await OrderPdfService.instance.generateOrderPdf(
+          singleCouponQtyThreeOrderMap(),
+        );
+        expect(pdfQty3.existsSync(), isTrue);
+        expect((await pdfQty3.readAsBytes()).length, greaterThan(1000));
+      } finally {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
+        if (tempDir.existsSync()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
   });
 }

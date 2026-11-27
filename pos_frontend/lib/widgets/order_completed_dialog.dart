@@ -118,9 +118,12 @@ class _OrderCompletedDialogState extends State<OrderCompletedDialog> {
         borderRadius: BorderRadius.circular(18),
       ),
       insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-      child: SizedBox(
-        width: 360,
-        height: 290,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(
+          minWidth: 360,
+          maxWidth: 360,
+          minHeight: 290,
+        ),
         child: _buildContent(),
       ),
     );
@@ -128,22 +131,26 @@ class _OrderCompletedDialogState extends State<OrderCompletedDialog> {
 
   Widget _buildContent() {
     if (_isLoading) {
-      return const Center(
-        child: SizedBox(
-          width: 38,
-          height: 38,
-          child: CircularProgressIndicator(
-            strokeWidth: 3,
-            color: AppConstants.posGreen,
+      return const SizedBox(
+        height: 290,
+        child: Center(
+          child: SizedBox(
+            width: 38,
+            height: 38,
+            child: CircularProgressIndicator(
+              strokeWidth: 3,
+              color: AppConstants.posGreen,
+            ),
           ),
         ),
       );
     }
 
     if (_errorMessage != null) {
-      return Padding(
+      return SingleChildScrollView(
         padding: const EdgeInsets.all(22),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
@@ -188,7 +195,7 @@ class _OrderCompletedDialogState extends State<OrderCompletedDialog> {
                 color: AppConstants.posTextMedium,
               ),
             ),
-            const Spacer(),
+            const SizedBox(height: 20),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
@@ -232,9 +239,10 @@ class _OrderCompletedDialogState extends State<OrderCompletedDialog> {
     // Success State
     final isQuickSale = widget.orderType == 'Quick Sale';
 
-    return Padding(
+    return SingleChildScrollView(
       padding: const EdgeInsets.all(20),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
@@ -319,7 +327,7 @@ class _OrderCompletedDialogState extends State<OrderCompletedDialog> {
               height: 1.3,
             ),
           ),
-          const Spacer(),
+          const SizedBox(height: 18),
           Align(
             alignment: Alignment.centerRight,
             child: ElevatedButton(

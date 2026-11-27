@@ -453,13 +453,13 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
 /// Initially displays only a loader inside the popup while the pending order API runs.
 /// Once the response is received, displays the pending order confirmation details.
 /// If the request fails, displays an appropriate error message with Close and Retry.
-Future<void> showQuickSalePendingOrderDialog({
+Future<Map<String, dynamic>?> showQuickSalePendingOrderDialog({
   required BuildContext context,
   required double initialGrandTotal,
   required Future<Map<String, dynamic>> Function() onSavePending,
   required VoidCallback onFinish,
 }) {
-  return showDialog<void>(
+  return showDialog<Map<String, dynamic>>(
     context: context,
     barrierDismissible: false,
     builder: (_) => QuickSalePendingOrderDialog(
@@ -554,6 +554,15 @@ class _QuickSalePendingOrderDialogState
               : widget.initialGrandTotal;
         });
       } else {
+        final errorCode = res['error_code']?.toString() ?? '';
+        if (errorCode.isNotEmpty &&
+            (errorCode.startsWith('COUPON_') ||
+                errorCode == 'EXCEEDS_REMAINING_AFTER_DISCOUNT' ||
+                errorCode == 'MIN_PURCHASE_NOT_MET' ||
+                errorCode == 'MIN_QUANTITY_NOT_MET')) {
+          Navigator.of(context).pop(res);
+          return;
+        }
         final msg = res['message']?.toString() ?? '';
         final isSync = msg.toLowerCase().contains('out of sync') ||
             msg.toLowerCase().contains('updated in the admin panel');

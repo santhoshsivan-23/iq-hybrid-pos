@@ -184,7 +184,7 @@ class _TableCartState {
   final List<_DineInVoidItem> voidedItems = [];
   String discountType = 'none';
   double discountValue = 0.0;
-  CouponModel? appliedCoupon;
+  List<AppliedCouponEntry> appliedCoupons = [];
   bool serverHadCoupon = false;
   double get subtotal => items.fold(0.0, (s, i) => s + i.total);
   int get totalQuantity => items.fold(0, (s, i) => s + i.quantity);
@@ -531,7 +531,8 @@ class _DineInScreenState extends State<DineInScreen>
 
   double get _currentDiscountValue => _currentCartState?.discountValue ?? 0.0;
 
-  CouponModel? get _currentAppliedCoupon => _currentCartState?.appliedCoupon;
+  List<AppliedCouponEntry> get _currentAppliedCoupons =>
+      _currentCartState?.appliedCoupons ?? const [];
 
   double get _subtotal => _currentCart.fold(0.0, (s, i) => s + i.total);
 
@@ -552,7 +553,7 @@ class _DineInScreenState extends State<DineInScreen>
     normalDiscountValue: _currentDiscountValue,
     taxPercentage: _taxPercentage,
     taxGroup: _activeTaxGroup,
-    coupon: _currentAppliedCoupon,
+    coupons: _currentAppliedCoupons,
     roundOffEnabled: _roundOffEnabled,
     roundOffType: _roundOffType,
     roundOffValue: _roundOffValue,
@@ -580,12 +581,12 @@ class _DineInScreenState extends State<DineInScreen>
 
     final hadNormalDiscount =
         cartState.discountType != 'none' || cartState.discountValue > 0;
-    final hadCoupon = cartState.appliedCoupon != null;
+    final hadCoupon = cartState.appliedCoupons.isNotEmpty;
     if (!hadNormalDiscount && !hadCoupon) return null;
 
     cartState.discountType = 'none';
     cartState.discountValue = 0.0;
-    cartState.appliedCoupon = null;
+    cartState.appliedCoupons = [];
     cartState.hasLocalEdits = true;
 
     if (hadNormalDiscount && hadCoupon) {
@@ -614,44 +615,75 @@ class _DineInScreenState extends State<DineInScreen>
     _TableCartState cartState, {
     bool showPopupOnInvalid = true,
   }) {
-    final coupon = cartState.appliedCoupon;
-    if (coupon == null) return true;
+    if (cartState.appliedCoupons.isEmpty) return true;
     if (cartState.items.isEmpty) {
-      setState(() => cartState.appliedCoupon = null);
+      setState(() => cartState.appliedCoupons = []);
       return true;
     }
 
-    final check = OrderPricing.validateCouponLocally(
-      coupon: coupon,
-      subtotal: cartState.subtotal,
-      totalQuantity: cartState.totalQuantity,
-      normalDiscountType: cartState.discountType,
-      normalDiscountValue: cartState.discountValue,
-      taxPercentage: _taxPercentage,
-      taxGroup: _activeTaxGroup,
-      items: cartState.items
-          .map(
-            (item) => OrderPricingItem(
-              productId: item.product.id > 0 ? item.product.id : null,
-              lineSubtotal: item.total,
-            ),
-          )
-          .toList(),
-    );
-    if (check.ok) return true;
+    final itemsPayload = cartState.items
+        .map(
+          (item) => OrderPricingItem(
+            productId: item.product.id > 0 ? item.product.id : null,
+            lineSubtotal: item.total,
+          ),
+        )
+        .toList();
+    final validList = <AppliedCouponEntry>[];
+    final droppedNames = <String>[];
+    CouponValidationResult? lastFailure;
 
-    setState(() {
-      cartState.appliedCoupon = null;
-      cartState.hasLocalEdits = true;
-    });
-    if (showPopupOnInvalid && mounted) {
+    for (final entry in cartState.appliedCoupons) {
+      var candidateQty = entry.quantity < 1 ? 1 : entry.quantity;
+      var matched = false;
+      while (candidateQty >= 1) {
+        final check = OrderPricing.validateCouponLocally(
+          coupon: entry.coupon,
+          subtotal: cartState.subtotal,
+          totalQuantity: cartState.totalQuantity,
+          normalDiscountType: cartState.discountType,
+          normalDiscountValue: cartState.discountValue,
+          existingCoupons: validList,
+          targetQuantity: candidateQty,
+          taxPercentage: _taxPercentage,
+          taxGroup: _activeTaxGroup,
+          items: itemsPayload,
+        );
+        if (check.ok) {
+          validList.add(entry.copyWith(quantity: candidateQty));
+          matched = true;
+          break;
+        }
+        lastFailure = check;
+        candidateQty--;
+      }
+      if (!matched) {
+        droppedNames.add(entry.couponName);
+      }
+    }
+
+    final changed = droppedNames.isNotEmpty ||
+        validList.length != cartState.appliedCoupons.length ||
+        Iterable.generate(validList.length).any(
+          (i) => validList[i].quantity != cartState.appliedCoupons[i].quantity,
+        );
+    if (changed) {
+      setState(() {
+        cartState.appliedCoupons = validList;
+        cartState.hasLocalEdits = true;
+      });
+    }
+    if (droppedNames.isNotEmpty && showPopupOnInvalid && mounted && lastFailure != null) {
       showCouponValidationPopup(
         context,
-        title: check.title,
-        message: check.message,
+        title: lastFailure.title,
+        message: droppedNames.length == 1
+            ? lastFailure.message
+            : 'Removed invalid coupon(s): ${droppedNames.join(', ')}.',
       );
+      return false;
     }
-    return false;
+    return droppedNames.isEmpty;
   }
 
   Future<void> _openApplyCouponDialog(_TableCartState cartState) async {
@@ -661,7 +693,7 @@ class _DineInScreenState extends State<DineInScreen>
       discountType: cartState.discountType,
       discountValue: cartState.discountValue,
     );
-    final chosen = await showApplyCouponDialog(
+    final chosen = await showApplyMultiCouponDialog(
       context,
       subtotal: cartState.subtotal,
       totalQuantity: cartState.totalQuantity,
@@ -678,25 +710,14 @@ class _DineInScreenState extends State<DineInScreen>
             ),
           )
           .toList(),
-      currentlyAppliedCoupon: cartState.appliedCoupon,
-      onRemoveCoupon: cartState.appliedCoupon == null
-          ? null
-          : () => _removeCoupon(cartState),
+      initialCoupons: cartState.appliedCoupons,
     );
     if (chosen != null && mounted) {
       setState(() {
-        cartState.appliedCoupon = chosen;
+        cartState.appliedCoupons = chosen;
         cartState.hasLocalEdits = true;
       });
     }
-  }
-
-  void _removeCoupon(_TableCartState cartState) {
-    if (cartState.appliedCoupon == null) return;
-    setState(() {
-      cartState.appliedCoupon = null;
-      cartState.hasLocalEdits = true;
-    });
   }
 
   // ── DATA FETCH ───────────────────────────────────────────────
@@ -863,11 +884,11 @@ class _DineInScreenState extends State<DineInScreen>
         nextState.discountValue = AppConstants.parseDouble(
           validatedExisting['discount_value'],
         );
-        nextState.appliedCoupon = CouponModel.tryFromOrderMap(
+        nextState.appliedCoupons = AppliedCouponEntry.listFromOrderMap(
           validatedExisting,
         );
         nextState.serverHadCoupon =
-            nextState.appliedCoupon != null ||
+            nextState.appliedCoupons.isNotEmpty ||
             validatedExisting['applied_coupon_id'] != null ||
             (validatedExisting['applied_coupon_code']
                     ?.toString()
@@ -2429,12 +2450,19 @@ class _DineInScreenState extends State<DineInScreen>
           customerId: cartState.customerId,
           customerName: cartState.customerName,
           customerPhone: cartState.customerPhone,
-          couponId: cartState.appliedCoupon?.id,
-          couponCode: cartState.appliedCoupon?.couponCode,
+          couponId: cartState.appliedCoupons.isNotEmpty &&
+                  cartState.appliedCoupons.first.id > 0
+              ? cartState.appliedCoupons.first.id
+              : null,
+          couponCode: cartState.appliedCoupons.isNotEmpty
+              ? cartState.appliedCoupons.first.couponCode
+              : null,
+          coupons:
+              cartState.appliedCoupons.isNotEmpty ? cartState.appliedCoupons : null,
         );
 
         if (res['success'] == true) {
-          cartState.serverHadCoupon = cartState.appliedCoupon != null;
+          cartState.serverHadCoupon = cartState.appliedCoupons.isNotEmpty;
           final savedTotal = res['grand_total'] != null
               ? AppConstants.parseDouble(res['grand_total'])
               : _grandTotal;
@@ -2691,15 +2719,22 @@ class _DineInScreenState extends State<DineInScreen>
             customerPhone: cartState.customerPhone,
             paymentMethod: selectedPaymentMethod,
             splitPayments: splitPayments,
-            couponId: cartState.appliedCoupon?.id,
-            couponCode: cartState.appliedCoupon?.couponCode,
+            couponId: cartState.appliedCoupons.isNotEmpty &&
+                    cartState.appliedCoupons.first.id > 0
+                ? cartState.appliedCoupons.first.id
+                : null,
+            couponCode: cartState.appliedCoupons.isNotEmpty
+                ? cartState.appliedCoupons.first.couponCode
+                : null,
+            coupons:
+                cartState.appliedCoupons.isNotEmpty ? cartState.appliedCoupons : null,
           );
 
           if (saveRes['success'] != true) {
             throw Exception(saveRes['message'] ?? 'Failed to save the order');
           }
 
-          cartState.serverHadCoupon = cartState.appliedCoupon != null;
+          cartState.serverHadCoupon = cartState.appliedCoupons.isNotEmpty;
           orderId = AppConstants.parseInt(saveRes['order_id']);
           cartState.activeOrderId = orderId > 0 ? orderId : cartState.activeOrderId;
           orderNum = saveRes['order_number'] as String? ??
@@ -2729,6 +2764,22 @@ class _DineInScreenState extends State<DineInScreen>
             _pricing.hasRoundOff ? _pricing.payableAmount : _grandTotal;
         final finalRoType = _pricing.hasRoundOff ? _roundOffType : null;
 
+        final receiptCoupons = [
+          for (final c in _pricing.appliedCoupons)
+            ReceiptCouponEntry(
+              couponId: c.coupon.id > 0 ? c.coupon.id : null,
+              couponName: c.coupon.couponName,
+              couponCode: c.coupon.couponCode,
+              couponType: c.coupon.couponType,
+              deductionMode: c.deductionMode,
+              quantity: c.quantity,
+              unitDiscountAmount: c.unitDiscountAmount,
+              actualDiscountAmount: c.totalDiscountAmount,
+            ),
+        ];
+        final primaryDineCoupon = cartState.appliedCoupons.isNotEmpty
+            ? cartState.appliedCoupons.first.coupon
+            : null;
         final receiptOrder = ReceiptOrder(
           orderNumber: orderNum,
           status: OrderService.statusCompleted,
@@ -2748,11 +2799,16 @@ class _DineInScreenState extends State<DineInScreen>
           pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
           paymentMethod: selectedPaymentMethod,
           splitPayments: splitPayments,
-          couponName: cartState.appliedCoupon?.couponName,
-          couponCode: cartState.appliedCoupon?.couponCode,
-          couponType: cartState.appliedCoupon?.couponType,
+          couponName: receiptCoupons.isNotEmpty
+              ? receiptCoupons.map((c) => c.couponName).join(', ')
+              : primaryDineCoupon?.couponName,
+          couponCode: primaryDineCoupon?.couponCode,
+          couponType: primaryDineCoupon?.couponType,
           couponDiscount: _couponDiscountAmount,
           couponDeductionMode: _pricing.deductionMode,
+          coupons: receiptCoupons,
+          couponBeforeGstDiscountOverride: _pricing.beforeGstCouponDiscount,
+          couponAfterGstDiscountOverride: _pricing.afterGstCouponDiscount,
         );
         final receiptItems = _buildReceiptItems();
 
@@ -2794,9 +2850,18 @@ class _DineInScreenState extends State<DineInScreen>
           pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
           discountType: cartState.discountType,
           discountValue: cartState.discountValue,
-          couponId: cartState.appliedCoupon?.id,
-          couponCode: cartState.appliedCoupon?.couponCode,
-          removeCoupon: cartState.appliedCoupon == null && cartState.serverHadCoupon,
+          couponId: cartState.appliedCoupons.isNotEmpty &&
+                  cartState.appliedCoupons.first.id > 0
+              ? cartState.appliedCoupons.first.id
+              : null,
+          couponCode: cartState.appliedCoupons.isNotEmpty
+              ? cartState.appliedCoupons.first.couponCode
+              : null,
+          coupons: cartState.appliedCoupons.isNotEmpty
+              ? cartState.appliedCoupons
+              : (cartState.serverHadCoupon ? const [] : null),
+          removeCoupon:
+              cartState.appliedCoupons.isEmpty && cartState.serverHadCoupon,
           customerId: cartState.customerId,
           customerName: cartState.customerName,
           customerPhone: cartState.customerPhone,
@@ -4670,97 +4735,102 @@ class _DineInScreenState extends State<DineInScreen>
           const Divider(height: 1, color: Color(0xFFF0F0F0)),
           Padding(
               padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-              child: Column(
-                children: [
-                  // formatCurrency throughout: the line totals above use it, so
-                  // the summary has to agree or one panel shows two currencies.
-                  _totalRow('Sub Total', formatCurrency(_subtotal)),
-                  if (_discountAmount > 0) ...[
-                    const SizedBox(height: 5),
-                    _totalRow(
-                      'Discount (${cartState.discountType == 'fixed' ? '₹' : ''}${cartState.discountValue.toStringAsFixed(1)}${cartState.discountType == 'percentage' ? '%' : ''})',
-                      '-${formatCurrency(_discountAmount)}',
-                      textColor: AppConstants.posRed,
-                    ),
-                  ],
-                  if (cartState.appliedCoupon != null &&
-                      _pricing.isBeforeGst) ...[
-                    const SizedBox(height: 5),
-                    _totalRow(
-                      'Coupon (${cartState.appliedCoupon!.couponType} · ${cartState.appliedCoupon!.couponCode})',
-                      '-${formatCurrency(_couponDiscountAmount)}',
-                      textColor: AppConstants.posRed,
-                    ),
-                  ],
-                  if (_discountAmount > 0 ||
-                      (cartState.appliedCoupon != null &&
-                          _pricing.isBeforeGst)) ...[
-                    const SizedBox(height: 5),
-                    _totalRow(
-                      'Taxable Subtotal',
-                      formatCurrency(_taxableSubtotal),
-                    ),
-                  ],
-                  const SizedBox(height: 5),
-                  CartTaxSummaryRow(pricing: _pricing),
-                  if (cartState.appliedCoupon != null &&
-                      _pricing.isAfterGst) ...[
-                    const SizedBox(height: 5),
-                    _totalRow(
-                      'Total Including GST',
-                      formatCurrency(_totalIncludingGst),
-                    ),
-                    const SizedBox(height: 5),
-                    _totalRow(
-                      'Coupon (${cartState.appliedCoupon!.couponType} · ${cartState.appliedCoupon!.couponCode})',
-                      '-${formatCurrency(_couponDiscountAmount)}',
-                      textColor: AppConstants.posRed,
-                    ),
-                  ],
-                  if (_pricing.hasRoundOff) ...[
-                    const SizedBox(height: 5),
-                    _totalRow(
-                      'Total',
-                      formatCurrency(_pricing.originalAmount),
-                    ),
-                    const SizedBox(height: 5),
-                    _totalRow(
-                      'Round-Off ($_roundOffType)',
-                      _pricing.roundOffAmount > 0
-                          ? '+${formatCurrency(_pricing.roundOffAmount)}'
-                          : '-${formatCurrency(_pricing.roundOffAmount.abs())}',
-                      textColor: _pricing.roundOffAmount > 0
-                          ? AppConstants.posGreenDark
-                          : AppConstants.posRed,
-                    ),
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 8),
-                      child: _DashedDivider(),
-                    ),
-                    _totalRow(
-                      'Payable Amount',
-                      formatCurrency(_pricing.payableAmount),
-                      isTotal: true,
-                    ),
-                  ] else ...[
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 8),
-                      child: _DashedDivider(),
-                    ),
-                    _totalRow(
-                      'Grand Total',
-                      formatCurrency(_grandTotal),
-                      isTotal: true,
-                    ),
-                  ],
-                  if (cartState.appliedCoupon != null) ...[
-                    const SizedBox(height: 10),
-                    _buildAppliedCouponBanner(
-                      coupon: cartState.appliedCoupon!,
-                      onRemove: () => _removeCoupon(cartState),
-                    ),
-                  ],
-                  const SizedBox(height: 10),
+              child: Builder(
+                builder: (_) {
+                  final couponSummary =
+                      CartCouponCategoryAmounts.fromPricing(_pricing);
+                  return Column(
+                    children: [
+                      // formatCurrency throughout: the line totals above use it, so
+                      // the summary has to agree or one panel shows two currencies.
+                      _totalRow('Sub Total', formatCurrency(_subtotal)),
+                      if (_discountAmount > 0) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Discount (${cartState.discountType == 'fixed' ? '₹' : ''}${cartState.discountValue.toStringAsFixed(1)}${cartState.discountType == 'percentage' ? '%' : ''})',
+                          '-${formatCurrency(_discountAmount)}',
+                          textColor: AppConstants.posRed,
+                        ),
+                      ],
+                      if (couponSummary.hasDiscount) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Coupon Discount',
+                          '-${formatCurrency(couponSummary.discountTotal)}',
+                          textColor: AppConstants.posRed,
+                        ),
+                      ],
+                      if (_discountAmount > 0 ||
+                          _pricing.hasBeforeGstCoupon ||
+                          couponSummary.hasDiscount) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Taxable Subtotal',
+                          formatCurrency(_taxableSubtotal),
+                        ),
+                      ],
+                      const SizedBox(height: 5),
+                      CartTaxSummaryRow(pricing: _pricing),
+                      if (couponSummary.hasAfterGstSection) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Total Including GST',
+                          formatCurrency(_totalIncludingGst),
+                        ),
+                        if (couponSummary.hasVoucher) ...[
+                          const SizedBox(height: 5),
+                          _totalRow(
+                            'Coupon Voucher',
+                            '-${formatCurrency(couponSummary.voucherTotal)}',
+                            textColor: AppConstants.posRed,
+                          ),
+                        ],
+                        if (couponSummary.hasPromo) ...[
+                          const SizedBox(height: 5),
+                          _totalRow(
+                            'Coupon Promo',
+                            '-${formatCurrency(couponSummary.promoTotal)}',
+                            textColor: AppConstants.posRed,
+                          ),
+                        ],
+                      ],
+                      if (_pricing.hasRoundOff) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Total',
+                          formatCurrency(_pricing.originalAmount),
+                        ),
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Round-Off ($_roundOffType)',
+                          _pricing.roundOffAmount > 0
+                              ? '+${formatCurrency(_pricing.roundOffAmount)}'
+                              : '-${formatCurrency(_pricing.roundOffAmount.abs())}',
+                          textColor: _pricing.roundOffAmount > 0
+                              ? AppConstants.posGreenDark
+                              : AppConstants.posRed,
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 8),
+                          child: _DashedDivider(),
+                        ),
+                        _totalRow(
+                          'Payable Amount',
+                          formatCurrency(_pricing.payableAmount),
+                          isTotal: true,
+                        ),
+                      ] else ...[
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 8),
+                          child: _DashedDivider(),
+                        ),
+                        _totalRow(
+                          'Grand Total',
+                          formatCurrency(_grandTotal),
+                          isTotal: true,
+                        ),
+                      ],
+                      const SizedBox(height: 10),
 
                   // Discount + Apply Coupon buttons
                   Row(
@@ -4806,54 +4876,58 @@ class _DineInScreenState extends State<DineInScreen>
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: GestureDetector(
-                          onTap: () => _openApplyCouponDialog(cartState),
-                          child: Container(
-                            height: 44,
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            decoration: BoxDecoration(
-                              color: cartState.appliedCoupon != null
-                                  ? AppConstants.posGreenLight
-                                  : const Color(0xFFF3F4F6),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: cartState.appliedCoupon != null
-                                    ? AppConstants.posGreen
-                                    : const Color(0xFFE5E7EB),
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                const Icon(
-                                  Icons.confirmation_number_outlined,
-                                  size: 17,
-                                  color: AppConstants.posGreen,
+                      if (cartState.items.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: GestureDetector(
+                            onTap: () => _openApplyCouponDialog(cartState),
+                            child: Container(
+                              height: 44,
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                              decoration: BoxDecoration(
+                                color: cartState.appliedCoupons.isNotEmpty
+                                    ? AppConstants.posGreenLight
+                                    : const Color(0xFFF3F4F6),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: cartState.appliedCoupons.isNotEmpty
+                                      ? AppConstants.posGreen
+                                      : const Color(0xFFE5E7EB),
                                 ),
-                                const SizedBox(width: 6),
-                                Flexible(
-                                  child: Text(
-                                    cartState.appliedCoupon != null
-                                        ? 'Change Coupon'
-                                        : 'Apply Coupon',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: GoogleFonts.inter(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: cartState.appliedCoupon != null
-                                          ? AppConstants.posGreenDark
-                                          : AppConstants.posTextDark,
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  const Icon(
+                                    Icons.confirmation_number_outlined,
+                                    size: 17,
+                                    color: AppConstants.posGreen,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      cartState.appliedCoupons.isNotEmpty
+                                          ? (_totalAppliedCouponsQty(cartState) > 1
+                                              ? 'Change Coupon (${_totalAppliedCouponsQty(cartState)})'
+                                              : 'Change Coupon')
+                                          : 'Apply Coupon',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: cartState.appliedCoupons.isNotEmpty
+                                            ? AppConstants.posGreenDark
+                                            : AppConstants.posTextDark,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                   const SizedBox(height: 10),
@@ -4944,7 +5018,9 @@ class _DineInScreenState extends State<DineInScreen>
                       ],
                     ),
                   ],
-                ],
+                    ],
+                  );
+                },
               ),
             ),
         ],
@@ -5347,61 +5423,8 @@ class _DineInScreenState extends State<DineInScreen>
     );
   }
 
-  Widget _buildAppliedCouponBanner({
-    required CouponModel coupon,
-    required VoidCallback onRemove,
-  }) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-      decoration: BoxDecoration(
-        color: AppConstants.posGreenLight,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: AppConstants.posGreenBorder),
-      ),
-      child: Row(
-        children: [
-          const Icon(
-            Icons.confirmation_number_rounded,
-            size: 16,
-            color: AppConstants.posGreenDark,
-          ),
-          const SizedBox(width: 7),
-          Expanded(
-            child: Text(
-              '${coupon.couponName} (${coupon.couponCode})',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: GoogleFonts.inter(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: AppConstants.posGreenDark,
-              ),
-            ),
-          ),
-          const SizedBox(width: 6),
-          Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: onRemove,
-              borderRadius: BorderRadius.circular(6),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                child: Text(
-                  'Remove Coupon',
-                  style: GoogleFonts.inter(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posRed,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  int _totalAppliedCouponsQty(_TableCartState cartState) =>
+      cartState.appliedCoupons.fold<int>(0, (s, e) => s + e.quantity);
 
   Widget _totalRow(
     String label,

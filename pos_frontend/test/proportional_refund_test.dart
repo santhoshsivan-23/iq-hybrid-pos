@@ -9,6 +9,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_frontend/constants/app_constants.dart';
+import 'package:flutter_frontend/data/order_sqlite.dart';
 import 'package:flutter_frontend/models/receipt_model.dart';
 import 'package:flutter_frontend/models/terminal_model.dart';
 import 'package:flutter_frontend/models/user_model.dart';
@@ -280,6 +281,8 @@ Future<void> _setupTestState({required MockClient client}) async {
     AppConstants.prefUser: jsonEncode(_testUser.toJson()),
     AppConstants.prefTerminal: jsonEncode(_testTerminal.toJson()),
   });
+  OrderSqlite.instance.skipDbOpenForTest = true;
+  await OrderSqlite.instance.clear();
   PrinterService.instance.resetMigrationCache();
   SettingsService.setMockSqliteDb(null);
   await TerminalService.instance.loadStoredTerminal();
@@ -768,6 +771,137 @@ void main() {
           await tempDir.delete(recursive: true);
         }
       }
+    });
+  });
+
+  group('Multi-Coupon Mixed Proportional Refund Tests', () {
+    test('splits mixed before_gst (qty=2) + after_gst coupon proportionally on partial refund', () async {
+      // Subtotal ₹1,000 (2 x ₹500):
+      // - Normal discount: 0
+      // - Before-GST coupon (STACK50, ₹50 x qty 2 = ₹100)
+      // - Taxable = ₹900, 5% GST = ₹45, TotalInclGST = ₹945
+      // - After-GST coupon (VOUCH40, ₹40)
+      // - Grand Total = ₹905.00
+      // Refund 1 item (₹500, exact 50% ratio):
+      // - Rem. Subtotal = ₹500, Rem. Before-GST Coupon = ₹50
+      // - Rem. Taxable = ₹450, Rem. Tax = ₹22.50, Rem. TotalInclGST = ₹472.50
+      // - Rem. After-GST Coupon = ₹20, Rem. Final Total = ₹452.50
+      final orderMap = <String, dynamic>{
+        'id': 8801,
+        'order_number': 'ORD-8801',
+        'order_type': 'QuickSale',
+        'order_status': 'Completed',
+        'refund_status': 'No Refund',
+        'payment_method': 'Card',
+        'created_at': '2026-11-15T12:00:00.000Z',
+        'subtotal': 1000.0,
+        'discount_type': 'none',
+        'discount_amount': 0.0,
+        'coupon_discount_amount': 140.0,
+        'coupon_before_gst_amount': 100.0,
+        'coupon_after_gst_amount': 40.0,
+        'coupon_deduction_mode': 'mixed',
+        'tax_percentage': 5.0,
+        'tax_amount': 45.0,
+        'grand_total': 905.0,
+        'applied_coupons': [
+          {
+            'coupon_id': 1,
+            'coupon_name': 'Stack Deal',
+            'coupon_code': 'STACK50',
+            'coupon_type': 'Discount',
+            'discount_type': 'fixed',
+            'coupon_value': 50.0,
+            'unit_discount_amount': 50.0,
+            'actual_discount_amount': 100.0,
+            'quantity': 2,
+            'deduction_mode': 'before_gst',
+          },
+          {
+            'coupon_id': 2,
+            'coupon_name': 'Gift Card',
+            'coupon_code': 'VOUCH40',
+            'coupon_type': 'Voucher',
+            'discount_type': 'fixed',
+            'coupon_value': 40.0,
+            'unit_discount_amount': 40.0,
+            'actual_discount_amount': 40.0,
+            'quantity': 1,
+            'deduction_mode': 'after_gst',
+          },
+        ],
+        'items': [
+          {
+            'id': 901,
+            'product_id': 1,
+            'product_name': 'Platter',
+            'quantity': 2,
+            'price': 500.0,
+            'line_total': 1000.0,
+          },
+        ],
+      };
+
+      final snap = RefundCalculator.computeSnapshot(
+        orderMap,
+        currentRefundSubtotal: 500.0,
+      );
+
+      final origSplit = RefundCalculator.extractCouponSplitAmounts(
+        orderMap,
+        snap.original.couponAmount,
+        'mixed',
+      );
+      expect(origSplit.beforeGst, 100.0);
+      expect(origSplit.afterGst, 40.0);
+      expect(snap.original.couponAmount, 140.0);
+      expect(snap.original.taxableSubtotal, 900.0);
+      expect(snap.original.taxAmount, 45.0);
+      expect(snap.original.finalTotal, 905.0);
+
+      final remSplit = RefundCalculator.splitCouponAmountProportional(
+        snap.newRemaining.couponAmount,
+        origSplit.beforeGst,
+        origSplit.afterGst,
+        'mixed',
+      );
+      expect(snap.newRemaining.subtotal, 500.0);
+      expect(remSplit.beforeGst, 50.0);
+      expect(remSplit.afterGst, 20.0);
+      expect(snap.newRemaining.couponAmount, 70.0);
+      expect(snap.newRemaining.taxableSubtotal, 450.0);
+      expect(snap.newRemaining.taxAmount, 22.5);
+      expect(snap.newRemaining.totalInclGst, 472.5);
+      expect(snap.newRemaining.finalTotal, 452.5);
+      expect(snap.currentReduction.finalTotal, 452.5);
+
+      // ReceiptOrder + ESC/POS verification after 50% partial refund:
+      // 3 expanded coupon lines (2x Stack Deal + 1x Gift Card) with Coupon Name only (no codes)
+      final refundedOrderMap = <String, dynamic>{
+        ...orderMap,
+        'refund_status': 'Partially Refunded',
+        'refunded_subtotal': 500.0,
+        'refunded_discount_amount': 0.0,
+        'refunded_coupon_amount': 70.0,
+        'refunded_tax_amount': 22.5,
+        'total_refunded_amount': 452.5,
+      };
+      final ro = ReceiptOrder.fromOrderMap(refundedOrderMap);
+      expect(ro.expandedCoupons.length, 3);
+      expect(ro.remainingSummary.finalTotal, 452.5);
+
+      final bytes = await buildReceiptBuffer(ReceiptData(
+        businessName: 'Test Kitchen',
+        paperSize: PaperSize.mm80,
+        order: ro,
+        items: ReceiptData.itemsFromOrderMap(refundedOrderMap),
+      ));
+      final text = latin1.decode(bytes);
+      expect(RegExp('Stack Deal').allMatches(text).length, 2);
+      expect(text, contains('Gift Card'));
+      expect(text, contains('Rem. Coupon'));
+      expect(text.contains('STACK50'), isFalse);
+      expect(text.contains('VOUCH40'), isFalse);
     });
   });
 }

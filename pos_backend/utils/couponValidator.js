@@ -294,26 +294,75 @@ function computeNormalDiscount(subtotal, discountType = 'none', discountValue = 
 
 /**
  * Computes the raw coupon discount amount for the cart subtotal.
+ * Unit discount:
+ *  - 'fixed'      => coupon.discount_value
+ *  - 'percentage' => round2(subtotal * coupon.discount_value / 100)
+ * Multi-quantity:
+ *  - total        => round2(unitDiscount * quantity)
  * Does not clamp silently against remaining eligible amount so exceeding
  * combined discounts are rejected explicitly per validation rules.
  */
-function computeCouponDiscountAmount(subtotal, coupon) {
+function computeCouponDiscountAmount(subtotal, coupon, quantity = 1) {
   const s = round2(Math.max(0, subtotal));
   if (!coupon) return 0;
-  const val = Math.max(0, Number(coupon.discount_value) || 0);
-  if (coupon.discount_type === 'fixed') {
-    return round2(val);
+  const qty = Math.max(1, parseInt(quantity, 10) || 1);
+  const val = Math.max(0, Number(coupon.discount_value ?? coupon.coupon_value) || 0);
+  const dType = String(coupon.discount_type || '').trim().toLowerCase();
+  let unit = 0;
+  if (dType === 'fixed') {
+    unit = round2(val);
+  } else if (dType === 'percentage') {
+    unit = round2(s * (val / 100));
   }
-  if (coupon.discount_type === 'percentage') {
-    return round2(s * (val / 100));
-  }
-  return 0;
+  return round2(unit * qty);
 }
 
 /**
- * Authoritative GST & Grand Total calculation supporting:
+ * Normalize single coupon or multi-coupon array into formatted entries with
+ * unit & total discount amounts.
+ */
+function normalizeAppliedCouponEntries(subtotal, { coupon = null, coupons = null } = {}) {
+  const s = round2(Math.max(0, subtotal));
+  const rawList = [];
+
+  if (Array.isArray(coupons) && coupons.length > 0) {
+    for (const item of coupons) {
+      if (!item || typeof item !== 'object') continue;
+      const inner = item.coupon && typeof item.coupon === 'object' ? item.coupon : item;
+      const qty = Math.max(1, parseInt(item.quantity ?? inner.quantity ?? 1, 10) || 1);
+      rawList.push({ raw: inner, quantity: qty });
+    }
+  } else if (coupon && typeof coupon === 'object') {
+    const inner = coupon.coupon && typeof coupon.coupon === 'object' ? coupon.coupon : coupon;
+    const qty = Math.max(1, parseInt(coupon.quantity ?? inner.quantity ?? 1, 10) || 1);
+    rawList.push({ raw: inner, quantity: qty });
+  }
+
+  return rawList.map(({ raw, quantity }) => {
+    const formatted = raw.deduction_mode ? raw : formatCouponRow(raw);
+    const unitDiscount = computeCouponDiscountAmount(s, formatted, 1);
+    const totalDiscount = computeCouponDiscountAmount(s, formatted, quantity);
+    return {
+      coupon: formatted,
+      coupon_id: formatted.id ?? raw.coupon_id ?? null,
+      coupon_name: formatted.coupon_name,
+      coupon_code: formatted.coupon_code,
+      coupon_type: formatted.coupon_type,
+      discount_type: formatted.discount_type,
+      coupon_value: formatted.discount_value ?? round2(raw.coupon_value),
+      quantity,
+      unit_discount_amount: unitDiscount,
+      actual_discount_amount: totalDiscount,
+      deduction_mode: formatted.deduction_mode,
+    };
+  });
+}
+
+/**
+ * Authoritative GST & Grand Total calculation supporting single and multiple coupons:
  * - Coupon Type 'Discount' -> Deduct Before GST
  * - Coupon Type 'Voucher' / 'Promo Code' -> Deduct After GST
+ * Simultaneous before_gst and after_gst coupons produce deduction_mode = 'mixed'.
  */
 function computeOrderTotals({
   subtotal = 0,
@@ -323,6 +372,7 @@ function computeOrderTotals({
   taxPercentage = 5.0,
   taxGroup = null,
   coupon = null,
+  coupons = null,
   items = null,
 }) {
   const s = round2(Math.max(0, subtotal));
@@ -332,7 +382,8 @@ function computeOrderTotals({
   const remainingEligible = round2(Math.max(0, s - dNorm));
   const tPct = round2(Math.max(0, Number(taxPercentage) || 0));
 
-  if (!coupon) {
+  const appliedEntries = normalizeAppliedCouponEntries(s, { coupon, coupons });
+  if (appliedEntries.length === 0) {
     const taxableSubtotal = remainingEligible;
     const taxCalc = computeMultiTaxBreakdown({ items, taxableSubtotal, fallbackTaxPercentage: tPct, taxGroup });
     const taxAmount = taxCalc.taxAmount;
@@ -342,7 +393,10 @@ function computeOrderTotals({
       normal_discount_amount: dNorm,
       remaining_eligible_amount: remainingEligible,
       coupon_discount_amount: 0,
+      coupon_before_gst_amount: 0,
+      coupon_after_gst_amount: 0,
       deduction_mode: null,
+      applied_coupons: [],
       taxable_subtotal: taxableSubtotal,
       tax_group_id: taxCalc.taxGroupId,
       tax_group_name: taxCalc.taxGroupName,
@@ -355,46 +409,41 @@ function computeOrderTotals({
     };
   }
 
-  const deductionMode = getDeductionMode(coupon.coupon_type ?? coupon.couponType);
-  const dCoupon = computeCouponDiscountAmount(s, coupon);
+  let beforeGstCoupon = 0;
+  let afterGstCoupon = 0;
+  let hasBefore = false;
+  let hasAfter = false;
 
-  if (deductionMode === 'before_gst') {
-    // Deduct normal discount + coupon discount BEFORE calculating GST
-    const taxableSubtotal = round2(Math.max(0, s - dNorm - dCoupon));
-    const taxCalc = computeMultiTaxBreakdown({ items, taxableSubtotal, fallbackTaxPercentage: tPct, taxGroup });
-    const taxAmount = taxCalc.taxAmount;
-    const totalIncludingGst = round2(taxableSubtotal + taxAmount);
-    return {
-      subtotal: s,
-      normal_discount_amount: dNorm,
-      remaining_eligible_amount: remainingEligible,
-      coupon_discount_amount: dCoupon,
-      deduction_mode: deductionMode,
-      taxable_subtotal: taxableSubtotal,
-      tax_group_id: taxCalc.taxGroupId,
-      tax_group_name: taxCalc.taxGroupName,
-      tax_percentage: taxCalc.effectiveTaxPercentage,
-      tax_amount: taxAmount,
-      tax_breakdown: taxCalc.taxBreakdown,
-      item_tax_breakdowns: taxCalc.itemBreakdowns,
-      total_including_gst: totalIncludingGst,
-      grand_total: totalIncludingGst,
-    };
+  for (const entry of appliedEntries) {
+    if (entry.deduction_mode === 'before_gst') {
+      hasBefore = true;
+      beforeGstCoupon = round2(beforeGstCoupon + entry.actual_discount_amount);
+    } else {
+      hasAfter = true;
+      afterGstCoupon = round2(afterGstCoupon + entry.actual_discount_amount);
+    }
   }
 
-  // 'after_gst': Voucher / Promo Code -> calculate GST after normal discount, then deduct coupon
-  const taxableSubtotal = remainingEligible;
+  const dCoupon = round2(beforeGstCoupon + afterGstCoupon);
+  const deductionMode = hasBefore && hasAfter
+    ? 'mixed'
+    : (hasBefore ? 'before_gst' : 'after_gst');
+
+  const taxableSubtotal = round2(Math.max(0, s - dNorm - beforeGstCoupon));
   const taxCalc = computeMultiTaxBreakdown({ items, taxableSubtotal, fallbackTaxPercentage: tPct, taxGroup });
   const taxAmount = taxCalc.taxAmount;
   const totalIncludingGst = round2(taxableSubtotal + taxAmount);
-  const grandTotal = round2(Math.max(0, totalIncludingGst - dCoupon));
+  const grandTotal = round2(Math.max(0, totalIncludingGst - afterGstCoupon));
 
   return {
     subtotal: s,
     normal_discount_amount: dNorm,
     remaining_eligible_amount: remainingEligible,
     coupon_discount_amount: dCoupon,
+    coupon_before_gst_amount: beforeGstCoupon,
+    coupon_after_gst_amount: afterGstCoupon,
     deduction_mode: deductionMode,
+    applied_coupons: appliedEntries,
     taxable_subtotal: taxableSubtotal,
     tax_group_id: taxCalc.taxGroupId,
     tax_group_name: taxCalc.taxGroupName,
@@ -408,7 +457,7 @@ function computeOrderTotals({
 }
 
 /**
- * Pure validation of all 8 coupon conditions + combined Normal Discount validation.
+ * Pure validation of all 8 coupon conditions + quantity + combined Normal Discount & other coupons cap.
  */
 function evaluateCouponEligibility({
   coupon,
@@ -416,6 +465,8 @@ function evaluateCouponEligibility({
   subtotal = 0,
   totalQuantity = 0,
   normalDiscountAmount = 0,
+  otherCouponsDiscountAmount = 0,
+  quantity = 1,
   now = new Date(),
 }) {
   if (!coupon) {
@@ -429,6 +480,7 @@ function evaluateCouponEligibility({
   }
 
   const formatted = coupon.deduction_mode ? coupon : formatCouponRow(coupon);
+  const reqQty = Math.max(1, parseInt(quantity, 10) || 1);
 
   // Check 7: Code match
   if (enteredCode !== null && enteredCode !== undefined) {
@@ -495,7 +547,7 @@ function evaluateCouponEligibility({
     }
   }
 
-  // Check 6: Remaining quantity must be available
+  // Check 6: Remaining quantity must be available (>= requested quantity)
   const remainingQty = Math.max(0, formatted.total_quantity - formatted.redeemed_quantity);
   if (remainingQty <= 0) {
     return {
@@ -504,6 +556,15 @@ function evaluateCouponEligibility({
       error_code: 'COUPON_OUT_OF_STOCK',
       title: 'Coupon Limit Reached',
       message: `Coupon "${formatted.coupon_name}" has no remaining redemptions available.`,
+    };
+  }
+  if (reqQty > remainingQty) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error_code: 'COUPON_QUANTITY_EXCEEDED',
+      title: 'Coupon Limit Reached',
+      message: `Coupon "${formatted.coupon_name}" only has ${remainingQty} redemption(s) remaining (requested ${reqQty}).`,
     };
   }
 
@@ -531,10 +592,12 @@ function evaluateCouponEligibility({
     };
   }
 
-  // Combined discount check against existing normal discount
+  // Combined discount check against existing normal discount + other applied coupons
   const dNorm = round2(Math.min(s, Math.max(0, normalDiscountAmount)));
-  const remainingEligible = round2(Math.max(0, s - dNorm));
-  const couponDiscountAmount = computeCouponDiscountAmount(s, formatted);
+  const dOtherCoupons = round2(Math.max(0, otherCouponsDiscountAmount));
+  const remainingEligible = round2(Math.max(0, s - dNorm - dOtherCoupons));
+  const unitDiscountAmount = computeCouponDiscountAmount(s, formatted, 1);
+  const couponDiscountAmount = computeCouponDiscountAmount(s, formatted, reqQty);
 
   if (couponDiscountAmount <= 0) {
     return {
@@ -552,10 +615,11 @@ function evaluateCouponEligibility({
       statusCode: 400,
       error_code: 'EXCEEDS_REMAINING_AFTER_DISCOUNT',
       title: 'Unable to Apply Coupon',
-      message:
-        'The coupon discount exceeds the remaining eligible amount after the existing discount.\n\nPlease reduce the normal discount or select another coupon.',
+      message: dOtherCoupons > 0
+        ? 'The combined coupon discounts exceed the remaining eligible cart amount after the existing discount.\n\nPlease reduce coupon quantity, remove a coupon, or adjust the normal discount.'
+        : 'The coupon discount exceeds the remaining eligible amount after the existing discount.\n\nPlease reduce the normal discount or select another coupon.',
       remaining_eligible_amount: remainingEligible,
-      existing_discount_amount: dNorm,
+      existing_discount_amount: round2(dNorm + dOtherCoupons),
       coupon_discount_amount: couponDiscountAmount,
     };
   }
@@ -563,6 +627,8 @@ function evaluateCouponEligibility({
   return {
     ok: true,
     coupon: formatted,
+    quantity: reqQty,
+    unit_discount_amount: unitDiscountAmount,
     coupon_discount_amount: couponDiscountAmount,
     remaining_eligible_amount: remainingEligible,
     deduction_mode: formatted.deduction_mode,
@@ -577,6 +643,8 @@ async function validateCouponForCart({
   businessId,
   couponCode = null,
   couponId = null,
+  quantity = 1,
+  otherCouponsDiscountAmount = 0,
   subtotal = 0,
   totalQuantity = 0,
   normalDiscountAmount = 0,
@@ -629,8 +697,104 @@ async function validateCouponForCart({
     subtotal,
     totalQuantity,
     normalDiscountAmount,
+    otherCouponsDiscountAmount,
+    quantity,
     now,
   });
+}
+
+/**
+ * Merge duplicate coupon requests (by coupon_id or normalized coupon_code),
+ * validate all rules sequentially against combined remaining eligible cart balance,
+ * and optionally lock rows FOR UPDATE in deterministic order.
+ */
+async function validateCouponsForCart({
+  runner = db,
+  businessId,
+  couponsInput = [],
+  subtotal = 0,
+  totalQuantity = 0,
+  normalDiscountAmount = 0,
+  now = new Date(),
+  lockForUpdate = false,
+}) {
+  if (!Array.isArray(couponsInput) || couponsInput.length === 0) {
+    return {
+      ok: true,
+      appliedCoupons: [],
+      total_coupon_discount: 0,
+    };
+  }
+
+  const merged = [];
+  const byKey = new Map();
+  for (const raw of couponsInput) {
+    if (!raw) continue;
+    const inner = raw.coupon && typeof raw.coupon === 'object' ? raw.coupon : raw;
+    const rawId = raw.coupon_id ?? raw.id ?? inner.coupon_id ?? inner.id ?? null;
+    const parsedId = rawId !== null && rawId !== undefined && String(rawId).trim() !== ''
+      ? parseInt(rawId, 10)
+      : null;
+    const rawCode = raw.coupon_code ?? inner.coupon_code ?? '';
+    const cleanCode = rawCode ? normalizeCouponCode(rawCode) : '';
+    const qty = Math.max(1, parseInt(raw.quantity ?? inner.quantity ?? 1, 10) || 1);
+
+    if ((!parsedId || isNaN(parsedId)) && !cleanCode) continue;
+    const key = parsedId && !isNaN(parsedId) ? `id:${parsedId}` : `code:${cleanCode}`;
+    if (byKey.has(key)) {
+      byKey.get(key).quantity += qty;
+    } else {
+      const entry = { couponId: parsedId, couponCode: cleanCode || null, quantity: qty };
+      byKey.set(key, entry);
+      merged.push(entry);
+    }
+  }
+
+  const toProcess = lockForUpdate
+    ? [...merged].sort((a, b) => (a.couponId || 0) - (b.couponId || 0) || String(a.couponCode || '').localeCompare(String(b.couponCode || '')))
+    : merged;
+
+  const validatedByKey = new Map();
+  let accumulatedCouponDiscount = 0;
+
+  for (const item of toProcess) {
+    const res = await validateCouponForCart({
+      runner,
+      businessId,
+      couponCode: item.couponCode,
+      couponId: item.couponId,
+      quantity: item.quantity,
+      otherCouponsDiscountAmount: accumulatedCouponDiscount,
+      subtotal,
+      totalQuantity,
+      normalDiscountAmount,
+      now,
+      lockForUpdate,
+    });
+    if (!res.ok) {
+      return res;
+    }
+    accumulatedCouponDiscount = round2(accumulatedCouponDiscount + res.coupon_discount_amount);
+    const k = item.couponId && !isNaN(item.couponId) ? `id:${item.couponId}` : `code:${item.couponCode}`;
+    validatedByKey.set(k, {
+      coupon: res.coupon,
+      quantity: res.quantity,
+      unit_discount_amount: res.unit_discount_amount,
+      actual_discount_amount: res.coupon_discount_amount,
+      deduction_mode: res.deduction_mode,
+    });
+  }
+
+  const ordered = merged.map((m) => {
+    const k = m.couponId && !isNaN(m.couponId) ? `id:${m.couponId}` : `code:${m.couponCode}`;
+    return validatedByKey.get(k);
+  });
+
+  return {
+    ok: true,
+    appliedCoupons: ordered,
+    total_coupon_discount: accumulatedCouponDiscount,
+  };
 }
 
 module.exports = {
@@ -651,8 +815,10 @@ module.exports = {
   formatCouponRow,
   computeNormalDiscount,
   computeCouponDiscountAmount,
+  normalizeAppliedCouponEntries,
   computeOrderTotals,
   evaluateCouponEligibility,
   validateCouponForCart,
+  validateCouponsForCart,
 };
 

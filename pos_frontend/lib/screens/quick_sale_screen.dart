@@ -128,8 +128,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   String _discountType = 'none'; // 'none' | 'fixed' | 'percentage'
   double _discountValue = 0.0;
 
-  // Coupon (only one coupon applied per order initially)
-  CouponModel? _appliedCoupon;
+  // Coupons (supports multiple coupons and same-coupon quantity stacking)
+  List<AppliedCouponEntry> _appliedCoupons = [];
 
   // Customer Details (Walk-in by default)
   int? _customerId;
@@ -279,7 +279,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     normalDiscountValue: _discountValue,
     taxPercentage: _taxPercentage,
     taxGroup: _activeTaxGroup,
-    coupon: _appliedCoupon,
+    coupons: _appliedCoupons,
     roundOffEnabled: _roundOffEnabled,
     roundOffType: _roundOffType,
     roundOffValue: _roundOffValue,
@@ -301,39 +301,72 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   // ── COUPON REVALIDATION & ACTIONS ───────────────────────────
 
   bool _revalidateAppliedCoupon({bool showPopupOnInvalid = true}) {
-    final coupon = _appliedCoupon;
-    if (coupon == null) return true;
+    if (_appliedCoupons.isEmpty) return true;
     if (_cart.isEmpty) {
-      setState(() => _appliedCoupon = null);
+      setState(() => _appliedCoupons = []);
       return true;
     }
 
-    final check = OrderPricing.validateCouponLocally(
-      coupon: coupon,
-      subtotal: _subtotal,
-      totalQuantity: _totalQuantity,
-      normalDiscountType: _discountType,
-      normalDiscountValue: _discountValue,
-      taxPercentage: _taxPercentage,
-      taxGroup: _activeTaxGroup,
-      items: _pricingItems,
-    );
-    if (check.ok) return true;
+    final s = _subtotal;
+    final q = _totalQuantity;
+    final validList = <AppliedCouponEntry>[];
+    final droppedNames = <String>[];
+    CouponValidationResult? lastFailure;
 
-    setState(() => _appliedCoupon = null);
-    if (showPopupOnInvalid && mounted) {
+    for (final entry in _appliedCoupons) {
+      var candidateQty = entry.quantity < 1 ? 1 : entry.quantity;
+      var matched = false;
+      while (candidateQty >= 1) {
+        final check = OrderPricing.validateCouponLocally(
+          coupon: entry.coupon,
+          subtotal: s,
+          totalQuantity: q,
+          normalDiscountType: _discountType,
+          normalDiscountValue: _discountValue,
+          existingCoupons: validList,
+          targetQuantity: candidateQty,
+          taxPercentage: _taxPercentage,
+          taxGroup: _activeTaxGroup,
+          items: _pricingItems,
+        );
+        if (check.ok) {
+          validList.add(entry.copyWith(quantity: candidateQty));
+          matched = true;
+          break;
+        }
+        lastFailure = check;
+        candidateQty--;
+      }
+      if (!matched) {
+        droppedNames.add(entry.couponName);
+      }
+    }
+
+    final changed = droppedNames.isNotEmpty ||
+        validList.length != _appliedCoupons.length ||
+        Iterable.generate(validList.length).any(
+          (i) => validList[i].quantity != _appliedCoupons[i].quantity,
+        );
+    if (changed) {
+      setState(() => _appliedCoupons = validList);
+    }
+
+    if (droppedNames.isNotEmpty && showPopupOnInvalid && mounted && lastFailure != null) {
       showCouponValidationPopup(
         context,
-        title: check.title,
-        message: check.message,
+        title: lastFailure.title,
+        message: droppedNames.length == 1
+            ? lastFailure.message
+            : 'Removed invalid coupon(s): ${droppedNames.join(', ')}.',
       );
+      return false;
     }
-    return false;
+    return droppedNames.isEmpty;
   }
 
   Future<void> _openApplyCouponDialog() async {
     if (_cart.isEmpty) return;
-    final chosen = await showApplyCouponDialog(
+    final chosen = await showApplyMultiCouponDialog(
       context,
       subtotal: _subtotal,
       totalQuantity: _totalQuantity,
@@ -343,17 +376,11 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       taxPercentage: _taxPercentage,
       taxGroup: _activeTaxGroup,
       items: _pricingItems,
-      currentlyAppliedCoupon: _appliedCoupon,
-      onRemoveCoupon: _appliedCoupon == null ? null : _removeCoupon,
+      initialCoupons: _appliedCoupons,
     );
     if (chosen != null && mounted) {
-      setState(() => _appliedCoupon = chosen);
+      setState(() => _appliedCoupons = chosen);
     }
-  }
-
-  void _removeCoupon() {
-    if (_appliedCoupon == null) return;
-    setState(() => _appliedCoupon = null);
   }
 
   // ── CART OPERATIONS ─────────────────────────────────────────
@@ -1688,94 +1715,102 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
           const Divider(height: 1, color: Color(0xFFF0F0F0)),
           Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-              child: Column(
-                children: [
-                  // formatCurrency throughout: the line totals above use it, so
-                  // the summary has to agree or one panel shows two currencies.
-                  _totalRow('Sub Total', formatCurrency(_subtotal)),
-                  if (_discountAmount > 0) ...[
-                    const SizedBox(height: 5),
-                    _totalRow(
-                      'Discount (${_discountType == 'fixed' ? '₹' : ''}${_discountValue.toStringAsFixed(1)}${_discountType == 'percentage' ? '%' : ''})',
-                      '-${formatCurrency(_discountAmount)}',
-                      textColor: AppConstants.posRed,
-                    ),
-                  ],
-                  if (_appliedCoupon != null && _pricing.isBeforeGst) ...[
-                    const SizedBox(height: 5),
-                    _totalRow(
-                      'Coupon (${_appliedCoupon!.couponType} · ${_appliedCoupon!.couponCode})',
-                      '-${formatCurrency(_couponDiscountAmount)}',
-                      textColor: AppConstants.posRed,
-                    ),
-                  ],
-                  if (_discountAmount > 0 ||
-                      (_appliedCoupon != null && _pricing.isBeforeGst)) ...[
-                    const SizedBox(height: 5),
-                    _totalRow(
-                      'Taxable Subtotal',
-                      formatCurrency(_taxableSubtotal),
-                    ),
-                  ],
-                  const SizedBox(height: 5),
-                  CartTaxSummaryRow(pricing: _pricing),
-                  if (_appliedCoupon != null && _pricing.isAfterGst) ...[
-                    const SizedBox(height: 5),
-                    _totalRow(
-                      'Total Including GST',
-                      formatCurrency(_totalIncludingGst),
-                    ),
-                    const SizedBox(height: 5),
-                    _totalRow(
-                      'Coupon (${_appliedCoupon!.couponType} · ${_appliedCoupon!.couponCode})',
-                      '-${formatCurrency(_couponDiscountAmount)}',
-                      textColor: AppConstants.posRed,
-                    ),
-                  ],
-                  if (_pricing.hasRoundOff) ...[
-                    const SizedBox(height: 5),
-                    _totalRow(
-                      'Total',
-                      formatCurrency(_pricing.originalAmount),
-                    ),
-                    const SizedBox(height: 5),
-                    _totalRow(
-                      'Round-Off ($_roundOffType)',
-                      _pricing.roundOffAmount > 0
-                          ? '+${formatCurrency(_pricing.roundOffAmount)}'
-                          : '-${formatCurrency(_pricing.roundOffAmount.abs())}',
-                      textColor: _pricing.roundOffAmount > 0
-                          ? AppConstants.posGreenDark
-                          : AppConstants.posRed,
-                    ),
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 8),
-                      child: _DashedDivider(),
-                    ),
-                    _totalRow(
-                      'Payable Amount',
-                      formatCurrency(_pricing.payableAmount),
-                      isTotal: true,
-                    ),
-                  ] else ...[
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 8),
-                      child: _DashedDivider(),
-                    ),
-                    _totalRow(
-                      'Grand Total',
-                      formatCurrency(_grandTotal),
-                      isTotal: true,
-                    ),
-                  ],
-                  if (_appliedCoupon != null) ...[
-                    const SizedBox(height: 10),
-                    _buildAppliedCouponBanner(
-                      coupon: _appliedCoupon!,
-                      onRemove: _removeCoupon,
-                    ),
-                  ],
-                  const SizedBox(height: 10),
+              child: Builder(
+                builder: (_) {
+                  final couponSummary =
+                      CartCouponCategoryAmounts.fromPricing(_pricing);
+                  return Column(
+                    children: [
+                      // formatCurrency throughout: the line totals above use it, so
+                      // the summary has to agree or one panel shows two currencies.
+                      _totalRow('Sub Total', formatCurrency(_subtotal)),
+                      if (_discountAmount > 0) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Discount (${_discountType == 'fixed' ? '₹' : ''}${_discountValue.toStringAsFixed(1)}${_discountType == 'percentage' ? '%' : ''})',
+                          '-${formatCurrency(_discountAmount)}',
+                          textColor: AppConstants.posRed,
+                        ),
+                      ],
+                      if (couponSummary.hasDiscount) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Coupon Discount',
+                          '-${formatCurrency(couponSummary.discountTotal)}',
+                          textColor: AppConstants.posRed,
+                        ),
+                      ],
+                      if (_discountAmount > 0 ||
+                          _pricing.hasBeforeGstCoupon ||
+                          couponSummary.hasDiscount) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Taxable Subtotal',
+                          formatCurrency(_taxableSubtotal),
+                        ),
+                      ],
+                      const SizedBox(height: 5),
+                      CartTaxSummaryRow(pricing: _pricing),
+                      if (couponSummary.hasAfterGstSection) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Total Including GST',
+                          formatCurrency(_totalIncludingGst),
+                        ),
+                        if (couponSummary.hasVoucher) ...[
+                          const SizedBox(height: 5),
+                          _totalRow(
+                            'Coupon Voucher',
+                            '-${formatCurrency(couponSummary.voucherTotal)}',
+                            textColor: AppConstants.posRed,
+                          ),
+                        ],
+                        if (couponSummary.hasPromo) ...[
+                          const SizedBox(height: 5),
+                          _totalRow(
+                            'Coupon Promo',
+                            '-${formatCurrency(couponSummary.promoTotal)}',
+                            textColor: AppConstants.posRed,
+                          ),
+                        ],
+                      ],
+                      if (_pricing.hasRoundOff) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Total',
+                          formatCurrency(_pricing.originalAmount),
+                        ),
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Round-Off ($_roundOffType)',
+                          _pricing.roundOffAmount > 0
+                              ? '+${formatCurrency(_pricing.roundOffAmount)}'
+                              : '-${formatCurrency(_pricing.roundOffAmount.abs())}',
+                          textColor: _pricing.roundOffAmount > 0
+                              ? AppConstants.posGreenDark
+                              : AppConstants.posRed,
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 8),
+                          child: _DashedDivider(),
+                        ),
+                        _totalRow(
+                          'Payable Amount',
+                          formatCurrency(_pricing.payableAmount),
+                          isTotal: true,
+                        ),
+                      ] else ...[
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 8),
+                          child: _DashedDivider(),
+                        ),
+                        _totalRow(
+                          'Grand Total',
+                          formatCurrency(_grandTotal),
+                          isTotal: true,
+                        ),
+                      ],
+                      const SizedBox(height: 10),
 
                   // Discount + Apply Coupon buttons
                   Row(
@@ -1821,54 +1856,58 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: GestureDetector(
-                          onTap: _openApplyCouponDialog,
-                          child: Container(
-                            height: 44,
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            decoration: BoxDecoration(
-                              color: _appliedCoupon != null
-                                  ? AppConstants.posGreenLight
-                                  : const Color(0xFFF3F4F6),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: _appliedCoupon != null
-                                    ? AppConstants.posGreen
-                                    : const Color(0xFFE5E7EB),
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(
-                                  Icons.confirmation_number_outlined,
-                                  size: 17,
-                                  color: AppConstants.posGreen,
+                      if (_cart.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: GestureDetector(
+                            onTap: _openApplyCouponDialog,
+                            child: Container(
+                              height: 44,
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                              decoration: BoxDecoration(
+                                color: _appliedCoupons.isNotEmpty
+                                    ? AppConstants.posGreenLight
+                                    : const Color(0xFFF3F4F6),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: _appliedCoupons.isNotEmpty
+                                      ? AppConstants.posGreen
+                                      : const Color(0xFFE5E7EB),
                                 ),
-                                const SizedBox(width: 6),
-                                Flexible(
-                                  child: Text(
-                                    _appliedCoupon != null
-                                        ? 'Change Coupon'
-                                        : 'Apply Coupon',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: GoogleFonts.inter(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: _appliedCoupon != null
-                                          ? AppConstants.posGreenDark
-                                          : AppConstants.posTextDark,
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  const Icon(
+                                    Icons.confirmation_number_outlined,
+                                    size: 17,
+                                    color: AppConstants.posGreen,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      _appliedCoupons.isNotEmpty
+                                          ? (_appliedCoupons.fold<int>(0, (s, e) => s + e.quantity) > 1
+                                              ? 'Change Coupon (${_appliedCoupons.fold<int>(0, (s, e) => s + e.quantity)})'
+                                              : 'Change Coupon')
+                                          : 'Apply Coupon',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: _appliedCoupons.isNotEmpty
+                                            ? AppConstants.posGreenDark
+                                            : AppConstants.posTextDark,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                   const SizedBox(height: 10),
@@ -1917,22 +1956,24 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                             ),
                           ],
                         ),
-                        child: Center(
-                          child: Text(
-                            'Place Order',
-                            style: GoogleFonts.inter(
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
-                            ),
+                      child: Center(
+                        child: Text(
+                          'Place Order',
+                          style: GoogleFonts.inter(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
                           ),
                         ),
                       ),
                     ),
-                  ],
+                  ),
                 ],
-              ),
-            ),
+              ],
+            );
+          },
+        ),
+      ),
         ],
       ),
     );
@@ -2155,62 +2196,6 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     );
   }
 
-  Widget _buildAppliedCouponBanner({
-    required CouponModel coupon,
-    required VoidCallback onRemove,
-  }) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-      decoration: BoxDecoration(
-        color: AppConstants.posGreenLight,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: AppConstants.posGreenBorder),
-      ),
-      child: Row(
-        children: [
-          const Icon(
-            Icons.confirmation_number_rounded,
-            size: 16,
-            color: AppConstants.posGreenDark,
-          ),
-          const SizedBox(width: 7),
-          Expanded(
-            child: Text(
-              '${coupon.couponName} (${coupon.couponCode})',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: GoogleFonts.inter(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: AppConstants.posGreenDark,
-              ),
-            ),
-          ),
-          const SizedBox(width: 6),
-          Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: onRemove,
-              borderRadius: BorderRadius.circular(6),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                child: Text(
-                  'Remove Coupon',
-                  style: GoogleFonts.inter(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posRed,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _totalRow(
     String label,
     String value, {
@@ -2355,7 +2340,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       _cart.clear();
       _discountType = 'none';
       _discountValue = 0.0;
-      _appliedCoupon = null;
+      _appliedCoupons = [];
       _customerId = null;
       _customerName = null;
       _customerPhone = null;
@@ -2408,7 +2393,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     // Show only a loader while the pending order API request is processing.
     // Once the response is received, display the pending order confirmation details.
     if (mode == 'pending') {
-      await showQuickSalePendingOrderDialog(
+      final rejectedRes = await showQuickSalePendingOrderDialog(
         context: context,
         initialGrandTotal: _grandTotal,
         onSavePending: () async {
@@ -2430,8 +2415,13 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
             customerId: _customerId,
             customerName: _customerName,
             customerPhone: _customerPhone,
-            couponId: _appliedCoupon?.id,
-            couponCode: _appliedCoupon?.couponCode,
+            couponId: _appliedCoupons.isNotEmpty && _appliedCoupons.first.id > 0
+                ? _appliedCoupons.first.id
+                : null,
+            couponCode: _appliedCoupons.isNotEmpty
+                ? _appliedCoupons.first.couponCode
+                : null,
+            coupons: _appliedCoupons.isNotEmpty ? _appliedCoupons : null,
           );
           return res;
         },
@@ -2439,6 +2429,18 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
           _clearCartState();
         },
       );
+      if (rejectedRes != null && mounted) {
+        setState(() => _appliedCoupons = []);
+        await showCouponValidationPopup(
+          context,
+          title: rejectedRes['title']?.toString().isNotEmpty == true
+              ? rejectedRes['title'].toString()
+              : 'Unable to Apply Coupon',
+          message: rejectedRes['message']?.toString().isNotEmpty == true
+              ? rejectedRes['message'].toString()
+              : 'The applied coupon could not be redeemed. Please review your order.',
+        );
+      }
       return;
     }
 
@@ -2514,8 +2516,13 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
           customerPhone: _customerPhone,
           paymentMethod: selectedPaymentMethod,
           splitPayments: splitPayments,
-          couponId: _appliedCoupon?.id,
-          couponCode: _appliedCoupon?.couponCode,
+          couponId: _appliedCoupons.isNotEmpty && _appliedCoupons.first.id > 0
+              ? _appliedCoupons.first.id
+              : null,
+          couponCode: _appliedCoupons.isNotEmpty
+              ? _appliedCoupons.first.couponCode
+              : null,
+          coupons: _appliedCoupons.isNotEmpty ? _appliedCoupons : null,
         );
 
         if (res['success'] != true) {
@@ -2532,16 +2539,34 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         final serverDiscountAmt = res['discount_amount'] != null
             ? AppConstants.parseDouble(res['discount_amount'])
             : _discountAmount;
+        final serverCoupons = ReceiptCouponEntry.listFromOrderMap(res);
+        final receiptCoupons = serverCoupons.isNotEmpty
+            ? serverCoupons
+            : [
+                for (final c in _pricing.appliedCoupons)
+                  ReceiptCouponEntry(
+                    couponId: c.coupon.id > 0 ? c.coupon.id : null,
+                    couponName: c.coupon.couponName,
+                    couponCode: c.coupon.couponCode,
+                    couponType: c.coupon.couponType,
+                    deductionMode: c.deductionMode,
+                    quantity: c.quantity,
+                    unitDiscountAmount: c.unitDiscountAmount,
+                    actualDiscountAmount: c.totalDiscountAmount,
+                  ),
+              ];
         final couponDetails = res['coupon_details'] is Map
             ? Map<String, dynamic>.from(res['coupon_details'] as Map)
             : null;
-        final couponName =
-            couponDetails?['coupon_name']?.toString() ?? _appliedCoupon?.couponName;
+        final primaryCoupon = _appliedCoupons.isNotEmpty ? _appliedCoupons.first.coupon : null;
+        final couponName = receiptCoupons.isNotEmpty
+            ? receiptCoupons.map((c) => c.couponName).join(', ')
+            : (couponDetails?['coupon_name']?.toString() ?? primaryCoupon?.couponName);
         final couponCode = couponDetails?['coupon_code']?.toString() ??
             res['applied_coupon_code']?.toString() ??
-            _appliedCoupon?.couponCode;
+            primaryCoupon?.couponCode;
         final couponType =
-            couponDetails?['coupon_type']?.toString() ?? _appliedCoupon?.couponType;
+            couponDetails?['coupon_type']?.toString() ?? primaryCoupon?.couponType;
         final couponDiscount = res['coupon_discount_amount'] != null
             ? AppConstants.parseDouble(res['coupon_discount_amount'])
             : (couponDetails?['actual_discount_amount'] != null
@@ -2552,6 +2577,12 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
             ((couponName != null || couponCode != null || couponDiscount > 0)
                 ? _pricing.deductionMode
                 : null);
+        final couponBeforeOverride = res['coupon_before_gst_amount'] != null
+            ? AppConstants.parseDouble(res['coupon_before_gst_amount'])
+            : _pricing.beforeGstCouponDiscount;
+        final couponAfterOverride = res['coupon_after_gst_amount'] != null
+            ? AppConstants.parseDouble(res['coupon_after_gst_amount'])
+            : _pricing.afterGstCouponDiscount;
         final couponAppliedAt = couponDetails?['applied_at']?.toString();
 
         final pricingRo = _pricing.roundOffAmount;
@@ -2634,6 +2665,9 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
           couponDiscount: couponDiscount,
           couponDeductionMode: couponMode,
           couponAppliedAt: couponAppliedAt,
+          coupons: receiptCoupons,
+          couponBeforeGstDiscountOverride: couponBeforeOverride,
+          couponAfterGstDiscountOverride: couponAfterOverride,
         );
         final receiptItems = _buildReceiptItems();
 

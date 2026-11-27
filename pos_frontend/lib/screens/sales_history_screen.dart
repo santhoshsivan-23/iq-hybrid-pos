@@ -9,6 +9,7 @@ import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
 import '../services/report_email_service.dart';
 import '../services/socket_service.dart';
+import '../utils/refund_calculator.dart';
 import '../widgets/app_dropdown.dart';
 import '../widgets/date_range_picker_popup.dart';
 import '../widgets/payment_method_dialog.dart';
@@ -761,66 +762,119 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
       ];
     }
 
-    final couponDisc = receiptOrder.couponDiscount;
-    final typeLabel = (receiptOrder.couponType != null &&
-            receiptOrder.couponType!.trim().isNotEmpty)
-        ? receiptOrder.couponType!.trim()
-        : (receiptOrder.isAfterGstCoupon ? 'Voucher' : 'Discount');
-    final couponLabel = receiptOrder.couponCode != null
-        ? 'Coupon ($typeLabel · ${receiptOrder.couponCode})'
-        : 'Coupon ($typeLabel)';
-
-    if (receiptOrder.isAfterGstCoupon) {
-      final totalInclGst =
-          ((subtotal - normalDiscount).clamp(0.0, double.infinity)) + taxAmount;
-      return [
-        _summaryRow('Subtotal', subtotal),
-        if (normalDiscount > 0) ...[
-          _summaryRow('Normal Discount', normalDiscount, prefix: '- '),
-          _summaryRow(
-            'Taxable Subtotal',
-            (subtotal - normalDiscount).clamp(0.0, double.infinity),
-          ),
-        ],
-        if (taxAmount > 0)
-          if (receiptOrder.hasDetailedTaxBreakdown)
-            for (final t in receiptOrder.taxBreakdown)
-              _summaryRow(t.displayLabel, t.taxAmount, prefix: '+ ')
-          else
-            _summaryRow(taxLabel, taxAmount, prefix: '+ '),
-        _summaryRow('Total Including GST', totalInclGst),
-        _summaryRow(
-          couponLabel,
-          couponDisc,
-          prefix: '- ',
-          color: AppConstants.posGreenDark,
-        ),
-      ];
-    }
+    final beforeCoupons = receiptOrder.beforeGstExpandedCoupons;
+    final afterCoupons = receiptOrder.afterGstExpandedCoupons;
+    final beforeGstTotal = receiptOrder.beforeGstCouponDiscount;
 
     final taxableSubtotal =
-        (subtotal - normalDiscount - couponDisc).clamp(0.0, double.infinity);
+        (subtotal - normalDiscount - beforeGstTotal).clamp(0.0, double.infinity);
+    final totalInclGst = taxableSubtotal + taxAmount;
+
     return [
       _summaryRow('Subtotal', subtotal),
       if (normalDiscount > 0)
         _summaryRow('Normal Discount', normalDiscount, prefix: '- '),
-      _summaryRow(
-        couponLabel,
-        couponDisc,
-        prefix: '- ',
-        color: AppConstants.posGreenDark,
-      ),
-      _summaryRow('Taxable Subtotal', taxableSubtotal),
+      for (final c in beforeCoupons)
+        _summaryRow(
+          c.couponName,
+          c.actualDiscountAmount,
+          prefix: '- ',
+          color: AppConstants.posGreenDark,
+        ),
+      if (normalDiscount > 0 || beforeCoupons.isNotEmpty)
+        _summaryRow('Taxable Subtotal', taxableSubtotal),
       if (taxAmount > 0)
         if (receiptOrder.hasDetailedTaxBreakdown)
           for (final t in receiptOrder.taxBreakdown)
             _summaryRow(t.displayLabel, t.taxAmount, prefix: '+ ')
         else
           _summaryRow(taxLabel, taxAmount, prefix: '+ '),
+      if (afterCoupons.isNotEmpty) ...[
+        _summaryRow('Total Including GST', totalInclGst),
+        for (final c in afterCoupons)
+          _summaryRow(
+            c.couponName,
+            c.actualDiscountAmount,
+            prefix: '- ',
+            color: AppConstants.posGreenDark,
+          ),
+      ],
     ];
   }
 
   Widget _couponDetailsBanner(ReceiptOrder info) {
+    final entries = info.expandedCoupons;
+    if (entries.length > 1) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+          color: const Color(0xFFECFDF5),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: AppConstants.posGreen.withValues(alpha: 0.35)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.local_offer_rounded, size: 15, color: AppConstants.posGreenDark),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'Applied Coupons (${entries.length})',
+                    style: GoogleFonts.inter(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posTextDark,
+                    ),
+                  ),
+                ),
+                Text(
+                  '-₹${info.effectiveCouponDiscount.toStringAsFixed(2)}',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: AppConstants.posGreenDark,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            for (final c in entries)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 3),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '• ${c.couponName}${c.couponCode != null && c.couponCode!.isNotEmpty ? ' (${c.couponCode})' : ''}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '-₹${c.actualDiscountAmount.toStringAsFixed(2)}',
+                      style: GoogleFonts.inter(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppConstants.posGreenDark,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
     final typeLabel = (info.couponType != null && info.couponType!.trim().isNotEmpty)
         ? info.couponType!.trim()
         : (info.isAfterGstCoupon ? 'Voucher' : 'Discount');
@@ -2376,29 +2430,38 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
     final customerPhone = order['customer_phone'] as String?;
     final paymentMethod = order['payment_method'] as String?;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // Top scrollable area: Order metadata & product items list
-        Expanded(
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    return SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
               children: [
-                Row(
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     widget.state._statusBadge(status),
-                    if (refundStatus == 'Partially Refunded') ...[
-                      const SizedBox(width: 6),
-                      widget.state._refundStatusBadge('PARTIAL REFUND', const Color(0xFFFFF7ED), const Color(0xFFF59E0B)),
-                    ] else if (refundStatus == 'Fully Refunded') ...[
-                      const SizedBox(width: 6),
+                    if (refundStatus == 'Partially Refunded')
+                      widget.state._refundStatusBadge('PARTIAL REFUND', const Color(0xFFFFF7ED), const Color(0xFFF59E0B))
+                    else if (refundStatus == 'Fully Refunded')
                       widget.state._refundStatusBadge('REFUNDED', const Color(0xFFF5F3FF), const Color(0xFF8B5CF6)),
-                    ],
-                    const Spacer(),
-                    Text(widget.state._formatDateTime(createdAt), style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w500, color: Colors.black87)),
                   ],
                 ),
+                Text(
+                  widget.state._formatDateTime(createdAt),
+                  style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w500, color: Colors.black87),
+                ),
+              ],
+            ),
+          ),
                 const SizedBox(height: 8),
                 Row(
                   children: [
@@ -2520,17 +2583,8 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
                     );
                   },
                 ),
-              ],
-            ),
-          ),
-        ),
 
-        // Bottom section: Subtotal, Tax, Total, and order summary details positioned directly above the bottom action buttons
-        Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Divider(height: 20),
+          const Divider(height: 20),
 
             if (receiptInfo.hasCoupon) ...[
               widget.state._couponDetailsBanner(receiptInfo),
@@ -2615,30 +2669,40 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
                       widget.state._summaryRow('Rem. Subtotal', receiptInfo.remainingSummary.subtotal),
                       if (discount > 0)
                         widget.state._summaryRow('Rem. Discount', receiptInfo.remainingSummary.discountAmount, prefix: '- '),
-                      if (receiptInfo.isBeforeGstCoupon && receiptInfo.couponDiscount > 0)
-                        widget.state._summaryRow(
-                          'Rem. Coupon',
+                      ...() {
+                        final remSplit = RefundCalculator.splitCouponAmountProportional(
                           receiptInfo.remainingSummary.couponAmount,
-                          prefix: '- ',
-                          color: AppConstants.posGreenDark,
-                        ),
-                      if (discount > 0 || (receiptInfo.isBeforeGstCoupon && receiptInfo.couponDiscount > 0))
-                        widget.state._summaryRow('Rem. Taxable Subtotal', receiptInfo.remainingSummary.taxableSubtotal),
-                      if (taxAmount > 0)
-                        if (receiptInfo.hasDetailedTaxBreakdown)
-                          for (final t in receiptInfo.effectiveRemainingTaxBreakdown)
-                            widget.state._summaryRow('Rem. ${t.displayLabel}', t.taxAmount, prefix: '+ ')
-                        else
-                          widget.state._summaryRow('Rem. Tax', receiptInfo.remainingSummary.taxAmount, prefix: '+ '),
-                      if (receiptInfo.isAfterGstCoupon && receiptInfo.couponDiscount > 0) ...[
-                        widget.state._summaryRow('Rem. Total Incl. GST', receiptInfo.remainingSummary.totalInclGst),
-                        widget.state._summaryRow(
-                          'Rem. Coupon',
-                          receiptInfo.remainingSummary.couponAmount,
-                          prefix: '- ',
-                          color: AppConstants.posGreenDark,
-                        ),
-                      ],
+                          receiptInfo.beforeGstCouponDiscount,
+                          receiptInfo.afterGstCouponDiscount,
+                          receiptInfo.couponDeductionMode ?? 'after_gst',
+                        );
+                        return [
+                          if (remSplit.beforeGst > 0)
+                            widget.state._summaryRow(
+                              'Rem. Coupon',
+                              remSplit.beforeGst,
+                              prefix: '- ',
+                              color: AppConstants.posGreenDark,
+                            ),
+                          if (discount > 0 || remSplit.beforeGst > 0)
+                            widget.state._summaryRow('Rem. Taxable Subtotal', receiptInfo.remainingSummary.taxableSubtotal),
+                          if (taxAmount > 0)
+                            if (receiptInfo.hasDetailedTaxBreakdown)
+                              for (final t in receiptInfo.effectiveRemainingTaxBreakdown)
+                                widget.state._summaryRow('Rem. ${t.displayLabel}', t.taxAmount, prefix: '+ ')
+                            else
+                              widget.state._summaryRow('Rem. Tax', receiptInfo.remainingSummary.taxAmount, prefix: '+ '),
+                          if (remSplit.afterGst > 0) ...[
+                            widget.state._summaryRow('Rem. Total Incl. GST', receiptInfo.remainingSummary.totalInclGst),
+                            widget.state._summaryRow(
+                              'Rem. Coupon',
+                              remSplit.afterGst,
+                              prefix: '- ',
+                              color: AppConstants.posGreenDark,
+                            ),
+                          ],
+                        ];
+                      }(),
                       if (receiptInfo.remainingSummary.hasRoundOff ||
                           (receiptInfo.hasRoundOff && receiptInfo.remainingSummary.payableAmount > 0)) ...[
                         widget.state._summaryRow('Rem. Total', receiptInfo.remainingSummary.originalAmount),
@@ -2723,9 +2787,8 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
                 ),
               ),
             ],
-          ],
-        ),
-      ],
+        ],
+      ),
     );
   }
 

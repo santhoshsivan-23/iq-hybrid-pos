@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import '../constants/app_constants.dart';
 import '../utils/currency.dart';
 
@@ -249,5 +251,175 @@ class CouponModel {
         'end_time': endTime,
         'status': status,
       };
+}
+
+/// One applied coupon + quantity entry attached to an order / cart.
+class AppliedCouponEntry {
+  final CouponModel coupon;
+  final int quantity;
+  final double? unitDiscountAmountOverride;
+  final double? actualDiscountAmountOverride;
+
+  const AppliedCouponEntry({
+    required this.coupon,
+    this.quantity = 1,
+    this.unitDiscountAmountOverride,
+    this.actualDiscountAmountOverride,
+  });
+
+  AppliedCouponEntry copyWith({
+    CouponModel? coupon,
+    int? quantity,
+    double? unitDiscountAmountOverride,
+    double? actualDiscountAmountOverride,
+  }) {
+    return AppliedCouponEntry(
+      coupon: coupon ?? this.coupon,
+      quantity: quantity ?? this.quantity,
+      unitDiscountAmountOverride:
+          unitDiscountAmountOverride ?? this.unitDiscountAmountOverride,
+      actualDiscountAmountOverride:
+          actualDiscountAmountOverride ?? this.actualDiscountAmountOverride,
+    );
+  }
+
+  int get id => coupon.id;
+  String get couponName => coupon.couponName;
+  String get couponCode => coupon.couponCode;
+  String get couponType => coupon.couponType;
+  String get deductionMode => coupon.deductionMode;
+  bool get isBeforeGst => coupon.isBeforeGst;
+  bool get isAfterGst => coupon.isAfterGst;
+
+  /// Canonical key identifying a coupon (by id when positive, else uppercase code).
+  String get uniqueKey => keyForCoupon(coupon);
+
+  static String keyForCoupon(CouponModel coupon) =>
+      coupon.id > 0 ? 'id:${coupon.id}' : 'code:${CouponModel.normalizeCouponCode(coupon.couponCode)}';
+
+  static double _round2(double v) => double.parse(v.toStringAsFixed(2));
+
+  double unitDiscountForSubtotal(double subtotal) {
+    if (unitDiscountAmountOverride != null && unitDiscountAmountOverride! > 0) {
+      return _round2(unitDiscountAmountOverride!);
+    }
+    final s = subtotal < 0 ? 0.0 : subtotal;
+    if (coupon.discountType.trim().toLowerCase() == 'fixed') {
+      return _round2(coupon.discountValue < 0 ? 0.0 : coupon.discountValue);
+    }
+    if (coupon.discountType.trim().toLowerCase() == 'percentage') {
+      return _round2(s * ((coupon.discountValue < 0 ? 0.0 : coupon.discountValue) / 100.0));
+    }
+    return 0.0;
+  }
+
+  double totalDiscountForSubtotal(double subtotal) {
+    if (subtotal <= 0 && actualDiscountAmountOverride != null && actualDiscountAmountOverride! > 0) {
+      return _round2(actualDiscountAmountOverride!);
+    }
+    final qty = quantity < 1 ? 1 : quantity;
+    return _round2(unitDiscountForSubtotal(subtotal) * qty);
+  }
+
+  Map<String, dynamic> toOrderJson() => {
+        if (coupon.id > 0) 'coupon_id': coupon.id,
+        'coupon_code': coupon.couponCode,
+        'quantity': quantity < 1 ? 1 : quantity,
+      };
+
+  static List<AppliedCouponEntry> listFromOrderMap(Map<String, dynamic> order) {
+    dynamic rawList = order['applied_coupons'] ?? order['coupon_details_list'];
+    if (rawList == null && order['applied_coupons_json'] != null) {
+      final rawJson = order['applied_coupons_json'];
+      if (rawJson is List) {
+        rawList = rawJson;
+      } else if (rawJson is String && rawJson.trim().isNotEmpty) {
+        try {
+          rawList = jsonDecode(rawJson);
+        } catch (_) {}
+      }
+    }
+
+    if (rawList is List && rawList.isNotEmpty) {
+      final out = <AppliedCouponEntry>[];
+      for (final item in rawList) {
+        if (item is! Map) continue;
+        final m = Map<String, dynamic>.from(item);
+        CouponModel? c;
+        if (m['coupon'] is Map) {
+          c = CouponModel.fromJson(Map<String, dynamic>.from(m['coupon'] as Map));
+        } else {
+          c = CouponModel.tryFromOrderMap({
+            'business_id': m['business_id'] ?? order['business_id'],
+            'applied_coupon_id': m['coupon_id'],
+            'applied_coupon_code': m['coupon_code'],
+            'coupon_deduction_mode': m['deduction_mode'],
+            'coupon_discount_amount': m['actual_discount_amount'] ?? m['coupon_discount_amount'],
+            'coupon_details': m,
+          });
+        }
+        if (c == null) continue;
+        final qty = AppConstants.parseInt(m['quantity'], 1).clamp(1, 999999);
+        final unitDisc = AppConstants.parseDouble(m['unit_discount_amount']);
+        final actualDisc = AppConstants.parseDouble(m['actual_discount_amount'] ?? m['coupon_discount_amount']);
+        out.add(AppliedCouponEntry(
+          coupon: c,
+          quantity: qty,
+          unitDiscountAmountOverride: unitDisc > 0 ? unitDisc : null,
+          actualDiscountAmountOverride: actualDisc > 0 ? actualDisc : null,
+        ));
+      }
+      if (out.isNotEmpty) return out;
+    }
+
+    final single = CouponModel.tryFromOrderMap(order);
+    if (single != null) {
+      final qty = AppConstants.parseInt(
+        (order['coupon_details'] is Map ? (order['coupon_details'] as Map)['quantity'] : null) ?? 1,
+        1,
+      ).clamp(1, 999999);
+      return [AppliedCouponEntry(coupon: single, quantity: qty)];
+    }
+    return const [];
+  }
+
+  /// Adds [coupon] to [current] (or increments its quantity if already applied).
+  static List<AppliedCouponEntry> addOrIncrement(
+    List<AppliedCouponEntry> current,
+    CouponModel coupon, {
+    int delta = 1,
+  }) {
+    final k = keyForCoupon(coupon);
+    final idx = current.indexWhere((e) => e.uniqueKey == k);
+    if (idx >= 0) {
+      final updated = List<AppliedCouponEntry>.from(current);
+      final existing = updated[idx];
+      updated[idx] = existing.copyWith(
+        coupon: coupon,
+        quantity: (existing.quantity + delta).clamp(1, 999999),
+      );
+      return updated;
+    }
+    return [...current, AppliedCouponEntry(coupon: coupon, quantity: delta.clamp(1, 999999))];
+  }
+
+  /// Sets exact quantity for [coupon]; removes entry if [quantity] <= 0.
+  static List<AppliedCouponEntry> setQuantity(
+    List<AppliedCouponEntry> current,
+    CouponModel coupon,
+    int quantity,
+  ) {
+    final k = keyForCoupon(coupon);
+    if (quantity <= 0) {
+      return current.where((e) => e.uniqueKey != k).toList();
+    }
+    final idx = current.indexWhere((e) => e.uniqueKey == k);
+    if (idx >= 0) {
+      final updated = List<AppliedCouponEntry>.from(current);
+      updated[idx] = updated[idx].copyWith(coupon: coupon, quantity: quantity);
+      return updated;
+    }
+    return [...current, AppliedCouponEntry(coupon: coupon, quantity: quantity)];
+  }
 }
 

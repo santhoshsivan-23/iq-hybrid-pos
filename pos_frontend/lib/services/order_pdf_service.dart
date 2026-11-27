@@ -5,6 +5,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import '../constants/app_constants.dart';
 import '../models/receipt_model.dart';
+import '../utils/refund_calculator.dart';
 
 // ══════════════════════════════════════════════════════
 //  ORDER PDF SERVICE
@@ -224,12 +225,17 @@ class OrderPdfService {
         : 'Quick Sale / Takeaway';
 
     final hasCoupon = receiptOrder != null && receiptOrder.hasCoupon;
+    final receiptCouponNames = receiptOrder?.expandedCoupons
+            .map((c) => c.couponName.trim())
+            .where((n) => n.isNotEmpty)
+            .toList() ??
+        const [];
     final couponSummaryParts = <String>[
-      if (receiptOrder?.couponName != null) receiptOrder!.couponName!,
-      if (receiptOrder?.couponCode != null) 'Code: ${receiptOrder!.couponCode!}',
-      if (receiptOrder?.couponType != null) '[${receiptOrder!.couponType!}]',
-      if (receiptOrder?.couponAppliedAt != null)
-        'Applied: ${_formatDate(receiptOrder!.couponAppliedAt!)}',
+      if (receiptCouponNames.isNotEmpty)
+        receiptCouponNames.join(', ')
+      else if (receiptOrder?.couponName != null &&
+          receiptOrder!.couponName!.trim().isNotEmpty)
+        receiptOrder.couponName!.trim(),
     ];
 
     return pw.Container(
@@ -446,17 +452,9 @@ class OrderPdfService {
     final netAmount =
         (grandTotal - totalRefunded).clamp(0.0, double.infinity);
     final hasCoupon = receiptOrder != null && receiptOrder.hasCoupon;
-    final couponDisc = receiptOrder?.couponDiscount ?? 0.0;
-    final isAfterGst = receiptOrder?.isAfterGstCoupon ?? false;
-    final typeLabel = (receiptOrder?.couponType != null &&
-            receiptOrder!.couponType!.trim().isNotEmpty)
-        ? receiptOrder.couponType!.trim()
-        : (isAfterGst ? 'Voucher' : 'Discount');
-    final couponMeta = <String>[
-      if (receiptOrder?.couponName != null) receiptOrder!.couponName!,
-      if (receiptOrder?.couponCode != null) receiptOrder!.couponCode!,
-      '[$typeLabel]',
-    ].join(' | ');
+    final beforeCoupons = receiptOrder?.beforeGstExpandedCoupons ?? const [];
+    final afterCoupons = receiptOrder?.afterGstExpandedCoupons ?? const [];
+    final beforeGstTotal = receiptOrder?.beforeGstCouponDiscount ?? 0.0;
 
     final taxLabel = taxPct > 0 ? 'Tax (${taxPct.toStringAsFixed(1)}%)' : 'Tax';
     final hasDetailedTaxes =
@@ -486,6 +484,18 @@ class OrderPdfService {
       }
     }
 
+    void appendCouponLine(ReceiptCouponEntry entry) {
+      final cname = entry.couponName.trim().isNotEmpty
+          ? entry.couponName.trim()
+          : 'Coupon Discount';
+      lines.add(pw.SizedBox(height: 4));
+      lines.add(_buildSummaryLine(
+        cname,
+        '- Rs. ${entry.actualDiscountAmount.toStringAsFixed(2)}',
+        valueColor: darkGreen,
+      ));
+    }
+
     if (discount > 0) {
       lines.add(pw.SizedBox(height: 4));
       lines.add(_buildSummaryLine(
@@ -497,61 +507,32 @@ class OrderPdfService {
 
     if (!hasCoupon) {
       appendTaxLines();
-    } else if (!isAfterGst) {
-      lines.add(pw.SizedBox(height: 4));
-      lines.add(_buildSummaryLine(
-        'Coupon ($typeLabel)',
-        '- Rs. ${couponDisc.toStringAsFixed(2)}',
-        valueColor: darkGreen,
-      ));
-      if (couponMeta.isNotEmpty) {
-        lines.add(pw.Align(
-          alignment: pw.Alignment.centerLeft,
-          child: pw.Text(
-            couponMeta,
-            style: const pw.TextStyle(fontSize: 8.5, color: textMuted),
-          ),
-        ));
-      }
-      final taxableSubtotal =
-          (subtotal - discount - couponDisc).clamp(0.0, double.infinity);
-      lines.add(pw.SizedBox(height: 4));
-      lines.add(_buildSummaryLine(
-        'Taxable Subtotal',
-        'Rs. ${taxableSubtotal.toStringAsFixed(2)}',
-      ));
-      appendTaxLines();
     } else {
-      if (discount > 0) {
-        final taxableAfterNorm = (subtotal - discount).clamp(0.0, double.infinity);
+      for (final c in beforeCoupons) {
+        appendCouponLine(c);
+      }
+      if (discount > 0 || beforeCoupons.isNotEmpty) {
+        final taxableSubtotal =
+            (subtotal - discount - beforeGstTotal).clamp(0.0, double.infinity);
         lines.add(pw.SizedBox(height: 4));
         lines.add(_buildSummaryLine(
           'Taxable Subtotal',
-          'Rs. ${taxableAfterNorm.toStringAsFixed(2)}',
+          'Rs. ${taxableSubtotal.toStringAsFixed(2)}',
         ));
       }
       appendTaxLines();
-      final totalInclGst =
-          ((subtotal - discount).clamp(0.0, double.infinity)) + taxAmount;
-      lines.add(pw.SizedBox(height: 4));
-      lines.add(_buildSummaryLine(
-        'Total Incl. GST',
-        'Rs. ${totalInclGst.toStringAsFixed(2)}',
-      ));
-      lines.add(pw.SizedBox(height: 4));
-      lines.add(_buildSummaryLine(
-        'Coupon ($typeLabel)',
-        '- Rs. ${couponDisc.toStringAsFixed(2)}',
-        valueColor: darkGreen,
-      ));
-      if (couponMeta.isNotEmpty) {
-        lines.add(pw.Align(
-          alignment: pw.Alignment.centerLeft,
-          child: pw.Text(
-            couponMeta,
-            style: const pw.TextStyle(fontSize: 8.5, color: textMuted),
-          ),
+      if (afterCoupons.isNotEmpty) {
+        final totalInclGst =
+            ((subtotal - discount - beforeGstTotal).clamp(0.0, double.infinity)) +
+                taxAmount;
+        lines.add(pw.SizedBox(height: 4));
+        lines.add(_buildSummaryLine(
+          'Total Incl. GST',
+          'Rs. ${totalInclGst.toStringAsFixed(2)}',
         ));
+        for (final c in afterCoupons) {
+          appendCouponLine(c);
+        }
       }
     }
 
@@ -668,6 +649,15 @@ class OrderPdfService {
                     isDiscount: true,
                   ),
                 ],
+                if (receiptOrder.remainingSummary.couponAmount > 0 &&
+                    receiptOrder.hasBeforeGstCoupon) ...[
+                  pw.SizedBox(height: 2),
+                  _buildSummaryLine(
+                    'Rem. Coupon',
+                    '- Rs. ${RefundCalculator.splitCouponAmountProportional(receiptOrder.remainingSummary.couponAmount, receiptOrder.beforeGstCouponDiscount, receiptOrder.afterGstCouponDiscount, receiptOrder.couponDeductionMode ?? 'after_gst').beforeGst.toStringAsFixed(2)}',
+                    valueColor: darkGreen,
+                  ),
+                ],
                 if (taxAmount > 0) ...[
                   if (hasDetailedTaxes)
                     for (final t in receiptOrder.effectiveRemainingTaxBreakdown) ...[
@@ -685,11 +675,12 @@ class OrderPdfService {
                     ),
                   ],
                 ],
-                if (couponDisc > 0) ...[
+                if (receiptOrder.remainingSummary.couponAmount > 0 &&
+                    receiptOrder.hasAfterGstCoupon) ...[
                   pw.SizedBox(height: 2),
                   _buildSummaryLine(
                     'Rem. Coupon',
-                    '- Rs. ${receiptOrder.remainingSummary.couponAmount.toStringAsFixed(2)}',
+                    '- Rs. ${RefundCalculator.splitCouponAmountProportional(receiptOrder.remainingSummary.couponAmount, receiptOrder.beforeGstCouponDiscount, receiptOrder.afterGstCouponDiscount, receiptOrder.couponDeductionMode ?? 'after_gst').afterGst.toStringAsFixed(2)}',
                     valueColor: darkGreen,
                   ),
                 ],

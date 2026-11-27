@@ -11,6 +11,7 @@ import '../services/print_gate.dart';
 import '../services/printer_service.dart';
 import '../services/terminal_service.dart';
 import '../utils/currency.dart';
+import '../utils/refund_calculator.dart';
 
 // `formatCurrency` now lives in utils/currency.dart so the cart can share it;
 // re-exported here because callers already import it from this file.
@@ -104,10 +105,28 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
   @override
   void initState() {
     super.initState();
+    _syncFromWidget();
+  }
+
+  @override
+  void didUpdateWidget(covariant ReceiptPreviewDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.order != widget.order ||
+        oldWidget.items != widget.items ||
+        oldWidget.businessName != widget.businessName ||
+        oldWidget.loadReceipt != widget.loadReceipt) {
+      _syncFromWidget();
+    }
+  }
+
+  void _syncFromWidget() {
     if (widget.loadReceipt != null) {
       _isLoadingReceipt = true;
+      _receiptError = null;
       _loadReceiptData();
     } else {
+      _isLoadingReceipt = false;
+      _receiptError = null;
       _order = widget.order;
       _items = widget.items;
       _resolvedBusinessName = widget.businessName;
@@ -636,30 +655,40 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                               'Rem. Discount',
                               '− ${formatCurrency(order.remainingSummary.discountAmount)}',
                             ),
-                          if (order.isBeforeGstCoupon && order.couponDiscount > 0)
-                            _totalRow(
-                              'Rem. Coupon',
-                              '− ${formatCurrency(order.remainingSummary.couponAmount)}',
-                              color: AppConstants.posGreenDark,
-                            ),
-                          if ((order.taxAmount ?? 0) > 0)
-                            if (order.hasDetailedTaxBreakdown)
-                              for (final t in order.effectiveRemainingTaxBreakdown)
+                          ...() {
+                            final remSplit = RefundCalculator.splitCouponAmountProportional(
+                              order.remainingSummary.couponAmount,
+                              order.beforeGstCouponDiscount,
+                              order.afterGstCouponDiscount,
+                              order.couponDeductionMode ?? 'after_gst',
+                            );
+                            return [
+                              if (remSplit.beforeGst > 0)
                                 _totalRow(
-                                  'Rem. ${t.displayLabel}',
-                                  '+ ${formatCurrency(t.taxAmount)}',
-                                )
-                            else
-                              _totalRow(
-                                'Rem. Tax',
-                                '+ ${formatCurrency(order.remainingSummary.taxAmount)}',
-                              ),
-                          if (order.isAfterGstCoupon && order.couponDiscount > 0)
-                            _totalRow(
-                              'Rem. Coupon',
-                              '− ${formatCurrency(order.remainingSummary.couponAmount)}',
-                              color: AppConstants.posGreenDark,
-                            ),
+                                  'Rem. Coupon',
+                                  '− ${formatCurrency(remSplit.beforeGst)}',
+                                  color: AppConstants.posGreenDark,
+                                ),
+                              if ((order.taxAmount ?? 0) > 0)
+                                if (order.hasDetailedTaxBreakdown)
+                                  for (final t in order.effectiveRemainingTaxBreakdown)
+                                    _totalRow(
+                                      'Rem. ${t.displayLabel}',
+                                      '+ ${formatCurrency(t.taxAmount)}',
+                                    )
+                                else
+                                  _totalRow(
+                                    'Rem. Tax',
+                                    '+ ${formatCurrency(order.remainingSummary.taxAmount)}',
+                                  ),
+                              if (remSplit.afterGst > 0)
+                                _totalRow(
+                                  'Rem. Coupon',
+                                  '− ${formatCurrency(remSplit.afterGst)}',
+                                  color: AppConstants.posGreenDark,
+                                ),
+                            ];
+                          }(),
                           if (order.remainingSummary.hasRoundOff ||
                               (order.hasRoundOff && order.remainingSummary.payableAmount > 0)) ...[
                             _totalRow(
@@ -797,77 +826,34 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
   List<Widget> _buildCouponTotalsRows(
       ReceiptOrder order, double taxVal, double discVal) {
     final subVal = order.subtotal ?? 0.0;
-    final couponDisc = order.couponDiscount;
+    final beforeCoupons = order.beforeGstExpandedCoupons;
+    final afterCoupons = order.afterGstExpandedCoupons;
+    final beforeGstTotal = order.beforeGstCouponDiscount;
     final taxLabel = (order.taxPercentage != null && order.taxPercentage != 0)
         ? 'Tax (${jsNumberToString(order.taxPercentage!)}%)'
         : 'Tax';
-    final typeLabel =
-        (order.couponType != null && order.couponType!.trim().isNotEmpty)
-            ? order.couponType!.trim()
-            : (order.isAfterGstCoupon ? 'Voucher' : 'Discount');
 
-    final name = order.couponName?.trim() ?? '';
-    final code = order.couponCode?.trim() ?? '';
-    final metaParts = <String>[
-      if (name.isNotEmpty) name,
-      if (code.isNotEmpty) code,
-      '[$typeLabel]',
-    ];
-
-    final couponBlock = <Widget>[
-      _totalRow(
-        'Coupon ($typeLabel)',
-        '− ${formatCurrency(couponDisc)}',
+    Widget buildCouponEntryRow(ReceiptCouponEntry entry) {
+      final cname = entry.couponName.trim().isNotEmpty
+          ? entry.couponName.trim()
+          : 'Coupon Discount';
+      return _totalRow(
+        cname,
+        '− ${formatCurrency(entry.actualDiscountAmount)}',
         color: AppConstants.posGreenDark,
-      ),
-      if (metaParts.isNotEmpty)
-        Padding(
-          padding: const EdgeInsets.only(left: 10, bottom: 2),
-          child: Text(
-            metaParts.join(' · '),
-            style: GoogleFonts.robotoMono(
-              fontSize: 9.5,
-              fontWeight: FontWeight.w600,
-              color: Colors.black87,
-            ),
-          ),
-        ),
-    ];
-
-    if (order.isAfterGstCoupon) {
-      final totalInclGst =
-          ((subVal - discVal).clamp(0.0, double.infinity)) + taxVal;
-      return [
-        if (order.subtotal != null)
-          _totalRow('Subtotal', formatCurrency(subVal)),
-        if (discVal > 0) ...[
-          _totalRow('Discount', '− ${formatCurrency(discVal)}'),
-          if (order.subtotal != null)
-            _totalRow(
-              'Taxable Subtotal',
-              formatCurrency((subVal - discVal).clamp(0.0, double.infinity)),
-            ),
-        ],
-        if (taxVal > 0)
-          if (order.hasDetailedTaxBreakdown)
-            for (final t in order.taxBreakdown)
-              _totalRow(t.displayLabel, '+ ${formatCurrency(t.taxAmount)}')
-          else
-            _totalRow(taxLabel, '+ ${formatCurrency(taxVal)}'),
-        if (order.subtotal != null)
-          _totalRow('Total Incl. GST', formatCurrency(totalInclGst)),
-        ...couponBlock,
-      ];
+      );
     }
 
     final taxableSubtotal =
-        (subVal - discVal - couponDisc).clamp(0.0, double.infinity);
+        (subVal - discVal - beforeGstTotal).clamp(0.0, double.infinity);
+    final totalInclGst = taxableSubtotal + taxVal;
+
     return [
       if (order.subtotal != null)
         _totalRow('Subtotal', formatCurrency(subVal)),
       if (discVal > 0) _totalRow('Discount', '− ${formatCurrency(discVal)}'),
-      ...couponBlock,
-      if (order.subtotal != null)
+      for (final c in beforeCoupons) buildCouponEntryRow(c),
+      if ((discVal > 0 || beforeCoupons.isNotEmpty) && order.subtotal != null)
         _totalRow('Taxable Subtotal', formatCurrency(taxableSubtotal)),
       if (taxVal > 0)
         if (order.hasDetailedTaxBreakdown)
@@ -875,6 +861,11 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
             _totalRow(t.displayLabel, '+ ${formatCurrency(t.taxAmount)}')
         else
           _totalRow(taxLabel, '+ ${formatCurrency(taxVal)}'),
+      if (afterCoupons.isNotEmpty) ...[
+        if (order.subtotal != null)
+          _totalRow('Total Incl. GST', formatCurrency(totalInclGst)),
+        for (final c in afterCoupons) buildCouponEntryRow(c),
+      ],
     ];
   }
 

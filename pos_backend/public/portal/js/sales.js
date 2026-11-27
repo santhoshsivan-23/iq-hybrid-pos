@@ -265,7 +265,21 @@
 
       // Coupon / Discount cell
       var discountDisplay = '<span style="color:var(--text-light);">—</span>';
-      if (ord.applied_coupon_code) {
+      var ordCoupons = Array.isArray(ord.applied_coupons) && ord.applied_coupons.length > 0
+        ? ord.applied_coupons
+        : (Array.isArray(ord.coupon_details_list) && ord.coupon_details_list.length > 0 ? ord.coupon_details_list : []);
+      if (ordCoupons.length > 0) {
+        var couponBadges = ordCoupons.map(function (c) {
+          var cname = c.coupon_name || c.coupon_code || 'Coupon';
+          var qty = parseInt(c.quantity, 10) || 1;
+          return qty > 1 ? (cname + ' ×' + qty) : cname;
+        }).join(', ');
+        discountDisplay =
+          '<div style="display:flex; flex-direction:column; gap:2px;">' +
+            '<span style="font-weight:700; color:#166534; font-size:11.5px;">🏷️ ' + escapeHtml(couponBadges) + '</span>' +
+            '<span style="font-size:11px; color:var(--text-med);">- ' + formatMoney(couponDiscount) + '</span>' +
+          '</div>';
+      } else if (ord.applied_coupon_code) {
         discountDisplay =
           '<div style="display:flex; flex-direction:column; gap:2px;">' +
             '<span style="font-weight:700; color:#166534; font-size:11.5px;">🏷️ ' + escapeHtml(ord.applied_coupon_code) + '</span>' +
@@ -536,7 +550,32 @@
 
     // Coupon banner if applied
     var couponHtml = '';
-    if (order.applied_coupon_code || order.coupon_details) {
+    var drawerCoupons = Array.isArray(order.applied_coupons) && order.applied_coupons.length > 0
+      ? order.applied_coupons
+      : (Array.isArray(order.coupon_details_list) && order.coupon_details_list.length > 0 ? order.coupon_details_list : []);
+    if (drawerCoupons.length > 0) {
+      couponHtml = drawerCoupons.map(function (c) {
+        var cCode = c.coupon_code || '';
+        var cName = c.coupon_name || 'Coupon Discount';
+        var qty = parseInt(c.quantity, 10) || 1;
+        var modeLabel = (c.deduction_mode === 'after_gst' || (c.coupon_type && c.coupon_type !== 'Discount'))
+          ? 'Applied After GST'
+          : 'Applied Before GST';
+        var amt = parseFloat(c.actual_discount_amount) || 0;
+        return (
+          '<div class="drawer-coupon-box" style="margin-bottom:6px;">' +
+            '<div class="drawer-coupon-info">' +
+              (cCode ? '<span class="drawer-coupon-code">' + escapeHtml(cCode) + '</span>' : '') +
+              '<div>' +
+                '<div style="font-weight:700; color:#166534;">' + escapeHtml(cName) + (qty > 1 ? ' ×' + qty : '') + '</div>' +
+                '<div style="font-size:11px; color:#15803d;">' + escapeHtml(modeLabel) + '</div>' +
+              '</div>' +
+            '</div>' +
+            '<div style="font-weight:800; color:#166534; font-size:14px;">- ' + formatMoney(amt) + '</div>' +
+          '</div>'
+        );
+      }).join('');
+    } else if (order.applied_coupon_code || order.coupon_details) {
       var cCode = order.applied_coupon_code || (order.coupon_details && order.coupon_details.coupon_code) || '';
       var cName = (order.coupon_details && order.coupon_details.coupon_name) || 'Coupon Discount';
       var cMode = order.coupon_deduction_mode === 'after_gst' ? 'Applied After GST' : 'Applied Before GST';

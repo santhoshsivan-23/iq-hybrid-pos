@@ -12,6 +12,7 @@ const {
   computeNormalDiscount,
   computeOrderTotals,
   validateCouponForCart,
+  validateCouponsForCart,
 } = require('../utils/couponValidator');
 const { getBusinessTaxConfig } = require('../utils/taxHelper');
 
@@ -549,7 +550,7 @@ async function getAvailableCoupons(req, res) {
 
 /**
  * POST /api/coupons/validate
- * POS endpoint: validates coupon eligibility & combined Normal Discount cap,
+ * POS endpoint: validates coupon eligibility & combined Normal Discount + other-coupon cap,
  * and returns the authoritative Before-GST / After-GST pricing breakdown.
  */
 async function validateCoupon(req, res) {
@@ -561,6 +562,9 @@ async function validateCoupon(req, res) {
     const {
       coupon_code = null,
       coupon_id = null,
+      quantity = 1,
+      existing_coupons = null,
+      coupons = null,
       subtotal = 0,
       total_quantity = 0,
       normal_discount_type = 'none',
@@ -572,6 +576,7 @@ async function validateCoupon(req, res) {
 
     const s = round2(Math.max(0, Number(subtotal) || 0));
     const qty = parseInt(total_quantity, 10) || 0;
+    const requestedCouponQty = Math.max(1, parseInt(quantity, 10) || 1);
 
     let normalDiscountAmt = 0;
     if (normal_discount_type && normal_discount_type !== 'none') {
@@ -580,11 +585,90 @@ async function validateCoupon(req, res) {
       normalDiscountAmt = round2(Math.min(s, Math.max(0, Number(normal_discount_amount) || 0)));
     }
 
+    const hasExplicitGroup = Object.prototype.hasOwnProperty.call(req.body || {}, 'tax_group_id');
+    const bizTaxCfg = await getBusinessTaxConfig(db, businessId, {
+      overrideTaxGroupId: hasExplicitGroup ? req.body.tax_group_id : undefined,
+    });
+    const taxPct =
+      tax_percentage !== null && tax_percentage !== undefined && Number.isFinite(Number(tax_percentage))
+        ? Math.max(0, Number(tax_percentage))
+        : bizTaxCfg.fallbackTaxPercentage;
+
+    // Multi-coupon batch validation mode when `coupons` array is sent without a single coupon target
+    if (Array.isArray(coupons) && !coupon_code && !coupon_id) {
+      const multiRes = await validateCouponsForCart({
+        runner: db,
+        businessId,
+        couponsInput: coupons,
+        subtotal: s,
+        totalQuantity: qty,
+        normalDiscountAmount: normalDiscountAmt,
+        lockForUpdate: false,
+      });
+
+      if (!multiRes.ok) {
+        return res.status(multiRes.statusCode || 400).json({
+          success: false,
+          valid: false,
+          error_code: multiRes.error_code,
+          title: multiRes.title || 'Unable to Apply Coupon',
+          message: multiRes.message,
+          ...(multiRes.remaining_eligible_amount !== undefined
+            ? { remaining_eligible_amount: multiRes.remaining_eligible_amount }
+            : {}),
+          ...(multiRes.existing_discount_amount !== undefined
+            ? { existing_discount_amount: multiRes.existing_discount_amount }
+            : {}),
+          ...(multiRes.coupon_discount_amount !== undefined
+            ? { coupon_discount_amount: multiRes.coupon_discount_amount }
+            : {}),
+        });
+      }
+
+      const pricing = computeOrderTotals({
+        subtotal: s,
+        normalDiscountAmountOverride: normalDiscountAmt,
+        taxPercentage: taxPct,
+        taxGroup: bizTaxCfg.activeTaxGroup,
+        coupons: multiRes.appliedCoupons,
+        items: Array.isArray(items) && items.length > 0 ? items : null,
+      });
+
+      return res.status(200).json({
+        success: true,
+        valid: true,
+        applied_coupons: pricing.applied_coupons,
+        coupon: multiRes.appliedCoupons[0]?.coupon || null,
+        pricing,
+      });
+    }
+
+    // Validate other already-applied coupons (excluding the target coupon if updating its qty)
+    let otherValidated = [];
+    let otherCouponsDiscountAmt = 0;
+    if (Array.isArray(existing_coupons) && existing_coupons.length > 0) {
+      const othersRes = await validateCouponsForCart({
+        runner: db,
+        businessId,
+        couponsInput: existing_coupons,
+        subtotal: s,
+        totalQuantity: qty,
+        normalDiscountAmount: normalDiscountAmt,
+        lockForUpdate: false,
+      });
+      if (othersRes.ok) {
+        otherValidated = othersRes.appliedCoupons;
+        otherCouponsDiscountAmt = othersRes.total_coupon_discount;
+      }
+    }
+
     const result = await validateCouponForCart({
       runner: db,
       businessId,
       couponCode: coupon_code,
       couponId: coupon_id,
+      quantity: requestedCouponQty,
+      otherCouponsDiscountAmount: otherCouponsDiscountAmt,
       subtotal: s,
       totalQuantity: qty,
       normalDiscountAmount: normalDiscountAmt,
@@ -610,21 +694,17 @@ async function validateCoupon(req, res) {
       });
     }
 
-    const hasExplicitGroup = Object.prototype.hasOwnProperty.call(req.body || {}, 'tax_group_id');
-    const bizTaxCfg = await getBusinessTaxConfig(db, businessId, {
-      overrideTaxGroupId: hasExplicitGroup ? req.body.tax_group_id : undefined,
-    });
-    const taxPct =
-      tax_percentage !== null && tax_percentage !== undefined && Number.isFinite(Number(tax_percentage))
-        ? Math.max(0, Number(tax_percentage))
-        : bizTaxCfg.fallbackTaxPercentage;
+    const combinedEntries = [
+      ...otherValidated,
+      { coupon: result.coupon, quantity: result.quantity || requestedCouponQty },
+    ];
 
     const pricing = computeOrderTotals({
       subtotal: s,
       normalDiscountAmountOverride: normalDiscountAmt,
       taxPercentage: taxPct,
       taxGroup: bizTaxCfg.activeTaxGroup,
-      coupon: result.coupon,
+      coupons: combinedEntries,
       items: Array.isArray(items) && items.length > 0 ? items : null,
     });
 
@@ -632,6 +712,10 @@ async function validateCoupon(req, res) {
       success: true,
       valid: true,
       coupon: result.coupon,
+      quantity: result.quantity || requestedCouponQty,
+      unit_discount_amount: result.unit_discount_amount,
+      coupon_discount_amount: result.coupon_discount_amount,
+      applied_coupons: pricing.applied_coupons,
       pricing,
     });
   } catch (error) {

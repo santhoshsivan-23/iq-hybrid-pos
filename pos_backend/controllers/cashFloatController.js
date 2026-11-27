@@ -329,6 +329,8 @@ async function computeShiftMetrics(runner, shift, options = {}) {
             ord.refunded_tax_amount,
             ord.applied_coupon_id,
             ord.applied_coupon_code,
+            ord.coupon_before_gst_amount,
+            ord.coupon_after_gst_amount,
             ord.coupon_deduction_mode,
             ord.original_amount,
             ord.round_off_amount,
@@ -342,6 +344,7 @@ async function computeShiftMetrics(runner, shift, options = {}) {
             scd.coupon_name AS scd_coupon_name,
             scd.coupon_code AS scd_coupon_code,
             scd.coupon_type AS scd_coupon_type,
+            scd.actual_discount_amount AS scd_actual_discount_amount,
             c.coupon_name AS c_coupon_name,
             c.coupon_code AS c_coupon_code,
             c.coupon_type AS c_coupon_type
@@ -362,6 +365,8 @@ async function computeShiftMetrics(runner, shift, options = {}) {
                 refunded_tax_amount,
                 applied_coupon_id,
                 applied_coupon_code,
+                coupon_before_gst_amount,
+                coupon_after_gst_amount,
                 coupon_deduction_mode,
                 COALESCE(original_amount, 0) AS original_amount,
                 COALESCE(round_off_amount, 0) AS round_off_amount,
@@ -434,7 +439,36 @@ async function computeShiftMetrics(runner, shift, options = {}) {
 function computeZReportRevenueFromOrders(orderRows = [], options = {}) {
   const { roundOffSettings = null } = options || {};
   const { computeRoundOff, resolveOrderRoundOffSettings } = require('../utils/roundOffCalculator');
-  const seenOrderIds = new Set();
+  const { allocateProportionalPaise } = require('../utils/couponValidator');
+
+  // Group SQL rows by order id so multi-row sales_coupon_details joins count order financials once
+  // while collecting every applied coupon row for bucket attribution.
+  const orderGroups = [];
+  const groupByOrderId = new Map();
+  let anonymousIdx = 0;
+
+  for (const row of orderRows) {
+    const key = row.id != null ? `id:${row.id}` : `anon:${anonymousIdx++}`;
+    let group = groupByOrderId.get(key);
+    if (!group) {
+      group = { ord: row, scdRows: [] };
+      groupByOrderId.set(key, group);
+      orderGroups.push(group);
+    }
+    const cName = row.scd_coupon_name ? String(row.scd_coupon_name).trim() : '';
+    const cCode = row.scd_coupon_code ? String(row.scd_coupon_code).trim() : '';
+    const cType = row.scd_coupon_type ? String(row.scd_coupon_type).trim() : '';
+    const cAmt = Math.max(0, Number(row.scd_actual_discount_amount ?? 0));
+    if (cName || cCode || cType || cAmt > 0) {
+      group.scdRows.push({
+        coupon_name: cName,
+        coupon_code: cCode,
+        coupon_type: cType,
+        actual_discount_amount: round2(cAmt),
+      });
+    }
+  }
+
   let revGrossSales = 0;
   let revDiscount = 0;
   let revCredits = 0;
@@ -455,11 +489,7 @@ function computeZReportRevenueFromOrders(orderRows = [], options = {}) {
     bucketMap.set(key, existing);
   };
 
-  for (const ord of orderRows) {
-    if (ord.id != null) {
-      if (seenOrderIds.has(ord.id)) continue;
-      seenOrderIds.add(ord.id);
-    }
+  for (const { ord, scdRows } of orderGroups) {
 
     const origSub = Math.max(0, Number(ord.subtotal || 0));
     const refSub = Math.max(0, Number(ord.refunded_subtotal || 0));
@@ -612,45 +642,75 @@ function computeZReportRevenueFromOrders(orderRows = [], options = {}) {
     }
 
     if (remCoupon > 0) {
-      const explicitType = String(ord.scd_coupon_type || ord.c_coupon_type || '').trim();
-      let couponCategory = explicitType;
-      if (
-        couponCategory !== 'Discount' &&
-        couponCategory !== 'Promo Code' &&
-        couponCategory !== 'Voucher'
-      ) {
-        if (String(ord.coupon_deduction_mode || '').trim() === 'before_gst') {
-          couponCategory = 'Discount';
-        } else if (ord.applied_coupon_code && String(ord.applied_coupon_code).trim()) {
-          couponCategory = 'Promo Code';
-        } else {
-          couponCategory = 'Voucher';
+      if (scdRows.length > 0) {
+        const shares = scdRows.length === 1
+          ? [remCoupon]
+          : allocateProportionalPaise(
+              remCoupon,
+              scdRows.map((r) => (r.actual_discount_amount > 0 ? r.actual_discount_amount : 1))
+            );
+        for (let idx = 0; idx < scdRows.length; idx++) {
+          const sRow = scdRows[idx];
+          const shareAmt = shares[idx] || 0;
+          if (shareAmt <= 0) continue;
+
+          let cat = sRow.coupon_type;
+          if (cat !== 'Discount' && cat !== 'Promo Code' && cat !== 'Voucher') {
+            if (String(ord.coupon_deduction_mode || '').trim() === 'before_gst') {
+              cat = 'Discount';
+            } else if (sRow.coupon_code) {
+              cat = 'Promo Code';
+            } else {
+              cat = 'Voucher';
+            }
+          }
+          const nameCand = (sRow.coupon_name || sRow.coupon_code || '').trim();
+          const codeCand = (sRow.coupon_code || sRow.coupon_name || '').trim();
+          if (cat === 'Discount') {
+            addToBucket(discountBucket, nameCand || 'Coupon Discount', shareAmt);
+          } else if (cat === 'Promo Code') {
+            addToBucket(promoBucket, codeCand || 'Promo Code', shareAmt);
+          } else {
+            addToBucket(voucherBucket, nameCand || 'Voucher', shareAmt);
+          }
         }
-      }
-
-      const nameCandidate = String(
-        ord.scd_coupon_name ||
-        ord.c_coupon_name ||
-        ord.scd_coupon_code ||
-        ord.c_coupon_code ||
-        ord.applied_coupon_code ||
-        ''
-      ).trim();
-      const codeCandidate = String(
-        ord.scd_coupon_code ||
-        ord.c_coupon_code ||
-        ord.applied_coupon_code ||
-        ord.scd_coupon_name ||
-        ord.c_coupon_name ||
-        ''
-      ).trim();
-
-      if (couponCategory === 'Discount') {
-        addToBucket(discountBucket, nameCandidate || 'Coupon Discount', remCoupon);
-      } else if (couponCategory === 'Promo Code') {
-        addToBucket(promoBucket, codeCandidate || 'Promo Code', remCoupon);
       } else {
-        addToBucket(voucherBucket, nameCandidate || 'Voucher', remCoupon);
+        const explicitType = String(ord.c_coupon_type || '').trim();
+        let couponCategory = explicitType;
+        if (
+          couponCategory !== 'Discount' &&
+          couponCategory !== 'Promo Code' &&
+          couponCategory !== 'Voucher'
+        ) {
+          if (String(ord.coupon_deduction_mode || '').trim() === 'before_gst') {
+            couponCategory = 'Discount';
+          } else if (ord.applied_coupon_code && String(ord.applied_coupon_code).trim()) {
+            couponCategory = 'Promo Code';
+          } else {
+            couponCategory = 'Voucher';
+          }
+        }
+
+        const nameCandidate = String(
+          ord.c_coupon_name ||
+          ord.c_coupon_code ||
+          ord.applied_coupon_code ||
+          ''
+        ).trim();
+        const codeCandidate = String(
+          ord.c_coupon_code ||
+          ord.applied_coupon_code ||
+          ord.c_coupon_name ||
+          ''
+        ).trim();
+
+        if (couponCategory === 'Discount') {
+          addToBucket(discountBucket, nameCandidate || 'Coupon Discount', remCoupon);
+        } else if (couponCategory === 'Promo Code') {
+          addToBucket(promoBucket, codeCandidate || 'Promo Code', remCoupon);
+        } else {
+          addToBucket(voucherBucket, nameCandidate || 'Voucher', remCoupon);
+        }
       }
     }
   }

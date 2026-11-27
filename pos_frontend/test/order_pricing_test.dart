@@ -433,5 +433,112 @@ void main() {
       expect(CouponModel.tryFromOrderMap({'id': 1, 'grand_total': 100}), isNull);
     });
   });
+
+  group('Multi-Coupon & Quantity Stacking (OrderPricing)', () {
+    final baseNow = DateTime(2026, 6, 15, 14, 30, 0);
+
+    test('computes mixed Before-GST + After-GST + quantity > 1 stacked coupons accurately', () {
+      // Subtotal ₹1,000, 5% GST:
+      // - STACK50 (Discount, Before-GST, ₹50 fixed, qty=2 -> ₹100)
+      // - VOUCH40 (Voucher, After-GST, ₹40 fixed, qty=1 -> ₹40)
+      // Taxable = 1000 - 100 = 900; Tax 5% = 45; TotalInclGST = 945; Final = 945 - 40 = 905.
+      final beforeStack = _makeCoupon(
+        id: 101,
+        name: 'Stack Offer',
+        code: 'STACK50',
+        couponType: 'Discount',
+        discountType: 'fixed',
+        discountValue: 50.0,
+        totalQuantity: 10,
+      );
+      final afterVoucher = _makeCoupon(
+        id: 102,
+        name: 'Gift Voucher 40',
+        code: 'VOUCH40',
+        couponType: 'Voucher',
+        discountType: 'fixed',
+        discountValue: 40.0,
+        totalQuantity: 10,
+      );
+
+      final pricing = OrderPricing.computeTotals(
+        subtotal: 1000.0,
+        taxPercentage: 5.0,
+        coupons: [
+          AppliedCouponEntry(coupon: beforeStack, quantity: 2),
+          AppliedCouponEntry(coupon: afterVoucher, quantity: 1),
+        ],
+      );
+
+      expect(pricing.deductionMode, 'mixed');
+      expect(pricing.beforeGstCouponDiscount, 100.0);
+      expect(pricing.afterGstCouponDiscount, 40.0);
+      expect(pricing.couponDiscountAmount, 140.0);
+      expect(pricing.taxableSubtotal, 900.0);
+      expect(pricing.taxAmount, 45.0);
+      expect(pricing.totalIncludingGst, 945.0);
+      expect(pricing.grandTotal, 905.0);
+      expect(pricing.appliedCoupons.length, 2);
+      expect(pricing.appliedCoupons[0].quantity, 2);
+      expect(pricing.appliedCoupons[0].totalDiscountAmount, 100.0);
+      expect(pricing.appliedCoupons[1].totalDiscountAmount, 40.0);
+    });
+
+    test('validateCouponLocally enforces remainingQuantity and combined cap across existingCoupons', () {
+      final stackCoupon = _makeCoupon(
+        id: 201,
+        code: 'STK30',
+        couponType: 'Discount',
+        discountType: 'fixed',
+        discountValue: 30.0,
+        totalQuantity: 5,
+        redeemedQuantity: 3, // remainingQuantity = 2
+      );
+      final otherCoupon = _makeCoupon(
+        id: 202,
+        code: 'OTHER50',
+        couponType: 'Promo Code',
+        discountType: 'fixed',
+        discountValue: 50.0,
+      );
+
+      // Quantity 3 exceeds remainingQuantity 2
+      final qtyExceeded = OrderPricing.validateCouponLocally(
+        coupon: stackCoupon,
+        subtotal: 200.0,
+        totalQuantity: 2,
+        targetQuantity: 3,
+        now: baseNow,
+      );
+      expect(qtyExceeded.ok, isFalse);
+      expect(qtyExceeded.errorCode, 'COUPON_QUANTITY_EXCEEDED');
+
+      // Quantity 2 succeeds when remaining eligible >= 60
+      final qtyOk = OrderPricing.validateCouponLocally(
+        coupon: stackCoupon,
+        subtotal: 200.0,
+        totalQuantity: 2,
+        targetQuantity: 2,
+        now: baseNow,
+      );
+      expect(qtyOk.ok, isTrue);
+      expect(qtyOk.couponDiscountAmount, 60.0);
+
+      // With Normal Discount ₹20 + existing otherCoupon ₹50 on ₹100 subtotal -> remaining eligible = ₹30
+      // Trying stackCoupon qty=2 (₹60 > ₹30) rejects with EXCEEDS_REMAINING_AFTER_DISCOUNT
+      final exceedsCap = OrderPricing.validateCouponLocally(
+        coupon: stackCoupon,
+        subtotal: 100.0,
+        totalQuantity: 2,
+        normalDiscountType: 'fixed',
+        normalDiscountValue: 20.0,
+        existingCoupons: [AppliedCouponEntry(coupon: otherCoupon, quantity: 1)],
+        targetQuantity: 2,
+        now: baseNow,
+      );
+      expect(exceedsCap.ok, isFalse);
+      expect(exceedsCap.errorCode, 'EXCEEDS_REMAINING_AFTER_DISCOUNT');
+    });
+  });
 }
 

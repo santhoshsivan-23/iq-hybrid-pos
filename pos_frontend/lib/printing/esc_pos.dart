@@ -10,6 +10,7 @@ import 'dart:ui' as ui;
 
 import '../models/receipt_model.dart';
 import '../models/tax_model.dart';
+import '../utils/refund_calculator.dart';
 
 class PaperSize {
   PaperSize._();
@@ -466,37 +467,16 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
     }
   } else {
     final subVal = order.subtotal ?? 0;
-    final couponDisc = order.couponDiscount;
-    final typeLabel = (order.couponType != null && order.couponType!.trim().isNotEmpty)
-        ? order.couponType!.trim()
-        : (order.isAfterGstCoupon ? 'Voucher' : 'Discount');
-    final couponLineLabel = 'Coupon ($typeLabel)';
+    final beforeCoupons = order.beforeGstExpandedCoupons;
+    final afterCoupons = order.afterGstExpandedCoupons;
+    final beforeGstTotal = order.beforeGstCouponDiscount;
 
-    void emitIndentedWrapped(String text) {
-      final trimmed = text.trim();
-      if (trimmed.isEmpty) return;
-      final avail = (width - 2).clamp(8, width);
-      var i = 0;
-      while (i < trimmed.length) {
-        final end = (i + avail) > trimmed.length ? trimmed.length : (i + avail);
-        parts.add(_bytes('  ${trimmed.substring(i, end)}\n'));
-        i = end;
-      }
-    }
-
-    void emitCouponLines() {
-      parts.add(_bytes(
-          '${padLine(couponLineLabel, '- ${formatMoney(couponDisc)}', width)}\n'));
-      final name = order.couponName?.trim() ?? '';
-      final code = order.couponCode?.trim() ?? '';
-      if (name.isNotEmpty) {
-        emitIndentedWrapped(name);
-      }
-      if (code.isNotEmpty) {
-        emitIndentedWrapped('Code: $code [$typeLabel]');
-      } else if (order.couponType != null && order.couponType!.trim().isNotEmpty) {
-        emitIndentedWrapped('Type: $typeLabel');
-      }
+    void emitCouponEntryLine(ReceiptCouponEntry entry) {
+      final cname = entry.couponName.trim().isNotEmpty
+          ? entry.couponName.trim()
+          : 'Coupon Discount';
+      final amtStr = '- ${formatMoney(entry.actualDiscountAmount)}';
+      parts.add(_bytes('${padLine(cname, amtStr, width)}\n'));
     }
 
     if (order.subtotal != null) {
@@ -509,48 +489,39 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
           '${padLine('Discount', '- ${formatMoney(discVal)}', width)}\n'));
     }
 
-    if (order.isAfterGstCoupon) {
-      if (discVal > 0 && order.subtotal != null) {
-        final taxableAfterNorm = (subVal - discVal).clamp(0.0, double.infinity);
-        parts.add(_bytes(
-            '${padLine('Taxable Subtotal', formatMoney(taxableAfterNorm), width)}\n'));
-      }
-      if (taxVal > 0) {
-        if (order.hasDetailedTaxBreakdown) {
-          for (final t in order.taxBreakdown) {
-            parts.add(_bytes(
-                '${padLine(t.displayLabel, '+ ${formatMoney(t.taxAmount)}', width)}\n'));
-          }
-        } else {
+    for (final c in beforeCoupons) {
+      emitCouponEntryLine(c);
+    }
+
+    if ((discVal > 0 || beforeCoupons.isNotEmpty) && order.subtotal != null) {
+      final taxableSubtotal =
+          (subVal - discVal - beforeGstTotal).clamp(0.0, double.infinity);
+      parts.add(_bytes(
+          '${padLine('Taxable Subtotal', formatMoney(taxableSubtotal), width)}\n'));
+    }
+
+    if (taxVal > 0) {
+      if (order.hasDetailedTaxBreakdown) {
+        for (final t in order.taxBreakdown) {
           parts.add(_bytes(
-              '${padLine(taxLabel, '+ ${formatMoney(taxVal)}', width)}\n'));
+              '${padLine(t.displayLabel, '+ ${formatMoney(t.taxAmount)}', width)}\n'));
         }
+      } else {
+        parts.add(_bytes(
+            '${padLine(taxLabel, '+ ${formatMoney(taxVal)}', width)}\n'));
       }
+    }
+
+    if (afterCoupons.isNotEmpty) {
       if (order.subtotal != null) {
         final totalInclGst =
-            ((subVal - discVal).clamp(0.0, double.infinity)) + taxVal;
+            ((subVal - discVal - beforeGstTotal).clamp(0.0, double.infinity)) +
+                taxVal;
         parts.add(_bytes(
             '${padLine('Total Incl. GST', formatMoney(totalInclGst), width)}\n'));
       }
-      emitCouponLines();
-    } else {
-      emitCouponLines();
-      if (order.subtotal != null) {
-        final taxableSubtotal =
-            (subVal - discVal - couponDisc).clamp(0.0, double.infinity);
-        parts.add(_bytes(
-            '${padLine('Taxable Subtotal', formatMoney(taxableSubtotal), width)}\n'));
-      }
-      if (taxVal > 0) {
-        if (order.hasDetailedTaxBreakdown) {
-          for (final t in order.taxBreakdown) {
-            parts.add(_bytes(
-                '${padLine(t.displayLabel, '+ ${formatMoney(t.taxAmount)}', width)}\n'));
-          }
-        } else {
-          parts.add(_bytes(
-              '${padLine(taxLabel, '+ ${formatMoney(taxVal)}', width)}\n'));
-        }
+      for (final c in afterCoupons) {
+        emitCouponEntryLine(c);
       }
     }
   }
@@ -595,13 +566,19 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
       parts.add(_bytes('Remaining After Refund:\n'));
       parts.add(_bytes(
           '${padLine('Rem. Subtotal', formatMoney(rem.subtotal), width)}\n'));
+      final remSplit = RefundCalculator.splitCouponAmountProportional(
+        rem.couponAmount,
+        order.beforeGstCouponDiscount,
+        order.afterGstCouponDiscount,
+        order.couponDeductionMode ?? 'after_gst',
+      );
       if ((order.discount ?? 0) > 0) {
         parts.add(_bytes(
             '${padLine('Rem. Discount', '- ${formatMoney(rem.discountAmount)}', width)}\n'));
       }
-      if (order.isBeforeGstCoupon && order.couponDiscount > 0) {
+      if (remSplit.beforeGst > 0) {
         parts.add(_bytes(
-            '${padLine('Rem. Coupon', '- ${formatMoney(rem.couponAmount)}', width)}\n'));
+            '${padLine('Rem. Coupon', '- ${formatMoney(remSplit.beforeGst)}', width)}\n'));
       }
       if ((order.taxAmount ?? 0) > 0) {
         if (order.hasDetailedTaxBreakdown) {
@@ -614,9 +591,9 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
               '${padLine('Rem. Tax', '+ ${formatMoney(rem.taxAmount)}', width)}\n'));
         }
       }
-      if (order.isAfterGstCoupon && order.couponDiscount > 0) {
+      if (remSplit.afterGst > 0) {
         parts.add(_bytes(
-            '${padLine('Rem. Coupon', '- ${formatMoney(rem.couponAmount)}', width)}\n'));
+            '${padLine('Rem. Coupon', '- ${formatMoney(remSplit.afterGst)}', width)}\n'));
       }
       if (rem.hasRoundOff || (order.hasRoundOff && rem.payableAmount > 0)) {
         final remRo = rem.roundOffAmount;

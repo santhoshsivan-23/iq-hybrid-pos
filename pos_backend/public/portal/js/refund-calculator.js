@@ -186,22 +186,85 @@
     return 'after_gst';
   }
 
+  function extractCouponSplitAmounts(order, totalCouponAmount, mode) {
+    order = order || {};
+    var total = round2(Math.max(0, Number(totalCouponAmount) || 0));
+    if (total <= 0.0001) {
+      return { beforeGst: 0, afterGst: 0, mode: mode };
+    }
+    var rawBefore = Number(order.coupon_before_gst_amount);
+    var rawAfter = Number(order.coupon_after_gst_amount);
+    if (Number.isFinite(rawBefore) && Number.isFinite(rawAfter) && (rawBefore > 0 || rawAfter > 0)) {
+      var b = clamp(round2(rawBefore), 0, total);
+      var a = clamp(round2(rawAfter), 0, total);
+      if (Math.abs((b + a) - total) <= 0.02) {
+        return {
+          beforeGst: b,
+          afterGst: round2(Math.max(0, total - b)),
+          mode: (b > 0 && a > 0) ? 'mixed' : (b > 0 ? 'before_gst' : 'after_gst'),
+        };
+      }
+    }
+    var list = Array.isArray(order.applied_coupons)
+      ? order.applied_coupons
+      : (Array.isArray(order.coupon_details_list) ? order.coupon_details_list : null);
+    if (list && list.length > 0) {
+      var sumB = 0;
+      var sumA = 0;
+      for (var i = 0; i < list.length; i++) {
+        var entry = list[i];
+        if (!entry) continue;
+        var amt = round2(Math.max(0, Number(entry.actual_discount_amount != null ? entry.actual_discount_amount : entry.coupon_discount_amount) || 0));
+        var dMode = entry.deduction_mode || (String(entry.coupon_type || '').trim().toLowerCase() === 'discount' ? 'before_gst' : 'after_gst');
+        if (dMode === 'before_gst') sumB = round2(sumB + amt);
+        else sumA = round2(sumA + amt);
+      }
+      if (sumB > 0 || sumA > 0) {
+        var cb = clamp(sumB, 0, total);
+        var ca = round2(Math.max(0, total - cb));
+        return {
+          beforeGst: cb,
+          afterGst: ca,
+          mode: (cb > 0 && ca > 0) ? 'mixed' : (cb > 0 ? 'before_gst' : 'after_gst'),
+        };
+      }
+    }
+    if (mode === 'before_gst') {
+      return { beforeGst: total, afterGst: 0, mode: 'before_gst' };
+    }
+    return { beforeGst: 0, afterGst: total, mode: 'after_gst' };
+  }
+
+  function splitCouponAmountProportional(couponAmt, origBefore, origAfter, fallbackMode) {
+    var amt = round2(Math.max(0, Number(couponAmt) || 0));
+    if (amt <= 0.0001) return { beforeGst: 0, afterGst: 0 };
+    var origTotal = round2((origBefore || 0) + (origAfter || 0));
+    if (origTotal <= 0.0001) {
+      return fallbackMode === 'before_gst'
+        ? { beforeGst: amt, afterGst: 0 }
+        : { beforeGst: 0, afterGst: amt };
+    }
+    if ((origAfter || 0) <= 0.0001) return { beforeGst: amt, afterGst: 0 };
+    if ((origBefore || 0) <= 0.0001) return { beforeGst: 0, afterGst: amt };
+    var b = clamp(round2(amt * (origBefore / origTotal)), 0, amt);
+    return { beforeGst: b, afterGst: round2(Math.max(0, amt - b)) };
+  }
+
   function extractOriginalSummary(order, deductionMode) {
     order = order || {};
     var mode = deductionMode || resolveDeductionMode(order);
     var subtotal = round2(Math.max(0, Number(order.subtotal) || 0));
     var discount = round2(Math.max(0, Number(order.discount_amount) || 0));
     var coupon = round2(Math.max(0, Number(order.coupon_discount_amount != null ? order.coupon_discount_amount : order.coupon_discount) || 0));
+    var couponSplit = extractCouponSplitAmounts(order, coupon, mode);
+    mode = couponSplit.mode || mode;
     var taxAmount = round2(Math.max(0, Number(order.tax_amount) || 0));
     var taxPercentage = round2(Math.max(0, Number(order.tax_percentage) || 0));
 
-    var taxableSubtotal =
-      mode === 'before_gst'
-        ? round2(Math.max(0, subtotal - discount - coupon))
-        : round2(Math.max(0, subtotal - discount));
+    var taxableSubtotal = round2(Math.max(0, subtotal - discount - couponSplit.beforeGst));
 
     var totalInclGst = round2(taxableSubtotal + taxAmount);
-    var preRoundFallback = mode === 'before_gst' ? totalInclGst : round2(Math.max(0, totalInclGst - coupon));
+    var preRoundFallback = round2(Math.max(0, totalInclGst - couponSplit.afterGst));
 
     var rawRo = round2(Number(order.round_off_amount) || 0);
     var rawPay = Number(order.payable_amount);
@@ -229,6 +292,8 @@
     return {
       deductionMode: mode,
       taxPercentage: taxPercentage,
+      beforeGstCouponAmount: couponSplit.beforeGst,
+      afterGstCouponAmount: couponSplit.afterGst,
       summary: makeSummaryObj({
         subtotal: subtotal,
         discountAmount: discount,
@@ -248,6 +313,8 @@
     var original = params.original;
     var taxPercentage = params.taxPercentage;
     var deductionMode = params.deductionMode;
+    var origBeforeCoupon = params.beforeGstCouponAmount || 0;
+    var origAfterCoupon = params.afterGstCouponAmount || 0;
     var refundedSubtotal = params.refundedSubtotal;
     var isAllRefunded = !!params.isAllRefunded;
     var roundOffSettings = params.roundOffSettings || null;
@@ -285,15 +352,12 @@
 
     var couponReductionCum = c0 > 0 ? round2(ratio * c0) : 0;
     var remCoupon = round2(Math.max(0, c0 - couponReductionCum));
+    var remSplit = splitCouponAmountProportional(remCoupon, origBeforeCoupon, origAfterCoupon, deductionMode);
 
-    var remTaxable = deductionMode === 'before_gst'
-      ? round2(Math.max(0, remSubtotal - remDiscount - remCoupon))
-      : round2(Math.max(0, remSubtotal - remDiscount));
+    var remTaxable = round2(Math.max(0, remSubtotal - remDiscount - remSplit.beforeGst));
     var remTax = round2(remTaxable * (taxPercentage / 100.0));
     var remTotalInclGst = round2(remTaxable + remTax);
-    var remPreRound = deductionMode === 'before_gst'
-      ? remTotalInclGst
-      : round2(Math.max(0, remTotalInclGst - remCoupon));
+    var remPreRound = round2(Math.max(0, remTotalInclGst - remSplit.afterGst));
     var ro = computeRoundOff(remPreRound, roundOffSettings);
 
     return makeSummaryObj({
@@ -544,6 +608,9 @@
     var deductionMode = resolveDeductionMode(order);
     var taxPercentage = round2(Math.max(0, Number(order.tax_percentage) || 0));
     var extracted = extractOriginalSummary(order, deductionMode);
+    deductionMode = extracted.deductionMode || deductionMode;
+    var origBeforeCoupon = extracted.beforeGstCouponAmount || 0;
+    var origAfterCoupon = extracted.afterGstCouponAmount || 0;
     var original = extracted.summary;
     var roSettings = resolveOrderRoundOffSettings(order, roundOffSettings);
 
@@ -556,6 +623,8 @@
       original: original,
       taxPercentage: taxPercentage,
       deductionMode: deductionMode,
+      beforeGstCouponAmount: origBeforeCoupon,
+      afterGstCouponAmount: origAfterCoupon,
       refundedSubtotal: prevRefSub,
       isAllRefunded: prevAlreadyAllRefunded,
       roundOffSettings: roSettings,
@@ -583,6 +652,8 @@
             original: original,
             taxPercentage: taxPercentage,
             deductionMode: deductionMode,
+            beforeGstCouponAmount: origBeforeCoupon,
+            afterGstCouponAmount: origAfterCoupon,
             refundedSubtotal: cumulativeSubtotal,
             isAllRefunded: nowAllRefunded,
             roundOffSettings: roSettings,
@@ -600,8 +671,9 @@
       }
       var tSub = baseSum.taxableSubtotal != null ? baseSum.taxableSubtotal : (baseSum.taxable_subtotal || 0);
       var cAmt = baseSum.couponAmount != null ? baseSum.couponAmount : (baseSum.coupon_amount || 0);
+      var cSplit = splitCouponAmountProportional(cAmt, origBeforeCoupon, origAfterCoupon, deductionMode);
       var incl = round2(tSub + taxAmt);
-      var preRo = deductionMode === 'before_gst' ? incl : round2(Math.max(0, incl - cAmt));
+      var preRo = round2(Math.max(0, incl - cSplit.afterGst));
       var ro = computeRoundOff(preRo, roSettings);
       return makeSummaryObj({
         subtotal: baseSum.subtotal,
@@ -638,15 +710,13 @@
       var remSub = round2(Math.max(0, original.subtotal - prevRefSub));
       var remDisc = round2(Math.max(0, original.discountAmount - prevStoredDisc));
       var remCoup = round2(Math.max(0, original.couponAmount - prevStoredCoup));
+      var remCoupSplit = splitCouponAmountProportional(remCoup, origBeforeCoupon, origAfterCoupon, deductionMode);
       var remTax = multiTax
         ? multiTax.prevRemTaxSum
         : round2(Math.max(0, original.taxAmount - prevStoredTax));
-      var remTaxable =
-        deductionMode === 'before_gst'
-          ? round2(Math.max(0, remSub - remDisc - remCoup))
-          : round2(Math.max(0, remSub - remDisc));
+      var remTaxable = round2(Math.max(0, remSub - remDisc - remCoupSplit.beforeGst));
       var remInclGst = round2(remTaxable + remTax);
-      var remPreRo = deductionMode === 'before_gst' ? remInclGst : round2(Math.max(0, remInclGst - remCoup));
+      var remPreRo = round2(Math.max(0, remInclGst - remCoupSplit.afterGst));
       var remRo = computeRoundOff(remPreRo, roSettings);
       previousRemaining = makeSummaryObj({
         subtotal: remSub,

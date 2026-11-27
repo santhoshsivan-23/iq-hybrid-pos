@@ -153,6 +153,142 @@ class ReceiptItem {
   }
 }
 
+class ReceiptCouponEntry {
+  final int? couponId;
+  final String couponName;
+  final String? couponCode;
+  final String? couponType;
+  final String deductionMode; // 'before_gst' | 'after_gst'
+  final int quantity;
+  final double unitDiscountAmount;
+  final double actualDiscountAmount;
+
+  const ReceiptCouponEntry({
+    this.couponId,
+    required this.couponName,
+    this.couponCode,
+    this.couponType,
+    required this.deductionMode,
+    this.quantity = 1,
+    double? unitDiscountAmount,
+    required this.actualDiscountAmount,
+  }) : unitDiscountAmount = unitDiscountAmount ?? actualDiscountAmount;
+
+  bool get isBeforeGst => deductionMode == 'before_gst';
+  bool get isAfterGst => deductionMode != 'before_gst';
+
+  /// Expands quantity > 1 into separate entries so every applied coupon instance
+  /// renders its own line on printed, previewed, and PDF receipts.
+  List<ReceiptCouponEntry> expandSingleApplications() {
+    final qty = quantity < 1 ? 1 : quantity;
+    if (qty == 1) return [this];
+    final unit = unitDiscountAmount > 0
+        ? unitDiscountAmount
+        : double.parse((actualDiscountAmount / qty).toStringAsFixed(2));
+    final out = <ReceiptCouponEntry>[];
+    var rem = double.parse(actualDiscountAmount.toStringAsFixed(2));
+    for (var i = 0; i < qty; i++) {
+      final isLast = i == qty - 1;
+      final amt = isLast
+          ? double.parse((rem < 0 ? 0.0 : rem).toStringAsFixed(2))
+          : double.parse((unit > rem ? rem : unit).toStringAsFixed(2));
+      rem = double.parse((rem - amt).toStringAsFixed(2));
+      out.add(ReceiptCouponEntry(
+        couponId: couponId,
+        couponName: couponName,
+        couponCode: couponCode,
+        couponType: couponType,
+        deductionMode: deductionMode,
+        quantity: 1,
+        unitDiscountAmount: amt,
+        actualDiscountAmount: amt,
+      ));
+    }
+    return out;
+  }
+
+  static List<ReceiptCouponEntry> listFromOrderMap(Map<String, dynamic> raw) {
+    dynamic rawList = raw['applied_coupons'] ?? raw['coupon_details_list'];
+    if (rawList == null && raw['applied_coupons_json'] != null) {
+      final j = raw['applied_coupons_json'];
+      if (j is List) {
+        rawList = j;
+      } else if (j is String && j.trim().isNotEmpty) {
+        try {
+          rawList = jsonDecode(j);
+        } catch (_) {}
+      }
+    }
+    if (rawList is List && rawList.isNotEmpty) {
+      final out = <ReceiptCouponEntry>[];
+      for (final item in rawList) {
+        if (item is! Map) continue;
+        final m = Map<String, dynamic>.from(item);
+        final nested = m['coupon'] is Map ? Map<String, dynamic>.from(m['coupon'] as Map) : null;
+        final qty = AppConstants.parseInt(m['quantity'] ?? 1, 1).clamp(1, 999999);
+        final cType = (m['coupon_type'] ?? nested?['coupon_type'] ?? 'Discount').toString().trim();
+        final rawMode = m['deduction_mode']?.toString().trim().toLowerCase();
+        final dMode = (rawMode == 'before_gst' || rawMode == 'after_gst')
+            ? rawMode!
+            : (cType.toLowerCase() == 'discount' ? 'before_gst' : 'after_gst');
+        final rawName = (m['coupon_name'] ?? nested?['coupon_name'] ?? '').toString().trim();
+        final name = rawName.isNotEmpty ? rawName : 'Coupon Discount';
+        final code = (m['coupon_code'] ?? nested?['coupon_code'])?.toString().trim();
+        final actualDisc = AppConstants.parseDouble(
+          m['actual_discount_amount'] ?? m['coupon_discount_amount'],
+        );
+        final unitDisc = AppConstants.parseDouble(m['unit_discount_amount']);
+        out.add(ReceiptCouponEntry(
+          couponId: m['coupon_id'] != null ? AppConstants.parseInt(m['coupon_id'], 0) : null,
+          couponName: name,
+          couponCode: code,
+          couponType: cType,
+          deductionMode: dMode,
+          quantity: qty,
+          unitDiscountAmount: unitDisc > 0 ? unitDisc : null,
+          actualDiscountAmount: actualDisc,
+        ));
+      }
+      if (out.isNotEmpty) return out;
+    }
+
+    final cDetails = raw['coupon_details'] is Map
+        ? Map<String, dynamic>.from(raw['coupon_details'] as Map)
+        : null;
+    final cDiscount = AppConstants.parseDouble(
+      raw['coupon_discount_amount'] ?? cDetails?['actual_discount_amount'],
+    );
+    final rawName = (cDetails?['coupon_name'] ?? raw['coupon_name'] ?? '').toString().trim();
+    if (cDiscount > 0 || rawName.isNotEmpty || raw['applied_coupon_code'] != null) {
+      final cType = (cDetails?['coupon_type'] ?? raw['coupon_type'] ?? '').toString().trim();
+      final rawMode = (cDetails?['deduction_mode'] ?? raw['coupon_deduction_mode'])
+          ?.toString()
+          .trim()
+          .toLowerCase();
+      final dMode = (rawMode == 'before_gst' || rawMode == 'after_gst')
+          ? rawMode!
+          : (cType.toLowerCase() == 'discount' ? 'before_gst' : 'after_gst');
+      final qty = AppConstants.parseInt(cDetails?['quantity'] ?? 1, 1).clamp(1, 999999);
+      final unitDisc = AppConstants.parseDouble(cDetails?['unit_discount_amount']);
+      return [
+        ReceiptCouponEntry(
+          couponId: raw['applied_coupon_id'] != null
+              ? AppConstants.parseInt(raw['applied_coupon_id'], 0)
+              : null,
+          couponName: rawName.isNotEmpty ? rawName : 'Coupon Discount',
+          couponCode: (cDetails?['coupon_code'] ?? raw['applied_coupon_code'])?.toString().trim(),
+          couponType: cType.isNotEmpty ? cType : null,
+          deductionMode: dMode,
+          quantity: qty,
+          unitDiscountAmount: unitDisc > 0 ? unitDisc : null,
+          actualDiscountAmount: cDiscount,
+        ),
+      ];
+    }
+    return const [];
+  }
+}
+
 /// Order-level totals printed in the receipt footer.
 class ReceiptOrder {
   final String? orderNumber;
@@ -199,13 +335,16 @@ class ReceiptOrder {
   final List<Map<String, dynamic>>? splitPayments;
 
   /// Coupon snapshot fields (populated from `sales_coupon_details` or active
-  /// order checkout snapshot).
+  /// order checkout snapshot). Supports both single legacy fields and multi-coupon `coupons`.
   final String? couponName;
   final String? couponCode;
   final String? couponType;
   final double couponDiscount;
   final String? couponDeductionMode;
   final String? couponAppliedAt;
+  final List<ReceiptCouponEntry> coupons;
+  final double? couponBeforeGstDiscountOverride;
+  final double? couponAfterGstDiscountOverride;
 
   const ReceiptOrder({
     this.orderNumber,
@@ -246,6 +385,9 @@ class ReceiptOrder {
     this.couponDiscount = 0.0,
     this.couponDeductionMode,
     this.couponAppliedAt,
+    this.coupons = const [],
+    this.couponBeforeGstDiscountOverride,
+    this.couponAfterGstDiscountOverride,
   });
 
   bool get isSplitPayment =>
@@ -265,7 +407,7 @@ class ReceiptOrder {
     if (remainingSummaryData != null) return remainingSummaryData!;
     final s0 = RefundCalculator.round2((subtotal ?? 0.0).clamp(0.0, double.infinity));
     final d0 = RefundCalculator.round2((discount ?? 0.0).clamp(0.0, double.infinity));
-    final c0 = RefundCalculator.round2(couponDiscount.clamp(0.0, double.infinity));
+    final c0 = RefundCalculator.round2(effectiveCouponDiscount.clamp(0.0, double.infinity));
     final tax0 = RefundCalculator.round2((taxAmount ?? 0.0).clamp(0.0, double.infinity));
     final g0 = RefundCalculator.round2(effectivePayableAmount.clamp(0.0, double.infinity));
 
@@ -277,13 +419,19 @@ class ReceiptOrder {
     final remDisc = RefundCalculator.round2((d0 - refundedDiscountAmount).clamp(0.0, double.infinity));
     final remCoup = RefundCalculator.round2((c0 - refundedCouponAmount).clamp(0.0, double.infinity));
     final remTax = RefundCalculator.round2((tax0 - refundedTaxAmount).clamp(0.0, double.infinity));
-    final remTaxable = isBeforeGstCoupon
-        ? RefundCalculator.round2((remSub - remDisc - remCoup).clamp(0.0, double.infinity))
-        : RefundCalculator.round2((remSub - remDisc).clamp(0.0, double.infinity));
+    final remSplit = RefundCalculator.splitCouponAmountProportional(
+      remCoup,
+      beforeGstCouponDiscount,
+      afterGstCouponDiscount,
+      couponDeductionMode ?? 'after_gst',
+    );
+    final remTaxable = RefundCalculator.round2(
+      (remSub - remDisc - remSplit.beforeGst).clamp(0.0, double.infinity),
+    );
     final remTotalIncl = RefundCalculator.round2(remTaxable + remTax);
-    final remPreRound = isBeforeGstCoupon
-        ? remTotalIncl
-        : RefundCalculator.round2((remTotalIncl - remCoup).clamp(0.0, double.infinity));
+    final remPreRound = RefundCalculator.round2(
+      (remTotalIncl - remSplit.afterGst).clamp(0.0, double.infinity),
+    );
 
     final roCfg = RefundCalculator.resolveOrderRoundOffSettings({
       'original_amount': originalAmount ?? effectiveOriginalAmount,
@@ -361,12 +509,82 @@ class ReceiptOrder {
     return taxBreakdown;
   }
 
+  double get effectiveCouponDiscount {
+    if (couponDiscount > 0) return couponDiscount;
+    return RefundCalculator.round2(
+      coupons.fold<double>(0.0, (s, c) => s + c.actualDiscountAmount),
+    );
+  }
+
+  /// Expanded per-application list: e.g. 3 coupons (distinct or qty=3) yields 3 separate entries.
+  List<ReceiptCouponEntry> get expandedCoupons {
+    if (coupons.isNotEmpty) {
+      return [
+        for (final entry in coupons) ...entry.expandSingleApplications(),
+      ];
+    }
+    if (hasCoupon) {
+      final mode = isAfterGstCoupon ? 'after_gst' : 'before_gst';
+      final fallbackName = (couponName != null && couponName!.trim().isNotEmpty)
+          ? couponName!.trim()
+          : 'Coupon Discount';
+      return [
+        ReceiptCouponEntry(
+          couponName: fallbackName,
+          couponCode: couponCode,
+          couponType: couponType,
+          deductionMode: mode,
+          actualDiscountAmount: couponDiscount,
+        ),
+      ];
+    }
+    return const [];
+  }
+
+  List<ReceiptCouponEntry> get beforeGstExpandedCoupons =>
+      expandedCoupons.where((c) => c.isBeforeGst).toList();
+
+  List<ReceiptCouponEntry> get afterGstExpandedCoupons =>
+      expandedCoupons.where((c) => c.isAfterGst).toList();
+
+  double get beforeGstCouponDiscount {
+    if (couponBeforeGstDiscountOverride != null) {
+      return couponBeforeGstDiscountOverride!;
+    }
+    if (coupons.isEmpty) {
+      return isBeforeGstCoupon ? couponDiscount : 0.0;
+    }
+    return RefundCalculator.round2(
+      coupons.where((c) => c.isBeforeGst).fold<double>(0.0, (s, c) => s + c.actualDiscountAmount),
+    );
+  }
+
+  double get afterGstCouponDiscount {
+    if (couponAfterGstDiscountOverride != null) {
+      return couponAfterGstDiscountOverride!;
+    }
+    if (coupons.isEmpty) {
+      return isAfterGstCoupon ? couponDiscount : 0.0;
+    }
+    return RefundCalculator.round2(
+      coupons.where((c) => c.isAfterGst).fold<double>(0.0, (s, c) => s + c.actualDiscountAmount),
+    );
+  }
+
+  bool get hasBeforeGstCoupon => beforeGstExpandedCoupons.isNotEmpty;
+
+  bool get hasAfterGstCoupon => afterGstExpandedCoupons.isNotEmpty;
+
   bool get hasCoupon =>
+      coupons.isNotEmpty ||
       couponDiscount > 0 ||
       (couponCode != null && couponCode!.trim().isNotEmpty) ||
       (couponName != null && couponName!.trim().isNotEmpty);
 
   bool get isAfterGstCoupon {
+    if (coupons.isNotEmpty) {
+      return coupons.every((c) => c.isAfterGst);
+    }
     final mode = couponDeductionMode?.trim().toLowerCase();
     if (mode == 'after_gst') return true;
     if (mode == 'before_gst') return false;
@@ -374,7 +592,8 @@ class ReceiptOrder {
     return type == 'voucher' || type == 'promo code' || type == 'promo_code' || type == 'promocode';
   }
 
-  bool get isBeforeGstCoupon => hasCoupon && !isAfterGstCoupon;
+  bool get isBeforeGstCoupon =>
+      coupons.isNotEmpty ? coupons.every((c) => c.isBeforeGst) : (hasCoupon && !isAfterGstCoupon);
 
   double get netAmount =>
       ((total ?? 0.0) - totalRefundedAmount).clamp(0.0, double.infinity);
@@ -441,23 +660,33 @@ class ReceiptOrder {
       created = rawCreated.toLocal();
     }
 
+    final parsedCoupons = ReceiptCouponEntry.listFromOrderMap(raw);
     final rawDetails = raw['coupon_details'];
     final details = rawDetails is Map ? Map<String, dynamic>.from(rawDetails) : null;
 
-    final cName = _nonEmptyString(details?['coupon_name']) ??
-        _nonEmptyString(raw['coupon_name']) ??
-        _nonEmptyString(raw['applied_coupon_name']);
+    final cName = parsedCoupons.isNotEmpty
+        ? parsedCoupons.map((c) => c.couponName).join(', ')
+        : (_nonEmptyString(details?['coupon_name']) ??
+            _nonEmptyString(raw['coupon_name']) ??
+            _nonEmptyString(raw['applied_coupon_name']));
     final cCode = _nonEmptyString(details?['coupon_code']) ??
         _nonEmptyString(raw['applied_coupon_code']) ??
         _nonEmptyString(raw['coupon_code']);
-    final cType = _nonEmptyString(details?['coupon_type']) ??
+    final cType = (parsedCoupons.length == 1 ? parsedCoupons.first.couponType : null) ??
+        _nonEmptyString(details?['coupon_type']) ??
         _nonEmptyString(raw['coupon_type']);
-    final cDiscount = details?['actual_discount_amount'] != null
-        ? AppConstants.parseDouble(details!['actual_discount_amount'])
-        : AppConstants.parseDouble(raw['coupon_discount_amount']);
-    var cMode = _nonEmptyString(details?['deduction_mode']) ??
-        _nonEmptyString(raw['coupon_deduction_mode']);
-    if (cMode == null && cType != null) {
+    final cDiscount = raw['coupon_discount_amount'] != null
+        ? AppConstants.parseDouble(raw['coupon_discount_amount'])
+        : (details?['actual_discount_amount'] != null
+            ? AppConstants.parseDouble(details!['actual_discount_amount'])
+            : parsedCoupons.fold<double>(0.0, (s, c) => s + c.actualDiscountAmount));
+    var cMode = _nonEmptyString(raw['coupon_deduction_mode']) ??
+        _nonEmptyString(details?['deduction_mode']);
+    if (cMode == null && parsedCoupons.isNotEmpty) {
+      final hasB = parsedCoupons.any((c) => c.isBeforeGst);
+      final hasA = parsedCoupons.any((c) => c.isAfterGst);
+      cMode = (hasB && hasA) ? 'mixed' : (hasB ? 'before_gst' : 'after_gst');
+    } else if (cMode == null && cType != null) {
       final lower = cType.toLowerCase();
       cMode = (lower == 'voucher' ||
               lower == 'promo code' ||
@@ -466,6 +695,12 @@ class ReceiptOrder {
           ? 'after_gst'
           : 'before_gst';
     }
+    final cBeforeOverride = raw['coupon_before_gst_amount'] != null
+        ? AppConstants.parseDouble(raw['coupon_before_gst_amount'])
+        : null;
+    final cAfterOverride = raw['coupon_after_gst_amount'] != null
+        ? AppConstants.parseDouble(raw['coupon_after_gst_amount'])
+        : null;
     final cAppliedAt = _nonEmptyString(details?['applied_at']) ??
         _nonEmptyString(raw['applied_at']);
 
@@ -554,6 +789,9 @@ class ReceiptOrder {
       couponDiscount: cDiscount,
       couponDeductionMode: cMode,
       couponAppliedAt: cAppliedAt,
+      coupons: parsedCoupons,
+      couponBeforeGstDiscountOverride: cBeforeOverride,
+      couponAfterGstDiscountOverride: cAfterOverride,
     );
   }
 }
