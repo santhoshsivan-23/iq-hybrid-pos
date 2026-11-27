@@ -555,6 +555,9 @@
 
     // Financial breakdown
     var taxLabel = taxPct > 0 ? ('Tax / GST (' + taxPct + '%)') : 'Tax / GST';
+    var origTaxBk = Array.isArray(order.original_tax_breakdown) && order.original_tax_breakdown.length > 0
+      ? order.original_tax_breakdown
+      : (Array.isArray(order.tax_breakdown) ? order.tax_breakdown : []);
     var breakdownHtml =
       '<div class="drawer-breakdown-card">' +
         '<div class="breakdown-row">' +
@@ -578,7 +581,19 @@
         '</div>';
     }
 
-    if (taxAmount > 0) {
+    var hasDetailedOrigTax = origTaxBk.length > 0 && (origTaxBk.length > 1 || origTaxBk.some(function (t) { return !t.is_default; }));
+    if (hasDetailedOrigTax) {
+      origTaxBk.forEach(function (t) {
+        var tAmt = parseFloat(t.tax_amount) || 0;
+        var tPct = parseFloat(t.percentage);
+        var label = (t.name || 'Tax') + (isFinite(tPct) && tPct > 0 ? ' (' + parseFloat(tPct.toFixed(4)) + '%)' : '');
+        breakdownHtml +=
+          '<div class="breakdown-row">' +
+            '<span>' + escapeHtml(label) + '</span>' +
+            '<span class="val">+ ' + formatMoney(tAmt) + '</span>' +
+          '</div>';
+      });
+    } else if (taxAmount > 0) {
       breakdownHtml +=
         '<div class="breakdown-row">' +
           '<span>' + escapeHtml(taxLabel) + '</span>' +
@@ -616,12 +631,24 @@
     // Remaining Summary After Refund (if partial refund)
     if (order.remaining_summary && totalRefunded > 0) {
       var rem = order.remaining_summary;
+      var remTaxBk = Array.isArray(order.remaining_tax_breakdown) ? order.remaining_tax_breakdown : [];
+      var hasDetailedRemTax = remTaxBk.length > 0 && (remTaxBk.length > 1 || remTaxBk.some(function (t) { return !t.is_default; }));
+      var remTaxHtml = '';
+      if (hasDetailedRemTax) {
+        remTaxBk.forEach(function (t) {
+          var tPct = parseFloat(t.percentage);
+          var label = 'Rem. ' + (t.name || 'Tax') + (isFinite(tPct) && tPct > 0 ? ' (' + parseFloat(tPct.toFixed(4)) + '%)' : '');
+          remTaxHtml += '<div class="breakdown-row" style="font-size:12px;"><span>' + escapeHtml(label) + '</span><span class="val">+ ' + formatMoney(t.tax_amount) + '</span></div>';
+        });
+      } else if (rem.tax_amount > 0) {
+        remTaxHtml = '<div class="breakdown-row" style="font-size:12px;"><span>Rem. Tax</span><span class="val">+ ' + formatMoney(rem.tax_amount) + '</span></div>';
+      }
       breakdownHtml +=
         '<div class="remaining-summary-box">' +
           '<div class="title">Remaining Order Summary After Refund</div>' +
           '<div class="breakdown-row" style="font-size:12px;"><span>Rem. Subtotal</span><span class="val">' + formatMoney(rem.subtotal) + '</span></div>' +
           (rem.discount_amount > 0 ? '<div class="breakdown-row discount-row" style="font-size:12px;"><span>Rem. Discount</span><span class="val">- ' + formatMoney(rem.discount_amount) + '</span></div>' : '') +
-          (rem.tax_amount > 0 ? '<div class="breakdown-row" style="font-size:12px;"><span>Rem. Tax</span><span class="val">+ ' + formatMoney(rem.tax_amount) + '</span></div>' : '') +
+          remTaxHtml +
           '<div class="breakdown-row" style="font-size:13px; font-weight:700; color:var(--text); margin-top:3px; padding-top:4px; border-top:1px dashed #cbd5e1;"><span>Rem. Final Total</span><span class="val" style="color:#166534;">' + formatMoney(rem.final_total) + '</span></div>' +
         '</div>';
     }
@@ -639,6 +666,12 @@
         var rfDate = formatDateTime(rf.created_at);
         var rfMethod = rf.refund_payment_method || 'Cash';
 
+        var rfTaxBk = Array.isArray(rf.refund_tax_breakdown) ? rf.refund_tax_breakdown : [];
+        var rfTaxStr = rfTaxBk.filter(function (t) { return (parseFloat(t.tax_amount) || 0) > 0; }).map(function (t) {
+          var p = parseFloat(t.percentage);
+          return escapeHtml(t.name || 'Tax') + (isFinite(p) && p > 0 ? ' (' + parseFloat(p.toFixed(4)) + '%)' : '') + ': -' + formatMoney(t.tax_amount);
+        }).join(' · ');
+
         return (
           '<div class="drawer-refund-item">' +
             '<div class="drawer-refund-item-head">' +
@@ -646,6 +679,7 @@
               '<span style="color:#b45309;">- ' + formatMoney(rfAmt) + '</span>' +
             '</div>' +
             '<div style="color:var(--text); margin-bottom:2px;">Reason: ' + escapeHtml(rfReason) + '</div>' +
+            (rfTaxStr ? '<div style="font-size:11px; color:#0284c7; margin-bottom:3px;">Tax Refunded: ' + rfTaxStr + '</div>' : '') +
             '<div style="display:flex; justify-content:space-between; font-size:11px; color:var(--text-med);">' +
               '<span>Method: ' + escapeHtml(rfMethod) + '</span>' +
               '<span>' + escapeHtml(rfDate) + '</span>' +
@@ -848,12 +882,25 @@
     elements.refundItemsTbody.innerHTML = html;
   }
 
+  function getSelectedRefundItemsList() {
+    var out = [];
+    var qtyMap = refundState.refundQuantities || {};
+    Object.keys(qtyMap).forEach(function (itemIdStr) {
+      var q = parseInt(qtyMap[itemIdStr], 10) || 0;
+      if (q > 0) {
+        out.push({ order_item_id: parseInt(itemIdStr, 10), refund_qty: q });
+      }
+    });
+    return out;
+  }
+
   function recalcAndRenderSummary() {
     if (!refundState.order || !window.RefundCalculator) return;
 
     var curSub = getSelectedRefundSubtotal();
     var allRefunded = isFinishingAllItems();
-    var snap = window.RefundCalculator.computeSnapshot(refundState.order, curSub, allRefunded);
+    var selectedRefundItems = getSelectedRefundItemsList();
+    var snap = window.RefundCalculator.computeSnapshot(refundState.order, curSub, allRefunded, selectedRefundItems);
 
     var orig = snap.original;
     var red = snap.currentReduction;
@@ -865,6 +912,11 @@
     var hasDiscount = (orig.discountAmount || 0) > 0;
     var taxPct = snap.taxPercentage;
     var taxLabel = taxPct > 0 ? ('Tax (' + (taxPct % 1 === 0 ? taxPct.toFixed(0) : taxPct.toFixed(1)) + '%)') : 'Tax';
+
+    var origTaxBk = Array.isArray(snap.originalTaxBreakdown) ? snap.originalTaxBreakdown : [];
+    var redTaxBk = Array.isArray(snap.currentReductionTaxBreakdown) ? snap.currentReductionTaxBreakdown : [];
+    var remTaxBk = Array.isArray(snap.newRemainingTaxBreakdown) ? snap.newRemainingTaxBreakdown : [];
+    var hasDetailedTax = origTaxBk.length > 0 && (origTaxBk.length > 1 || origTaxBk.some(function (t) { return !t.is_default; }));
 
     var couponType = (refundState.order.coupon_type ||
       (refundState.order.coupon_details && refundState.order.coupon_details.coupon_type) ||
@@ -917,7 +969,16 @@
       html += rowHtml('Taxable Subtotal', orig.taxableSubtotal, red.taxableSubtotal, rem.taxableSubtotal);
     }
 
-    if (orig.taxAmount > 0 || red.taxAmount > 0 || taxPct > 0) {
+    if (hasDetailedTax) {
+      origTaxBk.forEach(function (tOrig, idx) {
+        var oVal = parseFloat(tOrig.tax_amount) || 0;
+        var rVal = redTaxBk[idx] ? (parseFloat(redTaxBk[idx].tax_amount) || 0) : 0;
+        var remVal = remTaxBk[idx] ? (parseFloat(remTaxBk[idx].tax_amount) || 0) : 0;
+        var tPctNum = parseFloat(tOrig.percentage);
+        var label = (tOrig.name || 'Tax') + (isFinite(tPctNum) && tPctNum > 0 ? ' (' + parseFloat(tPctNum.toFixed(4)) + '%)' : '');
+        html += rowHtml(label, oVal, rVal, remVal);
+      });
+    } else if (orig.taxAmount > 0 || red.taxAmount > 0 || taxPct > 0) {
       html += rowHtml(taxLabel, orig.taxAmount, red.taxAmount, rem.taxAmount);
     }
 

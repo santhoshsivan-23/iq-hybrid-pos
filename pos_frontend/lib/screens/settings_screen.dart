@@ -9,6 +9,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/floor_table_model.dart';
 import '../models/business_module_config.dart';
+import '../models/tax_model.dart';
 import '../services/business_module_service.dart';
 import '../services/floor_table_service.dart';
 import '../services/image_sync_service.dart';
@@ -157,6 +158,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _isSyncingSettings = false;
   DateTime? _lastSyncedSettingsAt;
   double? _syncedTax;
+  int? _syncedTaxCount;
+  int? _syncedTaxGroupCount;
+  TaxGroupModel? _syncedActiveTaxGroup;
   int? _syncedFloorCount;
   int? _syncedTableCount;
   int? _syncedPaymentMethodCount;
@@ -300,6 +304,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final svc = SettingsService.instance;
     final lastAt = await svc.getLastSyncedSettingsAt();
     final tax = await svc.getLocalTax();
+    final taxes = await svc.getLocalTaxes(forceReload: true);
+    final taxGroups = await svc.getLocalTaxGroups(forceReload: true);
+    final activeTaxGroup = await svc.getLocalActiveTaxGroup(forceReload: true);
     final hasFloors = await svc.hasSyncedFloors();
     final floors = await svc.getLocalFloors();
     final hasTables = await svc.hasSyncedTables();
@@ -314,6 +321,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {
       _lastSyncedSettingsAt = lastAt;
       _syncedTax = lastAt != null ? tax : null;
+      _syncedTaxCount = lastAt != null ? taxes.length : null;
+      _syncedTaxGroupCount = lastAt != null ? taxGroups.length : null;
+      _syncedActiveTaxGroup = lastAt != null ? activeTaxGroup : null;
       _syncedFloorCount = lastAt != null && (hasFloors || floors.isNotEmpty)
           ? floors.length
           : null;
@@ -345,6 +355,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _lastSyncedSettingsAt = DateTime.now();
         _syncedTax = res['tax'] as double?;
         _syncedFloorCount = res['floorCount'] as int?;
+        _syncedTaxCount = res['taxCount'] as int?;
+        _syncedTaxGroupCount = res['taxGroupCount'] as int?;
+        _syncedActiveTaxGroup = res['activeTaxGroup'] as TaxGroupModel?;
         _syncedTableCount = res['tableCount'] as int?;
         _syncedPaymentMethodCount = res['paymentMethodCount'] as int?;
         _syncedLanPrinterCount = res['lanPrinterCount'] as int?;
@@ -2220,7 +2233,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 icon: Icons.receipt_long_rounded,
                 label: 'Taxes',
                 value: _syncedTax != null
-                    ? '${_syncedTax!.toStringAsFixed(1)}%'
+                    ? (_syncedActiveTaxGroup != null
+                        ? '${_syncedActiveTaxGroup!.name} (${formatTaxPercentLabel(_syncedActiveTaxGroup!.totalPercentage)}%) · ${_syncedTaxCount ?? 0} tax${(_syncedTaxCount ?? 0) == 1 ? '' : 'es'}'
+                        : (_syncedTaxGroupCount != null && _syncedTaxGroupCount! > 0
+                            ? '${_syncedTax!.toStringAsFixed(1)}% fallback · ${_syncedTaxCount ?? 0} tax${(_syncedTaxCount ?? 0) == 1 ? '' : 'es'}, $_syncedTaxGroupCount group${_syncedTaxGroupCount == 1 ? '' : 's'}'
+                            : (_syncedTaxCount != null && _syncedTaxCount! > 0
+                                ? '${_syncedTax!.toStringAsFixed(1)}% · $_syncedTaxCount tax${_syncedTaxCount == 1 ? '' : 'es'}'
+                                : '${_syncedTax!.toStringAsFixed(1)}%')))
                     : '\u2014',
                 synced: _syncedTax != null,
               ),
@@ -4037,12 +4056,50 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return _configCard(
       icon: Icons.percent_rounded,
       title: 'Tax Percentage Settings',
-      subtitle: 'Set default tax percentage applied during checkout.',
+      subtitle:
+          'Fallback default tax percentage applied when no Active Tax Group is selected in Business Settings.',
       child: _isLoadingTax
           ? _cardLoader()
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (_syncedActiveTaxGroup != null) ...[
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppConstants.posGreenLight,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: AppConstants.posGreen.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.check_circle_rounded,
+                          size: 18,
+                          color: AppConstants.posGreenDark,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Active Cart Tax Group: ${_syncedActiveTaxGroup!.name} (${formatTaxPercentLabel(_syncedActiveTaxGroup!.totalPercentage)}% · ${_syncedActiveTaxGroup!.taxes.map((t) => '${t.name} ${formatTaxPercentLabel(t.percentage)}%').join(' + ')})',
+                            style: GoogleFonts.inter(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: AppConstants.posGreenDark,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 Wrap(
                   spacing: 10,
                   runSpacing: 10,

@@ -8,6 +8,176 @@ function round2(num) {
   return Math.round((Number(num || 0) + Number.EPSILON) * 100) / 100;
 }
 
+function roundPct(n) {
+  const num = Number(n) || 0;
+  return Math.round((num + Number.EPSILON) * 10000) / 10000;
+}
+
+/**
+ * Deterministic largest-remainder allocator in integer paise so
+ * sum(allocations) === round2(targetAmount) with zero penny drift.
+ */
+function allocateProportionalPaise(targetAmount, weights = []) {
+  const n = weights.length;
+  if (n === 0) return [];
+  const targetPaise = Math.max(0, Math.round(round2(targetAmount) * 100));
+  if (targetPaise === 0) return new Array(n).fill(0);
+
+  const weightPaise = weights.map((w) => Math.max(0, Math.round(round2(w) * 100)));
+  const totalWeight = weightPaise.reduce((s, v) => s + v, 0);
+  if (totalWeight <= 0) {
+    const base = Math.trunc(targetPaise / n);
+    const rem = targetPaise % n;
+    return weights.map((_, idx) => round2((base + (idx < rem ? 1 : 0)) / 100));
+  }
+
+  const floors = new Array(n);
+  const remainders = new Array(n);
+  let used = 0;
+  for (let i = 0; i < n; i++) {
+    const prod = targetPaise * weightPaise[i];
+    const fl = Math.trunc(prod / totalWeight);
+    floors[i] = fl;
+    remainders[i] = prod % totalWeight;
+    used += fl;
+  }
+
+  const leftover = targetPaise - used;
+  if (leftover > 0) {
+    const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => {
+      if (remainders[b] !== remainders[a]) return remainders[b] - remainders[a];
+      return a - b;
+    });
+    for (let k = 0; k < leftover && k < n; k++) {
+      floors[order[k]] += 1;
+    }
+  }
+
+  return floors.map((p) => round2(p / 100));
+}
+
+function computeMultiTaxBreakdown({
+  items = null,
+  taxableSubtotal = 0,
+  fallbackTaxPercentage = 0,
+  taxGroup = null,
+}) {
+  const tSub = round2(Math.max(0, Number(taxableSubtotal) || 0));
+  const tPct = roundPct(Math.max(0, Number(fallbackTaxPercentage) || 0));
+
+  const rawGroupTaxes =
+    taxGroup && Array.isArray(taxGroup.taxes) && taxGroup.taxes.length > 0
+      ? taxGroup.taxes
+      : null;
+
+  const groupIdRaw = taxGroup?.id ?? taxGroup?.tax_group_id ?? null;
+  const parsedGid =
+    groupIdRaw !== null && groupIdRaw !== undefined && String(groupIdRaw).trim() !== ''
+      ? parseInt(groupIdRaw, 10)
+      : null;
+  const activeTaxGroupId = Number.isFinite(parsedGid) && parsedGid > 0 ? parsedGid : null;
+  const activeTaxGroupName =
+    rawGroupTaxes && taxGroup?.name ? String(taxGroup.name).trim() || null : null;
+
+  const compList = [];
+  if (rawGroupTaxes) {
+    const seen = new Set();
+    for (const rawTax of rawGroupTaxes) {
+      if (!rawTax) continue;
+      if (String(rawTax.status || 'Active').trim().toLowerCase() === 'inactive') continue;
+      const pct = roundPct(Math.max(0, Number(rawTax.percentage) || 0));
+      const rawTid = rawTax.tax_id ?? rawTax.id;
+      const taxId =
+        rawTid !== undefined && rawTid !== null && String(rawTid).trim() !== '' && Number(rawTid) > 0
+          ? parseInt(rawTid, 10)
+          : null;
+      const taxName = String(rawTax.name || 'Tax').trim() || 'Tax';
+      const compKey = taxId !== null ? `id:${taxId}` : `custom:${taxName.toLowerCase()}:${pct}`;
+      if (seen.has(compKey)) continue;
+      seen.add(compKey);
+      compList.push({
+        tax_id: taxId,
+        name: taxName,
+        percentage: pct,
+        is_default: Boolean(rawTax.is_default),
+      });
+    }
+  } else if (tPct > 0) {
+    compList.push({
+      tax_id: null,
+      name: 'Tax',
+      percentage: tPct,
+      is_default: true,
+    });
+  }
+
+  let totalTaxPaise = 0;
+  const taxBreakdown = [];
+  for (const comp of compList) {
+    const compTaxAmount = round2(tSub * (comp.percentage / 100));
+    totalTaxPaise += Math.round(compTaxAmount * 100);
+    taxBreakdown.push({
+      tax_id: comp.tax_id,
+      name: comp.name,
+      percentage: comp.percentage,
+      taxable_amount: tSub,
+      tax_amount: compTaxAmount,
+      ...(comp.is_default ? { is_default: true } : {}),
+    });
+  }
+
+  const totalTax = round2(totalTaxPaise / 100);
+  const effectiveTaxPercentage = rawGroupTaxes
+    ? roundPct(compList.reduce((s, c) => s + c.percentage, 0))
+    : tPct;
+
+  let itemBreakdowns = [];
+  if (Array.isArray(items) && items.length > 0) {
+    const lineTotals = items.map((it) => {
+      const qty = Number(it?.quantity ?? 1);
+      const price = Number(it?.price ?? it?.unit_price ?? 0);
+      const explicit = it?.line_subtotal ?? it?.subtotal ?? it?.total;
+      const val = explicit !== undefined && explicit !== null ? Number(explicit) : qty * price;
+      return round2(Math.max(0, Number.isFinite(val) ? val : 0));
+    });
+    const itemTaxables = allocateProportionalPaise(tSub, lineTotals);
+    const perItemTaxes = Array.from({ length: items.length }, () => []);
+
+    for (const tb of taxBreakdown) {
+      const allocatedPerItem = allocateProportionalPaise(tb.tax_amount, itemTaxables);
+      for (let i = 0; i < items.length; i++) {
+        perItemTaxes[i].push({
+          tax_id: tb.tax_id,
+          name: tb.name,
+          percentage: tb.percentage,
+          taxable_amount: itemTaxables[i],
+          tax_amount: allocatedPerItem[i],
+          ...(tb.is_default ? { is_default: true } : {}),
+        });
+      }
+    }
+
+    itemBreakdowns = items.map((_, idx) => {
+      const taxes = perItemTaxes[idx];
+      const totalItemTax = round2(taxes.reduce((s, t) => s + (Number(t.tax_amount) || 0), 0));
+      return {
+        taxable_amount: itemTaxables[idx],
+        total_tax_amount: totalItemTax,
+        taxes,
+      };
+    });
+  }
+
+  return {
+    taxAmount: totalTax,
+    taxBreakdown,
+    itemBreakdowns,
+    effectiveTaxPercentage,
+    taxGroupId: activeTaxGroupId,
+    taxGroupName: activeTaxGroupName,
+  };
+}
+
 function normalizeCouponCode(code) {
   return String(code ?? '').trim().toUpperCase();
 }
@@ -151,7 +321,9 @@ function computeOrderTotals({
   normalDiscountValue = 0,
   normalDiscountAmountOverride = null,
   taxPercentage = 5.0,
+  taxGroup = null,
   coupon = null,
+  items = null,
 }) {
   const s = round2(Math.max(0, subtotal));
   const dNorm = normalDiscountAmountOverride !== null && normalDiscountAmountOverride !== undefined
@@ -162,7 +334,8 @@ function computeOrderTotals({
 
   if (!coupon) {
     const taxableSubtotal = remainingEligible;
-    const taxAmount = round2(taxableSubtotal * (tPct / 100));
+    const taxCalc = computeMultiTaxBreakdown({ items, taxableSubtotal, fallbackTaxPercentage: tPct, taxGroup });
+    const taxAmount = taxCalc.taxAmount;
     const totalIncludingGst = round2(taxableSubtotal + taxAmount);
     return {
       subtotal: s,
@@ -171,20 +344,25 @@ function computeOrderTotals({
       coupon_discount_amount: 0,
       deduction_mode: null,
       taxable_subtotal: taxableSubtotal,
-      tax_percentage: tPct,
+      tax_group_id: taxCalc.taxGroupId,
+      tax_group_name: taxCalc.taxGroupName,
+      tax_percentage: taxCalc.effectiveTaxPercentage,
       tax_amount: taxAmount,
+      tax_breakdown: taxCalc.taxBreakdown,
+      item_tax_breakdowns: taxCalc.itemBreakdowns,
       total_including_gst: totalIncludingGst,
       grand_total: totalIncludingGst,
     };
   }
 
-  const deductionMode = getDeductionMode(coupon.coupon_type);
+  const deductionMode = getDeductionMode(coupon.coupon_type ?? coupon.couponType);
   const dCoupon = computeCouponDiscountAmount(s, coupon);
 
   if (deductionMode === 'before_gst') {
     // Deduct normal discount + coupon discount BEFORE calculating GST
     const taxableSubtotal = round2(Math.max(0, s - dNorm - dCoupon));
-    const taxAmount = round2(taxableSubtotal * (tPct / 100));
+    const taxCalc = computeMultiTaxBreakdown({ items, taxableSubtotal, fallbackTaxPercentage: tPct, taxGroup });
+    const taxAmount = taxCalc.taxAmount;
     const totalIncludingGst = round2(taxableSubtotal + taxAmount);
     return {
       subtotal: s,
@@ -193,8 +371,12 @@ function computeOrderTotals({
       coupon_discount_amount: dCoupon,
       deduction_mode: deductionMode,
       taxable_subtotal: taxableSubtotal,
-      tax_percentage: tPct,
+      tax_group_id: taxCalc.taxGroupId,
+      tax_group_name: taxCalc.taxGroupName,
+      tax_percentage: taxCalc.effectiveTaxPercentage,
       tax_amount: taxAmount,
+      tax_breakdown: taxCalc.taxBreakdown,
+      item_tax_breakdowns: taxCalc.itemBreakdowns,
       total_including_gst: totalIncludingGst,
       grand_total: totalIncludingGst,
     };
@@ -202,7 +384,8 @@ function computeOrderTotals({
 
   // 'after_gst': Voucher / Promo Code -> calculate GST after normal discount, then deduct coupon
   const taxableSubtotal = remainingEligible;
-  const taxAmount = round2(taxableSubtotal * (tPct / 100));
+  const taxCalc = computeMultiTaxBreakdown({ items, taxableSubtotal, fallbackTaxPercentage: tPct, taxGroup });
+  const taxAmount = taxCalc.taxAmount;
   const totalIncludingGst = round2(taxableSubtotal + taxAmount);
   const grandTotal = round2(Math.max(0, totalIncludingGst - dCoupon));
 
@@ -213,8 +396,12 @@ function computeOrderTotals({
     coupon_discount_amount: dCoupon,
     deduction_mode: deductionMode,
     taxable_subtotal: taxableSubtotal,
-    tax_percentage: tPct,
+    tax_group_id: taxCalc.taxGroupId,
+    tax_group_name: taxCalc.taxGroupName,
+    tax_percentage: taxCalc.effectiveTaxPercentage,
     tax_amount: taxAmount,
+    tax_breakdown: taxCalc.taxBreakdown,
+    item_tax_breakdowns: taxCalc.itemBreakdowns,
     total_including_gst: totalIncludingGst,
     grand_total: grandTotal,
   };
@@ -451,6 +638,9 @@ module.exports = {
   VALID_DISCOUNT_TYPES,
   VALID_STATUSES,
   round2,
+  roundPct,
+  allocateProportionalPaise,
+  computeMultiTaxBreakdown,
   normalizeCouponCode,
   normalizeCouponType,
   normalizeDiscountType,

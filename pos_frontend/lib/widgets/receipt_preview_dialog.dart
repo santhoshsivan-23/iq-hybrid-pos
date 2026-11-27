@@ -563,12 +563,16 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                         _totalRow('Subtotal', formatCurrency(order.subtotal)),
 
                         if (taxVal > 0)
-                          _totalRow(
-                            order.taxPercentage != null && order.taxPercentage != 0
-                                ? 'Tax (${jsNumberToString(order.taxPercentage!)}%)'
-                                : 'Tax',
-                            '+ ${formatCurrency(taxVal)}',
-                          ),
+                          if (order.hasDetailedTaxBreakdown)
+                            for (final t in order.taxBreakdown)
+                              _totalRow(t.displayLabel, '+ ${formatCurrency(t.taxAmount)}')
+                          else
+                            _totalRow(
+                              order.taxPercentage != null && order.taxPercentage != 0
+                                  ? 'Tax (${jsNumberToString(order.taxPercentage!)}%)'
+                                  : 'Tax',
+                              '+ ${formatCurrency(taxVal)}',
+                            ),
 
                         if (discVal > 0)
                           _totalRow('Discount', '− ${formatCurrency(discVal)}'),
@@ -639,10 +643,17 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                               color: AppConstants.posGreenDark,
                             ),
                           if ((order.taxAmount ?? 0) > 0)
-                            _totalRow(
-                              'Rem. Tax',
-                              '+ ${formatCurrency(order.remainingSummary.taxAmount)}',
-                            ),
+                            if (order.hasDetailedTaxBreakdown)
+                              for (final t in order.effectiveRemainingTaxBreakdown)
+                                _totalRow(
+                                  'Rem. ${t.displayLabel}',
+                                  '+ ${formatCurrency(t.taxAmount)}',
+                                )
+                            else
+                              _totalRow(
+                                'Rem. Tax',
+                                '+ ${formatCurrency(order.remainingSummary.taxAmount)}',
+                              ),
                           if (order.isAfterGstCoupon && order.couponDiscount > 0)
                             _totalRow(
                               'Rem. Coupon',
@@ -815,7 +826,12 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
               formatCurrency((subVal - discVal).clamp(0.0, double.infinity)),
             ),
         ],
-        if (taxVal > 0) _totalRow(taxLabel, '+ ${formatCurrency(taxVal)}'),
+        if (taxVal > 0)
+          if (order.hasDetailedTaxBreakdown)
+            for (final t in order.taxBreakdown)
+              _totalRow(t.displayLabel, '+ ${formatCurrency(t.taxAmount)}')
+          else
+            _totalRow(taxLabel, '+ ${formatCurrency(taxVal)}'),
         if (order.subtotal != null)
           _totalRow('Total Incl. GST', formatCurrency(totalInclGst)),
         ...couponBlock,
@@ -831,7 +847,12 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
       ...couponBlock,
       if (order.subtotal != null)
         _totalRow('Taxable Subtotal', formatCurrency(taxableSubtotal)),
-      if (taxVal > 0) _totalRow(taxLabel, '+ ${formatCurrency(taxVal)}'),
+      if (taxVal > 0)
+        if (order.hasDetailedTaxBreakdown)
+          for (final t in order.taxBreakdown)
+            _totalRow(t.displayLabel, '+ ${formatCurrency(t.taxAmount)}')
+        else
+          _totalRow(taxLabel, '+ ${formatCurrency(taxVal)}'),
     ];
   }
 

@@ -194,6 +194,8 @@ export default function CartView({
   cartPayableAmt = 0,
   cartGrandTotal = 0,
   taxPercentage = 5,
+  taxGroupName = null,
+  cartTaxBreakdown = [],
   paymentMethods = [],
   selectedPaymentMethod = '',
   onSelectPaymentMethod,
@@ -219,6 +221,8 @@ export default function CartView({
   // Dedicated Recommended Products State (Fetched only inside Cart)
   const [recProducts, setRecProducts] = useState(initialRecommendedProducts || []);
   const [recEnabled, setRecEnabled] = useState(initialRecommendedProductsEnabled || false);
+  const [showTaxModal, setShowTaxModal] = useState(false);
+  const hasGroupTaxPopup = Boolean(taxGroupName && Array.isArray(cartTaxBreakdown) && cartTaxBreakdown.length > 0);
 
   // Dedicated Cart-only API call for Recommended Products (Top 5 from last 3 days)
   useEffect(() => {
@@ -852,10 +856,63 @@ export default function CartView({
                 <span>Items Subtotal</span>
                 <span>₹{cartSubtotal.toFixed(2)}</span>
               </div>
-              <div className="order-total-row">
-                <span>Tax ({taxPercentage}%)</span>
-                <span>₹{cartTaxAmt.toFixed(2)}</span>
-              </div>
+              {hasGroupTaxPopup ? (
+                <button
+                  type="button"
+                  className="order-total-row"
+                  onClick={() => setShowTaxModal(true)}
+                  style={{
+                    width: '100%',
+                    background: 'transparent',
+                    border: 'none',
+                    padding: '4px 0',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: '#059669', fontWeight: 700, textDecoration: 'underline', textUnderlineOffset: '2px' }}>
+                    <span>{taxGroupName} ({taxPercentage}%)</span>
+                    <span style={{ fontSize: '12px' }}>ⓘ</span>
+                  </span>
+                  <span>₹{cartTaxAmt.toFixed(2)}</span>
+                </button>
+              ) : (
+                <div className="order-total-row">
+                  <span>Tax ({taxPercentage}%)</span>
+                  <span>₹{cartTaxAmt.toFixed(2)}</span>
+                </div>
+              )}
+              {showTaxModal && hasGroupTaxPopup && (
+                <div
+                  className="modal-backdrop"
+                  style={{ zIndex: 1200 }}
+                  onClick={() => setShowTaxModal(false)}
+                >
+                  <div
+                    className="modal-sheet animate-fade-in"
+                    style={{ maxWidth: '380px', padding: '18px 20px', borderRadius: '16px' }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                      <strong style={{ fontSize: '15px', color: '#0f172a' }}>{taxGroupName} Breakdown</strong>
+                      <button type="button" onClick={() => setShowTaxModal(false)} style={{ background: 'none', border: 'none', fontSize: '18px', cursor: 'pointer', color: '#64748b' }}>×</button>
+                    </div>
+                    <div style={{ fontSize: '12px', color: '#64748b', marginBottom: '10px' }}>
+                      Taxable Subtotal: ₹{cartSubtotal.toFixed(2)}
+                    </div>
+                    {cartTaxBreakdown.map((t, idx) => (
+                      <div key={idx} className="order-total-row" style={{ padding: '6px 0', borderBottom: '1px dashed #e2e8f0' }}>
+                        <span>{t.name || 'Tax'}{Number(t.percentage) > 0 ? ` (${parseFloat(Number(t.percentage).toFixed(4))}%)` : ''}</span>
+                        <strong>₹{Number(t.tax_amount || 0).toFixed(2)}</strong>
+                      </div>
+                    ))}
+                    <div className="order-total-row" style={{ paddingTop: '10px', fontWeight: 800, color: '#059669' }}>
+                      <span>Total Tax ({taxPercentage}%)</span>
+                      <span>₹{cartTaxAmt.toFixed(2)}</span>
+                    </div>
+                  </div>
+                </div>
+              )}
               {hasRoundOff && (
                 <div
                   className="order-total-row"

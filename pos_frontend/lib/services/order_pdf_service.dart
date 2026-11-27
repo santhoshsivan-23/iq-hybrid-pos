@@ -459,10 +459,32 @@ class OrderPdfService {
     ].join(' | ');
 
     final taxLabel = taxPct > 0 ? 'Tax (${taxPct.toStringAsFixed(1)}%)' : 'Tax';
+    final hasDetailedTaxes =
+        receiptOrder != null && receiptOrder.hasDetailedTaxBreakdown;
 
     final List<pw.Widget> lines = [
       _buildSummaryLine('Subtotal', 'Rs. ${subtotal.toStringAsFixed(2)}'),
     ];
+
+    void appendTaxLines() {
+      if (taxAmount <= 0) return;
+      if (hasDetailedTaxes) {
+        for (final t in receiptOrder.taxBreakdown) {
+          lines.add(pw.SizedBox(height: 4));
+          lines.add(
+            _buildSummaryLine(
+              t.displayLabel,
+              '+ Rs. ${t.taxAmount.toStringAsFixed(2)}',
+            ),
+          );
+        }
+      } else {
+        lines.add(pw.SizedBox(height: 4));
+        lines.add(
+          _buildSummaryLine(taxLabel, '+ Rs. ${taxAmount.toStringAsFixed(2)}'),
+        );
+      }
+    }
 
     if (discount > 0) {
       lines.add(pw.SizedBox(height: 4));
@@ -474,10 +496,7 @@ class OrderPdfService {
     }
 
     if (!hasCoupon) {
-      if (taxAmount > 0) {
-        lines.add(pw.SizedBox(height: 4));
-        lines.add(_buildSummaryLine(taxLabel, '+ Rs. ${taxAmount.toStringAsFixed(2)}'));
-      }
+      appendTaxLines();
     } else if (!isAfterGst) {
       lines.add(pw.SizedBox(height: 4));
       lines.add(_buildSummaryLine(
@@ -501,10 +520,7 @@ class OrderPdfService {
         'Taxable Subtotal',
         'Rs. ${taxableSubtotal.toStringAsFixed(2)}',
       ));
-      if (taxAmount > 0) {
-        lines.add(pw.SizedBox(height: 4));
-        lines.add(_buildSummaryLine(taxLabel, '+ Rs. ${taxAmount.toStringAsFixed(2)}'));
-      }
+      appendTaxLines();
     } else {
       if (discount > 0) {
         final taxableAfterNorm = (subtotal - discount).clamp(0.0, double.infinity);
@@ -514,10 +530,7 @@ class OrderPdfService {
           'Rs. ${taxableAfterNorm.toStringAsFixed(2)}',
         ));
       }
-      if (taxAmount > 0) {
-        lines.add(pw.SizedBox(height: 4));
-        lines.add(_buildSummaryLine(taxLabel, '+ Rs. ${taxAmount.toStringAsFixed(2)}'));
-      }
+      appendTaxLines();
       final totalInclGst =
           ((subtotal - discount).clamp(0.0, double.infinity)) + taxAmount;
       lines.add(pw.SizedBox(height: 4));
@@ -656,11 +669,21 @@ class OrderPdfService {
                   ),
                 ],
                 if (taxAmount > 0) ...[
-                  pw.SizedBox(height: 2),
-                  _buildSummaryLine(
-                    'Rem. Tax',
-                    '+ Rs. ${receiptOrder.remainingSummary.taxAmount.toStringAsFixed(2)}',
-                  ),
+                  if (hasDetailedTaxes)
+                    for (final t in receiptOrder.effectiveRemainingTaxBreakdown) ...[
+                      pw.SizedBox(height: 2),
+                      _buildSummaryLine(
+                        'Rem. ${t.displayLabel}',
+                        '+ Rs. ${t.taxAmount.toStringAsFixed(2)}',
+                      ),
+                    ]
+                  else ...[
+                    pw.SizedBox(height: 2),
+                    _buildSummaryLine(
+                      'Rem. Tax',
+                      '+ Rs. ${receiptOrder.remainingSummary.taxAmount.toStringAsFixed(2)}',
+                    ),
+                  ],
                 ],
                 if (couponDisc > 0) ...[
                   pw.SizedBox(height: 2),

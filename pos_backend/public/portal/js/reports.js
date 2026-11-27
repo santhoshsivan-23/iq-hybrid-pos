@@ -409,6 +409,21 @@
     var zNetSales = zGross - zDiscount - zCoupons;
     var zTotalCollection = zNetSales + zGst + zRoundOff;
 
+    var zTaxBreakdown = Array.isArray(zRev.tax_breakdown) ? zRev.tax_breakdown : (Array.isArray(sum.tax_breakdown) ? sum.tax_breakdown : []);
+    var taxSubRowsHtml = '';
+    var hasDetailedTaxes = zTaxBreakdown.some(function (t) { return !t.is_default || (zTaxBreakdown.length > 1); });
+    if (hasDetailedTaxes) {
+      zTaxBreakdown.forEach(function (t) {
+        var tAmt = parseFloat(t.tax_amount) || 0;
+        if (tAmt <= 0) return;
+        var tPct = parseFloat(t.percentage);
+        var pctLabel = isFinite(tPct) && tPct > 0 ? ' (' + parseFloat(tPct.toFixed(4)) + '%)' : '';
+        taxSubRowsHtml +=
+          '<tr><td style="padding-left: 24px; color: #475569; font-size: 12.5px;">↳ ' + escapeHtml(t.name || 'Tax') + pctLabel + '</td>' +
+          '<td class="text-right" style="color: #0284c7; font-size: 12.5px;">+ ' + formatMoney(tAmt) + '</td></tr>';
+      });
+    }
+
     html +=
       '<div class="report-section-card">' +
         '<div class="report-section-head">' +
@@ -421,6 +436,7 @@
             '<tr><td>Discounts (Item &amp; Cart)</td><td class="text-right" style="color: #f43f5e;">- ' + formatMoney(zDiscount) + '</td></tr>' +
             '<tr><td>Coupons &amp; Vouchers</td><td class="text-right" style="color: #f43f5e;">- ' + formatMoney(zCoupons) + '</td></tr>' +
             '<tr><td>Tax / GST Collection</td><td class="text-right" style="color: #0284c7;">+ ' + formatMoney(zGst) + '</td></tr>' +
+            taxSubRowsHtml +
             '<tr><td>Round Off Adjustment</td><td class="text-right">' + formatMoney(zRoundOff) + '</td></tr>' +
             '<tr style="background: #f8fafc; font-weight: 700;">' +
               '<td><strong>Net Sales</strong> <span style="font-weight: 500; color: #64748b; font-size: 12px;">(Excl. GST)</span></td>' +

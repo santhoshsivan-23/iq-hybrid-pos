@@ -370,18 +370,87 @@
       <!-- TAB 1: TAX CONFIGURATION                               -->
       <!-- ══════════════════════════════════════════════════════ -->
       <div class="tab-content active" id="tab-pane-tax">
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 20px; align-items: start; margin-bottom: 24px;">
+          <!-- 1A. Individual Taxes Card -->
+          <div class="card" style="margin-bottom: 0;">
+            <div class="card-header" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+              <div>
+                <span class="card-title">Individual Taxes</span>
+                <div style="font-size: 12px; color: var(--text-med); margin-top: 2px;">Create individual tax components (e.g., CGST 2.5%, SGST 2.5%, Service Tax 5%).</div>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-add-tax">+ Add Tax</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Tax Name</th>
+                    <th>Rate (%)</th>
+                    <th>Status</th>
+                    <th style="text-align: right;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="taxes-tbody">
+                  <tr>
+                    <td colspan="4" class="table-empty">Loading taxes…</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- 1B. Tax Groups Card -->
+          <div class="card" style="margin-bottom: 0;">
+            <div class="card-header" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+              <div>
+                <span class="card-title">Tax Groups</span>
+                <div style="font-size: 12px; color: var(--text-med); margin-top: 2px;">Combine taxes into reusable groups and set one active for POS &amp; Smart Ordering carts.</div>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-add-tax-group">+ Create Tax Group</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Group Name</th>
+                    <th>Included Taxes</th>
+                    <th>Total Rate</th>
+                    <th style="text-align: right;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="tax-groups-tbody">
+                  <tr>
+                    <td colspan="4" class="table-empty">Loading tax groups…</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- 1C. Business Active Tax Group & Fallback Rate Card -->
         <div class="card" style="max-width: 680px; margin-bottom: 24px;">
           <div class="card-header">
-            <span class="card-title">Default Tax / GST Configuration</span>
+            <span class="card-title">Active Cart Tax &amp; Fallback Rate</span>
           </div>
           <div style="padding: 20px;">
             <p style="color: var(--text-med); font-size: 13.5px; margin-bottom: 18px;">
-              Set the standard tax / GST rate applied to orders across the POS Terminal and Smart Ordering.
+              Choose a <strong>Tax Group</strong> to apply to all products in POS &amp; Smart Ordering carts, or select <strong>Single Fallback Tax Rate</strong>.
             </p>
 
             <form id="tax-form">
               <div class="form-group">
-                <label for="tax-percentage-input">Tax Rate (%) *</label>
+                <label for="active-tax-group-select">Active Business / Cart Tax Group</label>
+                <select id="active-tax-group-select" class="form-control" style="max-width: 380px;">
+                  <option value="">Single Fallback Tax Rate (%)</option>
+                </select>
+                <div class="form-help">
+                  When a Tax Group is selected here, every product in the cart uses all taxes combined inside that Tax Group.
+                </div>
+              </div>
+
+              <div class="form-group" style="margin-top: 18px;">
+                <label for="tax-percentage-input">Default / Fallback Single Tax Rate (%) *</label>
                 <div style="display: flex; align-items: center; gap: 8px;">
                   <input
                     type="number"
@@ -397,7 +466,7 @@
                   <span style="font-weight: 600; color: var(--text-med); font-size: 15px;">%</span>
                 </div>
                 <div class="form-help">
-                  Example: Enter <code>5.00</code> for 5% GST/Tax. Enter <code>0.00</code> for zero tax.
+                  Used when no Active Tax Group is selected (e.g. <code>5.00</code> for 5% Tax).
                 </div>
               </div>
 
@@ -640,6 +709,85 @@
       <div class="modal-foot">
         <button class="btn btn-secondary" id="btn-cancel-modal">Cancel</button>
         <button class="btn btn-primary" id="btn-save-payment">Save Payment Type</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add / Edit Individual Tax Modal -->
+  <div class="modal-backdrop" id="tax-item-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="tax-item-modal-title">Add Tax</h3>
+        <button class="modal-close" id="btn-close-tax-modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="tax-item-form">
+          <input type="hidden" id="tax-item-id" />
+          <div class="form-group">
+            <label for="tax-item-name">Tax Name *</label>
+            <input class="form-control" type="text" id="tax-item-name" placeholder="e.g. CGST, SGST, Service Tax" required />
+          </div>
+          <div class="form-group">
+            <label for="tax-item-percentage">Percentage (%) *</label>
+            <input class="form-control" type="number" id="tax-item-percentage" step="0.01" min="0" max="100" placeholder="e.g. 2.50" required />
+          </div>
+          <div class="form-group">
+            <label for="tax-item-status">Status</label>
+            <select class="form-control" id="tax-item-status">
+              <option value="Active">Active</option>
+              <option value="Inactive">Inactive</option>
+            </select>
+          </div>
+          <div class="form-error" id="tax-item-error"></div>
+        </form>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-secondary" id="btn-cancel-tax-modal">Cancel</button>
+        <button class="btn btn-primary" id="btn-save-tax-item">Save Tax</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add / Edit Tax Group Modal -->
+  <div class="modal-backdrop" id="tax-group-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="tax-group-modal-title">Create Tax Group</h3>
+        <button class="modal-close" id="btn-close-group-modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="tax-group-form">
+          <input type="hidden" id="tax-group-id" />
+          <div class="form-group">
+            <label for="tax-group-name">Tax Group Name *</label>
+            <input class="form-control" type="text" id="tax-group-name" placeholder="e.g. Food GST 5%, Beverage Tax 18%" required />
+          </div>
+          <div class="form-group">
+            <label for="tax-group-desc">Description (Optional)</label>
+            <input class="form-control" type="text" id="tax-group-desc" placeholder="Optional notes about where this group applies" />
+          </div>
+          <div class="form-group">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+              <label style="margin: 0;">Select Taxes to Combine *</label>
+              <span id="tax-group-total-badge" class="channel-badge channel-both">Total: 0%</span>
+            </div>
+            <div id="tax-group-taxes-list" style="max-height: 210px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--surface);">
+              <div style="color: var(--text-med); font-size: 12.5px;">No taxes created yet. Add taxes first.</div>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="tax-group-status">Status</label>
+            <select class="form-control" id="tax-group-status">
+              <option value="Active">Active</option>
+              <option value="Inactive">Inactive</option>
+            </select>
+          </div>
+          <div class="form-error" id="tax-group-error"></div>
+        </form>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-secondary" id="btn-cancel-group-modal">Cancel</button>
+        <button class="btn btn-primary" id="btn-save-tax-group">Save Tax Group</button>
       </div>
     </div>
   </div>

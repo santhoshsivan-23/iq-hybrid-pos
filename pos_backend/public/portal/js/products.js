@@ -558,6 +558,9 @@
         productsState.totalPages = pagination.totalPages || 1;
 
         syncCategoryFilterDropdown(categories);
+        if (document.getElementById('product-fields') && document.getElementById('product-modal')?.classList.contains('open')) {
+          injectCategoryOptions(document.getElementById('product-fields'), draft);
+        }
 
         // Update stats
         var apiStats = result.stats || {};

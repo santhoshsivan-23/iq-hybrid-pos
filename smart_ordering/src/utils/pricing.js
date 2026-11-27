@@ -83,7 +83,10 @@ export function computeRoundOff(amount, { enabled = false, type = 'Round Up', va
  * @param {string} [config.roundOff.type='Round Up']
  * @param {number|string} [config.roundOff.value=0.05]
  */
-export function calculateCartTotals(cart = [], { taxPercentage = 5.0, roundOff = {} } = {}) {
+export function calculateCartTotals(
+  cart = [],
+  { taxPercentage = 5.0, activeTaxGroup = null, roundOff = {} } = {}
+) {
   const subtotal = round2(
     cart.reduce((sum, item) => {
       const lineTotal = item.total !== undefined
@@ -94,7 +97,46 @@ export function calculateCartTotals(cart = [], { taxPercentage = 5.0, roundOff =
   );
 
   const tPct = round2(Math.max(0, parseFloat(taxPercentage) || 0));
-  const taxAmount = round2(subtotal * (tPct / 100.0));
+  const rawGroupTaxes =
+    activeTaxGroup && Array.isArray(activeTaxGroup.taxes) && activeTaxGroup.taxes.length > 0
+      ? activeTaxGroup.taxes
+      : null;
+
+  const compList = [];
+  if (rawGroupTaxes) {
+    const seenKeys = new Set();
+    for (const rawTax of rawGroupTaxes) {
+      if (!rawTax) continue;
+      if (String(rawTax.status || 'Active').trim().toLowerCase() === 'inactive') continue;
+      const pct = Math.max(0, parseFloat(rawTax.percentage) || 0);
+      const rawTid = rawTax.tax_id ?? rawTax.id;
+      const tid = rawTid != null && Number(rawTid) > 0 ? parseInt(rawTid, 10) : null;
+      const tName = String(rawTax.name || 'Tax').trim() || 'Tax';
+      const key = tid !== null ? `id:${tid}` : `name:${tName.toLowerCase()}:${pct}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      compList.push({ tax_id: tid, name: tName, percentage: pct, is_default: false });
+    }
+  } else if (tPct > 0) {
+    compList.push({ tax_id: null, name: 'Tax', percentage: tPct, is_default: true });
+  }
+
+  let taxAmountPaise = 0;
+  const taxBreakdown = [];
+  for (const comp of compList) {
+    const compTaxAmt = cart.length === 0 ? 0.0 : round2(subtotal * (comp.percentage / 100));
+    taxAmountPaise += Math.round(compTaxAmt * 100);
+    taxBreakdown.push({
+      tax_id: comp.tax_id,
+      name: comp.name,
+      percentage: comp.percentage,
+      taxable_amount: subtotal,
+      tax_amount: compTaxAmt,
+      ...(comp.is_default ? { is_default: true } : {}),
+    });
+  }
+
+  const taxAmount = cart.length === 0 ? 0.0 : round2(taxAmountPaise / 100);
   const originalAmount = round2(subtotal + taxAmount);
 
   const ro = computeRoundOff(originalAmount, {
@@ -103,10 +145,17 @@ export function calculateCartTotals(cart = [], { taxPercentage = 5.0, roundOff =
     value: roundOff.value || 0.05,
   });
 
+  const effectiveTaxPct = rawGroupTaxes
+    ? round2(compList.reduce((s, c) => s + c.percentage, 0))
+    : tPct;
+
   return {
     subtotal,
-    taxPercentage: tPct,
+    taxGroupId: rawGroupTaxes ? (activeTaxGroup.id ?? null) : null,
+    taxGroupName: rawGroupTaxes ? (activeTaxGroup.name || null) : null,
+    taxPercentage: effectiveTaxPct,
     taxAmount,
+    taxBreakdown,
     originalAmount: ro.originalAmount,
     roundOffAmount: ro.roundOffAmount,
     payableAmount: ro.payableAmount,

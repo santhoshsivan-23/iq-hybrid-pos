@@ -6,6 +6,7 @@ import '../constants/app_constants.dart';
 import '../models/printer_settings_model.dart';
 import '../models/receipt_model.dart';
 import '../models/receipt_routing_model.dart';
+import '../models/tax_model.dart';
 import '../printing/esc_pos.dart';
 import '../utils/kitchen_delta.dart';
 import '../widgets/receipt_preview_dialog.dart';
@@ -244,6 +245,9 @@ class ReceiptService {
     final couponName = refundData['coupon_name'] as String?;
     final couponType = refundData['coupon_type'] as String?;
     final couponMode = refundData['coupon_deduction_mode'] as String?;
+    final refundTaxBreakdown = OrderTaxBreakdownItem.parseList(
+      refundData['refund_tax_breakdown'] ?? refundData['tax_breakdown'],
+    );
 
     final itemsList = refundData['items'] as List<dynamic>? ?? [];
     final receiptItems = <ReceiptItem>[];
@@ -274,6 +278,7 @@ class ReceiptService {
       discount: discount,
       taxAmount: taxAmount,
       taxPercentage: taxPct,
+      taxBreakdown: refundTaxBreakdown,
       total: total,
       createdAt: DateTime.now(),
       customerName: 'Reason: $reason',

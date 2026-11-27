@@ -185,10 +185,19 @@ export default function TakeawayOrderSuccessView({
             <span>Subtotal</span>
             <span>₹{subtotal}</span>
           </div>
-          <div className="order-total-row">
-            <span>Tax ({order.tax_percentage || 5}%)</span>
-            <span>₹{taxAmount}</span>
-          </div>
+          {Array.isArray(order.tax_breakdown) && order.tax_breakdown.length > 0 && (order.tax_breakdown.length > 1 || !order.tax_breakdown[0].is_default) ? (
+            order.tax_breakdown.map((t, idx) => (
+              <div key={idx} className="order-total-row">
+                <span>{t.name || 'Tax'}{Number(t.percentage) > 0 ? ` (${parseFloat(Number(t.percentage).toFixed(4))}%)` : ''}</span>
+                <span>₹{Number(t.tax_amount || 0).toFixed(2)}</span>
+              </div>
+            ))
+          ) : (
+            <div className="order-total-row">
+              <span>Tax ({order.tax_percentage || 5}%)</span>
+              <span>₹{taxAmount}</span>
+            </div>
+          )}
           {roundOffAmount !== 0 && (
             <div className="order-total-row" style={{ color: roundOffAmount > 0 ? '#10b981' : '#ef4444' }}>
               <span>Round-Off</span>

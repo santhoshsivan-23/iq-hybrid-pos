@@ -12,6 +12,7 @@ const {
   getDeductionMode,
 } = require('../utils/couponValidator');
 const { computeOrderRefundSnapshot } = require('../utils/refundCalculator');
+const { getBusinessTaxConfig, parseJsonField } = require('../utils/taxHelper');
 const { computeRoundOff, getBusinessRoundOffSettings } = require('../utils/roundOffCalculator');
 const { getPendingSyncForTerminal, parseTerminalId } = require('../utils/productSyncTracker');
 const {
@@ -28,11 +29,30 @@ const {
 function attachRefundSummaries(orders) {
   if (!Array.isArray(orders)) return;
   for (const ord of orders) {
+    if (ord.tax_breakdown !== undefined) {
+      ord.tax_breakdown = parseJsonField(ord.tax_breakdown, null);
+    }
+    if (ord.refunded_tax_breakdown !== undefined) {
+      ord.refunded_tax_breakdown = parseJsonField(ord.refunded_tax_breakdown, null);
+    }
+    if (Array.isArray(ord.items)) {
+      for (const it of ord.items) {
+        if (it && it.tax_breakdown !== undefined) {
+          it.tax_breakdown = parseJsonField(it.tax_breakdown, null);
+        }
+        if (it && it.refunded_tax_breakdown !== undefined) {
+          it.refunded_tax_breakdown = parseJsonField(it.refunded_tax_breakdown, null);
+        }
+      }
+    }
     const snap = computeOrderRefundSnapshot(ord, { currentRefundSubtotal: 0 });
     ord.original_summary = snap.original;
     ord.remaining_summary = snap.previous_remaining;
     ord.refunded_summary = snap.already_refunded;
     ord.remaining_refundable_amount = snap.previous_remaining.final_total;
+    ord.original_tax_breakdown = snap.original_tax_breakdown || [];
+    ord.remaining_tax_breakdown = snap.previous_remaining_tax_breakdown || [];
+    ord.refunded_tax_breakdown_summary = snap.already_refunded_tax_breakdown || [];
   }
 }
 
@@ -1087,18 +1107,38 @@ async function createOrder(req, res) {
       appliedCoupon = validation.coupon;
     }
 
+    // Resolve business/cart-level Tax Group (or fallback default tax rate when none is active).
+    const hasExplicitTaxGroup = Object.prototype.hasOwnProperty.call(req.body || {}, 'tax_group_id');
+    const bizTaxCfg = await getBusinessTaxConfig(conn, businessId, {
+      overrideTaxGroupId: hasExplicitTaxGroup ? req.body.tax_group_id : undefined,
+    });
+    const effectiveFallbackTaxPct =
+      req.body?.tax_percentage !== undefined && req.body?.tax_percentage !== null
+        ? taxPct
+        : bizTaxCfg.fallbackTaxPercentage;
+
     const totals = computeOrderTotals({
       subtotal: serverSubtotal,
       normalDiscountType: discountTypeVal,
       normalDiscountValue: discountVal,
       normalDiscountAmountOverride: normalDiscountAmt,
-      taxPercentage: taxPct,
+      taxPercentage: effectiveFallbackTaxPct,
+      taxGroup: bizTaxCfg.activeTaxGroup,
       coupon: appliedCoupon,
+      items: normalizedItems,
     });
 
     const subtotalVal = totals.subtotal;
     const discountAmt = totals.normal_discount_amount;
+    const orderTaxGroupId = totals.tax_group_id ?? null;
+    const orderTaxGroupName = totals.tax_group_name ?? null;
+    const effectiveTaxPctVal = totals.tax_percentage;
     const taxAmt = totals.tax_amount;
+    const taxBreakdownJson =
+      Array.isArray(totals.tax_breakdown) && totals.tax_breakdown.length > 0
+        ? JSON.stringify(totals.tax_breakdown)
+        : null;
+    const itemTaxBreakdowns = Array.isArray(totals.item_tax_breakdowns) ? totals.item_tax_breakdowns : [];
     const totalVal = totals.grand_total;
     const couponDiscountAmt = totals.coupon_discount_amount;
     const couponDeductionMode = totals.deduction_mode;
@@ -1171,7 +1211,7 @@ async function createOrder(req, res) {
         await conn.execute(
           `UPDATE orders SET
             subtotal = ?, discount_type = ?, discount_value = ?, discount_amount = ?,
-            tax_percentage = ?, tax_amount = ?, grand_total = ?,
+            tax_group_id = ?, tax_group_name = ?, tax_percentage = ?, tax_amount = ?, tax_breakdown = ?, grand_total = ?,
             original_amount = ?, round_off_amount = ?, payable_amount = ?,
             applied_coupon_id = ?, applied_coupon_code = ?,
             coupon_discount_amount = ?, coupon_deduction_mode = ?,
@@ -1186,7 +1226,7 @@ async function createOrder(req, res) {
            WHERE id = ?`,
           [
             subtotalVal, discountTypeVal, discountVal, discountAmt,
-            taxPct, taxAmt, finalGrandTotalVal,
+            orderTaxGroupId, orderTaxGroupName, effectiveTaxPctVal, taxAmt, taxBreakdownJson, finalGrandTotalVal,
             originalAmountVal, roundOffAmountVal, payableAmountVal,
             appliedCouponId, appliedCouponCode, couponDiscountAmt, couponDeductionMode,
             paxVal, paxVal,
@@ -1216,13 +1256,13 @@ async function createOrder(req, res) {
       const [result] = await conn.execute(
         `INSERT INTO orders
           (order_number, business_id, subtotal, discount_type, discount_value, discount_amount,
-           tax_percentage, tax_amount, grand_total, original_amount, round_off_amount, payable_amount,
+           tax_group_id, tax_group_name, tax_percentage, tax_amount, tax_breakdown, grand_total, original_amount, round_off_amount, payable_amount,
            applied_coupon_id, applied_coupon_code, coupon_discount_amount, coupon_deduction_mode,
            payment_status, order_status,
            floor_id, floor_name, table_id, table_name, pax, order_type,
            customer_id, payment_method, split_payments,
            terminal_id, terminal_name, terminal_type, user_id, username, cash_shift_id, order_source)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           finalOrderNum,
           businessId,
@@ -1230,8 +1270,11 @@ async function createOrder(req, res) {
           discountTypeVal,
           discountVal,
           discountAmt,
-          taxPct,
+          orderTaxGroupId,
+          orderTaxGroupName,
+          effectiveTaxPctVal,
           taxAmt,
+          taxBreakdownJson,
           finalGrandTotalVal,
           originalAmountVal,
           roundOffAmountVal,
@@ -1263,11 +1306,23 @@ async function createOrder(req, res) {
     }
 
     // Insert order items
-    for (const item of normalizedItems) {
+    for (let idx = 0; idx < normalizedItems.length; idx++) {
+      const item = normalizedItems[idx];
+      const itemSnap = itemTaxBreakdowns[idx] || null;
+      const itemTaxJson = itemSnap ? JSON.stringify(itemSnap) : null;
+      item.tax_breakdown = itemSnap;
       await conn.execute(
-        `INSERT INTO order_items (order_id, product_id, product_name, quantity, price, total)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-        [orderId, item.product_id, item.product_name, item.quantity, item.price, item.total]
+        `INSERT INTO order_items (order_id, product_id, product_name, quantity, price, total, tax_breakdown)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          orderId,
+          item.product_id,
+          item.product_name,
+          item.quantity,
+          item.price,
+          item.total,
+          itemTaxJson,
+        ]
       );
     }
 
@@ -1522,8 +1577,11 @@ async function createOrder(req, res) {
       coupon_discount_amount: couponDiscountAmt,
       coupon_deduction_mode: couponDeductionMode,
       coupon_details: couponDetails,
-      tax_percentage: taxPct,
+      tax_group_id: orderTaxGroupId,
+      tax_group_name: orderTaxGroupName,
+      tax_percentage: effectiveTaxPctVal,
       tax_amount: taxAmt,
+      tax_breakdown: totals.tax_breakdown || [],
       grand_total: finalGrandTotalVal,
       original_amount: originalAmountVal,
       round_off_amount: roundOffAmountVal,
@@ -1554,8 +1612,11 @@ async function createOrder(req, res) {
         coupon_discount_amount: couponDiscountAmt,
         coupon_deduction_mode: couponDeductionMode,
         coupon_details: couponDetails,
-        tax_percentage: taxPct,
+        tax_group_id: orderTaxGroupId,
+        tax_group_name: orderTaxGroupName,
+        tax_percentage: effectiveTaxPctVal,
         tax_amount: taxAmt,
+        tax_breakdown: totals.tax_breakdown || [],
         grand_total: finalGrandTotalVal,
         original_amount: originalAmountVal,
         round_off_amount: roundOffAmountVal,
@@ -2128,9 +2189,16 @@ async function updateOrderStatus(req, res) {
 
     if (!wasCompleted && order_status !== 'Cancelled') {
       const [orderItemRows] = await conn.execute(
-        'SELECT id, quantity, price, total FROM order_items WHERE order_id = ? ORDER BY id ASC',
+        'SELECT id, product_id, quantity, price, total, tax_breakdown FROM order_items WHERE order_id = ? ORDER BY id ASC',
         [orderIdNum]
       );
+      const itemCalcInputs = orderItemRows.map((oi) => ({
+        id: oi.id,
+        product_id: oi.product_id,
+        quantity: oi.quantity,
+        price: oi.price,
+        total: oi.total,
+      }));
 
       const hasItems = orderItemRows.length > 0;
       const effectiveSubtotal = hasItems
@@ -2200,18 +2268,50 @@ async function updateOrderStatus(req, res) {
       const shouldRecalculateTotals =
         hasItems || hasDiscountOverride || hasCouponInBody || removeCouponFlag || appliedCoupon !== null;
 
+      let nextTaxGroupId = orderRow.tax_group_id ?? null;
+      let nextTaxGroupName = orderRow.tax_group_name ?? null;
+      let nextTaxPercentage = orderRow.tax_percentage != null ? round2(orderRow.tax_percentage) : 5.0;
+      let nextTaxBreakdownJson = orderRow.tax_breakdown
+        ? (typeof orderRow.tax_breakdown === 'string' ? orderRow.tax_breakdown : JSON.stringify(orderRow.tax_breakdown))
+        : null;
+      let nextItemTaxBreakdowns = null;
+
       if (shouldRecalculateTotals) {
+        const updateBizTaxCfg = await getBusinessTaxConfig(conn, orderBusinessId, {
+          overrideTaxGroupId: orderRow.tax_group_id != null ? orderRow.tax_group_id : undefined,
+        });
+        let taxGroupForCalc = updateBizTaxCfg.activeTaxGroup;
+        if (!taxGroupForCalc && orderRow.tax_group_id != null) {
+          const prevBreakdown = parseJsonField(orderRow.tax_breakdown, []);
+          if (Array.isArray(prevBreakdown) && prevBreakdown.length > 0) {
+            taxGroupForCalc = {
+              id: orderRow.tax_group_id,
+              name: orderRow.tax_group_name || 'Tax Group',
+              taxes: prevBreakdown,
+            };
+          }
+        }
         const totals = computeOrderTotals({
           subtotal: effectiveSubtotal,
           normalDiscountType: nextDiscountType,
           normalDiscountValue: nextDiscountValue,
           normalDiscountAmountOverride: nextDiscountAmount,
           taxPercentage: nextTaxPct,
+          taxGroup: taxGroupForCalc,
           coupon: appliedCoupon,
+          items: hasItems ? itemCalcInputs : null,
         });
         nextSubtotal = totals.subtotal;
         nextDiscountAmount = totals.normal_discount_amount;
+        nextTaxGroupId = totals.tax_group_id ?? null;
+        nextTaxGroupName = totals.tax_group_name ?? null;
+        nextTaxPercentage = totals.tax_percentage;
         nextTaxAmount = totals.tax_amount;
+        nextTaxBreakdownJson =
+          Array.isArray(totals.tax_breakdown) && totals.tax_breakdown.length > 0
+            ? JSON.stringify(totals.tax_breakdown)
+            : null;
+        nextItemTaxBreakdowns = Array.isArray(totals.item_tax_breakdowns) ? totals.item_tax_breakdowns : null;
         nextGrandTotal = totals.grand_total;
         nextCouponDiscountAmount = totals.coupon_discount_amount;
         nextCouponDeductionMode = totals.deduction_mode;
@@ -2334,7 +2434,11 @@ async function updateOrderStatus(req, res) {
               discount_type = ?,
               discount_value = ?,
               discount_amount = ?,
+              tax_group_id = ?,
+              tax_group_name = ?,
+              tax_percentage = ?,
               tax_amount = ?,
+              tax_breakdown = ?,
               grand_total = ?,
               original_amount = ?,
               round_off_amount = ?,
@@ -2359,7 +2463,11 @@ async function updateOrderStatus(req, res) {
         nextDiscountType,
         nextDiscountValue,
         nextDiscountAmount,
+        typeof nextTaxGroupId !== 'undefined' ? nextTaxGroupId : (orderRow.tax_group_id ?? null),
+        typeof nextTaxGroupName !== 'undefined' ? nextTaxGroupName : (orderRow.tax_group_name ?? null),
+        typeof nextTaxPercentage === 'number' ? nextTaxPercentage : nextTaxPct,
         nextTaxAmount,
+        typeof nextTaxBreakdownJson !== 'undefined' ? nextTaxBreakdownJson : (orderRow.tax_breakdown ? (typeof orderRow.tax_breakdown === 'string' ? orderRow.tax_breakdown : JSON.stringify(orderRow.tax_breakdown)) : null),
         nextGrandTotal,
         origAmount,
         roundOffAmount,
@@ -2374,6 +2482,17 @@ async function updateOrderStatus(req, res) {
         orderIdNum,
       ]
     );
+
+    if (typeof nextItemTaxBreakdowns !== 'undefined' && Array.isArray(nextItemTaxBreakdowns) && !wasCompleted && order_status !== 'Cancelled') {
+      const [oiRowsToSync] = await conn.execute('SELECT id FROM order_items WHERE order_id = ? ORDER BY id ASC', [orderIdNum]);
+      for (let idx = 0; idx < oiRowsToSync.length && idx < nextItemTaxBreakdowns.length; idx++) {
+        const snap = nextItemTaxBreakdowns[idx];
+        await conn.execute(
+          'UPDATE order_items SET tax_breakdown = ? WHERE id = ?',
+          [JSON.stringify(snap), oiRowsToSync[idx].id]
+        );
+      }
+    }
 
     // Record or clear itemized payment breakdown in order_payments
     if (order_status === 'Completed') {
@@ -3139,13 +3258,13 @@ async function claimKitchenPrint(req, res) {
           [id, businessId]
         );
         order.refunds = refundRows.map((r) => {
-          let rItems = [];
-          try {
-            rItems = typeof r.items === 'string' ? JSON.parse(r.items) : (r.items || []);
-          } catch (_) {
-            rItems = [];
-          }
-          return { ...r, items: rItems };
+          const rItems = parseJsonField(r.items, []);
+          const rTaxBreakdown = parseJsonField(r.refund_tax_breakdown, []);
+          return {
+            ...r,
+            items: Array.isArray(rItems) ? rItems : [],
+            refund_tax_breakdown: Array.isArray(rTaxBreakdown) ? rTaxBreakdown : [],
+          };
         });
 
         return res.status(200).json({ success: true, order });
@@ -3424,6 +3543,14 @@ async function claimKitchenPrint(req, res) {
             ? String(order.business_id).trim()
             : (validatedBiz || (await getDefaultBusinessId())));
 
+        const calcAppendItems = existingItems.map((it) => ({
+          id: it.id,
+          product_id: it.product_id,
+          quantity: it.quantity,
+          price: it.price,
+          total: it.total,
+        }));
+
         // Recalculate order totals cleanly with existing normal discount & staged coupon
         let newSubtotal = 0;
         let newTotalQty = 0;
@@ -3440,7 +3567,10 @@ async function claimKitchenPrint(req, res) {
             ? computeNormalDiscount(newSubtotal, discountTypeVal, discountVal)
             : round2(Math.min(newSubtotal, Math.max(0, parseFloat(order.discount_amount) || 0))))
           : 0;
-        const taxPct = order.tax_percentage != null ? round2(order.tax_percentage) : 5.0;
+        const appendBizTaxCfg = await getBusinessTaxConfig(db, bId, {
+          overrideTaxGroupId: order.tax_group_id != null ? order.tax_group_id : undefined,
+        });
+        const taxPct = appendBizTaxCfg.fallbackTaxPercentage;
 
         let appliedCoupon = null;
         if (order.applied_coupon_id || order.applied_coupon_code) {
@@ -3465,10 +3595,20 @@ async function claimKitchenPrint(req, res) {
           normalDiscountValue: discountVal,
           normalDiscountAmountOverride: normalDiscountAmt,
           taxPercentage: taxPct,
+          taxGroup: appendBizTaxCfg.activeTaxGroup,
           coupon: appliedCoupon,
+          items: calcAppendItems,
         });
 
+        const appendTaxGroupId = totals.tax_group_id ?? null;
+        const appendTaxGroupName = totals.tax_group_name ?? null;
         const taxAmt = totals.tax_amount;
+        const effectiveAppendTaxPct = totals.tax_percentage;
+        const appendTaxBreakdownJson =
+          Array.isArray(totals.tax_breakdown) && totals.tax_breakdown.length > 0
+            ? JSON.stringify(totals.tax_breakdown)
+            : null;
+        const appendItemBreakdowns = Array.isArray(totals.item_tax_breakdowns) ? totals.item_tax_breakdowns : [];
         const grandTotal = totals.grand_total;
 
         // Apply Round-Off matching POS calculation
@@ -3517,7 +3657,11 @@ async function claimKitchenPrint(req, res) {
           `UPDATE orders SET
         subtotal = ?,
         discount_amount = ?,
+        tax_group_id = ?,
+        tax_group_name = ?,
+        tax_percentage = ?,
         tax_amount = ?,
+        tax_breakdown = ?,
         grand_total = ?,
         original_amount = ?,
         round_off_amount = ?,
@@ -3535,7 +3679,11 @@ async function claimKitchenPrint(req, res) {
           [
             newSubtotal,
             totals.normal_discount_amount,
+            appendTaxGroupId,
+            appendTaxGroupName,
+            effectiveAppendTaxPct,
             taxAmt,
+            appendTaxBreakdownJson,
             finalGt,
             originalAmt,
             roundOffAmt,
@@ -3550,6 +3698,14 @@ async function claimKitchenPrint(req, res) {
             orderId,
           ]
         );
+
+        for (let idx = 0; idx < existingItems.length && idx < appendItemBreakdowns.length; idx++) {
+          const snap = appendItemBreakdowns[idx];
+          await db.execute(
+            'UPDATE order_items SET tax_breakdown = ? WHERE id = ?',
+            [JSON.stringify(snap), existingItems[idx].id]
+          );
+        }
 
         // Keep table reserved and notify floor plan
         await db.execute("UPDATE tables SET status = 'Reserved' WHERE id = ?", [tId]);
@@ -3699,11 +3855,14 @@ async function claimKitchenPrint(req, res) {
         await attachCouponDetails([order]);
 
         const [items] = await db.execute(
-          'SELECT id, order_id, product_id, product_name, quantity, COALESCE(refunded_quantity, 0) AS refunded_quantity, price, total FROM order_items WHERE order_id = ?',
+          'SELECT id, order_id, product_id, product_name, quantity, COALESCE(refunded_quantity, 0) AS refunded_quantity, price, total, tax_breakdown, COALESCE(refunded_tax_amount, 0) AS refunded_tax_amount, refunded_tax_breakdown FROM order_items WHERE order_id = ?',
           [orderId]
         );
 
-        const snapshot = computeOrderRefundSnapshot(order, { currentRefundSubtotal: 0 });
+        const snapshot = computeOrderRefundSnapshot(
+          { ...order, items },
+          { currentRefundSubtotal: 0 }
+        );
         const orig = snapshot.original;
         const isAfterGstCoupon = snapshot.deduction_mode === 'after_gst';
         const taxPct = snapshot.tax_percentage;
@@ -3723,18 +3882,34 @@ async function claimKitchenPrint(req, res) {
           const refQty = parseInt(it.refunded_quantity, 10) || 0;
           const remQty = Math.max(0, qty - refQty);
           const price = parseFloat(it.price) || 0;
+          const parsedItemTax = parseJsonField(it.tax_breakdown, null);
+          const parsedRefItemTax = parseJsonField(it.refunded_tax_breakdown, []);
+          const itemTaxesList = Array.isArray(parsedItemTax?.taxes)
+            ? parsedItemTax.taxes
+            : Array.isArray(parsedItemTax)
+              ? parsedItemTax
+              : null;
 
           const unitNormalDiscount = round2(price * normalDiscRatio);
           const unitCouponDiscount = round2(price * couponRatio);
           const unitPreTaxDiscount = round2(price * preTaxRatio);
           const unitNet = Math.max(0, round2(price - unitPreTaxDiscount));
-          const unitTax = round2(unitNet * (taxPct / 100));
+          let unitTax = round2(unitNet * (taxPct / 100));
+          if (itemTaxesList !== null && qty > 0) {
+            const totalItemTax =
+              parsedItemTax?.total_tax_amount != null
+                ? Number(parsedItemTax.total_tax_amount)
+                : itemTaxesList.reduce((s, t) => s + (Number(t.tax_amount) || 0), 0);
+            unitTax = round2(totalItemTax / qty);
+          }
           const unitPostGstCoupon = isAfterGstCoupon ? round2(price * postGstCouponRatio) : 0;
           const unitDiscount = round2(unitPreTaxDiscount + unitPostGstCoupon);
           const unitNetRefund = Math.max(0, round2(unitNet + unitTax - unitPostGstCoupon));
 
           return {
             ...it,
+            tax_breakdown: parsedItemTax,
+            refunded_tax_breakdown: Array.isArray(parsedRefItemTax) ? parsedRefItemTax : [],
             quantity: qty,
             refunded_quantity: refQty,
             remaining_quantity: remQty,
@@ -3753,15 +3928,12 @@ async function claimKitchenPrint(req, res) {
         );
 
         const parsedRefunds = refundRows.map((r) => {
-          let parsedItems = [];
-          try {
-            parsedItems = typeof r.items === 'string' ? JSON.parse(r.items) : (r.items || []);
-          } catch (_) {
-            parsedItems = [];
-          }
+          const parsedItems = parseJsonField(r.items, []);
+          const parsedTaxBk = parseJsonField(r.refund_tax_breakdown, []);
           return {
             ...r,
-            items: parsedItems,
+            items: Array.isArray(parsedItems) ? parsedItems : [],
+            refund_tax_breakdown: Array.isArray(parsedTaxBk) ? parsedTaxBk : [],
           };
         });
 
@@ -3773,6 +3945,9 @@ async function claimKitchenPrint(req, res) {
           success: true,
           order: {
             ...order,
+            tax_breakdown: snapshot.original_tax_breakdown || [],
+            refunded_tax_breakdown: snapshot.already_refunded_tax_breakdown || [],
+            remaining_tax_breakdown: snapshot.previous_remaining_tax_breakdown || [],
             grand_total: grandTotal,
             total_refunded_amount: totalRefunded,
             refunded_coupon_amount: parseFloat(order.refunded_coupon_amount) || 0,
@@ -3781,6 +3956,8 @@ async function claimKitchenPrint(req, res) {
             original_summary: snapshot.original,
             remaining_summary: snapshot.previous_remaining,
             refunded_summary: snapshot.already_refunded,
+            original_tax_breakdown: snapshot.original_tax_breakdown || [],
+            refunded_tax_breakdown_summary: snapshot.already_refunded_tax_breakdown || [],
             items: enrichedItems,
             previous_refunds: parsedRefunds,
           },
@@ -3874,7 +4051,7 @@ async function claimKitchenPrint(req, res) {
 
         // 2. Lock item rows
         const [dbItems] = await conn.execute(
-          'SELECT id, order_id, product_id, product_name, quantity, COALESCE(refunded_quantity, 0) AS refunded_quantity, price, total FROM order_items WHERE order_id = ? FOR UPDATE',
+          'SELECT id, order_id, product_id, product_name, quantity, COALESCE(refunded_quantity, 0) AS refunded_quantity, price, total, tax_breakdown, COALESCE(refunded_tax_amount, 0) AS refunded_tax_amount, refunded_tax_breakdown FROM order_items WHERE order_id = ? FOR UPDATE',
           [orderId]
         );
 
@@ -3979,10 +4156,17 @@ async function claimKitchenPrint(req, res) {
           lineRawShares.push({ orderItem, refund_quantity, price, lineSubtotal });
         }
 
-        const snapshot = computeOrderRefundSnapshot(order, {
-          currentRefundSubtotal: grossSubtotalRef,
-          isAllRefunded: isFinishingAllItems,
-        });
+        const snapshot = computeOrderRefundSnapshot(
+          { ...order, items: dbItems },
+          {
+            currentRefundSubtotal: grossSubtotalRef,
+            isAllRefunded: isFinishingAllItems,
+            refundItems: itemsToRefund.map(({ orderItem, refund_quantity }) => ({
+              order_item_id: orderItem.id,
+              refund_quantity,
+            })),
+          }
+        );
 
         grossSubtotalRef = snapshot.current_reduction.subtotal;
         const allocatedDiscountRef = snapshot.current_reduction.discount_amount;
@@ -3991,6 +4175,11 @@ async function claimKitchenPrint(req, res) {
         const allocatedTaxRef = snapshot.current_reduction.tax_amount;
         const allocatedTotalInclGstRef = snapshot.current_reduction.total_incl_gst;
         const netRefundTotal = snapshot.current_reduction.final_total;
+        const currentTaxBreakdownRef = snapshot.current_reduction_tax_breakdown || [];
+        const itemTaxRefundsMap = snapshot.item_tax_refunds || {};
+        const hasExactItemTaxRefunds = lineRawShares.every(
+          ({ orderItem }) => Boolean(itemTaxRefundsMap[orderItem.id])
+        );
 
         if (grossSubtotalRef <= 0 && netRefundTotal <= 0) {
           await conn.rollback();
@@ -4000,7 +4189,7 @@ async function claimKitchenPrint(req, res) {
           });
         }
 
-        // Allocate exact line breakdown proportional to lineSubtotal so sum(items) === current_reduction
+        // Allocate exact line breakdown proportional to lineSubtotal (using stored per-item tax breakdown when available)
         const refundedLines = [];
         let accDisc = 0;
         let accCoup = 0;
@@ -4015,12 +4204,17 @@ async function claimKitchenPrint(req, res) {
           const lineCoup = isLast
             ? round2(allocatedCouponRef - accCoup)
             : round2(allocatedCouponRef * shareRatio);
-          const lineTax = isLast
-            ? round2(allocatedTaxRef - accTax)
-            : round2(allocatedTaxRef * shareRatio);
+          const itemTaxSnap = itemTaxRefundsMap[orderItem.id];
+          const lineTax = hasExactItemTaxRefunds && itemTaxSnap
+            ? round2(itemTaxSnap.total_tax_amount)
+            : isLast
+              ? round2(allocatedTaxRef - accTax)
+              : round2(allocatedTaxRef * shareRatio);
           const lineTotal = isLast
             ? round2(netRefundTotal - accTotal)
-            : round2(netRefundTotal * shareRatio);
+            : hasExactItemTaxRefunds && itemTaxSnap
+              ? round2(Math.max(0, lineSubtotal - lineDisc + lineTax - lineCoup))
+              : round2(netRefundTotal * shareRatio);
 
           accDisc = round2(accDisc + lineDisc);
           accCoup = round2(accCoup + lineCoup);
@@ -4038,6 +4232,7 @@ async function claimKitchenPrint(req, res) {
             item_discount: lineDisc,
             item_coupon_discount: lineCoup,
             item_tax: lineTax,
+            item_tax_breakdown: itemTaxSnap?.taxes || [],
             item_net_refund: lineTotal,
           });
         });
@@ -4077,14 +4272,18 @@ async function claimKitchenPrint(req, res) {
         }
 
         // 7. Insert into order_refunds
+        const refundTaxBreakdownJson =
+          Array.isArray(currentTaxBreakdownRef) && currentTaxBreakdownRef.length > 0
+            ? JSON.stringify(currentTaxBreakdownRef)
+            : null;
         const [refundResult] = await conn.execute(
           `INSERT INTO order_refunds
         (refund_number, order_id, business_id, refund_type, refund_subtotal,
          refund_discount_amount, refund_coupon_amount, refund_taxable_subtotal,
-         refund_tax_amount, refund_total_incl_gst, refund_total_amount,
+         refund_tax_amount, refund_tax_breakdown, refund_total_incl_gst, refund_total_amount,
          refund_reason, refund_payment_method, refund_status,
          terminal_id, terminal_name, terminal_type, user_id, username, notes, items, cash_shift_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed', ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed', ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             refundNumber,
             orderId,
@@ -4095,6 +4294,7 @@ async function claimKitchenPrint(req, res) {
             allocatedCouponRef,
             allocatedTaxableRef,
             allocatedTaxRef,
+            refundTaxBreakdownJson,
             allocatedTotalInclGstRef,
             netRefundTotal,
             String(refund_reason).trim(),
@@ -4112,17 +4312,62 @@ async function claimKitchenPrint(req, res) {
 
         const refundId = refundResult.insertId;
 
-        // 8. Update order_items refunded_quantity
-        for (const { order_item_id, refund_quantity } of refundedLines) {
+        // 8. Update order_items refunded_quantity + cumulative refunded_tax_breakdown
+        for (const { order_item_id, refund_quantity, item_tax, item_tax_breakdown } of refundedLines) {
+          const origItemRow = dbItems.find((it) => Number(it.id) === Number(order_item_id));
+          const prevRefTaxArr = parseJsonField(origItemRow?.refunded_tax_breakdown, []);
+          const mergedItemTaxMap = new Map();
+          if (Array.isArray(prevRefTaxArr)) {
+            for (const prevT of prevRefTaxArr) {
+              const tk =
+                prevT.tax_id != null
+                  ? `id:${prevT.tax_id}`
+                  : `name:${String(prevT.name || 'Tax').trim().toLowerCase()}:${Number(prevT.percentage) || 0}`;
+              mergedItemTaxMap.set(tk, {
+                tax_id: prevT.tax_id ?? null,
+                name: String(prevT.name || 'Tax').trim(),
+                percentage: Number(prevT.percentage) || 0,
+                tax_amount: round2(Number(prevT.tax_amount) || 0),
+              });
+            }
+          }
+          for (const curT of item_tax_breakdown || []) {
+            const tk =
+              curT.tax_id != null
+                ? `id:${curT.tax_id}`
+                : `name:${String(curT.name || 'Tax').trim().toLowerCase()}:${Number(curT.percentage) || 0}`;
+            if (!mergedItemTaxMap.has(tk)) {
+              mergedItemTaxMap.set(tk, {
+                tax_id: curT.tax_id ?? null,
+                name: String(curT.name || 'Tax').trim(),
+                percentage: Number(curT.percentage) || 0,
+                tax_amount: 0,
+              });
+            }
+            const ex = mergedItemTaxMap.get(tk);
+            ex.tax_amount = round2(ex.tax_amount + (Number(curT.tax_amount) || 0));
+          }
+          const nextItemRefTaxes = Array.from(mergedItemTaxMap.values());
           await conn.execute(
-            'UPDATE order_items SET refunded_quantity = refunded_quantity + ? WHERE id = ? AND order_id = ?',
-            [refund_quantity, order_item_id, orderId]
+            'UPDATE order_items SET refunded_quantity = refunded_quantity + ?, refunded_tax_amount = refunded_tax_amount + ?, refunded_tax_breakdown = ? WHERE id = ? AND order_id = ?',
+            [
+              refund_quantity,
+              round2(item_tax || 0),
+              nextItemRefTaxes.length > 0 ? JSON.stringify(nextItemRefTaxes) : null,
+              order_item_id,
+              orderId,
+            ]
           );
         }
 
         // 9. Update orders cumulative totals and status (authoritative cumulative values from original)
         const newRefundStatus = isFinishingAllItems ? 'Fully Refunded' : 'Partially Refunded';
         const cumRef = snapshot.cumulative_refunded;
+        const cumRefTaxBreakdownJson =
+          Array.isArray(snapshot.cumulative_refunded_tax_breakdown) &&
+          snapshot.cumulative_refunded_tax_breakdown.length > 0
+            ? JSON.stringify(snapshot.cumulative_refunded_tax_breakdown)
+            : null;
 
         await conn.execute(
           `UPDATE orders SET
@@ -4131,7 +4376,8 @@ async function claimKitchenPrint(req, res) {
         refunded_subtotal = ?,
         refunded_discount_amount = ?,
         refunded_coupon_amount = ?,
-        refunded_tax_amount = ?
+        refunded_tax_amount = ?,
+        refunded_tax_breakdown = ?
        WHERE id = ?`,
           [
             newRefundStatus,
@@ -4140,6 +4386,7 @@ async function claimKitchenPrint(req, res) {
             cumRef.discount_amount,
             cumRef.coupon_amount,
             cumRef.tax_amount,
+            cumRefTaxBreakdownJson,
             orderId,
           ]
         );
@@ -4241,6 +4488,7 @@ async function claimKitchenPrint(req, res) {
             refund_coupon_amount: allocatedCouponRef,
             refund_taxable_subtotal: allocatedTaxableRef,
             refund_tax_amount: allocatedTaxRef,
+            refund_tax_breakdown: currentTaxBreakdownRef,
             refund_total_incl_gst: allocatedTotalInclGstRef,
             refund_total_amount: netRefundTotal,
             tax_percentage: snapshot.tax_percentage,
@@ -4254,6 +4502,8 @@ async function claimKitchenPrint(req, res) {
             remaining_balance: remainingBalance,
             original_summary: snapshot.original,
             remaining_summary: snapshot.new_remaining,
+            original_tax_breakdown: snapshot.original_tax_breakdown || [],
+            remaining_tax_breakdown: snapshot.new_remaining_tax_breakdown || [],
             created_at: new Date().toISOString(),
             items: refundedLines,
           },
@@ -4289,15 +4539,12 @@ async function claimKitchenPrint(req, res) {
         );
 
         const refunds = rows.map((r) => {
-          let items = [];
-          try {
-            items = typeof r.items === 'string' ? JSON.parse(r.items) : (r.items || []);
-          } catch (_) {
-            items = [];
-          }
+          const items = parseJsonField(r.items, []);
+          const refundTaxBreakdown = parseJsonField(r.refund_tax_breakdown, []);
           return {
             ...r,
-            items,
+            items: Array.isArray(items) ? items : [],
+            refund_tax_breakdown: Array.isArray(refundTaxBreakdown) ? refundTaxBreakdown : [],
           };
         });
 

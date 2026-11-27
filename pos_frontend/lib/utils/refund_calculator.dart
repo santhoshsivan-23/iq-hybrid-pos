@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import '../models/tax_model.dart' as tax_model;
+import '../models/tax_model.dart' show OrderTaxBreakdownItem;
 import 'order_pricing.dart';
 
 class RefundSummaryValues {
@@ -39,6 +43,12 @@ class RefundCalculationSnapshot {
   final RefundSummaryValues currentReduction;
   final RefundSummaryValues newRemaining;
   final RefundSummaryValues cumulativeRefunded;
+  final List<OrderTaxBreakdownItem> originalTaxBreakdown;
+  final List<OrderTaxBreakdownItem> alreadyRefundedTaxBreakdown;
+  final List<OrderTaxBreakdownItem> previousRemainingTaxBreakdown;
+  final List<OrderTaxBreakdownItem> currentReductionTaxBreakdown;
+  final List<OrderTaxBreakdownItem> newRemainingTaxBreakdown;
+  final List<OrderTaxBreakdownItem> cumulativeRefundedTaxBreakdown;
 
   const RefundCalculationSnapshot({
     required this.deductionMode,
@@ -49,10 +59,18 @@ class RefundCalculationSnapshot {
     required this.currentReduction,
     required this.newRemaining,
     required this.cumulativeRefunded,
+    this.originalTaxBreakdown = const [],
+    this.alreadyRefundedTaxBreakdown = const [],
+    this.previousRemainingTaxBreakdown = const [],
+    this.currentReductionTaxBreakdown = const [],
+    this.newRemainingTaxBreakdown = const [],
+    this.cumulativeRefundedTaxBreakdown = const [],
   });
 
   bool get isBeforeGst => deductionMode == 'before_gst';
   bool get isAfterGst => !isBeforeGst;
+  bool get hasDetailedTaxBreakdown =>
+      tax_model.hasDetailedTaxBreakdown(originalTaxBreakdown);
 }
 
 class RefundCalculator {
@@ -212,10 +230,311 @@ class RefundCalculator {
     );
   }
 
+  static List<OrderTaxBreakdownItem> scaleTaxBreakdownProportional(
+    List<OrderTaxBreakdownItem> baseBreakdown,
+    double ratio, {
+    double? targetSumOverride,
+  }) {
+    if (baseBreakdown.isEmpty) return const [];
+    final totalBase = round2(
+      baseBreakdown.fold<double>(0.0, (s, c) => s + c.taxAmount),
+    );
+    final rawTarget = targetSumOverride != null
+        ? round2(targetSumOverride.clamp(0.0, double.infinity))
+        : round2((totalBase * ratio).clamp(0.0, double.infinity));
+    if (rawTarget <= 0 || totalBase <= 0) {
+      return baseBreakdown.map((c) => c.copyWith(taxAmount: 0.0)).toList();
+    }
+
+    final targetPaise = (rawTarget * 100).round();
+    final weightPaise = baseBreakdown
+        .map((c) => (round2(c.taxAmount) * 100).round().clamp(0, 1 << 60))
+        .toList();
+    final totalWeight = weightPaise.fold<int>(0, (s, v) => s + v);
+    if (totalWeight <= 0) {
+      return baseBreakdown.map((c) => c.copyWith(taxAmount: 0.0)).toList();
+    }
+
+    final floors = List<int>.filled(baseBreakdown.length, 0);
+    final rems = List<int>.filled(baseBreakdown.length, 0);
+    var used = 0;
+    for (var i = 0; i < baseBreakdown.length; i++) {
+      final prod = targetPaise * weightPaise[i];
+      final fl = prod ~/ totalWeight;
+      floors[i] = fl;
+      rems[i] = prod % totalWeight;
+      used += fl;
+    }
+    final leftover = targetPaise - used;
+    if (leftover > 0) {
+      final order = List<int>.generate(baseBreakdown.length, (i) => i)
+        ..sort((a, b) => rems[b] != rems[a] ? rems[b] - rems[a] : a - b);
+      for (var k = 0; k < leftover && k < order.length; k++) {
+        floors[order[k]] += 1;
+      }
+    }
+    return List<OrderTaxBreakdownItem>.generate(
+      baseBreakdown.length,
+      (idx) => baseBreakdown[idx].copyWith(taxAmount: round2(floors[idx] / 100.0)),
+    );
+  }
+
+  static List<OrderTaxBreakdownItem> subtractTaxBreakdowns(
+    List<OrderTaxBreakdownItem> higher,
+    List<OrderTaxBreakdownItem> lower,
+  ) {
+    final lowerMap = <String, double>{};
+    for (final item in lower) {
+      final key = item.componentKey;
+      lowerMap[key] = (lowerMap[key] ?? 0.0) + item.taxAmount;
+    }
+    return higher.map((item) {
+      final sub = round2(lowerMap[item.componentKey] ?? 0.0);
+      return item.copyWith(
+        taxAmount: round2((item.taxAmount - sub).clamp(0.0, double.infinity)),
+      );
+    }).toList();
+  }
+
+  static _MultiTaxRefundResult? _computeMultiTaxRefundDetails({
+    required Map<String, dynamic> order,
+    required RefundSummaryValues original,
+    required bool prevAlreadyAllRefunded,
+    required bool nowAllRefunded,
+    required RefundSummaryValues previousRemaining,
+    required RefundSummaryValues newRemainingBase,
+    List<Map<String, dynamic>>? refundItems,
+    List<dynamic>? orderItemsOverride,
+  }) {
+    final origBreakdown = OrderTaxBreakdownItem.parseList(order['tax_breakdown']);
+    if (origBreakdown.isEmpty) return null;
+
+    final storedPrevRef =
+        OrderTaxBreakdownItem.parseList(order['refunded_tax_breakdown']);
+    final List<OrderTaxBreakdownItem> alreadyRefundedBreakdown;
+    if (storedPrevRef.isNotEmpty) {
+      final prevMap = <String, double>{
+        for (final x in storedPrevRef) x.componentKey: x.taxAmount,
+      };
+      alreadyRefundedBreakdown = origBreakdown
+          .map(
+            (orig) => orig.copyWith(
+              taxAmount: round2(prevMap[orig.componentKey] ?? 0.0)
+                  .clamp(0.0, orig.taxAmount),
+            ),
+          )
+          .toList();
+    } else if (prevAlreadyAllRefunded) {
+      alreadyRefundedBreakdown = List<OrderTaxBreakdownItem>.from(origBreakdown);
+    } else {
+      final prevRefTaxTotal =
+          round2(_parseDouble(order['refunded_tax_amount'])).clamp(0.0, original.taxAmount);
+      alreadyRefundedBreakdown = prevRefTaxTotal > 0
+          ? scaleTaxBreakdownProportional(
+              origBreakdown,
+              0.0,
+              targetSumOverride: prevRefTaxTotal,
+            )
+          : origBreakdown.map((orig) => orig.copyWith(taxAmount: 0.0)).toList();
+    }
+
+    final prevRemainingBreakdown =
+        subtractTaxBreakdowns(origBreakdown, alreadyRefundedBreakdown);
+    final prevRemTaxSum = round2(
+      prevRemainingBreakdown.fold<double>(0.0, (s, c) => s + c.taxAmount),
+    );
+
+    final reqItems = refundItems ?? const [];
+    final rawOrderItems = orderItemsOverride ??
+        (order['items'] is List ? order['items'] as List : const []);
+    if (!nowAllRefunded && reqItems.isNotEmpty && rawOrderItems.isNotEmpty) {
+      final orderItemById = <int, Map<String, dynamic>>{};
+      for (final rawOi in rawOrderItems) {
+        if (rawOi is Map && rawOi['id'] != null) {
+          final id = int.tryParse(rawOi['id'].toString());
+          if (id != null) {
+            orderItemById[id] = Map<String, dynamic>.from(rawOi);
+          }
+        }
+      }
+
+      final accumCurrentByKey = <String, double>{};
+      var allReqHaveSnapshot = true;
+
+      for (final ri in reqItems) {
+        final oiId = int.tryParse('${ri['order_item_id'] ?? ri['id'] ?? ''}');
+        final refQty =
+            int.tryParse('${ri['refund_quantity'] ?? ri['refund_qty'] ?? ri['quantity'] ?? 0}') ??
+                0;
+        if (oiId == null || oiId <= 0 || refQty <= 0) continue;
+        final oi = orderItemById[oiId];
+        if (oi == null || oi['tax_breakdown'] == null) {
+          allReqHaveSnapshot = false;
+          break;
+        }
+        final dynamic rawSnap = oi['tax_breakdown'];
+        List<OrderTaxBreakdownItem>? snapTaxes;
+        if (rawSnap is Map && rawSnap['taxes'] is List) {
+          snapTaxes = OrderTaxBreakdownItem.parseList(rawSnap['taxes']);
+        } else if (rawSnap is List || rawSnap is String) {
+          final parsedList = OrderTaxBreakdownItem.parseList(rawSnap);
+          snapTaxes = parsedList.isNotEmpty ? parsedList : null;
+          if (rawSnap is String && rawSnap.trim().startsWith('{')) {
+            // Item snapshot JSON object; parse via ItemTaxBreakdown if valid.
+            snapTaxes = tax_model.ItemTaxBreakdown.fromJson(
+              Map<String, dynamic>.from(
+                (jsonDecodeIfPossible(rawSnap) as Map?) ?? const {},
+              ),
+            ).taxes;
+          }
+        }
+        if (snapTaxes == null) {
+          allReqHaveSnapshot = false;
+          break;
+        }
+
+        final origQty = (int.tryParse('${oi['quantity'] ?? 1}') ?? 1).clamp(1, 1 << 30);
+        final alreadyRefQty = (int.tryParse('${oi['refunded_quantity'] ?? 0}') ?? 0)
+            .clamp(0, origQty);
+        final remainingQtyBefore = (origQty - alreadyRefQty).clamp(0, origQty);
+        final clampedQty = refQty.clamp(0, remainingQtyBefore);
+        if (clampedQty <= 0) continue;
+
+        final prevItemRef =
+            OrderTaxBreakdownItem.parseList(oi['refunded_tax_breakdown']);
+        final prevItemRefMap = <String, double>{
+          for (final p in prevItemRef) p.componentKey: p.taxAmount,
+        };
+        final isFinalItemUnits = clampedQty >= remainingQtyBefore;
+
+        for (final t in snapTaxes) {
+          final key = t.componentKey;
+          final origItemTaxAmt = round2(t.taxAmount.clamp(0.0, double.infinity));
+          final prevItemTaxAmt =
+              round2(prevItemRefMap[key] ?? 0.0).clamp(0.0, origItemTaxAmt);
+          final remItemTaxAmt =
+              round2((origItemTaxAmt - prevItemTaxAmt).clamp(0.0, double.infinity));
+          final refAmt = isFinalItemUnits
+              ? remItemTaxAmt
+              : round2((origItemTaxAmt * clampedQty) / origQty)
+                  .clamp(0.0, remItemTaxAmt);
+          accumCurrentByKey[key] = round2((accumCurrentByKey[key] ?? 0.0) + refAmt);
+        }
+      }
+
+      if (allReqHaveSnapshot && accumCurrentByKey.isNotEmpty) {
+        final currentReductionBreakdown = List<OrderTaxBreakdownItem>.generate(
+          origBreakdown.length,
+          (idx) {
+            final orig = origBreakdown[idx];
+            final remCap = prevRemainingBreakdown[idx].taxAmount;
+            final val =
+                round2(accumCurrentByKey[orig.componentKey] ?? 0.0).clamp(0.0, remCap);
+            return orig.copyWith(taxAmount: val);
+          },
+        );
+        final curTaxSum = round2(
+          currentReductionBreakdown.fold<double>(0.0, (s, c) => s + c.taxAmount),
+        );
+        final newRemainingBreakdown =
+            subtractTaxBreakdowns(prevRemainingBreakdown, currentReductionBreakdown);
+        final remTaxSum = round2(
+          newRemainingBreakdown.fold<double>(0.0, (s, c) => s + c.taxAmount),
+        );
+        final cumulativeBreakdown = List<OrderTaxBreakdownItem>.generate(
+          origBreakdown.length,
+          (idx) => origBreakdown[idx].copyWith(
+            taxAmount: round2(
+              alreadyRefundedBreakdown[idx].taxAmount +
+                  currentReductionBreakdown[idx].taxAmount,
+            ),
+          ),
+        );
+
+        return _MultiTaxRefundResult(
+          origBreakdown: origBreakdown,
+          alreadyRefundedBreakdown: alreadyRefundedBreakdown,
+          prevRemainingBreakdown: prevRemainingBreakdown,
+          currentReductionBreakdown: currentReductionBreakdown,
+          newRemainingBreakdown: newRemainingBreakdown,
+          cumulativeBreakdown: cumulativeBreakdown,
+          prevRemTaxSum: prevRemTaxSum,
+          curTaxSum: curTaxSum,
+          remTaxSum: remTaxSum,
+        );
+      }
+    }
+
+    final newRemainingBreakdown = nowAllRefunded
+        ? origBreakdown.map((orig) => orig.copyWith(taxAmount: 0.0)).toList()
+        : (previousRemaining.subtotal > 0 &&
+                newRemainingBase.subtotal < previousRemaining.subtotal)
+            ? scaleTaxBreakdownProportional(
+                prevRemainingBreakdown,
+                newRemainingBase.subtotal / previousRemaining.subtotal,
+              )
+            : prevRemainingBreakdown.toList();
+
+    final currentReductionBreakdown =
+        subtractTaxBreakdowns(prevRemainingBreakdown, newRemainingBreakdown);
+    final cumulativeBreakdown =
+        subtractTaxBreakdowns(origBreakdown, newRemainingBreakdown);
+    final remTaxSum = round2(
+      newRemainingBreakdown.fold<double>(0.0, (s, c) => s + c.taxAmount),
+    );
+    final curTaxSum = round2(
+      currentReductionBreakdown.fold<double>(0.0, (s, c) => s + c.taxAmount),
+    );
+
+    return _MultiTaxRefundResult(
+      origBreakdown: origBreakdown,
+      alreadyRefundedBreakdown: alreadyRefundedBreakdown,
+      prevRemainingBreakdown: prevRemainingBreakdown,
+      currentReductionBreakdown: currentReductionBreakdown,
+      newRemainingBreakdown: newRemainingBreakdown,
+      cumulativeBreakdown: cumulativeBreakdown,
+      prevRemTaxSum: prevRemTaxSum,
+      curTaxSum: curTaxSum,
+      remTaxSum: remTaxSum,
+    );
+  }
+
+  static dynamic jsonDecodeIfPossible(String raw) {
+    try {
+      return jsonDecode(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static RefundSummaryValues _rebuildSummaryWithTax(
+    RefundSummaryValues baseSum,
+    double taxAmt,
+    String deductionMode, {
+    bool isZero = false,
+  }) {
+    if (isZero) return RefundSummaryValues.zero;
+    final inclGst = round2(baseSum.taxableSubtotal + taxAmt);
+    final fin = deductionMode == 'before_gst'
+        ? inclGst
+        : round2((inclGst - baseSum.couponAmount).clamp(0.0, double.infinity));
+    return RefundSummaryValues(
+      subtotal: baseSum.subtotal,
+      discountAmount: baseSum.discountAmount,
+      couponAmount: baseSum.couponAmount,
+      taxableSubtotal: baseSum.taxableSubtotal,
+      taxAmount: round2(taxAmt),
+      totalInclGst: inclGst,
+      finalTotal: fin,
+    );
+  }
+
   static RefundCalculationSnapshot computeSnapshot(
     Map<String, dynamic> order, {
     double currentRefundSubtotal = 0.0,
     bool isAllRefunded = false,
+    List<Map<String, dynamic>>? refundItems,
+    List<dynamic>? orderItems,
   }) {
     final deductionMode = resolveDeductionMode(order);
     final taxPct = round2(
@@ -318,35 +637,78 @@ class RefundCalculator {
 
     final cumulativeRefunded = _diff(original, newRemaining);
 
+    final multiTax = _computeMultiTaxRefundDetails(
+      order: order,
+      original: original,
+      prevAlreadyAllRefunded: prevAlreadyAllRefunded,
+      nowAllRefunded: nowAllRefunded,
+      previousRemaining: previousRemaining,
+      newRemainingBase: newRemaining,
+      refundItems: refundItems,
+      orderItemsOverride: orderItems,
+    );
+
+    final RefundSummaryValues effectivePrevRemaining;
+    final RefundSummaryValues effectiveAlreadyRefunded;
+    final RefundSummaryValues effectiveNewRemaining;
+    final RefundSummaryValues effectiveCumulativeRefunded;
+
+    if (multiTax != null) {
+      effectivePrevRemaining = prevAlreadyAllRefunded
+          ? _rebuildSummaryWithTax(previousRemaining, 0.0, deductionMode, isZero: true)
+          : _rebuildSummaryWithTax(previousRemaining, multiTax.prevRemTaxSum, deductionMode);
+      effectiveAlreadyRefunded = _diff(original, effectivePrevRemaining);
+
+      if (curSub <= 0.0001 && !isAllRefunded) {
+        effectiveNewRemaining = effectivePrevRemaining;
+      } else if (nowAllRefunded) {
+        effectiveNewRemaining =
+            _rebuildSummaryWithTax(newRemaining, 0.0, deductionMode, isZero: true);
+      } else {
+        effectiveNewRemaining =
+            _rebuildSummaryWithTax(newRemaining, multiTax.remTaxSum, deductionMode);
+      }
+      effectiveCumulativeRefunded = _diff(original, effectiveNewRemaining);
+    } else {
+      effectivePrevRemaining = previousRemaining;
+      effectiveAlreadyRefunded = alreadyRefunded;
+      effectiveNewRemaining = newRemaining;
+      effectiveCumulativeRefunded = cumulativeRefunded;
+    }
+
     final currentReduction = (curSub <= 0.0001 && !isAllRefunded)
         ? RefundSummaryValues.zero
         : RefundSummaryValues(
             subtotal: round2(
-              (previousRemaining.subtotal - newRemaining.subtotal)
+              (effectivePrevRemaining.subtotal - effectiveNewRemaining.subtotal)
                   .clamp(0.0, double.infinity),
             ),
             discountAmount: round2(
-              (previousRemaining.discountAmount - newRemaining.discountAmount)
+              (effectivePrevRemaining.discountAmount -
+                      effectiveNewRemaining.discountAmount)
                   .clamp(0.0, double.infinity),
             ),
             couponAmount: round2(
-              (previousRemaining.couponAmount - newRemaining.couponAmount)
+              (effectivePrevRemaining.couponAmount -
+                      effectiveNewRemaining.couponAmount)
                   .clamp(0.0, double.infinity),
             ),
             taxableSubtotal: round2(
-              (previousRemaining.taxableSubtotal - newRemaining.taxableSubtotal)
+              (effectivePrevRemaining.taxableSubtotal -
+                      effectiveNewRemaining.taxableSubtotal)
                   .clamp(0.0, double.infinity),
             ),
             taxAmount: round2(
-              (previousRemaining.taxAmount - newRemaining.taxAmount)
+              (effectivePrevRemaining.taxAmount - effectiveNewRemaining.taxAmount)
                   .clamp(0.0, double.infinity),
             ),
             totalInclGst: round2(
-              (previousRemaining.totalInclGst - newRemaining.totalInclGst)
+              (effectivePrevRemaining.totalInclGst -
+                      effectiveNewRemaining.totalInclGst)
                   .clamp(0.0, double.infinity),
             ),
             finalTotal: round2(
-              (previousRemaining.finalTotal - newRemaining.finalTotal)
+              (effectivePrevRemaining.finalTotal - effectiveNewRemaining.finalTotal)
                   .clamp(0.0, double.infinity),
             ),
           );
@@ -355,12 +717,56 @@ class RefundCalculator {
       deductionMode: deductionMode,
       taxPercentage: taxPct,
       original: original,
-      alreadyRefunded: alreadyRefunded,
-      previousRemaining: previousRemaining,
+      alreadyRefunded: effectiveAlreadyRefunded,
+      previousRemaining: effectivePrevRemaining,
       currentReduction: currentReduction,
-      newRemaining: newRemaining,
-      cumulativeRefunded: cumulativeRefunded,
+      newRemaining: effectiveNewRemaining,
+      cumulativeRefunded: effectiveCumulativeRefunded,
+      originalTaxBreakdown: multiTax?.origBreakdown ?? const [],
+      alreadyRefundedTaxBreakdown: multiTax?.alreadyRefundedBreakdown ?? const [],
+      previousRemainingTaxBreakdown: multiTax?.prevRemainingBreakdown ?? const [],
+      currentReductionTaxBreakdown: multiTax == null
+          ? const []
+          : ((curSub <= 0.0001 && !isAllRefunded)
+              ? multiTax.origBreakdown
+                  .map((orig) => orig.copyWith(taxAmount: 0.0))
+                  .toList()
+              : multiTax.currentReductionBreakdown),
+      newRemainingTaxBreakdown: multiTax == null
+          ? const []
+          : ((curSub <= 0.0001 && !isAllRefunded)
+              ? multiTax.prevRemainingBreakdown
+              : multiTax.newRemainingBreakdown),
+      cumulativeRefundedTaxBreakdown: multiTax == null
+          ? const []
+          : ((curSub <= 0.0001 && !isAllRefunded)
+              ? multiTax.alreadyRefundedBreakdown
+              : multiTax.cumulativeBreakdown),
     );
   }
+}
+
+class _MultiTaxRefundResult {
+  final List<OrderTaxBreakdownItem> origBreakdown;
+  final List<OrderTaxBreakdownItem> alreadyRefundedBreakdown;
+  final List<OrderTaxBreakdownItem> prevRemainingBreakdown;
+  final List<OrderTaxBreakdownItem> currentReductionBreakdown;
+  final List<OrderTaxBreakdownItem> newRemainingBreakdown;
+  final List<OrderTaxBreakdownItem> cumulativeBreakdown;
+  final double prevRemTaxSum;
+  final double curTaxSum;
+  final double remTaxSum;
+
+  const _MultiTaxRefundResult({
+    required this.origBreakdown,
+    required this.alreadyRefundedBreakdown,
+    required this.prevRemainingBreakdown,
+    required this.currentReductionBreakdown,
+    required this.newRemainingBreakdown,
+    required this.cumulativeBreakdown,
+    required this.prevRemTaxSum,
+    required this.curTaxSum,
+    required this.remTaxSum,
+  });
 }
 

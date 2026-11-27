@@ -8,6 +8,7 @@ import 'cash_float_service.dart';
 import 'receipt_auto_print.dart';
 import 'settings_service.dart';
 import 'terminal_service.dart';
+import '../models/tax_model.dart';
 
 /// A kitchen print this terminal has claimed and now owes an answer for.
 ///
@@ -95,6 +96,9 @@ class OrderService {
     required double discountAmount,
     required double taxPercentage,
     required double taxAmount,
+    int? taxGroupId,
+    String? taxGroupName,
+    List<OrderTaxBreakdownItem>? taxBreakdown,
     required double grandTotal,
     String orderStatus = statusPending,
     int? floorId,
@@ -137,6 +141,8 @@ class OrderService {
               'discount_amount': discountAmount,
               'tax_percentage': taxPercentage,
               'tax_amount':     taxAmount,
+              if (taxGroupId != null && taxGroupId > 0)
+                'tax_group_id': taxGroupId,
               'grand_total':    grandTotal,
               'order_status':   orderStatus,
               'floor_id':       floorId,
@@ -187,8 +193,16 @@ class OrderService {
             'discount_type': body['discount_type'] ?? discountType,
             'discount_value': body['discount_value'] ?? discountValue,
             'discount_amount': body['discount_amount'] ?? discountAmount,
-            'tax_percentage': body['tax_percentage'] ?? taxPercentage,
-            'tax_amount': taxAmount,
+            'tax_percentage': body['tax_percentage'] ?? serverOrder['tax_percentage'] ?? taxPercentage,
+            'tax_amount': body['tax_amount'] ?? serverOrder['tax_amount'] ?? taxAmount,
+            if ((serverOrder['tax_group_id'] ?? body['tax_group_id'] ?? taxGroupId) != null)
+              'tax_group_id': serverOrder['tax_group_id'] ?? body['tax_group_id'] ?? taxGroupId,
+            if ((serverOrder['tax_group_name'] ?? body['tax_group_name'] ?? taxGroupName) != null)
+              'tax_group_name': serverOrder['tax_group_name'] ?? body['tax_group_name'] ?? taxGroupName,
+            if ((serverOrder['tax_breakdown'] ?? body['tax_breakdown']) != null)
+              'tax_breakdown': serverOrder['tax_breakdown'] ?? body['tax_breakdown']
+            else if (taxBreakdown != null && taxBreakdown.isNotEmpty)
+              'tax_breakdown': taxBreakdown.map((t) => t.toJson()).toList(),
             'grand_total': body['grand_total'] ?? grandTotal,
             if (customerId != null && customerId > 0)
               'customer_id': body['customer_id'] ?? customerId,
@@ -200,7 +214,9 @@ class OrderService {
               'applied_coupon_id': body['applied_coupon_id'] ?? couponId,
             if (couponCode != null)
               'applied_coupon_code': body['applied_coupon_code'] ?? couponCode,
-            'items': items,
+            'items': (serverOrder['items'] is List && (serverOrder['items'] as List).isNotEmpty)
+                ? serverOrder['items']
+                : items,
           });
         }
       }

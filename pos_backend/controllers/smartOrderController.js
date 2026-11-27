@@ -6,6 +6,11 @@ const {
   validateBusinessId,
 } = require('../utils/businessValidator');
 const { validateDynamicQrToken } = require('../services/dynamicQrService');
+const {
+  fetchTaxesForBusiness,
+  fetchTaxGroupsForBusiness,
+  getBusinessTaxConfig,
+} = require('../utils/taxHelper');
 
 /**
  * GET /api/smart-order/products
@@ -616,6 +621,7 @@ async function getSmartOrderCartConfig(req, res) {
     const parsedTax = parseFloat(settingsObj.tax_percentage);
     const taxPercentage = Number.isFinite(parsedTax) ? parsedTax : 5.0;
 
+    const bizTaxCfg = await getBusinessTaxConfig(db, businessId);
     const roundOffEnabled = settingsObj.round_off_enabled === 'true' || settingsObj.round_off_enabled === '1';
     const roundOffType = settingsObj.round_off_type || 'Round Up';
     const roundOffVal = parseFloat(settingsObj.round_off_value) || 0.05;
@@ -623,7 +629,11 @@ async function getSmartOrderCartConfig(req, res) {
     return res.status(200).json({
       success: true,
       business_id: businessId,
-      tax_percentage: taxPercentage,
+      tax_percentage: bizTaxCfg.fallbackTaxPercentage,
+      active_tax_group_id: bizTaxCfg.activeTaxGroupId,
+      active_tax_group: bizTaxCfg.activeTaxGroup,
+      taxes: await fetchTaxesForBusiness(db, businessId, { activeOnly: true }),
+      tax_groups: await fetchTaxGroupsForBusiness(db, businessId, { activeOnly: true }),
       round_off_enabled: roundOffEnabled,
       round_off_type: roundOffType,
       round_off_value: roundOffVal,

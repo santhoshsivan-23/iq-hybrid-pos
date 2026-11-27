@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../constants/app_constants.dart';
 import '../models/coupon_model.dart';
+import '../models/tax_model.dart';
 import '../services/coupon_service.dart';
 import '../utils/currency.dart';
 import '../utils/order_pricing.dart';
@@ -102,6 +103,8 @@ Future<CouponModel?> showApplyCouponDialog(
   required double normalDiscountValue,
   required double normalDiscountAmount,
   required double taxPercentage,
+  TaxGroupModel? taxGroup,
+  List<OrderPricingItem>? items,
   CouponModel? currentlyAppliedCoupon,
   VoidCallback? onRemoveCoupon,
 }) {
@@ -114,6 +117,8 @@ Future<CouponModel?> showApplyCouponDialog(
       normalDiscountValue: normalDiscountValue,
       normalDiscountAmount: normalDiscountAmount,
       taxPercentage: taxPercentage,
+      taxGroup: taxGroup,
+      items: items,
       currentlyAppliedCoupon: currentlyAppliedCoupon,
       onRemoveCoupon: onRemoveCoupon,
     ),
@@ -127,6 +132,8 @@ class ApplyCouponDialog extends StatefulWidget {
   final double normalDiscountValue;
   final double normalDiscountAmount;
   final double taxPercentage;
+  final TaxGroupModel? taxGroup;
+  final List<OrderPricingItem>? items;
   final CouponModel? currentlyAppliedCoupon;
   final VoidCallback? onRemoveCoupon;
 
@@ -138,6 +145,8 @@ class ApplyCouponDialog extends StatefulWidget {
     required this.normalDiscountValue,
     required this.normalDiscountAmount,
     required this.taxPercentage,
+    this.taxGroup,
+    this.items,
     this.currentlyAppliedCoupon,
     this.onRemoveCoupon,
   });
@@ -249,6 +258,8 @@ class _ApplyCouponDialogState extends State<ApplyCouponDialog> {
         normalDiscountValue: widget.normalDiscountValue,
         normalDiscountAmountOverride: widget.normalDiscountAmount,
         taxPercentage: widget.taxPercentage,
+        taxGroup: widget.taxGroup,
+        items: widget.items,
       );
       if (!localCheck.ok) {
         await showCouponValidationPopup(
@@ -270,6 +281,8 @@ class _ApplyCouponDialogState extends State<ApplyCouponDialog> {
       normalDiscountValue: widget.normalDiscountValue,
       normalDiscountAmount: widget.normalDiscountAmount,
       taxPercentage: widget.taxPercentage,
+      taxGroup: widget.taxGroup,
+      items: widget.items,
     );
     if (!mounted) return;
     setState(() => _isApplying = false);
@@ -779,6 +792,8 @@ class _ApplyCouponDialogState extends State<ApplyCouponDialog> {
       normalDiscountValue: widget.normalDiscountValue,
       normalDiscountAmountOverride: widget.normalDiscountAmount,
       taxPercentage: widget.taxPercentage,
+      taxGroup: widget.taxGroup,
+      items: widget.items,
     );
 
     final Color typeBg;

@@ -73,10 +73,19 @@ export default function CurrentOrderView({
             <span>Subtotal</span>
             <span>₹{parseFloat(activeOrder.subtotal || 0).toFixed(2)}</span>
           </div>
-          <div className="order-total-row">
-            <span>Tax ({activeOrder.tax_percentage || 5}%)</span>
-            <span>₹{parseFloat(activeOrder.tax_amount || 0).toFixed(2)}</span>
-          </div>
+          {Array.isArray(activeOrder.tax_breakdown) && activeOrder.tax_breakdown.length > 0 && (activeOrder.tax_breakdown.length > 1 || !activeOrder.tax_breakdown[0].is_default) ? (
+            activeOrder.tax_breakdown.map((t, idx) => (
+              <div key={idx} className="order-total-row">
+                <span>{t.name || 'Tax'}{Number(t.percentage) > 0 ? ` (${parseFloat(Number(t.percentage).toFixed(4))}%)` : ''}</span>
+                <span>₹{Number(t.tax_amount || 0).toFixed(2)}</span>
+              </div>
+            ))
+          ) : (
+            <div className="order-total-row">
+              <span>Tax ({activeOrder.tax_percentage || 5}%)</span>
+              <span>₹{parseFloat(activeOrder.tax_amount || 0).toFixed(2)}</span>
+            </div>
+          )}
           {activeOrder.round_off_amount && Math.abs(parseFloat(activeOrder.round_off_amount)) > 0.0001 && (
             <div
               className="order-total-row"

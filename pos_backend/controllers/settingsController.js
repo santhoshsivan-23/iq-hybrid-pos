@@ -5,6 +5,13 @@ const {
   normalizeQrOrderType,
   saveBusinessQrOrderType,
 } = require('../utils/qrOrderTypeHelper');
+const {
+  ACTIVE_TAX_GROUP_KEY,
+  fetchTaxesForBusiness,
+  fetchTaxGroupsForBusiness,
+  getBusinessTaxConfig,
+  setBusinessActiveTaxGroup,
+} = require('../utils/taxHelper');
 
 // GET /api/settings
 async function getSettings(req, res) {
@@ -28,13 +35,20 @@ async function getSettings(req, res) {
     });
     settingsObj[QR_ORDER_TYPE_KEY] = String(qrOrderType);
 
-    const parsedTax = parseFloat(settingsObj.tax_percentage);
-    const taxPercentage = Number.isFinite(parsedTax) ? parsedTax : 5.0;
+    const [bizTaxCfg, taxes, taxGroups] = await Promise.all([
+      getBusinessTaxConfig(db, businessId),
+      fetchTaxesForBusiness(db, businessId, { activeOnly: true }),
+      fetchTaxGroupsForBusiness(db, businessId, { activeOnly: true }),
+    ]);
 
     return res.status(200).json({
       success: true,
       business_id: businessId,
-      tax_percentage: taxPercentage,
+      tax_percentage: bizTaxCfg.fallbackTaxPercentage,
+      active_tax_group_id: bizTaxCfg.activeTaxGroupId,
+      active_tax_group: bizTaxCfg.activeTaxGroup,
+      taxes,
+      tax_groups: taxGroups,
       order_type: qrOrderType,
       qr_order_type: qrOrderType,
       settings: settingsObj,
@@ -67,6 +81,8 @@ async function updateSetting(req, res) {
         const keyTrimmed = String(k).trim();
         if (keyTrimmed === QR_ORDER_TYPE_KEY) {
           await saveBusinessQrOrderType(businessId, settings[k]);
+        } else if (keyTrimmed === ACTIVE_TAX_GROUP_KEY) {
+          await setBusinessActiveTaxGroup(db, businessId, settings[k]);
         } else {
           const valStr = String(settings[k] !== undefined && settings[k] !== null ? settings[k] : '').trim();
           await db.execute(
@@ -105,6 +121,18 @@ async function updateSetting(req, res) {
         key: keyStr,
         value: String(savedOt),
         order_type: savedOt,
+      });
+    }
+
+    if (keyStr === ACTIVE_TAX_GROUP_KEY) {
+      const savedGroupId = await setBusinessActiveTaxGroup(db, businessId, valStr);
+      return res.status(200).json({
+        success: true,
+        business_id: businessId,
+        message: 'Setting saved successfully.',
+        key: keyStr,
+        value: savedGroupId ? String(savedGroupId) : '',
+        active_tax_group_id: savedGroupId,
       });
     }
 
@@ -191,6 +219,12 @@ async function syncSettings(req, res) {
     const parsedTax = parseFloat(settingsObj.tax_percentage);
     const taxPercentage = Number.isFinite(parsedTax) ? parsedTax : 5.0;
 
+    const [taxes, taxGroups, bizTaxCfg] = await Promise.all([
+      fetchTaxesForBusiness(db, businessId, { activeOnly: true }),
+      fetchTaxGroupsForBusiness(db, businessId, { activeOnly: true }),
+      getBusinessTaxConfig(db, businessId),
+    ]);
+
     const roundOffEnabled = settingsObj.round_off_enabled === 'true' || settingsObj.round_off_enabled === '1';
     const roundOffType = settingsObj.round_off_type || 'Round Up';
     const roundOffValue = settingsObj.round_off_value || '0.05';
@@ -216,7 +250,11 @@ async function syncSettings(req, res) {
       business_id: businessId,
       synced_at: new Date().toISOString(),
       settings: settingsObj,
-      tax_percentage: taxPercentage,
+      tax_percentage: bizTaxCfg.fallbackTaxPercentage,
+      active_tax_group_id: bizTaxCfg.activeTaxGroupId,
+      active_tax_group: bizTaxCfg.activeTaxGroup,
+      taxes,
+      tax_groups: taxGroups,
       round_off_enabled: roundOffEnabled,
       round_off_type: roundOffType,
       round_off_value: roundOffValue,

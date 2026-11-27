@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import '../models/receipt_model.dart';
+import '../models/tax_model.dart';
 
 class PaperSize {
   PaperSize._();
@@ -447,8 +448,15 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
 
     // ── Tax (printed above discount section) ──
     if (taxVal > 0) {
-      parts.add(_bytes(
-          '${padLine(taxLabel, '+ ${formatMoney(taxVal)}', width)}\n'));
+      if (order.hasDetailedTaxBreakdown) {
+        for (final t in order.taxBreakdown) {
+          parts.add(_bytes(
+              '${padLine(t.displayLabel, '+ ${formatMoney(t.taxAmount)}', width)}\n'));
+        }
+      } else {
+        parts.add(_bytes(
+            '${padLine(taxLabel, '+ ${formatMoney(taxVal)}', width)}\n'));
+      }
     }
 
     // ── Discount (only when > 0) ──
@@ -508,8 +516,15 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
             '${padLine('Taxable Subtotal', formatMoney(taxableAfterNorm), width)}\n'));
       }
       if (taxVal > 0) {
-        parts.add(_bytes(
-            '${padLine(taxLabel, '+ ${formatMoney(taxVal)}', width)}\n'));
+        if (order.hasDetailedTaxBreakdown) {
+          for (final t in order.taxBreakdown) {
+            parts.add(_bytes(
+                '${padLine(t.displayLabel, '+ ${formatMoney(t.taxAmount)}', width)}\n'));
+          }
+        } else {
+          parts.add(_bytes(
+              '${padLine(taxLabel, '+ ${formatMoney(taxVal)}', width)}\n'));
+        }
       }
       if (order.subtotal != null) {
         final totalInclGst =
@@ -527,8 +542,15 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
             '${padLine('Taxable Subtotal', formatMoney(taxableSubtotal), width)}\n'));
       }
       if (taxVal > 0) {
-        parts.add(_bytes(
-            '${padLine(taxLabel, '+ ${formatMoney(taxVal)}', width)}\n'));
+        if (order.hasDetailedTaxBreakdown) {
+          for (final t in order.taxBreakdown) {
+            parts.add(_bytes(
+                '${padLine(t.displayLabel, '+ ${formatMoney(t.taxAmount)}', width)}\n'));
+          }
+        } else {
+          parts.add(_bytes(
+              '${padLine(taxLabel, '+ ${formatMoney(taxVal)}', width)}\n'));
+        }
       }
     }
   }
@@ -582,8 +604,15 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
             '${padLine('Rem. Coupon', '- ${formatMoney(rem.couponAmount)}', width)}\n'));
       }
       if ((order.taxAmount ?? 0) > 0) {
-        parts.add(_bytes(
-            '${padLine('Rem. Tax', '+ ${formatMoney(rem.taxAmount)}', width)}\n'));
+        if (order.hasDetailedTaxBreakdown) {
+          for (final t in order.effectiveRemainingTaxBreakdown) {
+            parts.add(_bytes(
+                '${padLine('Rem. ${t.displayLabel}', '+ ${formatMoney(t.taxAmount)}', width)}\n'));
+          }
+        } else {
+          parts.add(_bytes(
+              '${padLine('Rem. Tax', '+ ${formatMoney(rem.taxAmount)}', width)}\n'));
+        }
       }
       if (order.isAfterGstCoupon && order.couponDiscount > 0) {
         parts.add(_bytes(
@@ -1535,6 +1564,21 @@ List<ThermalReceiptLine> buildShiftZReportLines({
       ThermalReceiptLine(padLine('COUPONS:', formatRs(revCoupons), width)),
       ThermalReceiptLine(padLine('CREDITS:', formatRs(revCredits), width)),
       ThermalReceiptLine(padLine('GST:', formatRs(revGst), width)),
+    ]);
+    // Multi-tax sub-rows under GST
+    final parsedTaxBreakdown = OrderTaxBreakdownItem.parseList(
+      rev['tax_breakdown'] ?? summary['tax_breakdown'],
+    );
+    if (hasDetailedTaxBreakdown(parsedTaxBreakdown)) {
+      for (final t in parsedTaxBreakdown) {
+        lines.add(
+          ThermalReceiptLine(
+            padLine('  ${t.displayLabel}', formatRs(t.taxAmount), width),
+          ),
+        );
+      }
+    }
+    lines.addAll([
       ThermalReceiptLine(sep, isSeparator: true),
       ThermalReceiptLine(
           padLine('NET SALES:', formatRs(revNetSales), width),
@@ -2392,6 +2436,29 @@ Uint8List buildDailyConsolidatedReport({
     _bytes('${padLine('Total Collection:', formatRs(dailyTotalCollection), width)}\n'),
     _boldOff,
   ];
+
+  if (hasZRev) {
+    // Insert multi-tax sub-rows under GST for daily consolidated
+    final parsedDailyTaxBd = OrderTaxBreakdownItem.parseList(
+      zRev['tax_breakdown'] ?? summary['tax_breakdown'],
+    );
+    if (hasDetailedTaxBreakdown(parsedDailyTaxBd)) {
+      // Find the GST line index to insert after it
+      final gstLineBytes = _bytes('${padLine('GST:', formatRs(revGst), width)}\n');
+      final gstIdx = parts.indexWhere(
+        (b) => b.length == gstLineBytes.length &&
+            Iterable<int>.generate(b.length).every((i) => b[i] == gstLineBytes[i]),
+      );
+      final insertIdx = gstIdx >= 0 ? gstIdx + 1 : parts.length;
+      final subRows = <Uint8List>[
+        for (final t in parsedDailyTaxBd)
+          _bytes('${padLine('  ${t.displayLabel}', formatRs(t.taxAmount), width)}\n'),
+      ];
+      if (subRows.isNotEmpty) {
+        parts.insertAll(insertIdx, subRows);
+      }
+    }
+  }
 
   if (shifts.isNotEmpty) {
     parts.addAll([

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../constants/app_constants.dart';
+import '../models/tax_model.dart';
 import '../state/product_catalog.dart';
 import '../utils/refund_calculator.dart';
 
@@ -173,6 +174,15 @@ class ReceiptOrder {
   final String? refundStatus;
   final DateTime? createdAt;
 
+  /// Multi-tax breakdown for the order (empty list when single-tax / legacy).
+  final List<OrderTaxBreakdownItem> taxBreakdown;
+
+  /// Remaining tax breakdown after partial refunds.
+  final List<OrderTaxBreakdownItem> remainingTaxBreakdown;
+
+  /// Refunded tax breakdown (cumulative across all refunds).
+  final List<OrderTaxBreakdownItem> refundedTaxBreakdown;
+
   /// Context the kitchen ticket prints instead of the money columns: what kind
   /// of order it is, where it goes, and which station rang it. All optional —
   /// the customer receipt ignores them.
@@ -213,6 +223,9 @@ class ReceiptOrder {
     this.refundedTaxAmount = 0.0,
     this.refundStatus,
     this.createdAt,
+    this.taxBreakdown = const [],
+    this.remainingTaxBreakdown = const [],
+    this.refundedTaxBreakdown = const [],
     this.orderType,
     this.tableName,
     this.pax,
@@ -272,6 +285,35 @@ class ReceiptOrder {
       totalInclGst: remTotalIncl,
       finalTotal: remFinal,
     );
+  }
+
+  bool get hasDetailedTaxBreakdown =>
+      taxBreakdown.length > 1 ||
+      (taxBreakdown.isNotEmpty && !taxBreakdown.first.isDefault);
+
+  List<OrderTaxBreakdownItem> get effectiveRemainingTaxBreakdown {
+    if (remainingTaxBreakdown.isNotEmpty) return remainingTaxBreakdown;
+    if (taxBreakdown.isEmpty) return const [];
+    final s0 = (subtotal ?? 0.0).clamp(0.0, double.infinity);
+    final isAllRefunded = refundStatus == 'Fully Refunded' ||
+        (s0 > 0 && refundedSubtotal >= s0 - 0.001);
+    if (isAllRefunded) {
+      return taxBreakdown.map((t) => t.copyWith(taxAmount: 0.0)).toList();
+    }
+    if (refundedTaxBreakdown.isNotEmpty) {
+      return RefundCalculator.subtractTaxBreakdowns(
+        taxBreakdown,
+        refundedTaxBreakdown,
+      );
+    }
+    if (refundedTaxAmount > 0.0001) {
+      return RefundCalculator.scaleTaxBreakdownProportional(
+        taxBreakdown,
+        0.0,
+        targetSumOverride: remainingSummary.taxAmount,
+      );
+    }
+    return taxBreakdown;
   }
 
   bool get hasCoupon =>
@@ -413,6 +455,9 @@ class ReceiptOrder {
       taxAmount: AppConstants.parseDouble(raw['tax_amount']),
       taxPercentage: AppConstants.parseDouble(raw['tax_percentage']),
       total: AppConstants.parseDouble(raw['grand_total']),
+      taxBreakdown: OrderTaxBreakdownItem.parseList(raw['tax_breakdown']),
+      remainingTaxBreakdown: OrderTaxBreakdownItem.parseList(raw['remaining_tax_breakdown']),
+      refundedTaxBreakdown: OrderTaxBreakdownItem.parseList(raw['refunded_tax_breakdown']),
       originalAmount: origAmt,
       roundOffAmount: hasRo ? parsedRoAmt : 0.0,
       payableAmount: payAmt,

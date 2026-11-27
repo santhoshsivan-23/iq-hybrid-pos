@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   HiXMark,
   HiOutlineCreditCard,
   HiOutlineBanknotes,
   HiOutlineDevicePhoneMobile,
   HiOutlineShoppingBag,
+  HiOutlineInformationCircle,
 } from 'react-icons/hi2';
 import { FaTrashCan, FaMinus, FaPlus } from 'react-icons/fa6';
 
@@ -22,6 +23,8 @@ export default function CartDrawer({
   cartPayableAmt = 0,
   cartGrandTotal = 0,
   taxPercentage = 5,
+  taxGroupName = null,
+  cartTaxBreakdown = [],
   paymentMethods = [],
   selectedPaymentMethod = '',
   onSelectPaymentMethod,
@@ -32,6 +35,8 @@ export default function CartDrawer({
   onClose,
 }) {
   const displayTotal = cartPayableAmt || cartGrandTotal;
+  const [showTaxModal, setShowTaxModal] = useState(false);
+  const hasGroupTaxPopup = Boolean(taxGroupName && Array.isArray(cartTaxBreakdown) && cartTaxBreakdown.length > 0);
 
   const renderPaymentIcon = (code = '') => {
     const c = code.toLowerCase();
@@ -285,10 +290,32 @@ export default function CartDrawer({
                   <span>Items Subtotal</span>
                   <span>₹{cartSubtotal.toFixed(2)}</span>
                 </div>
-                <div className="order-total-row">
-                  <span>Tax ({taxPercentage}%)</span>
-                  <span>₹{cartTaxAmt.toFixed(2)}</span>
-                </div>
+                {hasGroupTaxPopup ? (
+                  <button
+                    type="button"
+                    className="order-total-row"
+                    onClick={() => setShowTaxModal(true)}
+                    style={{
+                      width: '100%',
+                      background: 'transparent',
+                      border: 'none',
+                      padding: '4px 0',
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: '#059669', fontWeight: 700, textDecoration: 'underline', textUnderlineOffset: '2px' }}>
+                      <span>{taxGroupName} ({taxPercentage}%)</span>
+                      <HiOutlineInformationCircle size={15} />
+                    </span>
+                    <span>₹{cartTaxAmt.toFixed(2)}</span>
+                  </button>
+                ) : (
+                  <div className="order-total-row">
+                    <span>Tax ({taxPercentage}%)</span>
+                    <span>₹{cartTaxAmt.toFixed(2)}</span>
+                  </div>
+                )}
                 {hasRoundOff && (
                   <div
                     className="order-total-row"
@@ -337,6 +364,46 @@ export default function CartDrawer({
           </button>
         </div>
       </div>
+
+      {showTaxModal && hasGroupTaxPopup && (
+        <div
+          className="modal-overlay"
+          style={{ zIndex: 1100 }}
+          onClick={() => setShowTaxModal(false)}
+        >
+          <div
+            className="modal-sheet"
+            style={{ maxWidth: '360px', borderRadius: '18px', padding: '18px' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <strong style={{ fontSize: '15px', color: '#0f172a' }}>{taxGroupName} Breakdown</strong>
+              <button
+                type="button"
+                onClick={() => setShowTaxModal(false)}
+                style={{ background: 'none', border: 'none', fontSize: '20px', lineHeight: 1, cursor: 'pointer', color: '#64748b' }}
+              >
+                ×
+              </button>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {cartTaxBreakdown.map((t, idx) => (
+                <div
+                  key={`${t.tax_id || idx}_${t.name}`}
+                  style={{ display: 'flex', justifyContent: 'space-between', fontSize: '14px', color: '#334155' }}
+                >
+                  <span>{t.name} ({parseFloat(Number(t.percentage || 0).toFixed(4))}%)</span>
+                  <strong>+ ₹{Number(t.tax_amount || 0).toFixed(2)}</strong>
+                </div>
+              ))}
+              <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '8px', marginTop: '4px', display: 'flex', justifyContent: 'space-between', fontWeight: 700, fontSize: '14px', color: '#059669' }}>
+                <span>Total {taxGroupName} ({taxPercentage}%)</span>
+                <span>+ ₹{cartTaxAmt.toFixed(2)}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

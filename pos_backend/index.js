@@ -55,6 +55,7 @@ const {
   ensureMandatoryBusinessIdSchema,
   ensureDynamicQrSchema,
   ensureQrOrderTypeSchema,
+  ensureMultiTaxSchema,
 } = require('./config/ensureSchema');
 const cryptoUtil = require('./utils/cryptoUtil');
 const { requireAuth } = require('./middleware/requireAuth');
@@ -169,6 +170,8 @@ const printerRoutes = require('./routes/printerRoutes');
 app.use('/api/printers', requireBusinessId, printerRoutes);
 const printerGroupRoutes = require('./routes/printerGroupRoutes');
 app.use('/api/printer-groups', requireBusinessId, printerGroupRoutes);
+const taxRoutes = require('./routes/taxRoutes');
+app.use('/api/taxes', requireBusinessId, taxRoutes);
 
 // ── Report Email Sending (Protected & Multi-part upload) ──────
 const reportUpload = multer({
@@ -252,6 +255,8 @@ server.listen(PORT, async () => {
   await ensureQrOrderTypeSchema();
   // Dynamic QR single-session Dine-In token schema
   await ensureDynamicQrSchema();
+  // Multi-tax configuration, tax groups, and order tax snapshot schema
+  await ensureMultiTaxSchema();
 });
 
 

@@ -304,7 +304,7 @@ function normalizeImageUrl(value) {
   return trimmed;
 }
 
-async function formatProduct(p) {
+async function formatProduct(p, options = {}) {
   if (!p) return null;
   const product = { ...p };
   product.business_id = p.business_id ? String(p.business_id).trim() : null;
@@ -770,10 +770,11 @@ async function getProductByBarcode(req, res) {
       });
     }
 
+    const formattedBarcodeProd = await formatProduct(rows[0]);
     return res.status(200).json({
       success: true,
       found: true,
-      product: await formatProduct(rows[0]),
+      product: formattedBarcodeProd,
     });
   } catch (error) {
     console.error('getProductByBarcode error:', error);

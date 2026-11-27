@@ -359,7 +359,9 @@ async function computeShiftMetrics(runner, shift, options = {}) {
                 coupon_deduction_mode,
                 COALESCE(original_amount, 0) AS original_amount,
                 COALESCE(round_off_amount, 0) AS round_off_amount,
-                COALESCE(payable_amount, grand_total) AS payable_amount
+                COALESCE(payable_amount, grand_total) AS payable_amount,
+                tax_breakdown,
+                refunded_tax_breakdown
            FROM orders
           WHERE ${scope.clause}
             AND order_status = 'Completed'
@@ -423,6 +425,7 @@ function computeZReportRevenueFromOrders(orderRows = []) {
   let revGst = 0;
   let revRoundUp = 0;
   let revRoundDown = 0;
+  const taxBucket = new Map();
 
   const discountBucket = new Map();
   const promoBucket = new Map();
@@ -489,6 +492,63 @@ function computeZReportRevenueFromOrders(orderRows = []) {
     revGrossSales = round2(revGrossSales + remGross);
     revDiscount = round2(revDiscount + remDiscount);
     revGst = round2(revGst + remTax);
+
+    // Aggregate individual tax breakdown (refund-adjusted from stored snapshots)
+    if (!isFullyRefunded) {
+      const { normalizeTaxBreakdownArray, scaleTaxBreakdownProportional } = require('../utils/refundCalculator');
+      const origTb = normalizeTaxBreakdownArray(ord.tax_breakdown);
+      if (origTb.length > 0) {
+        const storedRefTb = normalizeTaxBreakdownArray(ord.refunded_tax_breakdown);
+        const refTb =
+          storedRefTb.length > 0
+            ? storedRefTb
+            : refTax > 0
+              ? scaleTaxBreakdownProportional(origTb, 0, refTax)
+              : [];
+        const refByKey = new Map();
+        for (const rItem of refTb) {
+          const rk =
+            rItem.tax_id != null
+              ? `id:${rItem.tax_id}`
+              : `name:${String(rItem.name || 'Tax').trim().toLowerCase()}:${Number(rItem.percentage) || 0}`;
+          refByKey.set(rk, round2((refByKey.get(rk) || 0) + (Number(rItem.tax_amount) || 0)));
+        }
+        for (const tItem of origTb) {
+          const tk =
+            tItem.tax_id != null
+              ? `id:${tItem.tax_id}`
+              : `name:${String(tItem.name || 'Tax').trim().toLowerCase()}:${Number(tItem.percentage) || 0}`;
+          const remComp = round2(Math.max(0, (Number(tItem.tax_amount) || 0) - (refByKey.get(tk) || 0)));
+          if (remComp <= 0) continue;
+          const displayKey = `${String(tItem.name || 'Tax').trim().toLowerCase()}:${Number(tItem.percentage) || 0}`;
+          if (!taxBucket.has(displayKey)) {
+            taxBucket.set(displayKey, {
+              tax_id: tItem.tax_id ?? null,
+              name: String(tItem.name || 'Tax').trim() || 'Tax',
+              percentage: Number(tItem.percentage) || 0,
+              tax_amount: 0,
+              is_default: Boolean(tItem.is_default),
+            });
+          }
+          const entry = taxBucket.get(displayKey);
+          entry.tax_amount = round2(entry.tax_amount + remComp);
+        }
+      } else if (remTax > 0) {
+        const pct = taxPct != null && taxPct > 0 ? round2(taxPct) : 0;
+        const displayKey = `tax:${pct}`;
+        if (!taxBucket.has(displayKey)) {
+          taxBucket.set(displayKey, {
+            tax_id: null,
+            name: 'Tax',
+            percentage: pct,
+            tax_amount: 0,
+            is_default: true,
+          });
+        }
+        const entry = taxBucket.get(displayKey);
+        entry.tax_amount = round2(entry.tax_amount + remTax);
+      }
+    }
 
     const pm = String(ord.payment_method || '').trim().toLowerCase();
     const isCredits = pm === 'credits' || pm === 'credit' || pm.includes('credit balance');
@@ -580,12 +640,17 @@ function computeZReportRevenueFromOrders(orderRows = []) {
   const revRoundOff = round2(revRoundUp + revRoundDown);
   const totalCollection = round2(revNetSales + revGst + revRoundOff);
 
+  const taxBreakdown = Array.from(taxBucket.values())
+    .filter((t) => t.tax_amount > 0)
+    .sort((a, b) => a.name.localeCompare(b.name) || a.percentage - b.percentage);
+
   return {
     gross_sales: revGrossSales,
     discount: revDiscount,
     coupons: totalCoupons,
     credits: revCredits,
     gst: revGst,
+    tax_breakdown: taxBreakdown,
     net_sales: revNetSales,
     round_off: revRoundOff,
     round_up: revRoundUp,
@@ -613,6 +678,7 @@ function mergeZReportRevenues(revenues = []) {
   const discountBucket = new Map();
   const promoBucket = new Map();
   const voucherBucket = new Map();
+  const taxBucket = new Map();
 
   const mergeItems = (bucketMap, items) => {
     for (const item of items || []) {
@@ -638,6 +704,24 @@ function mergeZReportRevenues(revenues = []) {
     mergeItems(discountBucket, cb.discount_items);
     mergeItems(promoBucket, cb.promo_code_items);
     mergeItems(voucherBucket, cb.voucher_items);
+    for (const tb of rev.tax_breakdown || []) {
+      const amt = round2(tb?.tax_amount);
+      if (amt <= 0) continue;
+      const tName = String(tb.name || 'Tax').trim() || 'Tax';
+      const tPct = Number(tb.percentage) || 0;
+      const key = `${tName.toLowerCase()}:${tPct}`;
+      if (!taxBucket.has(key)) {
+        taxBucket.set(key, {
+          tax_id: tb.tax_id ?? null,
+          name: tName,
+          percentage: tPct,
+          tax_amount: 0,
+          is_default: Boolean(tb.is_default),
+        });
+      }
+      const ex = taxBucket.get(key);
+      ex.tax_amount = round2(ex.tax_amount + amt);
+    }
   }
 
   const toSorted = (m) => Array.from(m.values()).sort((a, b) => a.title.localeCompare(b.title));
@@ -656,12 +740,17 @@ function mergeZReportRevenues(revenues = []) {
   const roundOff = round2(roundUp + roundDown);
   const totalCollection = round2(netSales + gst + roundOff);
 
+  const mergedTaxBreakdown = Array.from(taxBucket.values())
+    .filter((t) => t.tax_amount > 0)
+    .sort((a, b) => a.name.localeCompare(b.name) || a.percentage - b.percentage);
+
   return {
     gross_sales: grossSales,
     discount,
     coupons: totalCoupons,
     credits,
     gst,
+    tax_breakdown: mergedTaxBreakdown,
     net_sales: netSales,
     round_off: roundOff,
     round_up: roundUp,

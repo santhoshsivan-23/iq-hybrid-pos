@@ -2016,6 +2016,113 @@ async function ensureQrOrderTypeSchema() {
   }
 }
 
+async function ensureMultiTaxSchema() {
+  try {
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS taxes (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        business_id VARCHAR(50) NOT NULL,
+        name VARCHAR(100) NOT NULL,
+        percentage DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
+        status ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX idx_taxes_biz (business_id, status)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS tax_groups (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        business_id VARCHAR(50) NOT NULL,
+        name VARCHAR(120) NOT NULL,
+        description VARCHAR(255) NULL DEFAULT NULL,
+        status ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX idx_tax_groups_biz (business_id, status)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS tax_group_taxes (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        tax_group_id INT NOT NULL,
+        tax_id INT NOT NULL,
+        display_order INT NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_tax_group_tax (tax_group_id, tax_id),
+        INDEX idx_tgt_tax (tax_id),
+        CONSTRAINT fk_tgt_group FOREIGN KEY (tax_group_id) REFERENCES tax_groups(id) ON DELETE CASCADE,
+        CONSTRAINT fk_tgt_tax FOREIGN KEY (tax_id) REFERENCES taxes(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    if (await tableExists('products')) {
+      const [colRows] = await db.execute(
+        `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'products' AND COLUMN_NAME = 'tax_group_id'`
+      );
+      if (colRows.length > 0) {
+        try {
+          const [fkRows] = await db.execute(
+            `SELECT CONSTRAINT_NAME
+             FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = 'products'
+               AND CONSTRAINT_NAME = 'fk_products_tax_group'`
+          );
+          if (fkRows.length > 0) {
+            await db.execute('ALTER TABLE products DROP FOREIGN KEY fk_products_tax_group');
+          }
+          const [idxRows] = await db.execute(
+            `SHOW INDEX FROM products WHERE Key_name = 'idx_products_tax_group'`
+          );
+          if (idxRows.length > 0) {
+            await db.execute('ALTER TABLE products DROP INDEX idx_products_tax_group');
+          }
+          await db.execute('ALTER TABLE products DROP COLUMN tax_group_id');
+        } catch (dropErr) {
+          console.warn('⚠️  Drop products.tax_group_id skipped:', dropErr.message);
+        }
+      }
+    }
+
+    if (await tableExists('orders')) {
+      await ensureColumn('orders', 'tax_group_id', 'INT NULL DEFAULT NULL');
+      await ensureColumn('orders', 'tax_group_name', 'VARCHAR(120) NULL DEFAULT NULL');
+      await ensureColumn('orders', 'tax_breakdown', 'JSON NULL DEFAULT NULL');
+      await ensureColumn('orders', 'refunded_tax_breakdown', 'JSON NULL DEFAULT NULL');
+    }
+
+    if (await tableExists('order_items')) {
+      for (const obsoleteCol of ['tax_group_id', 'tax_group_name']) {
+        try {
+          const [oiColRows] = await db.execute(
+            `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'order_items' AND COLUMN_NAME = ?`,
+            [obsoleteCol]
+          );
+          if (oiColRows.length > 0) {
+            await db.execute(`ALTER TABLE order_items DROP COLUMN ${obsoleteCol}`);
+          }
+        } catch (_) {}
+      }
+      await ensureColumn('order_items', 'tax_breakdown', 'JSON NULL DEFAULT NULL');
+      await ensureColumn('order_items', 'refunded_tax_amount', 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('order_items', 'refunded_tax_breakdown', 'JSON NULL DEFAULT NULL');
+    }
+
+    if (await tableExists('order_refunds')) {
+      await ensureColumn('order_refunds', 'refund_tax_breakdown', 'JSON NULL DEFAULT NULL');
+    }
+
+    console.log('🛠️  Ensured Multi-Tax, Tax Groups & Order Tax Snapshot schema');
+  } catch (error) {
+    console.error('⚠️  ensureMultiTaxSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -2045,6 +2152,7 @@ module.exports = {
   ensureMandatoryBusinessIdSchema,
   ensureDynamicQrSchema,
   ensureQrOrderTypeSchema,
+  ensureMultiTaxSchema,
 };
 
 

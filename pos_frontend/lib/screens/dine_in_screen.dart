@@ -8,6 +8,7 @@ import '../models/category_model.dart';
 import '../models/coupon_model.dart';
 import '../models/floor_table_model.dart';
 import '../models/product_model.dart';
+import '../models/tax_model.dart';
 import '../services/auth_service.dart';
 import '../services/barcode_cart_mixin.dart';
 import '../services/floor_table_service.dart';
@@ -39,6 +40,7 @@ import '../widgets/kitchen_in_dialog.dart';
 import '../widgets/order_completed_dialog.dart';
 import '../widgets/product_sync_required_dialog.dart';
 import '../widgets/smart_order_qr_dialog.dart';
+import '../widgets/tax_breakdown_dialog.dart';
 
 import '../models/product_modifier_model.dart';
 import '../models/receipt_model.dart';
@@ -289,8 +291,9 @@ class _DineInScreenState extends State<DineInScreen>
 
   List<CategoryModel> get _categories => _catalog.categories;
 
-  // Global tax (same  // Tax from settings
+  // Global tax & active business/cart Tax Group from settings
   double _taxPercentage = 5.0;
+  TaxGroupModel? _activeTaxGroup;
 
   // Round-Off from settings
   bool _roundOffEnabled = true;
@@ -311,6 +314,7 @@ class _DineInScreenState extends State<DineInScreen>
     super.initState();
     _catalog.addListener(_onCatalogChanged);
     SettingsService.instance.syncRevision.addListener(_onSettingsSynced);
+    SettingsService.instance.activeTaxGroupNotifier.addListener(_onActiveTaxGroupChanged);
     // Cache-first, and a no-op once the catalogue is loaded. Arriving here from
     // Quick Sale issues no product request.
     _catalog.ensureLoaded();
@@ -347,6 +351,7 @@ class _DineInScreenState extends State<DineInScreen>
     _catalog.removeListener(_onCatalogChanged);
     FloorPlanState.instance.removeListener(_onFloorPlanChanged);
     SettingsService.instance.syncRevision.removeListener(_onSettingsSynced);
+    SettingsService.instance.activeTaxGroupNotifier.removeListener(_onActiveTaxGroupChanged);
     stopBarcodeScanning();
     _orderSub?.cancel();
     _tableSub?.cancel();
@@ -356,6 +361,13 @@ class _DineInScreenState extends State<DineInScreen>
 
   void _onSettingsSynced() {
     _fetchDineInData();
+  }
+
+  void _onActiveTaxGroupChanged() {
+    if (!mounted) return;
+    setState(() {
+      _activeTaxGroup = SettingsService.instance.activeTaxGroupNotifier.value;
+    });
   }
 
   void _onCatalogChanged() {
@@ -523,15 +535,28 @@ class _DineInScreenState extends State<DineInScreen>
 
   double get _subtotal => _currentCart.fold(0.0, (s, i) => s + i.total);
 
+  List<OrderPricingItem> get _pricingItems {
+    return _currentCart
+        .map(
+          (item) => OrderPricingItem(
+            productId: item.product.id > 0 ? item.product.id : null,
+            lineSubtotal: item.total,
+          ),
+        )
+        .toList();
+  }
+
   OrderPricingBreakdown get _pricing => OrderPricing.computeTotals(
     subtotal: _subtotal,
     normalDiscountType: _currentDiscountType,
     normalDiscountValue: _currentDiscountValue,
     taxPercentage: _taxPercentage,
+    taxGroup: _activeTaxGroup,
     coupon: _currentAppliedCoupon,
     roundOffEnabled: _roundOffEnabled,
     roundOffType: _roundOffType,
     roundOffValue: _roundOffValue,
+    items: _pricingItems,
   );
 
   double get _discountAmount => _pricing.normalDiscountAmount;
@@ -603,6 +628,15 @@ class _DineInScreenState extends State<DineInScreen>
       normalDiscountType: cartState.discountType,
       normalDiscountValue: cartState.discountValue,
       taxPercentage: _taxPercentage,
+      taxGroup: _activeTaxGroup,
+      items: cartState.items
+          .map(
+            (item) => OrderPricingItem(
+              productId: item.product.id > 0 ? item.product.id : null,
+              lineSubtotal: item.total,
+            ),
+          )
+          .toList(),
     );
     if (check.ok) return true;
 
@@ -635,6 +669,15 @@ class _DineInScreenState extends State<DineInScreen>
       normalDiscountValue: cartState.discountValue,
       normalDiscountAmount: normAmt,
       taxPercentage: _taxPercentage,
+      taxGroup: _activeTaxGroup,
+      items: cartState.items
+          .map(
+            (item) => OrderPricingItem(
+              productId: item.product.id > 0 ? item.product.id : null,
+              lineSubtotal: item.total,
+            ),
+          )
+          .toList(),
       currentlyAppliedCoupon: cartState.appliedCoupon,
       onRemoveCoupon: cartState.appliedCoupon == null
           ? null
@@ -666,6 +709,8 @@ class _DineInScreenState extends State<DineInScreen>
   Future<void> _fetchDineInData() async {
     setState(() => _isLoading = true);
 
+    await SettingsService.instance.ensureMultiTaxCacheLoaded();
+    final activeGroup = SettingsService.instance.getActiveTaxGroupSync();
     final tax = await SettingsService.instance.getTaxPercentage();
     final roundOff = await SettingsService.instance.getRoundOffSettings();
     final cols = await SettingsService.instance.getProductGridColumns();
@@ -682,6 +727,7 @@ class _DineInScreenState extends State<DineInScreen>
     final floors = floorState.floors;
 
     setState(() {
+      _activeTaxGroup = activeGroup;
       _taxPercentage = tax;
       _roundOffEnabled = roundOff.enabled;
       _roundOffType = roundOff.type;
@@ -1467,26 +1513,7 @@ class _DineInScreenState extends State<DineInScreen>
 
   // ── CART OPERATIONS ──────────────────────────────────────────
 
-  Future<void> _handleProductTap(ProductModel product) async {
-    final syncStatus = await ProductService.instance.checkSyncStatus();
-    if (syncStatus.syncRequired &&
-        (syncStatus.pendingProductIds.isEmpty || syncStatus.pendingProductIds.contains(product.id))) {
-      if (!mounted) return;
-      final updated = await showDialog<bool>(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => ProductSyncRequiredDialog(
-          pendingCount: syncStatus.pendingCount,
-          message: 'The product "${product.name}" has been updated in the Admin Panel. Please update the product before adding it to the table.',
-          pendingProductIds: syncStatus.pendingProductIds.isNotEmpty ? syncStatus.pendingProductIds : [product.id],
-        ),
-      );
-      if (updated == true && mounted) {
-        final latest = ProductCatalog.instance.findById(product.id) ?? product;
-        _onProductCardTapped(latest);
-      }
-      return;
-    }
+  void _handleProductTap(ProductModel product) {
     _onProductCardTapped(product);
   }
 
@@ -2386,8 +2413,11 @@ class _DineInScreenState extends State<DineInScreen>
           discountType: cartState.discountType,
           discountValue: cartState.discountValue,
           discountAmount: _discountAmount,
-          taxPercentage: _taxPercentage,
+          taxPercentage: _pricing.taxPercentage,
           taxAmount: _taxAmount,
+          taxGroupId: _pricing.taxGroupId,
+          taxGroupName: _pricing.taxGroupName,
+          taxBreakdown: _pricing.taxBreakdown,
           grandTotal: _grandTotal,
           orderStatus: OrderService.statusKitchenIn,
           orderType: OrderService.typeDineIn,
@@ -2643,8 +2673,11 @@ class _DineInScreenState extends State<DineInScreen>
             discountType: cartState.discountType,
             discountValue: cartState.discountValue,
             discountAmount: _discountAmount,
-            taxPercentage: _taxPercentage,
+            taxPercentage: _pricing.taxPercentage,
             taxAmount: _taxAmount,
+            taxGroupId: _pricing.taxGroupId,
+            taxGroupName: _pricing.taxGroupName,
+            taxBreakdown: _pricing.taxBreakdown,
             grandTotal: _grandTotal,
             orderStatus: OrderService.statusKitchenIn,
             orderType: OrderService.typeDineIn,
@@ -2702,7 +2735,8 @@ class _DineInScreenState extends State<DineInScreen>
           subtotal: _subtotal,
           discount: _discountAmount,
           taxAmount: _taxAmount,
-          taxPercentage: _taxPercentage,
+          taxPercentage: _pricing.taxPercentage,
+          taxBreakdown: _pricing.taxBreakdown,
           total: _grandTotal,
           originalAmount: finalOrigAmt,
           roundOffAmount: finalRo,
@@ -4668,10 +4702,7 @@ class _DineInScreenState extends State<DineInScreen>
                     ),
                   ],
                   const SizedBox(height: 5),
-                  _totalRow(
-                    'Tax (${_taxPercentage.toStringAsFixed(1)}%)',
-                    formatCurrency(_taxAmount),
-                  ),
+                  CartTaxSummaryRow(pricing: _pricing),
                   if (cartState.appliedCoupon != null &&
                       _pricing.isAfterGst) ...[
                     const SizedBox(height: 5),

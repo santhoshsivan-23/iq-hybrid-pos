@@ -13,6 +13,7 @@ import '../state/floor_plan_state.dart';
 import 'auth_service.dart';
 import 'business_module_service.dart';
 import 'printer_service.dart';
+import '../models/tax_model.dart';
 
 class SettingsService {
   SettingsService._();
@@ -31,6 +32,25 @@ class SettingsService {
   }
 
   static const String prefTaxKey = 'configured_tax_percentage';
+  static const String prefTaxesJsonKey = 'synced_taxes_json';
+  static const String prefTaxGroupsJsonKey = 'synced_tax_groups_json';
+  static const String prefActiveTaxGroupIdKey = 'synced_active_tax_group_id';
+  static const String prefActiveTaxGroupJsonKey = 'synced_active_tax_group_json';
+  static const String _sqliteTaxesKey = 'taxes_json';
+  static const String _sqliteTaxGroupsKey = 'tax_groups_json';
+  static const String _sqliteActiveTaxGroupIdKey = 'active_tax_group_id';
+  static const String _sqliteActiveTaxGroupJsonKey = 'active_tax_group_json';
+
+  final ValueNotifier<List<TaxItemModel>> taxesNotifier = ValueNotifier<List<TaxItemModel>>(const []);
+  final ValueNotifier<List<TaxGroupModel>> taxGroupsNotifier = ValueNotifier<List<TaxGroupModel>>(const []);
+  final ValueNotifier<TaxGroupModel?> activeTaxGroupNotifier = ValueNotifier<TaxGroupModel?>(null);
+
+  List<TaxItemModel> _cachedTaxes = const [];
+  List<TaxGroupModel> _cachedTaxGroups = const [];
+  TaxGroupModel? _cachedActiveTaxGroup;
+  List<TaxItemModel> get cachedTaxes => _cachedTaxes;
+  List<TaxGroupModel> get cachedTaxGroups => _cachedTaxGroups;
+  TaxGroupModel? get cachedActiveTaxGroup => _cachedActiveTaxGroup;
   static const String prefGridColumnsKey = 'configured_product_grid_columns';
   static const String prefShowProductImagesKey = 'configured_show_product_images';
   static const String prefOdsGridColumnsKey = 'configured_ods_card_grid_columns';
@@ -101,6 +121,24 @@ class SettingsService {
           id INTEGER PRIMARY KEY,
           name TEXT NOT NULL,
           table_count INTEGER DEFAULT 0
+        )
+      ''');
+      await _sqliteDb?.execute('''
+        CREATE TABLE IF NOT EXISTS taxes (
+          id INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          percentage REAL NOT NULL DEFAULT 0.0,
+          status TEXT NOT NULL DEFAULT 'Active'
+        )
+      ''');
+      await _sqliteDb?.execute('''
+        CREATE TABLE IF NOT EXISTS tax_groups (
+          id INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          description TEXT,
+          status TEXT NOT NULL DEFAULT 'Active',
+          total_percentage REAL NOT NULL DEFAULT 0.0,
+          taxes_json TEXT NOT NULL DEFAULT '[]'
         )
       ''');
       return _sqliteDb;
@@ -1379,6 +1417,11 @@ class SettingsService {
     List<TableModel>? tables;
     List<Map<String, dynamic>>? paymentMethods;
     List<Map<String, dynamic>>? lanPrinters;
+    List<TaxItemModel>? syncedTaxes;
+    List<TaxGroupModel>? syncedTaxGroups;
+    TaxGroupModel? syncedActiveTaxGroup;
+    int? syncedActiveTaxGroupId;
+    bool hasActiveTaxGroupField = false;
     String? syncedAtRaw;
     final errors = <String>[];
     var useLegacyFallback = false;
@@ -1453,6 +1496,36 @@ class SettingsService {
             lanPrinters = (body['lan_printers'] as List<dynamic>)
                 .map((item) => Map<String, dynamic>.from(item as Map))
                 .toList();
+          }
+
+          if (body['taxes'] is List) {
+            syncedTaxes = (body['taxes'] as List<dynamic>)
+                .whereType<Map>()
+                .map((item) => TaxItemModel.fromJson(Map<String, dynamic>.from(item)))
+                .toList();
+          }
+
+          if (body['tax_groups'] is List) {
+            syncedTaxGroups = (body['tax_groups'] as List<dynamic>)
+                .whereType<Map>()
+                .map((item) => TaxGroupModel.fromJson(Map<String, dynamic>.from(item)))
+                .toList();
+          }
+
+          if (body.containsKey('active_tax_group_id') ||
+              (settingsObj != null && settingsObj.containsKey('active_tax_group_id'))) {
+            hasActiveTaxGroupField = true;
+            final rawActiveId = body['active_tax_group_id'] ?? settingsObj?['active_tax_group_id'];
+            final parsedActiveId = int.tryParse(rawActiveId?.toString() ?? '');
+            syncedActiveTaxGroupId = (parsedActiveId != null && parsedActiveId > 0) ? parsedActiveId : null;
+          }
+
+          if (body['active_tax_group'] is Map) {
+            hasActiveTaxGroupField = true;
+            syncedActiveTaxGroup = TaxGroupModel.fromJson(
+              Map<String, dynamic>.from(body['active_tax_group'] as Map),
+            );
+            syncedActiveTaxGroupId ??= syncedActiveTaxGroup.id > 0 ? syncedActiveTaxGroup.id : null;
           }
 
           final rawOrderType = body['order_type'] ??
@@ -1676,6 +1749,28 @@ class SettingsService {
       } catch (_) {}
     }
 
+    if (syncedTaxes != null) {
+      await saveLocalTaxes(syncedTaxes);
+    }
+
+    if (syncedTaxGroups != null) {
+      await saveLocalTaxGroups(syncedTaxGroups);
+    }
+
+    if (syncedActiveTaxGroup != null) {
+      await saveLocalActiveTaxGroup(syncedActiveTaxGroup);
+    } else if (hasActiveTaxGroupField) {
+      if (syncedActiveTaxGroupId != null && syncedActiveTaxGroupId > 0) {
+        final matchedGroup = getTaxGroupByIdSync(syncedActiveTaxGroupId);
+        await saveLocalActiveTaxGroup(matchedGroup);
+      } else {
+        await saveLocalActiveTaxGroup(null);
+      }
+    } else if (syncedTaxGroups != null && _cachedActiveTaxGroup != null) {
+      final refreshed = getTaxGroupByIdSync(_cachedActiveTaxGroup!.id);
+      await saveLocalActiveTaxGroup(refreshed);
+    }
+
     if (floors != null) {
       await saveFloorsToSqlite(floors);
       await saveLocalFloors(floors);
@@ -1747,6 +1842,10 @@ class SettingsService {
     }
 
     final persistedAny = tax != null ||
+        syncedTaxes != null ||
+        syncedTaxGroups != null ||
+        hasActiveTaxGroupField ||
+        syncedActiveTaxGroup != null ||
         floors != null ||
         tables != null ||
         paymentMethods != null ||
@@ -1792,6 +1891,10 @@ class SettingsService {
       'success': success,
       'message': success ? null : errors.join('; '),
       'tax': tax,
+      'taxCount': syncedTaxes?.length ?? _cachedTaxes.length,
+      'taxGroupCount': syncedTaxGroups?.length ?? _cachedTaxGroups.length,
+      'activeTaxGroupId': _cachedActiveTaxGroup?.id,
+      'activeTaxGroup': _cachedActiveTaxGroup,
       'floorCount': floors?.length,
       'tableCount': tables?.length,
       'paymentMethodCount': paymentMethods?.length,
@@ -1800,6 +1903,327 @@ class SettingsService {
       'qrOrderType': qrOrderType,
     };
   }
+
+  Future<void> _ensureMultiTaxTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS taxes (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        percentage REAL NOT NULL DEFAULT 0.0,
+        status TEXT NOT NULL DEFAULT 'Active'
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS tax_groups (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT,
+        status TEXT NOT NULL DEFAULT 'Active',
+        total_percentage REAL NOT NULL DEFAULT 0.0,
+        taxes_json TEXT NOT NULL DEFAULT '[]'
+      )
+    ''');
+  }
+
+  /// Replaces synced individual taxes in local SQLite, SharedPreferences, and memory cache.
+  Future<void> saveLocalTaxes(List<TaxItemModel> items) async {
+    final activeList = items.where((t) => t.status != 'Inactive').toList();
+    _cachedTaxes = List.unmodifiable(activeList);
+    taxesNotifier.value = _cachedTaxes;
+
+    final encoded = jsonEncode(activeList.map((t) => t.toJson()).toList());
+    await _setSqliteValue(_sqliteTaxesKey, encoded);
+
+    try {
+      final db = await _getSqliteDb();
+      if (db != null) {
+        await _ensureMultiTaxTables(db);
+        await db.transaction((txn) async {
+          await txn.delete('taxes');
+          for (final t in activeList) {
+            if (t.id != null) {
+              await txn.insert(
+                'taxes',
+                {
+                  'id': t.id,
+                  'name': t.name,
+                  'percentage': t.percentage,
+                  'status': t.status,
+                },
+                conflictAlgorithm: ConflictAlgorithm.replace,
+              );
+            }
+          }
+        });
+      }
+    } catch (e) {
+      debugPrint('SettingsService saveLocalTaxes SQLite error: $e');
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(prefTaxesJsonKey, encoded);
+    } catch (_) {}
+  }
+
+  /// Replaces synced tax groups in local SQLite, SharedPreferences, and memory cache.
+  Future<void> saveLocalTaxGroups(List<TaxGroupModel> groups) async {
+    final activeList = groups.where((g) => g.status != 'Inactive').toList();
+    _cachedTaxGroups = List.unmodifiable(activeList);
+    taxGroupsNotifier.value = _cachedTaxGroups;
+    if (_cachedActiveTaxGroup != null) {
+      final refreshed = getTaxGroupByIdSync(_cachedActiveTaxGroup!.id);
+      if (refreshed != null && refreshed.taxes.isNotEmpty) {
+        _cachedActiveTaxGroup = refreshed;
+        activeTaxGroupNotifier.value = refreshed;
+      } else {
+        await saveLocalActiveTaxGroup(null);
+      }
+    }
+
+    final encoded = jsonEncode(activeList.map((g) => g.toJson()).toList());
+    await _setSqliteValue(_sqliteTaxGroupsKey, encoded);
+
+    try {
+      final db = await _getSqliteDb();
+      if (db != null) {
+        await _ensureMultiTaxTables(db);
+        await db.transaction((txn) async {
+          await txn.delete('tax_groups');
+          for (final g in activeList) {
+            await txn.insert(
+              'tax_groups',
+              {
+                'id': g.id,
+                'name': g.name,
+                'description': g.description,
+                'status': g.status,
+                'total_percentage': g.totalPercentage,
+                'taxes_json': jsonEncode(g.taxes.map((t) => t.toJson()).toList()),
+              },
+              conflictAlgorithm: ConflictAlgorithm.replace,
+            );
+          }
+        });
+      }
+    } catch (e) {
+      debugPrint('SettingsService saveLocalTaxGroups SQLite error: $e');
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(prefTaxGroupsJsonKey, encoded);
+    } catch (_) {}
+  }
+
+  /// Loads synced individual taxes from local SQLite or SharedPreferences into cache.
+  Future<List<TaxItemModel>> getLocalTaxes({bool forceReload = false}) async {
+    if (!forceReload && _cachedTaxes.isNotEmpty) return _cachedTaxes;
+
+    try {
+      final db = await _getSqliteDb();
+      if (db != null) {
+        await _ensureMultiTaxTables(db);
+        final rows = await db.query('taxes', orderBy: 'id ASC');
+        if (rows.isNotEmpty) {
+          final parsed = rows.map((r) => TaxItemModel.fromJson(Map<String, dynamic>.from(r))).toList();
+          _cachedTaxes = List.unmodifiable(parsed);
+          taxesNotifier.value = _cachedTaxes;
+          return _cachedTaxes;
+        }
+      }
+    } catch (_) {}
+
+    final sqliteJson = await _getSqliteValue(_sqliteTaxesKey);
+    final raw = sqliteJson ?? await (() async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        return prefs.getString(prefTaxesJsonKey);
+      } catch (_) {
+        return null;
+      }
+    })();
+
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final list = jsonDecode(raw);
+        if (list is List) {
+          final parsed = list
+              .whereType<Map>()
+              .map((e) => TaxItemModel.fromJson(Map<String, dynamic>.from(e)))
+              .toList();
+          _cachedTaxes = List.unmodifiable(parsed);
+          taxesNotifier.value = _cachedTaxes;
+          return _cachedTaxes;
+        }
+      } catch (_) {}
+    }
+
+    _cachedTaxes = const [];
+    taxesNotifier.value = _cachedTaxes;
+    return _cachedTaxes;
+  }
+
+  /// Loads synced tax groups from local SQLite or SharedPreferences into cache.
+  Future<List<TaxGroupModel>> getLocalTaxGroups({bool forceReload = false}) async {
+    if (!forceReload && _cachedTaxGroups.isNotEmpty) return _cachedTaxGroups;
+
+    try {
+      final db = await _getSqliteDb();
+      if (db != null) {
+        await _ensureMultiTaxTables(db);
+        final rows = await db.query('tax_groups', orderBy: 'id ASC');
+        if (rows.isNotEmpty) {
+          final parsed = rows.map((r) {
+            final rawTaxesStr = r['taxes_json']?.toString() ?? '[]';
+            dynamic decodedTaxes = const [];
+            try {
+              decodedTaxes = jsonDecode(rawTaxesStr);
+            } catch (_) {}
+            return TaxGroupModel.fromJson({
+              'id': r['id'],
+              'name': r['name'],
+              'description': r['description'],
+              'status': r['status'],
+              'total_percentage': r['total_percentage'],
+              'taxes': decodedTaxes,
+            });
+          }).toList();
+          _cachedTaxGroups = List.unmodifiable(parsed);
+          taxGroupsNotifier.value = _cachedTaxGroups;
+          return _cachedTaxGroups;
+        }
+      }
+    } catch (_) {}
+
+    final sqliteJson = await _getSqliteValue(_sqliteTaxGroupsKey);
+    final raw = sqliteJson ?? await (() async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        return prefs.getString(prefTaxGroupsJsonKey);
+      } catch (_) {
+        return null;
+      }
+    })();
+
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final list = jsonDecode(raw);
+        if (list is List) {
+          final parsed = list
+              .whereType<Map>()
+              .map((e) => TaxGroupModel.fromJson(Map<String, dynamic>.from(e)))
+              .toList();
+          _cachedTaxGroups = List.unmodifiable(parsed);
+          taxGroupsNotifier.value = _cachedTaxGroups;
+          return _cachedTaxGroups;
+        }
+      } catch (_) {}
+    }
+
+    _cachedTaxGroups = const [];
+    taxGroupsNotifier.value = _cachedTaxGroups;
+    return _cachedTaxGroups;
+  }
+
+  Future<void> ensureMultiTaxCacheLoaded() async {
+    await getLocalTaxes(forceReload: true);
+    await getLocalTaxGroups(forceReload: true);
+    await getLocalActiveTaxGroup(forceReload: true);
+  }
+
+  /// Synchronously looks up a synced Tax Group by ID from in-memory cache.
+  TaxGroupModel? getTaxGroupByIdSync(int? taxGroupId) {
+    if (taxGroupId == null || taxGroupId <= 0) return null;
+    for (final g in _cachedTaxGroups) {
+      if (g.id == taxGroupId) return g;
+    }
+    return null;
+  }
+
+  /// Persists the business-level active Cart Tax Group (or clears it when null).
+  Future<void> saveLocalActiveTaxGroup(TaxGroupModel? group) async {
+    final effectiveGroup =
+        (group != null && group.status != 'Inactive' && group.taxes.isNotEmpty)
+            ? group
+            : null;
+    _cachedActiveTaxGroup = effectiveGroup;
+    activeTaxGroupNotifier.value = effectiveGroup;
+
+    final idStr = effectiveGroup != null ? effectiveGroup.id.toString() : '';
+    final jsonStr = effectiveGroup != null ? jsonEncode(effectiveGroup.toJson()) : '';
+    await _setSqliteValue(_sqliteActiveTaxGroupIdKey, idStr);
+    await _setSqliteValue(_sqliteActiveTaxGroupJsonKey, jsonStr);
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (effectiveGroup != null) {
+        await prefs.setInt(prefActiveTaxGroupIdKey, effectiveGroup.id);
+        await prefs.setString(prefActiveTaxGroupJsonKey, jsonStr);
+      } else {
+        await prefs.remove(prefActiveTaxGroupIdKey);
+        await prefs.remove(prefActiveTaxGroupJsonKey);
+      }
+    } catch (_) {}
+  }
+
+  /// Loads the business/cart active Tax Group from SQLite or SharedPreferences.
+  Future<TaxGroupModel?> getLocalActiveTaxGroup({bool forceReload = false}) async {
+    if (!forceReload && _cachedActiveTaxGroup != null) {
+      return _cachedActiveTaxGroup;
+    }
+
+    final sqliteJson = await _getSqliteValue(_sqliteActiveTaxGroupJsonKey);
+    String? rawJson = sqliteJson;
+    if (rawJson == null) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        rawJson = prefs.getString(prefActiveTaxGroupJsonKey);
+      } catch (_) {}
+    }
+
+    if (rawJson != null && rawJson.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawJson);
+        if (decoded is Map) {
+          final parsed = TaxGroupModel.fromJson(Map<String, dynamic>.from(decoded));
+          if (parsed.status != 'Inactive' && parsed.taxes.isNotEmpty) {
+            _cachedActiveTaxGroup = parsed;
+            activeTaxGroupNotifier.value = parsed;
+            return _cachedActiveTaxGroup;
+          }
+        }
+      } catch (_) {}
+    }
+
+    final sqliteId = await _getSqliteValue(_sqliteActiveTaxGroupIdKey);
+    int? activeId = int.tryParse(sqliteId ?? '');
+    if (activeId == null) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        activeId = prefs.getInt(prefActiveTaxGroupIdKey);
+      } catch (_) {}
+    }
+
+    if (activeId != null && activeId > 0) {
+      if (_cachedTaxGroups.isEmpty) {
+        await getLocalTaxGroups(forceReload: true);
+      }
+      final matched = getTaxGroupByIdSync(activeId);
+      if (matched != null && matched.status != 'Inactive') {
+        _cachedActiveTaxGroup = matched;
+        activeTaxGroupNotifier.value = matched;
+        return _cachedActiveTaxGroup;
+      }
+    }
+
+    _cachedActiveTaxGroup = null;
+    activeTaxGroupNotifier.value = null;
+    return null;
+  }
+
+  /// Synchronously returns the cached business/cart Active Tax Group.
+  TaxGroupModel? getActiveTaxGroupSync() => _cachedActiveTaxGroup;
 
   /// Returns the most recently synced LAN printer count from local storage.
   Future<int?> getSyncedLanPrinterCount() async {

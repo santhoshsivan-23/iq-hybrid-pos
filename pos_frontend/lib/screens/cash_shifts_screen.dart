@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/cash_shift_model.dart';
+import '../models/tax_model.dart';
 import '../models/terminal_model.dart';
 import '../services/cash_float_service.dart';
 import '../services/receipt_service.dart';
@@ -4066,6 +4067,21 @@ class _RevenueAndRoundOffBreakdownSection extends StatelessWidget {
     this.title,
   });
 
+  List<Widget> _buildTaxBreakdownSubRows(
+    Map<String, dynamic> rev,
+    Widget Function(String, double, {bool bold, bool highlight, double leftIndent, String? customValueText, Color? customColor}) buildRow,
+  ) {
+    final nestedZ = rev['z_report_revenue'];
+    final rawTb = rev['tax_breakdown'] ??
+        (nestedZ is Map ? nestedZ['tax_breakdown'] : null);
+    final parsed = OrderTaxBreakdownItem.parseList(rawTb);
+    if (!hasDetailedTaxBreakdown(parsed)) return const [];
+    return [
+      for (final t in parsed)
+        buildRow('  ${t.displayLabel}', t.taxAmount, leftIndent: 8),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final totals = _SalesRevenueTotals.fromMap(rev);
@@ -4372,6 +4388,8 @@ class _RevenueAndRoundOffBreakdownSection extends StatelessWidget {
                 buildKeyValueRow('COUPONS', totalCoupons),
                 buildKeyValueRow('CREDITS', totalCredits),
                 buildKeyValueRow('GST', revGst),
+                // Multi-tax sub-rows
+                ..._buildTaxBreakdownSubRows(rev, buildKeyValueRow),
                 buildKeyValueRow('NET SALES', revNetSales, bold: true, highlight: true),
                 buildKeyValueRow('TOTAL COLLECTION', revTotalCollection, bold: true, highlight: true),
               ],

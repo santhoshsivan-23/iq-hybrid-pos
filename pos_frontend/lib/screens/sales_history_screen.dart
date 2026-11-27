@@ -751,7 +751,11 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
       return [
         _summaryRow('Subtotal', subtotal),
         if (taxAmount > 0)
-          _summaryRow(taxLabel, taxAmount, prefix: '+ '),
+          if (receiptOrder.hasDetailedTaxBreakdown)
+            for (final t in receiptOrder.taxBreakdown)
+              _summaryRow(t.displayLabel, t.taxAmount, prefix: '+ ')
+          else
+            _summaryRow(taxLabel, taxAmount, prefix: '+ '),
         if (normalDiscount > 0)
           _summaryRow('Discount', normalDiscount, prefix: '- '),
       ];
@@ -779,7 +783,11 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
           ),
         ],
         if (taxAmount > 0)
-          _summaryRow(taxLabel, taxAmount, prefix: '+ '),
+          if (receiptOrder.hasDetailedTaxBreakdown)
+            for (final t in receiptOrder.taxBreakdown)
+              _summaryRow(t.displayLabel, t.taxAmount, prefix: '+ ')
+          else
+            _summaryRow(taxLabel, taxAmount, prefix: '+ '),
         _summaryRow('Total Including GST', totalInclGst),
         _summaryRow(
           couponLabel,
@@ -804,7 +812,11 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
       ),
       _summaryRow('Taxable Subtotal', taxableSubtotal),
       if (taxAmount > 0)
-        _summaryRow(taxLabel, taxAmount, prefix: '+ '),
+        if (receiptOrder.hasDetailedTaxBreakdown)
+          for (final t in receiptOrder.taxBreakdown)
+            _summaryRow(t.displayLabel, t.taxAmount, prefix: '+ ')
+        else
+          _summaryRow(taxLabel, taxAmount, prefix: '+ '),
     ];
   }
 
@@ -2592,7 +2604,11 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
                       if (discount > 0 || (receiptInfo.isBeforeGstCoupon && receiptInfo.couponDiscount > 0))
                         widget.state._summaryRow('Rem. Taxable Subtotal', receiptInfo.remainingSummary.taxableSubtotal),
                       if (taxAmount > 0)
-                        widget.state._summaryRow('Rem. Tax', receiptInfo.remainingSummary.taxAmount, prefix: '+ '),
+                        if (receiptInfo.hasDetailedTaxBreakdown)
+                          for (final t in receiptInfo.effectiveRemainingTaxBreakdown)
+                            widget.state._summaryRow('Rem. ${t.displayLabel}', t.taxAmount, prefix: '+ ')
+                        else
+                          widget.state._summaryRow('Rem. Tax', receiptInfo.remainingSummary.taxAmount, prefix: '+ '),
                       if (receiptInfo.isAfterGstCoupon && receiptInfo.couponDiscount > 0) ...[
                         widget.state._summaryRow('Rem. Total Incl. GST', receiptInfo.remainingSummary.totalInclGst),
                         widget.state._summaryRow(

@@ -15,6 +15,12 @@
 
   var API_SETTINGS = '/api/settings';
   var API_PAYMENTS = '/api/payment-methods';
+  var API_TAXES = '/api/taxes';
+  var API_TAX_GROUPS = '/api/taxes/groups';
+  var API_TAX_ACTIVE_GROUP = '/api/taxes/active-group';
+  var taxesList = [];
+  var taxGroupsList = [];
+  var activeTaxGroupId = null;
 
   // Extract business_id from URL query params or session user
   var urlParams = new URLSearchParams(window.location.search);
@@ -88,6 +94,9 @@
 
     if (tabKey === 'tax') {
       fetchTaxSettings();
+      if (typeof fetchMultiTaxData === 'function') {
+        fetchMultiTaxData();
+      }
     }
   }
 
@@ -112,8 +121,22 @@
   // 1. TAX CONFIGURATION
   // ══════════════════════════════════════════════════════════
   var taxInput = document.getElementById('tax-percentage-input');
+  var activeTaxGroupSelect = document.getElementById('active-tax-group-select');
   var taxForm = document.getElementById('tax-form');
   var btnSaveTax = document.getElementById('btn-save-tax');
+
+    function renderActiveTaxGroupSelect() {
+      if (!activeTaxGroupSelect) return;
+      var html = '<option value="">-- Use Default Single Tax Rate (No Group) --</option>';
+      (taxGroupsList || []).forEach(function (g) {
+        if (g.status === 'Inactive' && Number(g.id) !== Number(activeTaxGroupId)) return;
+        var totalPct = Number(g.total_percentage || 0).toFixed(2);
+        var count = (g.taxes || []).length;
+        html += '<option value="' + g.id + '">' + escapeHtml(g.name) + ' (' + totalPct + '% · ' + count + ' tax' + (count === 1 ? '' : 'es') + ')</option>';
+      });
+      activeTaxGroupSelect.innerHTML = html;
+      activeTaxGroupSelect.value = activeTaxGroupId ? String(activeTaxGroupId) : '';
+    }
 
     function loadTaxSettings(data) {
       var raw = null;
@@ -131,6 +154,11 @@
       }
       var parsed = parseFloat(raw);
       taxInput.value = Number.isFinite(parsed) ? parsed.toFixed(2) : '5.00';
+      if (data && typeof data === 'object' && data.active_tax_group_id !== undefined) {
+        activeTaxGroupId = data.active_tax_group_id ? Number(data.active_tax_group_id) : null;
+        renderTaxGroupsTable();
+        renderActiveTaxGroupSelect();
+      }
     }
 
     function fetchTaxSettings() {
@@ -158,29 +186,47 @@
         return;
       }
 
+      var selectedGroupVal = activeTaxGroupSelect ? activeTaxGroupSelect.value : '';
+      var nextActiveGroupId = selectedGroupVal ? Number(selectedGroupVal) : null;
+
       btnSaveTax.disabled = true;
       btnSaveTax.textContent = 'Saving…';
 
+      Promise.all([
         fetch(withBizQuery(API_SETTINGS), {
-        method: 'POST',
-        headers: authHeaders(),
-        body: JSON.stringify({
-          business_id: businessId,
-          setting_key: 'tax_percentage',
-          setting_value: val.toFixed(2),
-        }),
-      })
-        .then(function (res) { return res.json(); })
-        .then(function (data) {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({
+            business_id: businessId,
+            setting_key: 'tax_percentage',
+            setting_value: val.toFixed(2),
+          }),
+        }).then(function (res) { return res.json(); }),
+        fetch(withBizQuery(API_SETTINGS), {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({
+            business_id: businessId,
+            setting_key: 'active_tax_group_id',
+            setting_value: nextActiveGroupId !== null ? String(nextActiveGroupId) : '',
+          }),
+        }).then(function (res) { return res.json(); }),
+      ])
+        .then(function (results) {
+          var taxRes = results[0] || {};
+          var groupRes = results[1] || {};
           btnSaveTax.disabled = false;
           btnSaveTax.textContent = 'Save Tax Configuration';
-          if (data.success) {
+          if (taxRes.success && groupRes.success) {
             toast('Tax configuration saved successfully.', 'success');
-            if (data.value !== undefined) {
-              loadTaxSettings(data.value);
+            if (taxRes.value !== undefined) {
+              loadTaxSettings(taxRes.value);
             }
+            activeTaxGroupId = groupRes.active_tax_group_id ? Number(groupRes.active_tax_group_id) : null;
+            renderTaxGroupsTable();
+            renderActiveTaxGroupSelect();
           } else {
-            toast(data.message || 'Failed to save tax configuration.', 'error');
+            toast(groupRes.message || taxRes.message || 'Failed to save tax configuration.', 'error');
           }
         })
         .catch(function (err) {
@@ -190,6 +236,455 @@
           toast('Network error saving tax configuration.', 'error');
         });
     });
+
+    // ──────────────────────────────────────────────────────────
+    // 1B. MULTIPLE TAXES & TAX GROUPS MANAGEMENT
+    // ──────────────────────────────────────────────────────────
+    var taxesTbody = document.getElementById('taxes-tbody');
+    var taxGroupsTbody = document.getElementById('tax-groups-tbody');
+    var btnAddTax = document.getElementById('btn-add-tax');
+    var btnAddTaxGroup = document.getElementById('btn-add-tax-group');
+
+    // Individual Tax Modal elements
+    var taxItemId = document.getElementById('tax-item-id');
+    var taxItemTitle = document.getElementById('tax-item-modal-title');
+    var taxItemName = document.getElementById('tax-item-name');
+    var taxItemPct = document.getElementById('tax-item-percentage');
+    var taxItemStatus = document.getElementById('tax-item-status');
+    var taxItemErr = document.getElementById('tax-item-error');
+    var btnSaveTaxItem = document.getElementById('btn-save-tax-item');
+
+    // Tax Group Modal elements
+    var taxGroupId = document.getElementById('tax-group-id');
+    var taxGroupTitle = document.getElementById('tax-group-modal-title');
+    var taxGroupName = document.getElementById('tax-group-name');
+    var taxGroupDesc = document.getElementById('tax-group-desc');
+    var taxGroupStatus = document.getElementById('tax-group-status');
+    var taxGroupTaxesHost = document.getElementById('tax-group-taxes-list');
+    var taxGroupTotalBadge = document.getElementById('tax-group-total-badge');
+    var taxGroupErr = document.getElementById('tax-group-error');
+    var btnSaveTaxGroup = document.getElementById('btn-save-tax-group');
+
+    function fmtPct(v) {
+      var n = parseFloat(v);
+      if (!isFinite(n)) return '0';
+      return String(parseFloat(n.toFixed(4)));
+    }
+
+    function showTaxErr(el, msg) {
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.add('show');
+    }
+    function clearTaxErr(el) {
+      if (!el) return;
+      el.textContent = '';
+      el.classList.remove('show');
+    }
+
+    function fetchMultiTaxData() {
+      return fetch(withBizQuery(API_TAXES), {
+        method: 'GET',
+        headers: authHeaders(),
+      })
+        .then(function (res) { return res.json(); })
+        .then(function (data) {
+          if (data && data.success) {
+            taxesList = Array.isArray(data.taxes) ? data.taxes : [];
+            taxGroupsList = Array.isArray(data.tax_groups) ? data.tax_groups : [];
+            activeTaxGroupId = data.active_tax_group_id ? Number(data.active_tax_group_id) : null;
+            renderTaxesTable();
+            renderTaxGroupsTable();
+            renderActiveTaxGroupSelect();
+          } else {
+            if (taxesTbody) taxesTbody.innerHTML = '<tr><td colspan="4" class="table-empty">Failed to load taxes.</td></tr>';
+            if (taxGroupsTbody) taxGroupsTbody.innerHTML = '<tr><td colspan="4" class="table-empty">Failed to load tax groups.</td></tr>';
+          }
+        })
+        .catch(function (err) {
+          console.error('fetchMultiTaxData error:', err);
+          if (taxesTbody) taxesTbody.innerHTML = '<tr><td colspan="4" class="table-empty">Network error loading taxes.</td></tr>';
+        });
+    }
+
+    function renderTaxesTable() {
+      if (!taxesTbody) return;
+      if (!taxesList.length) {
+        taxesTbody.innerHTML = '<tr><td colspan="4" class="table-empty">No individual taxes created yet. Click <strong>+ Add Tax</strong> to add one.</td></tr>';
+        return;
+      }
+      taxesTbody.innerHTML = taxesList.map(function (t) {
+        var isActive = (t.status || 'Active') === 'Active';
+        var badgeCls = isActive ? 'channel-both' : '';
+        var badgeStyle = isActive ? '' : 'background:#f1f5f9;color:#64748b;border:1px solid #cbd5e1;';
+        return (
+          '<tr data-tax-id="' + t.id + '">' +
+            '<td><strong>' + escapeHtml(t.name) + '</strong></td>' +
+            '<td><strong>' + fmtPct(t.percentage) + '%</strong></td>' +
+            '<td><span class="channel-badge ' + badgeCls + '" style="' + badgeStyle + '">' + escapeHtml(t.status || 'Active') + '</span></td>' +
+            '<td style="text-align: right; white-space: nowrap;">' +
+              '<button type="button" class="btn btn-secondary btn-sm" data-tax-act="edit" data-id="' + t.id + '">Edit</button> ' +
+              '<button type="button" class="btn btn-danger btn-sm" data-tax-act="delete" data-id="' + t.id + '">Delete</button>' +
+            '</td>' +
+          '</tr>'
+        );
+      }).join('');
+    }
+
+    function renderTaxGroupsTable() {
+      if (!taxGroupsTbody) return;
+      if (!taxGroupsList.length) {
+        taxGroupsTbody.innerHTML = '<tr><td colspan="4" class="table-empty">No tax groups created yet. Click <strong>+ Create Tax Group</strong> to combine taxes.</td></tr>';
+        return;
+      }
+      taxGroupsTbody.innerHTML = taxGroupsList.map(function (g) {
+        var pills = (g.taxes || []).map(function (tx) {
+          return '<span class="channel-badge channel-pos" style="margin:2px 4px 2px 0;">' +
+            escapeHtml(tx.name) + ' (' + fmtPct(tx.percentage) + '%)' +
+            '</span>';
+        }).join('');
+        if (!pills) pills = '<span style="color:var(--text-light);font-size:12px;">No taxes linked</span>';
+        var inactiveTag = (g.status === 'Inactive')
+          ? ' <span class="badge-default" style="background:#fee2e2;color:#b91c1c;border-color:#fecaca;">Inactive</span>'
+          : '';
+        var isCurrentActive = activeTaxGroupId && Number(activeTaxGroupId) === Number(g.id);
+        var activePill = isCurrentActive
+          ? ' <span class="badge-default" style="background:#dcfce7;color:#15803d;border-color:#86efac;">Active for Carts</span>'
+          : '';
+        var activateBtn = (!isCurrentActive && (g.status || 'Active') === 'Active')
+          ? '<button type="button" class="btn btn-primary btn-sm" data-group-act="activate" data-id="' + g.id + '">Set Active</button> '
+          : '';
+        return (
+          '<tr data-group-id="' + g.id + '">' +
+            '<td><strong>' + escapeHtml(g.name) + '</strong>' + activePill + inactiveTag +
+              (g.description ? '<div style="font-size:11.5px;color:var(--text-med);margin-top:2px;">' + escapeHtml(g.description) + '</div>' : '') +
+            '</td>' +
+            '<td><div style="display:flex;flex-wrap:wrap;align-items:center;">' + pills + '</div></td>' +
+            '<td><strong>' + fmtPct(g.total_percentage) + '%</strong></td>' +
+            '<td style="text-align: right; white-space: nowrap;">' +
+              activateBtn +
+              '<button type="button" class="btn btn-secondary btn-sm" data-group-act="edit" data-id="' + g.id + '">Edit</button> ' +
+              '<button type="button" class="btn btn-danger btn-sm" data-group-act="delete" data-id="' + g.id + '">Delete</button>' +
+            '</td>' +
+          '</tr>'
+        );
+      }).join('');
+    }
+
+    function openTaxModal(taxObj) {
+      clearTaxErr(taxItemErr);
+      if (taxObj) {
+        taxItemTitle.textContent = 'Edit Tax';
+        taxItemId.value = String(taxObj.id);
+        taxItemName.value = taxObj.name || '';
+        taxItemPct.value = fmtPct(taxObj.percentage);
+        taxItemStatus.value = taxObj.status || 'Active';
+      } else {
+        taxItemTitle.textContent = 'Add Tax';
+        taxItemId.value = '';
+        taxItemName.value = '';
+        taxItemPct.value = '';
+        taxItemStatus.value = 'Active';
+      }
+      openModal('tax-item-modal');
+      setTimeout(function () { if (taxItemName) taxItemName.focus(); }, 60);
+    }
+
+    function renderGroupTaxCheckboxes(selectedIds) {
+      if (!taxGroupTaxesHost) return;
+      var selectedSet = {};
+      (selectedIds || []).forEach(function (id) { selectedSet[String(id)] = true; });
+      if (!taxesList.length) {
+        taxGroupTaxesHost.innerHTML = '<div style="color:var(--text-med);font-size:12.5px;padding:4px;">No taxes available yet. Please create Individual Taxes first.</div>';
+        updateGroupTotalBadge();
+        return;
+      }
+      taxGroupTaxesHost.innerHTML = taxesList.map(function (t) {
+        var checked = selectedSet[String(t.id)] ? ' checked' : '';
+        var inactiveNote = (t.status === 'Inactive') ? ' <span style="color:#b45309;font-size:11px;">(Inactive)</span>' : '';
+        return (
+          '<label style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 8px;border-radius:6px;cursor:pointer;border:1px solid var(--border);background:var(--bg-card, #f9fafb);">' +
+            '<span style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;">' +
+              '<input type="checkbox" class="tg-tax-cb" value="' + t.id + '" data-pct="' + Number(t.percentage || 0) + '"' + checked + ' style="width:16px;height:16px;accent-color:var(--green);" />' +
+              '<span>' + escapeHtml(t.name) + inactiveNote + '</span>' +
+            '</span>' +
+            '<span style="font-size:12.5px;font-weight:700;color:var(--green);">' + fmtPct(t.percentage) + '%</span>' +
+          '</label>'
+        );
+      }).join('');
+      updateGroupTotalBadge();
+    }
+
+    function updateGroupTotalBadge() {
+      if (!taxGroupTotalBadge || !taxGroupTaxesHost) return;
+      var cbs = taxGroupTaxesHost.querySelectorAll('input.tg-tax-cb:checked');
+      var sum = 0;
+      for (var i = 0; i < cbs.length; i++) {
+        sum += parseFloat(cbs[i].getAttribute('data-pct')) || 0;
+      }
+      taxGroupTotalBadge.textContent = 'Total: ' + fmtPct(sum) + '%';
+    }
+
+    function openTaxGroupModal(groupObj) {
+      clearTaxErr(taxGroupErr);
+      if (groupObj) {
+        taxGroupTitle.textContent = 'Edit Tax Group';
+        taxGroupId.value = String(groupObj.id);
+        taxGroupName.value = groupObj.name || '';
+        taxGroupDesc.value = groupObj.description || '';
+        taxGroupStatus.value = groupObj.status || 'Active';
+        renderGroupTaxCheckboxes(groupObj.tax_ids || (groupObj.taxes || []).map(function (tx) { return tx.id; }));
+      } else {
+        taxGroupTitle.textContent = 'Create Tax Group';
+        taxGroupId.value = '';
+        taxGroupName.value = '';
+        taxGroupDesc.value = '';
+        taxGroupStatus.value = 'Active';
+        renderGroupTaxCheckboxes([]);
+      }
+      openModal('tax-group-modal');
+      setTimeout(function () { if (taxGroupName) taxGroupName.focus(); }, 60);
+    }
+
+    if (taxGroupTaxesHost) {
+      taxGroupTaxesHost.addEventListener('change', function (e) {
+        if (e.target && e.target.classList.contains('tg-tax-cb')) {
+          updateGroupTotalBadge();
+        }
+      });
+    }
+
+    if (btnAddTax) btnAddTax.addEventListener('click', function () { openTaxModal(null); });
+    if (btnAddTaxGroup) btnAddTaxGroup.addEventListener('click', function () { openTaxGroupModal(null); });
+
+    document.getElementById('btn-close-tax-modal').addEventListener('click', function () { closeModal('tax-item-modal'); });
+    document.getElementById('btn-cancel-tax-modal').addEventListener('click', function () { closeModal('tax-item-modal'); });
+    document.getElementById('btn-close-group-modal').addEventListener('click', function () { closeModal('tax-group-modal'); });
+    document.getElementById('btn-cancel-group-modal').addEventListener('click', function () { closeModal('tax-group-modal'); });
+    bindDismiss('tax-item-modal');
+    bindDismiss('tax-group-modal');
+
+    btnSaveTaxItem.addEventListener('click', function () {
+      clearTaxErr(taxItemErr);
+      var id = taxItemId.value.trim();
+      var name = taxItemName.value.trim();
+      var pct = parseFloat(taxItemPct.value);
+      var status = taxItemStatus.value || 'Active';
+
+      if (!name) {
+        showTaxErr(taxItemErr, 'Tax name is required.');
+        return;
+      }
+      if (isNaN(pct) || pct < 0 || pct > 100) {
+        showTaxErr(taxItemErr, 'Percentage must be a valid number between 0 and 100.');
+        return;
+      }
+
+      btnSaveTaxItem.disabled = true;
+      btnSaveTaxItem.textContent = 'Saving…';
+
+      var url = id ? withBizQuery(API_TAXES + '/' + id) : withBizQuery(API_TAXES);
+      fetch(url, {
+        method: id ? 'PUT' : 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({
+          business_id: businessId,
+          name: name,
+          percentage: pct,
+          status: status,
+        }),
+      })
+        .then(function (res) { return res.json(); })
+        .then(function (data) {
+          btnSaveTaxItem.disabled = false;
+          btnSaveTaxItem.textContent = 'Save Tax';
+          if (data && data.success) {
+            closeModal('tax-item-modal');
+            toast(id ? 'Tax updated successfully.' : 'Tax added successfully.', 'success');
+            if (Array.isArray(data.taxes)) taxesList = data.taxes;
+            if (Array.isArray(data.tax_groups)) taxGroupsList = data.tax_groups;
+            renderTaxesTable();
+            renderTaxGroupsTable();
+            renderActiveTaxGroupSelect();
+          } else {
+            showTaxErr(taxItemErr, (data && data.message) || 'Failed to save tax.');
+          }
+        })
+        .catch(function (err) {
+          console.error(err);
+          btnSaveTaxItem.disabled = false;
+          btnSaveTaxItem.textContent = 'Save Tax';
+          showTaxErr(taxItemErr, 'Network error saving tax.');
+        });
+    });
+
+    btnSaveTaxGroup.addEventListener('click', function () {
+      clearTaxErr(taxGroupErr);
+      var id = taxGroupId.value.trim();
+      var name = taxGroupName.value.trim();
+      var description = taxGroupDesc.value.trim();
+      var status = taxGroupStatus.value || 'Active';
+      var selectedTaxIds = [];
+      var cbs = taxGroupTaxesHost.querySelectorAll('input.tg-tax-cb:checked');
+      for (var i = 0; i < cbs.length; i++) {
+        selectedTaxIds.push(parseInt(cbs[i].value, 10));
+      }
+
+      if (!name) {
+        showTaxErr(taxGroupErr, 'Tax group name is required.');
+        return;
+      }
+      if (!selectedTaxIds.length) {
+        showTaxErr(taxGroupErr, 'Please select at least one tax for this group.');
+        return;
+      }
+
+      btnSaveTaxGroup.disabled = true;
+      btnSaveTaxGroup.textContent = 'Saving…';
+
+      var url = id ? withBizQuery(API_TAX_GROUPS + '/' + id) : withBizQuery(API_TAX_GROUPS);
+      fetch(url, {
+        method: id ? 'PUT' : 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({
+          business_id: businessId,
+          name: name,
+          description: description || null,
+          tax_ids: selectedTaxIds,
+          status: status,
+        }),
+      })
+        .then(function (res) { return res.json(); })
+        .then(function (data) {
+          btnSaveTaxGroup.disabled = false;
+          btnSaveTaxGroup.textContent = 'Save Tax Group';
+          if (data && data.success) {
+            closeModal('tax-group-modal');
+            toast(id ? 'Tax group updated successfully.' : 'Tax group created successfully.', 'success');
+            if (Array.isArray(data.tax_groups)) taxGroupsList = data.tax_groups;
+            if (data.active_tax_group_id !== undefined) {
+              activeTaxGroupId = data.active_tax_group_id ? Number(data.active_tax_group_id) : null;
+            }
+            renderTaxGroupsTable();
+            renderActiveTaxGroupSelect();
+          } else {
+            showTaxErr(taxGroupErr, (data && data.message) || 'Failed to save tax group.');
+          }
+        })
+        .catch(function (err) {
+          console.error(err);
+          btnSaveTaxGroup.disabled = false;
+          btnSaveTaxGroup.textContent = 'Save Tax Group';
+          showTaxErr(taxGroupErr, 'Network error saving tax group.');
+        });
+    });
+
+    if (taxesTbody) {
+      taxesTbody.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-tax-act]');
+        if (!btn) return;
+        var act = btn.getAttribute('data-tax-act');
+        var id = parseInt(btn.getAttribute('data-id'), 10);
+        var taxObj = taxesList.filter(function (t) { return t.id === id; })[0];
+        if (!taxObj) return;
+
+        if (act === 'edit') {
+          openTaxModal(taxObj);
+        } else if (act === 'delete') {
+          confirmAction({
+            title: 'Delete Tax?',
+            message: 'Delete "' + taxObj.name + ' (' + fmtPct(taxObj.percentage) + '%)"? It will also be removed from any Tax Groups using it (past orders keep their snapshots).',
+            confirmLabel: 'Delete Tax',
+            danger: true,
+          }).then(function (ok) {
+            if (!ok) return;
+            fetch(withBizQuery(API_TAXES + '/' + id), {
+              method: 'DELETE',
+              headers: authHeaders(),
+            })
+              .then(function (res) { return res.json(); })
+              .then(function (data) {
+                if (data && data.success) {
+                  toast('Tax deleted.', 'success');
+                  if (Array.isArray(data.taxes)) taxesList = data.taxes;
+                  if (Array.isArray(data.tax_groups)) taxGroupsList = data.tax_groups;
+                  if (data.active_tax_group_id !== undefined) {
+                    activeTaxGroupId = data.active_tax_group_id ? Number(data.active_tax_group_id) : null;
+                  }
+                  renderTaxesTable();
+                  renderTaxGroupsTable();
+                  renderActiveTaxGroupSelect();
+                } else {
+                  toast((data && data.message) || 'Failed to delete tax.', 'error');
+                }
+              })
+              .catch(function () { toast('Network error deleting tax.', 'error'); });
+          });
+        }
+      });
+    }
+
+    if (taxGroupsTbody) {
+      taxGroupsTbody.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-group-act]');
+        if (!btn) return;
+        var act = btn.getAttribute('data-group-act');
+        var id = parseInt(btn.getAttribute('data-id'), 10);
+        var groupObj = taxGroupsList.filter(function (g) { return g.id === id; })[0];
+        if (!groupObj) return;
+
+        if (act === 'activate') {
+          fetch(withBizQuery(API_TAX_ACTIVE_GROUP), {
+            method: 'PUT',
+            headers: authHeaders(),
+            body: JSON.stringify({ business_id: businessId, tax_group_id: id }),
+          })
+            .then(function (res) { return res.json(); })
+            .then(function (data) {
+              if (data && data.success) {
+                activeTaxGroupId = data.active_tax_group_id ? Number(data.active_tax_group_id) : null;
+                if (Array.isArray(data.tax_groups)) taxGroupsList = data.tax_groups;
+                renderTaxGroupsTable();
+                renderActiveTaxGroupSelect();
+                toast(data.message || 'Active Tax Group updated.', 'success');
+              } else {
+                toast((data && data.message) || 'Failed to activate tax group.', 'error');
+              }
+            })
+            .catch(function () { toast('Network error activating tax group.', 'error'); });
+        } else if (act === 'edit') {
+          openTaxGroupModal(groupObj);
+        } else if (act === 'delete') {
+          confirmAction({
+            title: 'Delete Tax Group?',
+            message: 'Delete "' + groupObj.name + '"? If currently active for carts, checkout will revert to the default tax rate (past orders keep their snapshots).',
+            confirmLabel: 'Delete Group',
+            danger: true,
+          }).then(function (ok) {
+            if (!ok) return;
+            fetch(withBizQuery(API_TAX_GROUPS + '/' + id), {
+              method: 'DELETE',
+              headers: authHeaders(),
+            })
+              .then(function (res) { return res.json(); })
+              .then(function (data) {
+                if (data && data.success) {
+                  toast('Tax group deleted.', 'success');
+                  if (Array.isArray(data.tax_groups)) taxGroupsList = data.tax_groups;
+                  if (data.active_tax_group_id !== undefined) {
+                    activeTaxGroupId = data.active_tax_group_id ? Number(data.active_tax_group_id) : null;
+                  }
+                  renderTaxGroupsTable();
+                  renderActiveTaxGroupSelect();
+                } else {
+                  toast((data && data.message) || 'Failed to delete tax group.', 'error');
+                }
+              })
+              .catch(function () { toast('Network error deleting tax group.', 'error'); });
+          });
+        }
+      });
+    }
 
     // ══════════════════════════════════════════════════════════
     // 2. PAYMENT CONFIGURATION
@@ -723,6 +1218,7 @@ function initAllSettings() {
     });
 
   loadPaymentMethods();
+  fetchMultiTaxData();
 }
 
 initAllSettings();

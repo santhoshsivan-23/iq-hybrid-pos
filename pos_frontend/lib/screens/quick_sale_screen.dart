@@ -7,6 +7,7 @@ import '../services/business_module_service.dart';
 import '../models/category_model.dart';
 import '../models/coupon_model.dart';
 import '../models/product_model.dart';
+import '../models/tax_model.dart';
 import '../models/product_modifier_model.dart';
 import '../services/barcode_cart_mixin.dart';
 import '../services/settings_service.dart';
@@ -33,6 +34,7 @@ import '../widgets/order_completed_dialog.dart';
 import '../widgets/product_sync_required_dialog.dart';
 import '../widgets/quick_sale_dialogs.dart';
 import '../widgets/smart_order_qr_dialog.dart';
+import '../widgets/tax_breakdown_dialog.dart';
 
 // ══════════════════════════════════════════════════════
 //  CART ITEM MODEL
@@ -136,8 +138,9 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   double? _customerCredits;
   int? _customerPoints;
 
-  // Tax from settings
+  // Tax from settings (active business/cart Tax Group or fallback single rate)
   double _taxPercentage = 5.0;
+  TaxGroupModel? _activeTaxGroup;
 
   // Round-Off from settings
   bool _roundOffEnabled = true;
@@ -149,6 +152,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     super.initState();
     _catalog.addListener(_onCatalogChanged);
     SettingsService.instance.syncRevision.addListener(_onSettingsSynced);
+    SettingsService.instance.activeTaxGroupNotifier.addListener(_onActiveTaxGroupChanged);
     // Cache-first, and a no-op once the catalogue is loaded. Navigating here
     // from Dine-In issues no request at all.
     _catalog.ensureLoaded();
@@ -160,10 +164,18 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     _loadScreenSettings();
   }
 
+  void _onActiveTaxGroupChanged() {
+    if (!mounted) return;
+    setState(() {
+      _activeTaxGroup = SettingsService.instance.activeTaxGroupNotifier.value;
+    });
+  }
+
   @override
   void dispose() {
     _catalog.removeListener(_onCatalogChanged);
     SettingsService.instance.syncRevision.removeListener(_onSettingsSynced);
+    SettingsService.instance.activeTaxGroupNotifier.removeListener(_onActiveTaxGroupChanged);
     stopBarcodeScanning();
     _searchCtrl.dispose();
     super.dispose();
@@ -214,6 +226,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
   Future<void> _loadScreenSettings() async {
     final tax = await SettingsService.instance.getTaxPercentage();
+    await SettingsService.instance.ensureMultiTaxCacheLoaded();
+    final activeGroup = SettingsService.instance.getActiveTaxGroupSync();
     final roundOff = await SettingsService.instance.getRoundOffSettings();
     final cols = await SettingsService.instance.getProductGridColumns();
     final showImages = await SettingsService.instance.getShowProductImages();
@@ -223,6 +237,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
     setState(() {
       _taxPercentage = tax;
+      _activeTaxGroup = activeGroup;
       _roundOffEnabled = roundOff.enabled;
       _roundOffType = roundOff.type;
       _roundOffValue = roundOff.value;
@@ -247,15 +262,28 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
   int get _totalQuantity => _cart.fold(0, (s, i) => s + i.quantity);
 
+  List<OrderPricingItem> get _pricingItems {
+    return _cart
+        .map(
+          (item) => OrderPricingItem(
+            productId: item.product.id,
+            lineSubtotal: item.total,
+          ),
+        )
+        .toList();
+  }
+
   OrderPricingBreakdown get _pricing => OrderPricing.computeTotals(
     subtotal: _subtotal,
     normalDiscountType: _discountType,
     normalDiscountValue: _discountValue,
     taxPercentage: _taxPercentage,
+    taxGroup: _activeTaxGroup,
     coupon: _appliedCoupon,
     roundOffEnabled: _roundOffEnabled,
     roundOffType: _roundOffType,
     roundOffValue: _roundOffValue,
+    items: _pricingItems,
   );
 
   double get _discountAmount => _pricing.normalDiscountAmount;
@@ -287,6 +315,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       normalDiscountType: _discountType,
       normalDiscountValue: _discountValue,
       taxPercentage: _taxPercentage,
+      taxGroup: _activeTaxGroup,
+      items: _pricingItems,
     );
     if (check.ok) return true;
 
@@ -311,6 +341,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       normalDiscountValue: _discountValue,
       normalDiscountAmount: _discountAmount,
       taxPercentage: _taxPercentage,
+      taxGroup: _activeTaxGroup,
+      items: _pricingItems,
       currentlyAppliedCoupon: _appliedCoupon,
       onRemoveCoupon: _appliedCoupon == null ? null : _removeCoupon,
     );
@@ -326,26 +358,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
   // ── CART OPERATIONS ─────────────────────────────────────────
 
-  Future<void> _handleProductTap(ProductModel product) async {
-    final syncStatus = await ProductService.instance.checkSyncStatus();
-    if (syncStatus.syncRequired &&
-        (syncStatus.pendingProductIds.isEmpty || syncStatus.pendingProductIds.contains(product.id))) {
-      if (!mounted) return;
-      final updated = await showDialog<bool>(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => ProductSyncRequiredDialog(
-          pendingCount: syncStatus.pendingCount,
-          message: 'The product "${product.name}" has been updated in the Admin Panel. Please update the product before adding it to the cart.',
-          pendingProductIds: syncStatus.pendingProductIds.isNotEmpty ? syncStatus.pendingProductIds : [product.id],
-        ),
-      );
-      if (updated == true && mounted) {
-        final latest = ProductCatalog.instance.findById(product.id) ?? product;
-        _onProductCardTapped(latest);
-      }
-      return;
-    }
+  void _handleProductTap(ProductModel product) {
     _onProductCardTapped(product);
   }
 
@@ -1705,10 +1718,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                     ),
                   ],
                   const SizedBox(height: 5),
-                  _totalRow(
-                    'Tax (${_taxPercentage.toStringAsFixed(1)}%)',
-                    formatCurrency(_taxAmount),
-                  ),
+                  CartTaxSummaryRow(pricing: _pricing),
                   if (_appliedCoupon != null && _pricing.isAfterGst) ...[
                     const SizedBox(height: 5),
                     _totalRow(
@@ -2409,8 +2419,11 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
             discountType: _discountType,
             discountValue: _discountValue,
             discountAmount: _discountAmount,
-            taxPercentage: _taxPercentage,
+            taxPercentage: _pricing.taxPercentage,
             taxAmount: _taxAmount,
+            taxGroupId: _pricing.taxGroupId,
+            taxGroupName: _pricing.taxGroupName,
+            taxBreakdown: _pricing.taxBreakdown,
             grandTotal: _grandTotal,
             orderStatus: OrderService.statusPending,
             orderType: OrderService.typeQuickSale,
@@ -2488,8 +2501,11 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
           discountType: _discountType,
           discountValue: _discountValue,
           discountAmount: _discountAmount,
-          taxPercentage: _taxPercentage,
+          taxPercentage: _pricing.taxPercentage,
           taxAmount: _taxAmount,
+          taxGroupId: _pricing.taxGroupId,
+          taxGroupName: _pricing.taxGroupName,
+          taxBreakdown: _pricing.taxBreakdown,
           grandTotal: _grandTotal,
           orderStatus: OrderService.statusCompleted,
           orderType: OrderService.typeQuickSale,
@@ -2582,13 +2598,25 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         completedOrderNumber = orderNum;
         completedGrandTotal = paidTotal;
 
+        final serverBreakdown = OrderTaxBreakdownItem.parseList(
+          res['order'] is Map ? (res['order'] as Map)['tax_breakdown'] : null,
+        );
+        final effectiveBreakdown = serverBreakdown.isNotEmpty
+            ? serverBreakdown
+            : _pricing.taxBreakdown;
+        final serverTaxPct = res['order'] is Map &&
+                (res['order'] as Map)['tax_percentage'] != null
+            ? (double.tryParse('${(res['order'] as Map)['tax_percentage']}') ??
+                _pricing.taxPercentage)
+            : _pricing.taxPercentage;
         final receiptOrder = ReceiptOrder(
           orderNumber: orderNum,
           status: OrderService.statusCompleted,
           subtotal: _subtotal,
           discount: serverDiscountAmt,
           taxAmount: serverTaxAmt,
-          taxPercentage: _taxPercentage,
+          taxPercentage: serverTaxPct,
+          taxBreakdown: effectiveBreakdown,
           total: paidTotal,
           originalAmount: finalOrigAmt,
           roundOffAmount: finalRo,

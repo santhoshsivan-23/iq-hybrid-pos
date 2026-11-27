@@ -13,25 +13,15 @@ const {
   computeOrderTotals,
   validateCouponForCart,
 } = require('../utils/couponValidator');
+const { getBusinessTaxConfig } = require('../utils/taxHelper');
 
 function resolveBusinessId(req) {
   const b = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query.business_id || req.body?.business_id;
   return b ? String(b).trim() : null;
 }
 
-async function getConfiguredTaxPercentage() {
-  try {
-    const [rows] = await db.execute(
-      "SELECT setting_value FROM settings WHERE setting_key = 'tax_percentage' LIMIT 1"
-    );
-    if (rows.length > 0) {
-      const parsed = parseFloat(rows[0].setting_value);
-      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
-    }
-  } catch (_) {
-    // fallback below
-  }
-  return 5.0;
+async function getConfiguredTaxPercentage(businessId) {
+  return getBusinessDefaultTaxPercentage(db, businessId);
 }
 
 function isValidYmd(str) {
@@ -577,6 +567,7 @@ async function validateCoupon(req, res) {
       normal_discount_value = 0,
       normal_discount_amount = null,
       tax_percentage = null,
+      items = null,
     } = req.body || {};
 
     const s = round2(Math.max(0, Number(subtotal) || 0));
@@ -619,16 +610,22 @@ async function validateCoupon(req, res) {
       });
     }
 
+    const hasExplicitGroup = Object.prototype.hasOwnProperty.call(req.body || {}, 'tax_group_id');
+    const bizTaxCfg = await getBusinessTaxConfig(db, businessId, {
+      overrideTaxGroupId: hasExplicitGroup ? req.body.tax_group_id : undefined,
+    });
     const taxPct =
       tax_percentage !== null && tax_percentage !== undefined && Number.isFinite(Number(tax_percentage))
         ? Math.max(0, Number(tax_percentage))
-        : await getConfiguredTaxPercentage();
+        : bizTaxCfg.fallbackTaxPercentage;
 
     const pricing = computeOrderTotals({
       subtotal: s,
       normalDiscountAmountOverride: normalDiscountAmt,
       taxPercentage: taxPct,
+      taxGroup: bizTaxCfg.activeTaxGroup,
       coupon: result.coupon,
+      items: Array.isArray(items) && items.length > 0 ? items : null,
     });
 
     return res.status(200).json({

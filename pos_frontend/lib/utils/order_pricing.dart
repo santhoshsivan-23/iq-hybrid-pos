@@ -2,12 +2,30 @@ import 'dart:math' as math;
 
 import '../constants/app_constants.dart';
 import '../models/coupon_model.dart';
+import '../models/tax_model.dart';
 import '../utils/currency.dart';
 
 /// Complete order financial summary supporting:
 /// - Normal manual discount (always Before GST)
 /// - `Discount` coupon (`before_gst` -> deducted before GST)
 /// - `Voucher` / `Promo Code` coupon (`after_gst` -> deducted after GST)
+/// Item input descriptor passed to [OrderPricing.computeTotals] for item-level
+/// proportional tax allocation.
+class OrderPricingItem {
+  final int? productId;
+  final double lineSubtotal;
+
+  const OrderPricingItem({
+    this.productId,
+    required this.lineSubtotal,
+  });
+
+  Map<String, dynamic> toJson() => {
+        if (productId != null) 'product_id': productId,
+        'line_subtotal': lineSubtotal,
+      };
+}
+
 class OrderPricingBreakdown {
   final double subtotal;
   final double normalDiscountAmount;
@@ -22,6 +40,10 @@ class OrderPricingBreakdown {
   final double originalAmount;
   final double roundOffAmount;
   final double payableAmount;
+  final int? taxGroupId;
+  final String? taxGroupName;
+  final List<OrderTaxBreakdownItem> taxBreakdown;
+  final List<ItemTaxBreakdown> itemTaxBreakdowns;
 
   const OrderPricingBreakdown({
     required this.subtotal,
@@ -37,6 +59,10 @@ class OrderPricingBreakdown {
     double? originalAmount,
     double? roundOffAmount,
     double? payableAmount,
+    this.taxGroupId,
+    this.taxGroupName,
+    this.taxBreakdown = const [],
+    this.itemTaxBreakdowns = const [],
   })  : originalAmount = originalAmount ?? grandTotal,
         roundOffAmount = roundOffAmount ?? 0.0,
         payableAmount = payableAmount ?? grandTotal;
@@ -45,6 +71,12 @@ class OrderPricingBreakdown {
   bool get isAfterGst => deductionMode == 'after_gst';
   bool get hasCoupon => deductionMode != null && couponDiscountAmount > 0;
   bool get hasRoundOff => roundOffAmount.abs() > 0.0001;
+  bool get hasDetailedTaxes => hasDetailedTaxBreakdown(taxBreakdown);
+  bool get hasTaxGroup =>
+      taxGroupId != null &&
+      taxGroupId! > 0 &&
+      taxGroupName != null &&
+      taxGroupName!.isNotEmpty;
 
   OrderPricingBreakdown withRoundOff({
     required bool enabled,
@@ -71,6 +103,10 @@ class OrderPricingBreakdown {
       originalAmount: ro.originalAmount,
       roundOffAmount: ro.roundOffAmount,
       payableAmount: ro.payableAmount,
+      taxGroupId: taxGroupId,
+      taxGroupName: taxGroupName,
+      taxBreakdown: taxBreakdown,
+      itemTaxBreakdowns: itemTaxBreakdowns,
     );
   }
 
@@ -85,6 +121,20 @@ class OrderPricingBreakdown {
     final payable = json['payable_amount'] != null
         ? AppConstants.parseDouble(json['payable_amount'])
         : gt;
+    final rawTaxBk = json['tax_breakdown'] as List<dynamic>? ?? const [];
+    final parsedTaxBk = rawTaxBk
+        .whereType<Map>()
+        .map((e) => OrderTaxBreakdownItem.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    final rawItemBk = json['item_tax_breakdowns'] as List<dynamic>? ?? const [];
+    final parsedItemBk = rawItemBk
+        .whereType<Map>()
+        .map((e) => ItemTaxBreakdown.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    final rawGroupId = json['tax_group_id'] != null
+        ? int.tryParse(json['tax_group_id'].toString())
+        : null;
+
     return OrderPricingBreakdown(
       subtotal: AppConstants.parseDouble(json['subtotal']),
       normalDiscountAmount:
@@ -102,6 +152,10 @@ class OrderPricingBreakdown {
       originalAmount: orig,
       roundOffAmount: ro,
       payableAmount: payable,
+      taxGroupId: (rawGroupId != null && rawGroupId > 0) ? rawGroupId : null,
+      taxGroupName: json['tax_group_name']?.toString(),
+      taxBreakdown: parsedTaxBk,
+      itemTaxBreakdowns: parsedItemBk,
     );
   }
 }
@@ -141,6 +195,184 @@ class OrderPricing {
   static const String exceededDiscountTitle = 'Unable to Apply Coupon';
   static const String exceededDiscountMessage =
       'The coupon discount exceeds the remaining eligible amount after the existing discount.\n\nPlease reduce the normal discount or select another coupon.';
+
+  static double _roundPct(double n) => double.parse(n.toStringAsFixed(4));
+
+  /// Deterministic largest-remainder allocator in integer paise so the allocated
+  /// item shares sum to [targetAmount] with zero penny drift (identical to JS).
+  static List<double> allocateProportionalPaise(
+    double targetAmount,
+    List<double> weights,
+  ) {
+    final n = weights.length;
+    if (n == 0) return const [];
+    final targetPaise = math.max(0, (round2(targetAmount) * 100).round());
+    if (targetPaise == 0) return List<double>.filled(n, 0.0);
+
+    final weightPaise = weights
+        .map((w) => math.max(0, (round2(w) * 100).round()))
+        .toList();
+    final totalWeight = weightPaise.fold<int>(0, (s, v) => s + v);
+    if (totalWeight <= 0) {
+      final base = targetPaise ~/ n;
+      final rem = targetPaise % n;
+      return List<double>.generate(
+        n,
+        (idx) => round2((base + (idx < rem ? 1 : 0)) / 100.0),
+      );
+    }
+
+    final floors = List<int>.filled(n, 0);
+    final rems = List<int>.filled(n, 0);
+    int used = 0;
+    for (int i = 0; i < n; i++) {
+      final prod = targetPaise * weightPaise[i];
+      final fl = prod ~/ totalWeight;
+      floors[i] = fl;
+      rems[i] = prod % totalWeight;
+      used += fl;
+    }
+
+    final leftover = targetPaise - used;
+    if (leftover > 0) {
+      final order = List<int>.generate(n, (i) => i)
+        ..sort((a, b) {
+          if (rems[b] != rems[a]) return rems[b].compareTo(rems[a]);
+          return a.compareTo(b);
+        });
+      for (int k = 0; k < leftover && k < n; k++) {
+        floors[order[k]] += 1;
+      }
+    }
+
+    return floors.map((p) => round2(p / 100.0)).toList();
+  }
+
+  static ({
+    double taxAmount,
+    List<OrderTaxBreakdownItem> taxBreakdown,
+    List<ItemTaxBreakdown> itemBreakdowns,
+    double effectiveTaxPercentage,
+    int? taxGroupId,
+    String? taxGroupName,
+  }) computeMultiTaxBreakdown({
+    TaxGroupModel? taxGroup,
+    List<OrderPricingItem>? items,
+    required double taxableSubtotal,
+    required double fallbackTaxPercentage,
+  }) {
+    final tSub = round2(math.max(0.0, taxableSubtotal));
+    final tPct = _roundPct(math.max(0.0, fallbackTaxPercentage));
+
+    final activeGroupTaxes = taxGroup != null && taxGroup.status != 'Inactive'
+        ? taxGroup.taxes
+            .where((t) => t.status != 'Inactive')
+            .toList(growable: false)
+        : const <TaxItemModel>[];
+    final hasGroup = taxGroup != null && activeGroupTaxes.isNotEmpty;
+
+    final rawList = hasGroup
+        ? activeGroupTaxes
+        : (tPct > 0
+            ? [
+                TaxItemModel(
+                  id: null,
+                  name: 'Tax',
+                  percentage: tPct,
+                  isDefault: true,
+                ),
+              ]
+            : const <TaxItemModel>[]);
+
+    final seenKeys = <String>{};
+    final taxBreakdown = <OrderTaxBreakdownItem>[];
+    int totalTaxPaise = 0;
+    double rateSum = 0.0;
+
+    for (final rawTax in rawList) {
+      final pct = _roundPct(math.max(0.0, rawTax.percentage));
+      final tid = (rawTax.id != null && rawTax.id! > 0) ? rawTax.id : null;
+      final tName = rawTax.name.trim().isNotEmpty ? rawTax.name.trim() : 'Tax';
+      final isDef = rawTax.isDefault || (tid == null && !hasGroup);
+      final key = tid != null
+          ? 'id:$tid'
+          : (isDef ? 'default:$pct' : 'custom:${tName.toLowerCase()}:$pct');
+
+      if (!seenKeys.add(key)) continue;
+      rateSum = _roundPct(rateSum + pct);
+
+      final compTaxAmt = round2(tSub * (pct / 100.0));
+      totalTaxPaise += (compTaxAmt * 100).round();
+
+      taxBreakdown.add(
+        OrderTaxBreakdownItem(
+          taxId: tid,
+          name: tName,
+          percentage: pct,
+          taxableAmount: tSub,
+          taxAmount: compTaxAmt,
+          isDefault: isDef,
+        ),
+      );
+    }
+
+    final totalTax = round2(totalTaxPaise / 100.0);
+    final effectivePct = hasGroup ? rateSum : tPct;
+    final resolvedGroupId = hasGroup && taxGroup.id > 0 ? taxGroup.id : null;
+    final resolvedGroupName =
+        hasGroup && taxGroup.name.trim().isNotEmpty ? taxGroup.name.trim() : null;
+
+    var itemBreakdowns = const <ItemTaxBreakdown>[];
+    if (items != null && items.isNotEmpty) {
+      final lineTotals = items
+          .map((it) => round2(math.max(0.0, it.lineSubtotal)))
+          .toList();
+      final itemTaxables = allocateProportionalPaise(tSub, lineTotals);
+      final perItemBuckets = List<List<OrderTaxBreakdownItem>>.generate(
+        items.length,
+        (_) => <OrderTaxBreakdownItem>[],
+      );
+
+      for (final comp in taxBreakdown) {
+        final allocated =
+            allocateProportionalPaise(comp.taxAmount, itemTaxables);
+        for (int idx = 0; idx < items.length; idx++) {
+          perItemBuckets[idx].add(
+            OrderTaxBreakdownItem(
+              taxId: comp.taxId,
+              name: comp.name,
+              percentage: comp.percentage,
+              taxableAmount: itemTaxables[idx],
+              taxAmount: allocated[idx],
+              isDefault: comp.isDefault,
+            ),
+          );
+        }
+      }
+
+      itemBreakdowns = List<ItemTaxBreakdown>.generate(items.length, (idx) {
+        final bucket = perItemBuckets[idx];
+        final itemTaxSum =
+            round2(bucket.fold<double>(0.0, (s, x) => s + x.taxAmount));
+        return ItemTaxBreakdown(
+          taxGroupId: resolvedGroupId,
+          taxGroupName: resolvedGroupName,
+          taxableAmount: itemTaxables[idx],
+          totalTaxAmount: itemTaxSum,
+          taxes: bucket,
+        );
+      });
+    }
+
+    return (
+      taxAmount: totalTax,
+      taxBreakdown: taxBreakdown,
+      itemBreakdowns: itemBreakdowns,
+      effectiveTaxPercentage: effectivePct,
+      taxGroupId: resolvedGroupId,
+      taxGroupName: resolvedGroupName,
+    );
+  }
 
   static double round2(double value) {
     if (!value.isFinite) return 0.0;
@@ -225,10 +457,12 @@ class OrderPricing {
     double normalDiscountValue = 0.0,
     double? normalDiscountAmountOverride,
     double taxPercentage = 5.0,
+    TaxGroupModel? taxGroup,
     CouponModel? coupon,
     bool roundOffEnabled = false,
     String roundOffType = 'Round Up',
     double roundOffValue = 0.05,
+    List<OrderPricingItem>? items,
   }) {
     final s = round2(math.max(0.0, subtotal));
     final dNorm = normalDiscountAmountOverride != null
@@ -243,7 +477,13 @@ class OrderPricing {
 
     if (coupon == null) {
       final taxableSubtotal = remainingEligible;
-      final taxAmount = round2(taxableSubtotal * (tPct / 100.0));
+      final taxCalc = computeMultiTaxBreakdown(
+        taxGroup: taxGroup,
+        items: items,
+        taxableSubtotal: taxableSubtotal,
+        fallbackTaxPercentage: tPct,
+      );
+      final taxAmount = taxCalc.taxAmount;
       final totalIncludingGst = round2(taxableSubtotal + taxAmount);
       final ro = computeRoundOff(
         amount: totalIncludingGst,
@@ -258,13 +498,17 @@ class OrderPricing {
         couponDiscountAmount: 0.0,
         deductionMode: null,
         taxableSubtotal: taxableSubtotal,
-        taxPercentage: tPct,
+        taxPercentage: taxCalc.effectiveTaxPercentage,
         taxAmount: taxAmount,
         totalIncludingGst: totalIncludingGst,
         grandTotal: ro.payableAmount,
         originalAmount: ro.originalAmount,
         roundOffAmount: ro.roundOffAmount,
         payableAmount: ro.payableAmount,
+        taxGroupId: taxCalc.taxGroupId,
+        taxGroupName: taxCalc.taxGroupName,
+        taxBreakdown: taxCalc.taxBreakdown,
+        itemTaxBreakdowns: taxCalc.itemBreakdowns,
       );
     }
 
@@ -273,7 +517,13 @@ class OrderPricing {
 
     if (mode == 'before_gst') {
       final taxableSubtotal = round2(math.max(0.0, s - dNorm - dCoupon));
-      final taxAmount = round2(taxableSubtotal * (tPct / 100.0));
+      final taxCalc = computeMultiTaxBreakdown(
+        taxGroup: taxGroup,
+        items: items,
+        taxableSubtotal: taxableSubtotal,
+        fallbackTaxPercentage: tPct,
+      );
+      final taxAmount = taxCalc.taxAmount;
       final totalIncludingGst = round2(taxableSubtotal + taxAmount);
       final ro = computeRoundOff(
         amount: totalIncludingGst,
@@ -288,20 +538,30 @@ class OrderPricing {
         couponDiscountAmount: dCoupon,
         deductionMode: mode,
         taxableSubtotal: taxableSubtotal,
-        taxPercentage: tPct,
+        taxPercentage: taxCalc.effectiveTaxPercentage,
         taxAmount: taxAmount,
         totalIncludingGst: totalIncludingGst,
         grandTotal: ro.payableAmount,
         originalAmount: ro.originalAmount,
         roundOffAmount: ro.roundOffAmount,
         payableAmount: ro.payableAmount,
+        taxGroupId: taxCalc.taxGroupId,
+        taxGroupName: taxCalc.taxGroupName,
+        taxBreakdown: taxCalc.taxBreakdown,
+        itemTaxBreakdowns: taxCalc.itemBreakdowns,
       );
     }
 
     // 'after_gst': Voucher / Promo Code -> calculate GST after normal discount,
     // then deduct the coupon amount from Total Including GST.
     final taxableSubtotal = remainingEligible;
-    final taxAmount = round2(taxableSubtotal * (tPct / 100.0));
+    final taxCalc = computeMultiTaxBreakdown(
+      taxGroup: taxGroup,
+      items: items,
+      taxableSubtotal: taxableSubtotal,
+      fallbackTaxPercentage: tPct,
+    );
+    final taxAmount = taxCalc.taxAmount;
     final totalIncludingGst = round2(taxableSubtotal + taxAmount);
     final rawGrandTotal = round2(math.max(0.0, totalIncludingGst - dCoupon));
     final ro = computeRoundOff(
@@ -317,13 +577,17 @@ class OrderPricing {
       couponDiscountAmount: dCoupon,
       deductionMode: mode,
       taxableSubtotal: taxableSubtotal,
-      taxPercentage: tPct,
+      taxPercentage: taxCalc.effectiveTaxPercentage,
       taxAmount: taxAmount,
       totalIncludingGst: totalIncludingGst,
       grandTotal: ro.payableAmount,
       originalAmount: ro.originalAmount,
       roundOffAmount: ro.roundOffAmount,
       payableAmount: ro.payableAmount,
+      taxGroupId: taxCalc.taxGroupId,
+      taxGroupName: taxCalc.taxGroupName,
+      taxBreakdown: taxCalc.taxBreakdown,
+      itemTaxBreakdowns: taxCalc.itemBreakdowns,
     );
   }
 
@@ -360,6 +624,8 @@ class OrderPricing {
     double normalDiscountValue = 0.0,
     double? normalDiscountAmountOverride,
     double taxPercentage = 5.0,
+    TaxGroupModel? taxGroup,
+    List<OrderPricingItem>? items,
     DateTime? now,
   }) {
     // Check 7: Code match (when manually typed)
@@ -503,7 +769,9 @@ class OrderPricing {
       normalDiscountValue: normalDiscountValue,
       normalDiscountAmountOverride: dNorm,
       taxPercentage: taxPercentage,
+      taxGroup: taxGroup,
       coupon: coupon,
+      items: items,
     );
 
     return CouponValidationResult(

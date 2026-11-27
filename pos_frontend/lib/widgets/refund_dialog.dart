@@ -243,11 +243,23 @@ class _RefundDialogState extends State<RefundDialog> {
     return RefundCalculator.round2(total);
   }
 
-  RefundCalculationSnapshot get _snapshot => RefundCalculator.computeSnapshot(
-        _orderData ?? const <String, dynamic>{},
-        currentRefundSubtotal: _selectedRefundSubtotal,
-        isAllRefunded: _isFinishingAllItems,
-      );
+  RefundCalculationSnapshot get _snapshot {
+    final selectedRefundItems = <Map<String, dynamic>>[
+      for (final entry in _refundQuantities.entries)
+        if (entry.value > 0)
+          {
+            'order_item_id': entry.key,
+            'refund_quantity': entry.value,
+          },
+    ];
+    return RefundCalculator.computeSnapshot(
+      _orderData ?? const <String, dynamic>{},
+      currentRefundSubtotal: _selectedRefundSubtotal,
+      isAllRefunded: _isFinishingAllItems,
+      refundItems: selectedRefundItems,
+      orderItems: _items,
+    );
+  }
 
   double get _refundGrossSubtotal => _snapshot.currentReduction.subtotal;
   double get _refundAllocatedDiscount => _snapshot.currentReduction.discountAmount;
@@ -654,7 +666,15 @@ class _RefundDialogState extends State<RefundDialog> {
                                 _confirmRow('Refund Subtotal', _refundGrossSubtotal),
                                 if (_refundAllocatedDiscount > 0)
                                   _confirmRow('Discount Reduction', _refundAllocatedDiscount, prefix: '- ', valueColor: AppConstants.posRed),
-                                if (_refundAllocatedTax > 0)
+                                if (_snapshot.hasDetailedTaxBreakdown) ...[
+                                  for (final t in _snapshot.currentReductionTaxBreakdown)
+                                    if (t.taxAmount > 0)
+                                      _confirmRow(
+                                        '${t.displayLabel} Reduction',
+                                        t.taxAmount,
+                                        prefix: '+ ',
+                                      ),
+                                ] else if (_refundAllocatedTax > 0)
                                   _confirmRow(
                                     _taxPct > 0 ? 'Tax Reduction (${_trimPct(_taxPct)}%)' : 'Tax Reduction',
                                     _refundAllocatedTax,
@@ -1777,7 +1797,20 @@ class _RefundDialogState extends State<RefundDialog> {
               rem.taxableSubtotal,
             ),
 
-          if (orig.taxAmount > 0 || red.taxAmount > 0 || _taxPct > 0)
+          if (snap.hasDetailedTaxBreakdown)
+            for (var i = 0; i < snap.originalTaxBreakdown.length; i++)
+              _breakdownRow(
+                snap.originalTaxBreakdown[i].displayLabel,
+                snap.originalTaxBreakdown[i].taxAmount,
+                i < snap.currentReductionTaxBreakdown.length
+                    ? snap.currentReductionTaxBreakdown[i].taxAmount
+                    : 0.0,
+                i < snap.newRemainingTaxBreakdown.length
+                    ? snap.newRemainingTaxBreakdown[i].taxAmount
+                    : 0.0,
+                redColor: const Color(0xFF059669),
+              )
+          else if (orig.taxAmount > 0 || red.taxAmount > 0 || _taxPct > 0)
             _breakdownRow(
               taxLabel,
               orig.taxAmount,

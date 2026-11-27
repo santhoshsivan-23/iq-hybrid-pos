@@ -67,7 +67,7 @@ class SqliteProductCache implements ProductCache {
   /// images, so no migration is needed.
   ///
   /// Bumped to 4 when `stock` and `track_stock` columns were added.
-  static const int _schemaVersion = 4;
+  static const int _schemaVersion = 5;
 
   /// Rows per batch commit.
   ///

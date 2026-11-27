@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 
 import '../constants/app_constants.dart';
 import '../models/coupon_model.dart';
+import '../models/tax_model.dart';
 import '../utils/order_pricing.dart';
 import 'auth_service.dart';
 
@@ -92,6 +93,8 @@ class CouponService {
     required double normalDiscountValue,
     double? normalDiscountAmount,
     required double taxPercentage,
+    TaxGroupModel? taxGroup,
+    List<OrderPricingItem>? items,
   }) async {
     try {
       final bizId = await AuthService.instance.getBusinessId();
@@ -108,6 +111,9 @@ class CouponService {
         if (normalDiscountAmount != null)
           'normal_discount_amount': OrderPricing.round2(normalDiscountAmount),
         'tax_percentage': taxPercentage,
+        if (taxGroup != null && taxGroup.id > 0) 'tax_group_id': taxGroup.id,
+        if (items != null && items.isNotEmpty)
+          'items': items.map((it) => it.toJson()).toList(),
       };
 
       final response = await client
@@ -142,7 +148,9 @@ class CouponService {
                 normalDiscountValue: normalDiscountValue,
                 normalDiscountAmountOverride: normalDiscountAmount,
                 taxPercentage: taxPercentage,
+                taxGroup: taxGroup,
                 coupon: coupon,
+                items: items,
               );
 
         return CouponValidationResult(

@@ -335,7 +335,9 @@ async function getTodaysReport(req, res) {
                   coupon_deduction_mode,
                   original_amount,
                   COALESCE(round_off_amount, 0) AS round_off_amount,
-                  payable_amount
+                  payable_amount,
+                  tax_breakdown,
+                  refunded_tax_breakdown
              FROM orders
             WHERE business_id = ?
               AND order_status = 'Completed'
@@ -404,6 +406,8 @@ async function getTodaysReport(req, res) {
         payment_breakdown: paymentBreakdown,
         gross_sales: grossSales,
         net_sales: netSales,
+        gst: zReportRevenue.gst,
+        tax_breakdown: zReportRevenue.tax_breakdown || [],
         round_off: zReportRevenue.round_off,
         round_up: zReportRevenue.round_up,
         round_down: zReportRevenue.round_down,

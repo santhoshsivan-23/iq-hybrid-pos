@@ -498,6 +498,18 @@ function App() {
   // ── 5. Modals & Cart ───────────────────────────────────
   const [modifierModalItem, setModifierModalItem] = useState(null);
   const [comboModalItem, setComboModalItem] = useState(null);
+  const [activeTaxGroup, setActiveTaxGroup] = useState(() => {
+    try {
+      const saved = localStorage.getItem('smart_ordering_sync_settings');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return parsed.active_tax_group || null;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
   const [cart, setCart] = useState(() => {
     try {
       const saved = localStorage.getItem('smart_ordering_cart');
@@ -585,8 +597,16 @@ function App() {
             return (parseInt(a.id, 10) || 0) - (parseInt(b.id, 10) || 0);
           });
 
+        const rawGroups = Array.isArray(syncData.tax_groups) ? syncData.tax_groups : [];
+        const rawActiveGroupId = syncData.active_tax_group_id ?? syncData.settings?.active_tax_group_id ?? null;
+        const parsedActiveGroupId = rawActiveGroupId ? Number(rawActiveGroupId) : null;
+        const resolvedActiveGroup = syncData.active_tax_group
+          || (parsedActiveGroupId ? rawGroups.find((g) => Number(g.id) === parsedActiveGroupId) || null : null);
+
         const syncBundle = {
           tax_percentage: taxPct,
+          active_tax_group_id: resolvedActiveGroup ? Number(resolvedActiveGroup.id) : parsedActiveGroupId,
+          active_tax_group: resolvedActiveGroup,
           round_off_enabled: roEnabled,
           round_off_type: roType,
           round_off_value: roVal,
@@ -598,6 +618,7 @@ function App() {
         localStorage.setItem('smart_ordering_sync_settings', JSON.stringify(syncBundle));
 
         // Update React state
+        setActiveTaxGroup(resolvedActiveGroup);
         setSettings((prev) => ({
           ...prev,
           tax_percentage: taxPct,
@@ -973,10 +994,15 @@ const loadCartConfig = useCallback(async () => {
       throw new Error(errorMsg);
     }
 
-    // 1. Tax configuration
+    // 1. Tax configuration & active Tax Group
     const parsedTax = Number.isFinite(parseFloat(configData.tax_percentage))
       ? parseFloat(configData.tax_percentage)
       : 5.0;
+    const rawGroups = Array.isArray(configData.tax_groups) ? configData.tax_groups : [];
+    const rawActiveGroupId = configData.active_tax_group_id ?? null;
+    const parsedActiveGroupId = rawActiveGroupId ? Number(rawActiveGroupId) : null;
+    const resolvedActiveGroup = configData.active_tax_group
+      || (parsedActiveGroupId ? rawGroups.find((g) => Number(g.id) === parsedActiveGroupId) || null : null);
 
     // 2. Rounding configuration
     const roEnabled = configData.round_off_enabled !== undefined
@@ -990,6 +1016,7 @@ const loadCartConfig = useCallback(async () => {
     const methods = Array.isArray(configData.payment_methods) ? configData.payment_methods : [];
 
     // Update state
+    setActiveTaxGroup(resolvedActiveGroup);
     setSettings((prev) => ({
       ...prev,
       tax_percentage: parsedTax,
@@ -1015,6 +1042,8 @@ const loadCartConfig = useCallback(async () => {
     // Store in localStorage for offline caching
     const cartBundle = {
       tax_percentage: parsedTax,
+      active_tax_group_id: resolvedActiveGroup ? Number(resolvedActiveGroup.id) : parsedActiveGroupId,
+      active_tax_group: resolvedActiveGroup,
       round_off_enabled: roEnabled,
       round_off_type: roType,
       round_off_value: roVal,
@@ -1223,10 +1252,15 @@ const getProductCartQty = (productId) => {
 
 const cartTotals = calculateCartTotals(cart, {
   taxPercentage: settings.tax_percentage,
+  activeTaxGroup,
   roundOff,
 });
 const cartSubtotal = cartTotals.subtotal;
 const cartTaxAmt = cartTotals.taxAmount;
+const cartTaxBreakdown = cartTotals.taxBreakdown || [];
+const cartTaxGroupName = cartTotals.taxGroupName || null;
+const cartTaxGroupId = cartTotals.taxGroupId || null;
+const cartEffectiveTaxPercentage = cartTotals.taxPercentage;
 const cartOriginalAmt = cartTotals.originalAmount;
 const cartRoundOffAmt = cartTotals.roundOffAmount;
 const cartRoundOffType = cartTotals.roundOffType;
@@ -1301,7 +1335,8 @@ const handlePlaceOrder = async (overridePaymentMethod) => {
         payment_method: chosenPayment,
         items: orderItemsPayload,
         subtotal: cartSubtotal,
-        tax_percentage: settings.tax_percentage,
+        tax_percentage: cartEffectiveTaxPercentage,
+        tax_group_id: cartTaxGroupId,
         tax_amount: cartTaxAmt,
         original_amount: cartOriginalAmt,
         round_off_amount: cartRoundOffAmt,
@@ -1353,7 +1388,8 @@ const handlePlaceOrder = async (overridePaymentMethod) => {
       payment_method: validPayment ? validPayment.name : 'Cash',
       items: orderItemsPayload,
       subtotal: cartSubtotal,
-      tax_percentage: settings.tax_percentage,
+      tax_percentage: cartEffectiveTaxPercentage,
+      tax_group_id: cartTaxGroupId,
       tax_amount: cartTaxAmt,
       original_amount: cartOriginalAmt,
       round_off_amount: cartRoundOffAmt,
@@ -1709,13 +1745,15 @@ return (
         cart={cart}
         cartSubtotal={cartSubtotal}
         cartTaxAmt={cartTaxAmt}
+        cartTaxBreakdown={cartTaxBreakdown}
         cartOriginalAmt={cartOriginalAmt}
         cartRoundOffAmt={cartRoundOffAmt}
         cartRoundOffType={cartRoundOffType}
         hasRoundOff={hasRoundOff}
         cartPayableAmt={cartPayableAmt}
         cartGrandTotal={cartGrandTotal}
-        taxPercentage={settings.tax_percentage}
+        taxGroupName={cartTaxGroupName}
+        taxPercentage={cartEffectiveTaxPercentage}
         paymentMethods={paymentMethods}
         selectedPaymentMethod={selectedPaymentMethod}
         onSelectPaymentMethod={setSelectedPaymentMethod}
