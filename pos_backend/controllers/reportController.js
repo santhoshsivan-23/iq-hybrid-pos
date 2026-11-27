@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const { computeZReportRevenueFromOrders } = require('./cashFloatController');
+const { getBusinessRoundOffSettings } = require('../utils/roundOffCalculator');
 
 const round2 = (num) =>
   Math.round(((Number(num) || 0) + Number.EPSILON) * 100) / 100;
@@ -309,6 +310,12 @@ async function getTodaysReport(req, res) {
               ord.original_amount,
               COALESCE(ord.round_off_amount, 0) AS round_off_amount,
               ord.payable_amount,
+              ord.round_off_enabled,
+              ord.round_off_type,
+              ord.round_off_value,
+              ord.refunded_round_off_amount,
+              ord.tax_breakdown,
+              ord.refunded_tax_breakdown,
               scd.coupon_name AS scd_coupon_name,
               scd.coupon_code AS scd_coupon_code,
               scd.coupon_type AS scd_coupon_type,
@@ -337,7 +344,11 @@ async function getTodaysReport(req, res) {
                   COALESCE(round_off_amount, 0) AS round_off_amount,
                   payable_amount,
                   tax_breakdown,
-                  refunded_tax_breakdown
+                  refunded_tax_breakdown,
+                  round_off_enabled,
+                  round_off_type,
+                  round_off_value,
+                  COALESCE(refunded_round_off_amount, 0) AS refunded_round_off_amount
              FROM orders
             WHERE business_id = ?
               AND order_status = 'Completed'
@@ -347,7 +358,10 @@ async function getTodaysReport(req, res) {
          LEFT JOIN coupons c ON c.id = COALESCE(scd.coupon_id, ord.applied_coupon_id)`,
       [businessId, startDt, endDt]
     );
-    const rawRevenue = computeZReportRevenueFromOrders(revenueRows);
+    const reportRoundOffSettings = await getBusinessRoundOffSettings(db, businessId);
+    const rawRevenue = computeZReportRevenueFromOrders(revenueRows, {
+      roundOffSettings: reportRoundOffSettings,
+    });
     const todayNetSales = round2(
       rawRevenue.gross_sales - rawRevenue.discount - rawRevenue.coupons
     );

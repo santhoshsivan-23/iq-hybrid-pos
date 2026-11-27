@@ -643,13 +643,27 @@
       } else if (rem.tax_amount > 0) {
         remTaxHtml = '<div class="breakdown-row" style="font-size:12px;"><span>Rem. Tax</span><span class="val">+ ' + formatMoney(rem.tax_amount) + '</span></div>';
       }
+      var remRo = parseFloat(rem.round_off_amount) || 0;
+      var remPayable = rem.payable_amount !== undefined ? rem.payable_amount : rem.final_total;
+      var remOrigAmt = rem.original_amount !== undefined ? rem.original_amount : remPayable;
+      var hasRemRo = Math.abs(remRo) > 0.0001;
+      var remRoType = order.round_off_type || (remRo > 0 ? 'Round Up' : 'Round Down');
+      var remRoundOffHtml = '';
+      if (hasRemRo) {
+        var remRoSign = remRo > 0 ? '+ ' : '- ';
+        remRoundOffHtml =
+          '<div class="breakdown-row" style="font-size:12px;"><span>Rem. Total</span><span class="val">' + formatMoney(remOrigAmt) + '</span></div>' +
+          '<div class="breakdown-row" style="font-size:12px;"><span>Rem. Round-Off (' + escapeHtml(remRoType) + ')</span><span class="val">' + remRoSign + formatMoney(Math.abs(remRo)) + '</span></div>';
+      }
       breakdownHtml +=
         '<div class="remaining-summary-box">' +
           '<div class="title">Remaining Order Summary After Refund</div>' +
           '<div class="breakdown-row" style="font-size:12px;"><span>Rem. Subtotal</span><span class="val">' + formatMoney(rem.subtotal) + '</span></div>' +
           (rem.discount_amount > 0 ? '<div class="breakdown-row discount-row" style="font-size:12px;"><span>Rem. Discount</span><span class="val">- ' + formatMoney(rem.discount_amount) + '</span></div>' : '') +
+          (rem.coupon_amount > 0 ? '<div class="breakdown-row" style="font-size:12px;"><span>Rem. Coupon</span><span class="val">- ' + formatMoney(rem.coupon_amount) + '</span></div>' : '') +
           remTaxHtml +
-          '<div class="breakdown-row" style="font-size:13px; font-weight:700; color:var(--text); margin-top:3px; padding-top:4px; border-top:1px dashed #cbd5e1;"><span>Rem. Final Total</span><span class="val" style="color:#166534;">' + formatMoney(rem.final_total) + '</span></div>' +
+          remRoundOffHtml +
+          '<div class="breakdown-row" style="font-size:13px; font-weight:700; color:var(--text); margin-top:3px; padding-top:4px; border-top:1px dashed #cbd5e1;"><span>' + (hasRemRo ? 'Rem. Payable Amount' : 'Rem. Final Total') + '</span><span class="val" style="color:#166534;">' + formatMoney(remPayable) + '</span></div>' +
         '</div>';
     }
 
@@ -987,7 +1001,27 @@
       html += rowHtml(couponLabel, orig.couponAmount, red.couponAmount, rem.couponAmount);
     }
 
-    html += rowHtml('Final Total', orig.finalTotal, red.finalTotal, rem.finalTotal, true);
+    var showRoundOffRows = !!snap.roundOffEnabled || Math.abs(orig.roundOffAmount || 0) > 0.0001 || Math.abs(rem.roundOffAmount || 0) > 0.0001;
+    if (showRoundOffRows) {
+      html += rowHtml('Total', orig.originalAmount, red.originalAmount, rem.originalAmount);
+      var origRo = orig.roundOffAmount || 0;
+      var remRoVal = rem.roundOffAmount || 0;
+      var redRo = red.roundOffAmount || 0;
+      function fmtSignedRo(v) {
+        if (Math.abs(v) <= 0.0001) return formatMoney(0);
+        return (v > 0 ? '+ ' : '- ') + formatMoney(Math.abs(v));
+      }
+      html +=
+        '<div class="summary-grid-row">' +
+          '<div class="col-desc">' + escapeHtml('Round-Off' + (snap.roundOffType ? ' (' + snap.roundOffType + ')' : '')) + '</div>' +
+          '<div class="col-orig">' + fmtSignedRo(origRo) + '</div>' +
+          '<div class="col-red">' + fmtSignedRo(redRo) + '</div>' +
+          '<div class="col-rem">' + fmtSignedRo(remRoVal) + '</div>' +
+        '</div>';
+      html += rowHtml('Payable Amount', orig.payableAmount, red.payableAmount, rem.payableAmount, true);
+    } else {
+      html += rowHtml('Final Total', orig.finalTotal, red.finalTotal, rem.finalTotal, true);
+    }
 
     elements.refundSummaryCard.innerHTML = html;
 
@@ -1192,7 +1226,13 @@
           (red.discountAmount > 0 ? '<div class="confirm-breakdown-row" style="color:#dc2626;"><span>Discount Reduction</span><span>- ' + formatMoney(red.discountAmount) + '</span></div>' : '') +
           (red.taxAmount > 0 ? '<div class="confirm-breakdown-row"><span>Tax Reduction</span><span>+ ' + formatMoney(red.taxAmount) + '</span></div>' : '') +
           (red.couponAmount > 0 ? '<div class="confirm-breakdown-row" style="color:#166534;"><span>Coupon Reduction</span><span>- ' + formatMoney(red.couponAmount) + '</span></div>' : '') +
-          '<div class="confirm-breakdown-row total-row"><span>Remaining Order Total</span><span>' + formatMoney(snap.newRemaining.finalTotal) + '</span></div>' +
+          (Math.abs(red.roundOffAmount || 0) > 0.0001
+            ? '<div class="confirm-breakdown-row"><span>Round-Off Adjustment</span><span>' + ((red.roundOffAmount > 0 ? '+ ' : '- ') + formatMoney(Math.abs(red.roundOffAmount))) + '</span></div>'
+            : '') +
+          (Math.abs(snap.newRemaining.roundOffAmount || 0) > 0.0001
+            ? '<div class="confirm-breakdown-row"><span>Remaining Round-Off</span><span>' + ((snap.newRemaining.roundOffAmount > 0 ? '+ ' : '- ') + formatMoney(Math.abs(snap.newRemaining.roundOffAmount))) + '</span></div>'
+            : '') +
+          '<div class="confirm-breakdown-row total-row"><span>' + (snap.roundOffEnabled ? 'Remaining Payable Amount' : 'Remaining Order Total') + '</span><span>' + formatMoney(snap.newRemaining.payableAmount != null ? snap.newRemaining.payableAmount : snap.newRemaining.finalTotal) + '</span></div>' +
         '</div>' +
 
         // Notes if any

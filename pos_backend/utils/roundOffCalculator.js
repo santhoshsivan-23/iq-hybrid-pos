@@ -59,20 +59,25 @@ function computeRoundOff(amount, { enabled = false, type = 'Round Up', value = 0
 /**
  * Reads Round-Off settings from the `settings` database table.
  */
-async function getBusinessRoundOffSettings(conn = db) {
+async function getBusinessRoundOffSettings(conn = db, businessId = null) {
   try {
-    const [rows] = await conn.execute(
-      "SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('round_off_enabled', 'round_off_type', 'round_off_value')"
-    );
+    let sql = "SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('round_off_enabled', 'round_off_type', 'round_off_value')";
+    const params = [];
+    if (businessId !== undefined && businessId !== null && String(businessId).trim() !== '') {
+      sql += ' AND business_id = ?';
+      params.push(String(businessId).trim());
+    }
+    const [rows] = await conn.execute(sql, params);
     const map = {};
     rows.forEach((r) => {
       map[r.setting_key] = r.setting_value;
     });
 
+    const parsedVal = parseFloat(map.round_off_value);
     return {
       enabled: map.round_off_enabled === 'true' || map.round_off_enabled === '1',
       type: map.round_off_type || 'Round Up',
-      value: map.round_off_value || '0.05',
+      value: Number.isFinite(parsedVal) && parsedVal > 0 ? String(parsedVal) : (map.round_off_value || '0.05'),
     };
   } catch (err) {
     console.error('Error fetching round off settings:', err);
@@ -84,9 +89,89 @@ async function getBusinessRoundOffSettings(conn = db) {
   }
 }
 
+function parseOptionalBool(v) {
+  if (v === undefined || v === null || v === '') return null;
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'number') return v !== 0;
+  const s = String(v).trim().toLowerCase();
+  if (s === 'true' || s === '1' || s === 'yes') return true;
+  if (s === 'false' || s === '0' || s === 'no') return false;
+  return null;
+}
+
+/**
+ * Resolves the authoritative round-off configuration for an order using:
+ * 1) Order snapshot fields (`round_off_enabled`, `round_off_type`, `round_off_value`),
+ * 2) Non-zero `round_off_amount` sign & step inference (for historical orders),
+ * 3) Current business round-off settings fallback.
+ */
+function resolveOrderRoundOffSettings(order = {}, businessSettings = null) {
+  const safeOrder = order && typeof order === 'object' ? order : {};
+  const rawRo = round2(Number(safeOrder.round_off_amount) || 0);
+  const hasNonZeroRo = Math.abs(rawRo) > 0.0001;
+
+  const rawOrig = Number(safeOrder.original_amount);
+  const rawPay = Number(safeOrder.payable_amount);
+  const rawGrand = Number(safeOrder.grand_total);
+  const origPre =
+    Number.isFinite(rawOrig) && rawOrig > 0
+      ? round2(rawOrig)
+      : Number.isFinite(rawPay) && rawPay > 0
+        ? round2(Math.max(0, rawPay - rawRo))
+        : Number.isFinite(rawGrand) && rawGrand >= 0
+          ? round2(Math.max(0, rawGrand - rawRo))
+          : 0;
+
+  const ordEnabled = parseOptionalBool(safeOrder.round_off_enabled);
+  const ordType =
+    safeOrder.round_off_type != null && String(safeOrder.round_off_type).trim() !== ''
+      ? String(safeOrder.round_off_type).trim()
+      : null;
+  // Never let global business round-off settings retroactively enable rounding on historical
+  // orders that lack round_off_enabled/round_off_type and have round_off_amount === 0.
+  const enabled = hasNonZeroRo
+    ? true
+    : ordEnabled !== null
+      ? ordEnabled
+      : Boolean(ordType);
+
+  const bizType =
+    businessSettings && businessSettings.type != null && String(businessSettings.type).trim() !== ''
+      ? String(businessSettings.type).trim()
+      : null;
+  const type = ordType || (hasNonZeroRo ? (rawRo > 0 ? 'Round Up' : 'Round Down') : bizType || 'Round Up');
+
+  const ordVal = Number(safeOrder.round_off_value);
+  const bizVal = businessSettings ? Number(businessSettings.value) : NaN;
+  let value = 0.05;
+  if (Number.isFinite(ordVal) && ordVal > 0) {
+    value = ordVal;
+  } else if (hasNonZeroRo && origPre > 0) {
+    const candidates = [];
+    if (Number.isFinite(bizVal) && bizVal > 0) candidates.push(bizVal);
+    for (const c of [0.05, 0.1, 0.25, 0.5, 1.0]) {
+      if (!candidates.includes(c)) candidates.push(c);
+    }
+    let matched = null;
+    for (const c of candidates) {
+      const trial = computeRoundOff(origPre, { enabled: true, type, value: c });
+      if (Math.abs(trial.round_off_amount - rawRo) <= 0.001) {
+        matched = c;
+        break;
+      }
+    }
+    value = matched !== null ? matched : Number.isFinite(bizVal) && bizVal > 0 ? bizVal : 0.05;
+  } else if (Number.isFinite(bizVal) && bizVal > 0) {
+    value = bizVal;
+  }
+
+  return { enabled, type, value };
+}
+
 module.exports = {
   round2,
   computeRoundOff,
   getBusinessRoundOffSettings,
+  resolveOrderRoundOffSettings,
 };
 

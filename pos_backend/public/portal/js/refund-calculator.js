@@ -19,6 +19,148 @@
     return Math.max(min, Math.min(max, n));
   }
 
+  function computeRoundOff(amount, opts) {
+    opts = opts || {};
+    var orig = round2(Math.max(0, Number(amount) || 0));
+    if (!opts.enabled || orig <= 0) {
+      return {
+        original_amount: orig,
+        round_off_amount: 0,
+        payable_amount: orig,
+      };
+    }
+    var val = Number(opts.value);
+    var stepCents = Math.round((Number.isFinite(val) && val > 0 ? val : 0.05) * 100);
+    if (stepCents <= 0) {
+      return {
+        original_amount: orig,
+        round_off_amount: 0,
+        payable_amount: orig,
+      };
+    }
+    var cents = Math.round(orig * 100);
+    var rem = cents % stepCents;
+    if (rem === 0) {
+      return {
+        original_amount: orig,
+        round_off_amount: 0,
+        payable_amount: orig,
+      };
+    }
+    var isDown = String(opts.type || 'Round Up').trim().toLowerCase() === 'round down';
+    var roundedCents = isDown ? cents - rem : cents + (stepCents - rem);
+    var payable = round2(roundedCents / 100);
+    var adj = round2((roundedCents - cents) / 100);
+    return {
+      original_amount: orig,
+      round_off_amount: adj,
+      payable_amount: payable,
+    };
+  }
+
+  function parseOptionalBool(v) {
+    if (v === undefined || v === null || v === '') return null;
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'number') return v !== 0;
+    var s = String(v).trim().toLowerCase();
+    if (s === 'true' || s === '1' || s === 'yes') return true;
+    if (s === 'false' || s === '0' || s === 'no') return false;
+    return null;
+  }
+
+  function resolveOrderRoundOffSettings(order, explicitOpts) {
+    order = order || {};
+    explicitOpts = explicitOpts || null;
+    var rawRo = round2(Number(order.round_off_amount) || 0);
+    var hasNonZeroRo = Math.abs(rawRo) > 0.0001;
+    var rawOrig = Number(order.original_amount);
+    var rawPay = Number(order.payable_amount);
+    var rawGrand = Number(order.grand_total);
+    var origPre = Number.isFinite(rawOrig) && rawOrig > 0
+      ? round2(rawOrig)
+      : (Number.isFinite(rawPay) && rawPay > 0
+        ? round2(Math.max(0, rawPay - rawRo))
+        : (Number.isFinite(rawGrand) && rawGrand >= 0 ? round2(Math.max(0, rawGrand - rawRo)) : 0));
+
+    var ordEnabled = parseOptionalBool(order.round_off_enabled);
+    var ordType = order.round_off_type != null && String(order.round_off_type).trim() !== ''
+      ? String(order.round_off_type).trim()
+      : null;
+    // Never let global business round-off settings retroactively enable rounding on historical
+    // orders that lack round_off_enabled/round_off_type and have round_off_amount === 0.
+    var enabled = hasNonZeroRo
+      ? true
+      : (ordEnabled !== null ? ordEnabled : Boolean(ordType));
+    var optType = explicitOpts && explicitOpts.type != null && String(explicitOpts.type).trim() !== ''
+      ? String(explicitOpts.type).trim()
+      : null;
+    var roType = ordType || (hasNonZeroRo ? (rawRo > 0 ? 'Round Up' : 'Round Down') : (optType || 'Round Up'));
+
+    var ordVal = Number(order.round_off_value);
+    var optVal = explicitOpts ? Number(explicitOpts.value) : NaN;
+    var step = 0.05;
+    if (Number.isFinite(ordVal) && ordVal > 0) {
+      step = ordVal;
+    } else if (hasNonZeroRo && origPre > 0) {
+      var candidates = [];
+      if (Number.isFinite(optVal) && optVal > 0) candidates.push(optVal);
+      [0.05, 0.10, 0.25, 0.50, 1.00].forEach(function (c) {
+        if (candidates.indexOf(c) === -1) candidates.push(c);
+      });
+      var matched = null;
+      for (var i = 0; i < candidates.length; i++) {
+        var trial = computeRoundOff(origPre, { enabled: true, type: roType, value: candidates[i] });
+        if (Math.abs(trial.round_off_amount - rawRo) <= 0.001) {
+          matched = candidates[i];
+          break;
+        }
+      }
+      step = matched !== null ? matched : (Number.isFinite(optVal) && optVal > 0 ? optVal : 0.05);
+    } else if (Number.isFinite(optVal) && optVal > 0) {
+      step = optVal;
+    }
+
+    return {
+      enabled: enabled,
+      type: roType,
+      value: step,
+    };
+  }
+
+  function makeSummaryObj(fields) {
+    var s = round2(fields.subtotal || 0);
+    var d = round2(fields.discountAmount || 0);
+    var c = round2(fields.couponAmount || 0);
+    var ts = round2(fields.taxableSubtotal || 0);
+    var t = round2(fields.taxAmount || 0);
+    var ig = round2(fields.totalInclGst || 0);
+    var fin = round2(fields.finalTotal != null ? fields.finalTotal : (fields.payableAmount || 0));
+    var roAmt = round2(fields.roundOffAmount || 0);
+    var origAmt = round2(fields.originalAmount != null ? fields.originalAmount : Math.max(0, fin - roAmt));
+    var payAmt = round2(fields.payableAmount != null ? fields.payableAmount : fin);
+    return {
+      subtotal: s,
+      discountAmount: d,
+      discount_amount: d,
+      couponAmount: c,
+      coupon_amount: c,
+      taxableSubtotal: ts,
+      taxable_subtotal: ts,
+      taxAmount: t,
+      tax_amount: t,
+      totalInclGst: ig,
+      total_incl_gst: ig,
+      originalAmount: origAmt,
+      original_amount: origAmt,
+      roundOffAmount: roAmt,
+      round_off_amount: roAmt,
+      payableAmount: payAmt,
+      payable_amount: payAmt,
+      finalTotal: payAmt,
+      final_total: payAmt,
+    };
+  }
+
   function resolveDeductionMode(order) {
     order = order || {};
     var couponDetails = order.coupon_details;
@@ -59,32 +201,46 @@
         : round2(Math.max(0, subtotal - discount));
 
     var totalInclGst = round2(taxableSubtotal + taxAmount);
+    var preRoundFallback = mode === 'before_gst' ? totalInclGst : round2(Math.max(0, totalInclGst - coupon));
 
-    var rawGrand = order.grand_total;
-    var parsedGrand = Number(rawGrand);
-    var finalTotal =
-      (rawGrand != null && Number.isFinite(parsedGrand) && parsedGrand >= 0)
-        ? round2(parsedGrand)
-        : (mode === 'before_gst' ? totalInclGst : round2(Math.max(0, totalInclGst - coupon)));
+    var rawRo = round2(Number(order.round_off_amount) || 0);
+    var rawPay = Number(order.payable_amount);
+    var rawGrand = Number(order.grand_total);
+    var rawOrig = Number(order.original_amount);
+
+    var payableAmount =
+      (order.payable_amount != null && Number.isFinite(rawPay) && rawPay > 0)
+        ? round2(rawPay)
+        : ((order.grand_total != null && Number.isFinite(rawGrand) && rawGrand >= 0)
+            ? round2(rawGrand)
+            : round2(Math.max(0, preRoundFallback + rawRo)));
+
+    var originalAmount =
+      (order.original_amount != null && Number.isFinite(rawOrig) && rawOrig > 0)
+        ? round2(rawOrig)
+        : (Math.abs(rawRo) > 0.0001
+            ? round2(Math.max(0, payableAmount - rawRo))
+            : preRoundFallback);
+
+    var roundOffAmount = Math.abs(rawRo) > 0.0001
+      ? rawRo
+      : round2(payableAmount - originalAmount);
 
     return {
       deductionMode: mode,
       taxPercentage: taxPercentage,
-      summary: {
+      summary: makeSummaryObj({
         subtotal: subtotal,
         discountAmount: discount,
-        discount_amount: discount,
         couponAmount: coupon,
-        coupon_amount: coupon,
         taxableSubtotal: taxableSubtotal,
-        taxable_subtotal: taxableSubtotal,
         taxAmount: taxAmount,
-        tax_amount: taxAmount,
         totalInclGst: totalInclGst,
-        total_incl_gst: totalInclGst,
-        finalTotal: finalTotal,
-        final_total: finalTotal,
-      },
+        originalAmount: originalAmount,
+        roundOffAmount: roundOffAmount,
+        payableAmount: payableAmount,
+        finalTotal: payableAmount,
+      }),
     };
   }
 
@@ -94,6 +250,7 @@
     var deductionMode = params.deductionMode;
     var refundedSubtotal = params.refundedSubtotal;
     var isAllRefunded = !!params.isAllRefunded;
+    var roundOffSettings = params.roundOffSettings || null;
 
     var s0 = original.subtotal;
     var d0 = original.discountAmount != null ? original.discountAmount : (original.discount_amount || 0);
@@ -102,21 +259,18 @@
     var clampedR = clamp(round2(refundedSubtotal), 0, s0);
 
     if (isAllRefunded || s0 <= 0 || clampedR >= s0 - 0.001) {
-      return {
+      return makeSummaryObj({
         subtotal: 0,
         discountAmount: 0,
-        discount_amount: 0,
         couponAmount: 0,
-        coupon_amount: 0,
         taxableSubtotal: 0,
-        taxable_subtotal: 0,
         taxAmount: 0,
-        tax_amount: 0,
         totalInclGst: 0,
-        total_incl_gst: 0,
+        originalAmount: 0,
+        roundOffAmount: 0,
+        payableAmount: 0,
         finalTotal: 0,
-        final_total: 0,
-      };
+      });
     }
 
     if (clampedR <= 0.0001) {
@@ -132,47 +286,28 @@
     var couponReductionCum = c0 > 0 ? round2(ratio * c0) : 0;
     var remCoupon = round2(Math.max(0, c0 - couponReductionCum));
 
-    if (deductionMode === 'before_gst') {
-      var remTaxable = round2(Math.max(0, remSubtotal - remDiscount - remCoupon));
-      var remTax = round2(remTaxable * (taxPercentage / 100.0));
-      var remTotalInclGst = round2(remTaxable + remTax);
-      return {
-        subtotal: remSubtotal,
-        discountAmount: remDiscount,
-        discount_amount: remDiscount,
-        couponAmount: remCoupon,
-        coupon_amount: remCoupon,
-        taxableSubtotal: remTaxable,
-        taxable_subtotal: remTaxable,
-        taxAmount: remTax,
-        tax_amount: remTax,
-        totalInclGst: remTotalInclGst,
-        total_incl_gst: remTotalInclGst,
-        finalTotal: remTotalInclGst,
-        final_total: remTotalInclGst,
-      };
-    }
+    var remTaxable = deductionMode === 'before_gst'
+      ? round2(Math.max(0, remSubtotal - remDiscount - remCoupon))
+      : round2(Math.max(0, remSubtotal - remDiscount));
+    var remTax = round2(remTaxable * (taxPercentage / 100.0));
+    var remTotalInclGst = round2(remTaxable + remTax);
+    var remPreRound = deductionMode === 'before_gst'
+      ? remTotalInclGst
+      : round2(Math.max(0, remTotalInclGst - remCoupon));
+    var ro = computeRoundOff(remPreRound, roundOffSettings);
 
-    var remTaxable2 = round2(Math.max(0, remSubtotal - remDiscount));
-    var remTax2 = round2(remTaxable2 * (taxPercentage / 100.0));
-    var remTotalInclGst2 = round2(remTaxable2 + remTax2);
-    var remFinalTotal2 = round2(Math.max(0, remTotalInclGst2 - remCoupon));
-
-    return {
+    return makeSummaryObj({
       subtotal: remSubtotal,
       discountAmount: remDiscount,
-      discount_amount: remDiscount,
       couponAmount: remCoupon,
-      coupon_amount: remCoupon,
-      taxableSubtotal: remTaxable2,
-      taxable_subtotal: remTaxable2,
-      taxAmount: remTax2,
-      tax_amount: remTax2,
-      totalInclGst: remTotalInclGst2,
-      total_incl_gst: remTotalInclGst2,
-      finalTotal: remFinalTotal2,
-      final_total: remFinalTotal2,
-    };
+      taxableSubtotal: remTaxable,
+      taxAmount: remTax,
+      totalInclGst: remTotalInclGst,
+      originalAmount: ro.original_amount,
+      roundOffAmount: ro.round_off_amount,
+      payableAmount: ro.payable_amount,
+      finalTotal: ro.payable_amount,
+    });
   }
 
   function diff(higher, lower) {
@@ -188,30 +323,25 @@
     var lIncl = lower.totalInclGst != null ? lower.totalInclGst : (lower.total_incl_gst || 0);
     var hFinal = higher.finalTotal != null ? higher.finalTotal : (higher.final_total || 0);
     var lFinal = lower.finalTotal != null ? lower.finalTotal : (lower.final_total || 0);
+    var hOrig = higher.originalAmount != null ? higher.originalAmount : (higher.original_amount != null ? higher.original_amount : hFinal);
+    var lOrig = lower.originalAmount != null ? lower.originalAmount : (lower.original_amount != null ? lower.original_amount : lFinal);
+    var hRo = higher.roundOffAmount != null ? higher.roundOffAmount : (higher.round_off_amount || 0);
+    var lRo = lower.roundOffAmount != null ? lower.roundOffAmount : (lower.round_off_amount || 0);
+    var hPay = higher.payableAmount != null ? higher.payableAmount : (higher.payable_amount != null ? higher.payable_amount : hFinal);
+    var lPay = lower.payableAmount != null ? lower.payableAmount : (lower.payable_amount != null ? lower.payable_amount : lFinal);
 
-    var s = round2(higher.subtotal - lower.subtotal);
-    var d = round2(hDisc - lDisc);
-    var c = round2(hCoup - lCoup);
-    var ts = round2(hTaxable - lTaxable);
-    var t = round2(hTax - lTax);
-    var ig = round2(hIncl - lIncl);
-    var f = round2(hFinal - lFinal);
-
-    return {
-      subtotal: s,
-      discountAmount: d,
-      discount_amount: d,
-      couponAmount: c,
-      coupon_amount: c,
-      taxableSubtotal: ts,
-      taxable_subtotal: ts,
-      taxAmount: t,
-      tax_amount: t,
-      totalInclGst: ig,
-      total_incl_gst: ig,
-      finalTotal: f,
-      final_total: f,
-    };
+    return makeSummaryObj({
+      subtotal: round2(higher.subtotal - lower.subtotal),
+      discountAmount: round2(hDisc - lDisc),
+      couponAmount: round2(hCoup - lCoup),
+      taxableSubtotal: round2(hTaxable - lTaxable),
+      taxAmount: round2(hTax - lTax),
+      totalInclGst: round2(hIncl - lIncl),
+      originalAmount: round2(hOrig - lOrig),
+      roundOffAmount: round2(hRo - lRo),
+      payableAmount: round2(hPay - lPay),
+      finalTotal: round2(hPay - lPay),
+    });
   }
 
   function parseJsonSafe(raw, fallback) {
@@ -406,7 +536,7 @@
     };
   }
 
-  function computeSnapshot(order, currentRefundSubtotal, isAllRefunded, refundItems) {
+  function computeSnapshot(order, currentRefundSubtotal, isAllRefunded, refundItems, roundOffSettings) {
     order = order || {};
     currentRefundSubtotal = Number(currentRefundSubtotal) || 0;
     isAllRefunded = !!isAllRefunded;
@@ -415,6 +545,7 @@
     var taxPercentage = round2(Math.max(0, Number(order.tax_percentage) || 0));
     var extracted = extractOriginalSummary(order, deductionMode);
     var original = extracted.summary;
+    var roSettings = resolveOrderRoundOffSettings(order, roundOffSettings);
 
     var prevRefSub = clamp(round2(Number(order.refunded_subtotal) || 0), 0, original.subtotal);
     var prevAlreadyAllRefunded =
@@ -427,6 +558,7 @@
       deductionMode: deductionMode,
       refundedSubtotal: prevRefSub,
       isAllRefunded: prevAlreadyAllRefunded,
+      roundOffSettings: roSettings,
     });
 
     var prevStoredTotal = Number(order.total_refunded_amount) || 0;
@@ -437,6 +569,60 @@
     var prevStoredTax = clamp(round2(Number(order.refunded_tax_amount) || 0), 0, original.taxAmount);
     var prevStoredFinal = clamp(round2(prevStoredTotal), 0, original.finalTotal);
 
+    var curSub = round2(Math.max(0, currentRefundSubtotal));
+    var cumulativeSubtotal = clamp(round2(prevRefSub + curSub), 0, original.subtotal);
+    var nowAllRefunded =
+      isAllRefunded ||
+      prevAlreadyAllRefunded ||
+      (original.subtotal > 0 && cumulativeSubtotal >= original.subtotal - 0.001);
+
+    var prelimNewRemaining =
+      curSub <= 0.0001 && !isAllRefunded
+        ? formulaPrevRemaining
+        : computeRemainingAt({
+            original: original,
+            taxPercentage: taxPercentage,
+            deductionMode: deductionMode,
+            refundedSubtotal: cumulativeSubtotal,
+            isAllRefunded: nowAllRefunded,
+            roundOffSettings: roSettings,
+          });
+
+    var multiTax = computeMultiTaxDetails(order, original, prevAlreadyAllRefunded, nowAllRefunded, formulaPrevRemaining, prelimNewRemaining, refundItems);
+
+    function rebuildSummaryWithTax(baseSum, taxAmt, isZero) {
+      if (isZero) {
+        return makeSummaryObj({
+          subtotal: 0, discountAmount: 0, couponAmount: 0, taxableSubtotal: 0,
+          taxAmount: 0, totalInclGst: 0, originalAmount: 0, roundOffAmount: 0,
+          payableAmount: 0, finalTotal: 0,
+        });
+      }
+      var tSub = baseSum.taxableSubtotal != null ? baseSum.taxableSubtotal : (baseSum.taxable_subtotal || 0);
+      var cAmt = baseSum.couponAmount != null ? baseSum.couponAmount : (baseSum.coupon_amount || 0);
+      var incl = round2(tSub + taxAmt);
+      var preRo = deductionMode === 'before_gst' ? incl : round2(Math.max(0, incl - cAmt));
+      var ro = computeRoundOff(preRo, roSettings);
+      return makeSummaryObj({
+        subtotal: baseSum.subtotal,
+        discountAmount: baseSum.discountAmount != null ? baseSum.discountAmount : (baseSum.discount_amount || 0),
+        couponAmount: cAmt,
+        taxableSubtotal: tSub,
+        taxAmount: taxAmt,
+        totalInclGst: incl,
+        originalAmount: ro.original_amount,
+        roundOffAmount: ro.round_off_amount,
+        payableAmount: ro.payable_amount,
+        finalTotal: ro.payable_amount,
+      });
+    }
+
+    if (multiTax && !prevAlreadyAllRefunded) {
+      formulaPrevRemaining = prevRefSub <= 0.0001
+        ? Object.assign({}, original)
+        : rebuildSummaryWithTax(formulaPrevRemaining, multiTax.prevRemTaxSum, false);
+    }
+
     var formulaPrevCum = diff(original, formulaPrevRemaining);
     var storedMatchesFormula =
       !hasPrevRefund ||
@@ -446,120 +632,66 @@
     var previousRemaining;
     if (storedMatchesFormula) {
       previousRemaining = formulaPrevRemaining;
+    } else if (prevAlreadyAllRefunded) {
+      previousRemaining = rebuildSummaryWithTax({}, 0, true);
     } else {
       var remSub = round2(Math.max(0, original.subtotal - prevRefSub));
       var remDisc = round2(Math.max(0, original.discountAmount - prevStoredDisc));
       var remCoup = round2(Math.max(0, original.couponAmount - prevStoredCoup));
-      var remTax = round2(Math.max(0, original.taxAmount - prevStoredTax));
+      var remTax = multiTax
+        ? multiTax.prevRemTaxSum
+        : round2(Math.max(0, original.taxAmount - prevStoredTax));
       var remTaxable =
         deductionMode === 'before_gst'
           ? round2(Math.max(0, remSub - remDisc - remCoup))
           : round2(Math.max(0, remSub - remDisc));
       var remInclGst = round2(remTaxable + remTax);
-      var remFinal = round2(Math.max(0, original.finalTotal - prevStoredFinal));
-      previousRemaining = {
+      var remPreRo = deductionMode === 'before_gst' ? remInclGst : round2(Math.max(0, remInclGst - remCoup));
+      var remRo = computeRoundOff(remPreRo, roSettings);
+      previousRemaining = makeSummaryObj({
         subtotal: remSub,
         discountAmount: remDisc,
-        discount_amount: remDisc,
         couponAmount: remCoup,
-        coupon_amount: remCoup,
         taxableSubtotal: remTaxable,
-        taxable_subtotal: remTaxable,
         taxAmount: remTax,
-        tax_amount: remTax,
         totalInclGst: remInclGst,
-        total_incl_gst: remInclGst,
-        finalTotal: remFinal,
-        final_total: remFinal,
-      };
+        originalAmount: remRo.original_amount,
+        roundOffAmount: roSettings.enabled ? remRo.round_off_amount : 0,
+        payableAmount: roSettings.enabled ? remRo.payable_amount : round2(Math.max(0, original.finalTotal - prevStoredFinal)),
+        finalTotal: roSettings.enabled ? remRo.payable_amount : round2(Math.max(0, original.finalTotal - prevStoredFinal)),
+      });
     }
 
     var alreadyRefunded = diff(original, previousRemaining);
 
-    var curSub = round2(Math.max(0, currentRefundSubtotal));
-    var cumulativeSubtotal = clamp(round2(prevRefSub + curSub), 0, original.subtotal);
-    var nowAllRefunded =
-      isAllRefunded ||
-      prevAlreadyAllRefunded ||
-      (original.subtotal > 0 && cumulativeSubtotal >= original.subtotal - 0.001);
-
     var newRemaining =
       curSub <= 0.0001 && !isAllRefunded
         ? previousRemaining
-        : computeRemainingAt({
-            original: original,
-            taxPercentage: taxPercentage,
-            deductionMode: deductionMode,
-            refundedSubtotal: cumulativeSubtotal,
-            isAllRefunded: nowAllRefunded,
-          });
+        : (multiTax
+            ? rebuildSummaryWithTax(prelimNewRemaining, nowAllRefunded ? 0 : multiTax.remTaxSum, nowAllRefunded)
+            : prelimNewRemaining);
 
     var cumulativeRefunded = diff(original, newRemaining);
 
-    var multiTax = computeMultiTaxDetails(order, original, prevAlreadyAllRefunded, nowAllRefunded, previousRemaining, newRemaining, refundItems);
-    if (multiTax) {
-      function rebuildSummaryWithTax(baseSum, taxAmt, isZero) {
-        if (isZero) {
-          return {
-            subtotal: 0, discountAmount: 0, discount_amount: 0, couponAmount: 0, coupon_amount: 0,
-            taxableSubtotal: 0, taxable_subtotal: 0, taxAmount: 0, tax_amount: 0,
-            totalInclGst: 0, total_incl_gst: 0, finalTotal: 0, final_total: 0,
-          };
-        }
-        var tSub = baseSum.taxableSubtotal != null ? baseSum.taxableSubtotal : (baseSum.taxable_subtotal || 0);
-        var cAmt = baseSum.couponAmount != null ? baseSum.couponAmount : (baseSum.coupon_amount || 0);
-        var incl = round2(tSub + taxAmt);
-        var fin = deductionMode === 'before_gst' ? incl : round2(Math.max(0, incl - cAmt));
-        return Object.assign({}, baseSum, {
-          taxAmount: taxAmt, tax_amount: taxAmt, totalInclGst: incl, total_incl_gst: incl, finalTotal: fin, final_total: fin,
-        });
-      }
-      previousRemaining = prevAlreadyAllRefunded
-        ? rebuildSummaryWithTax(previousRemaining, 0, true)
-        : rebuildSummaryWithTax(previousRemaining, multiTax.prevRemTaxSum, false);
-      alreadyRefunded = diff(original, previousRemaining);
-      if (curSub <= 0.0001 && !isAllRefunded) {
-        newRemaining = previousRemaining;
-      } else if (nowAllRefunded) {
-        newRemaining = rebuildSummaryWithTax(newRemaining, 0, true);
-      } else {
-        newRemaining = rebuildSummaryWithTax(newRemaining, multiTax.remTaxSum, false);
-      }
-      cumulativeRefunded = diff(original, newRemaining);
-    }
-
     var currentReduction =
       curSub <= 0.0001 && !isAllRefunded
-        ? {
-            subtotal: 0,
-            discountAmount: 0,
-            discount_amount: 0,
-            couponAmount: 0,
-            coupon_amount: 0,
-            taxableSubtotal: 0,
-            taxable_subtotal: 0,
-            taxAmount: 0,
-            tax_amount: 0,
-            totalInclGst: 0,
-            total_incl_gst: 0,
-            finalTotal: 0,
-            final_total: 0,
-          }
-        : {
+        ? makeSummaryObj({
+            subtotal: 0, discountAmount: 0, couponAmount: 0, taxableSubtotal: 0,
+            taxAmount: 0, totalInclGst: 0, originalAmount: 0, roundOffAmount: 0,
+            payableAmount: 0, finalTotal: 0,
+          })
+        : makeSummaryObj({
             subtotal: round2(Math.max(0, previousRemaining.subtotal - newRemaining.subtotal)),
             discountAmount: round2(Math.max(0, (previousRemaining.discountAmount || 0) - (newRemaining.discountAmount || 0))),
-            discount_amount: round2(Math.max(0, (previousRemaining.discountAmount || 0) - (newRemaining.discountAmount || 0))),
             couponAmount: round2(Math.max(0, (previousRemaining.couponAmount || 0) - (newRemaining.couponAmount || 0))),
-            coupon_amount: round2(Math.max(0, (previousRemaining.couponAmount || 0) - (newRemaining.couponAmount || 0))),
             taxableSubtotal: round2(Math.max(0, (previousRemaining.taxableSubtotal || 0) - (newRemaining.taxableSubtotal || 0))),
-            taxable_subtotal: round2(Math.max(0, (previousRemaining.taxableSubtotal || 0) - (newRemaining.taxableSubtotal || 0))),
             taxAmount: round2(Math.max(0, (previousRemaining.taxAmount || 0) - (newRemaining.taxAmount || 0))),
-            tax_amount: round2(Math.max(0, (previousRemaining.taxAmount || 0) - (newRemaining.taxAmount || 0))),
             totalInclGst: round2(Math.max(0, (previousRemaining.totalInclGst || 0) - (newRemaining.totalInclGst || 0))),
-            total_incl_gst: round2(Math.max(0, (previousRemaining.totalInclGst || 0) - (newRemaining.totalInclGst || 0))),
+            originalAmount: round2(Math.max(0, (previousRemaining.originalAmount || 0) - (newRemaining.originalAmount || 0))),
+            roundOffAmount: round2((previousRemaining.roundOffAmount || 0) - (newRemaining.roundOffAmount || 0)),
+            payableAmount: round2(Math.max(0, (previousRemaining.payableAmount || 0) - (newRemaining.payableAmount || 0))),
             finalTotal: round2(Math.max(0, (previousRemaining.finalTotal || 0) - (newRemaining.finalTotal || 0))),
-            final_total: round2(Math.max(0, (previousRemaining.finalTotal || 0) - (newRemaining.finalTotal || 0))),
-          };
+          });
 
     return {
       deductionMode: deductionMode,
@@ -568,6 +700,12 @@
       tax_percentage: taxPercentage,
       isBeforeGst: deductionMode === 'before_gst',
       isAfterGst: deductionMode !== 'before_gst',
+      roundOffEnabled: roSettings.enabled,
+      round_off_enabled: roSettings.enabled,
+      roundOffType: roSettings.enabled ? roSettings.type : null,
+      round_off_type: roSettings.enabled ? roSettings.type : null,
+      roundOffValue: roSettings.value,
+      round_off_value: roSettings.value,
       original: original,
       alreadyRefunded: alreadyRefunded,
       already_refunded: alreadyRefunded,
@@ -598,6 +736,8 @@
   global.RefundCalculator = {
     round2: round2,
     clamp: clamp,
+    computeRoundOff: computeRoundOff,
+    resolveOrderRoundOffSettings: resolveOrderRoundOffSettings,
     resolveDeductionMode: resolveDeductionMode,
     extractOriginalSummary: extractOriginalSummary,
     computeRemainingAt: computeRemainingAt,

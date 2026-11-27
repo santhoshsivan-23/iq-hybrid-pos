@@ -409,7 +409,9 @@
     var zNetSales = zGross - zDiscount - zCoupons;
     var zTotalCollection = zNetSales + zGst + zRoundOff;
 
-    var zTaxBreakdown = Array.isArray(zRev.tax_breakdown) ? zRev.tax_breakdown : (Array.isArray(sum.tax_breakdown) ? sum.tax_breakdown : []);
+    var zTaxBreakdown = (Array.isArray(zRev.tax_breakdown) && zRev.tax_breakdown.length > 0)
+      ? zRev.tax_breakdown
+      : (Array.isArray(sum.tax_breakdown) ? sum.tax_breakdown : []);
     var taxSubRowsHtml = '';
     var hasDetailedTaxes = zTaxBreakdown.some(function (t) { return !t.is_default || (zTaxBreakdown.length > 1); });
     if (hasDetailedTaxes) {
@@ -1234,20 +1236,56 @@
     var pdfNetSales = pdfGross - pdfDiscount - pdfCoupons;
     var pdfTotalCollection = pdfNetSales + pdfGst + pdfRoundOff;
 
+    var pdfTaxBreakdown = (Array.isArray(zRev.tax_breakdown) && zRev.tax_breakdown.length > 0)
+      ? zRev.tax_breakdown
+      : (Array.isArray(sum.tax_breakdown) ? sum.tax_breakdown : []);
+    var pdfHasDetailedTaxes = pdfTaxBreakdown.some(function (t) { return !t.is_default || pdfTaxBreakdown.length > 1; });
+
+    var revenueMetricRows = [
+      ['Gross Sales (Items Total)', formatMoneyPdf(pdfGross)],
+      ['Discounts (Item & Cart)', '- ' + formatMoneyPdf(pdfDiscount)],
+      ['Coupons & Promo Codes', '- ' + formatMoneyPdf(pdfCoupons)],
+      ['GST / Tax Amount', '+ ' + formatMoneyPdf(pdfGst)],
+    ];
+    if (pdfHasDetailedTaxes) {
+      pdfTaxBreakdown.forEach(function (t) {
+        var tAmt = parseFloat(t.tax_amount) || 0;
+        if (tAmt <= 0) return;
+        var tPct = parseFloat(t.percentage);
+        var pctLabel = isFinite(tPct) && tPct > 0 ? ' (' + parseFloat(tPct.toFixed(4)) + '%)' : '';
+        revenueMetricRows.push(['  ' + (t.name || 'Tax') + pctLabel, '+ ' + formatMoneyPdf(tAmt)]);
+      });
+    }
+    revenueMetricRows.push(
+      ['Round Off Adjustment', formatMoneyPdf(pdfRoundOff)],
+      ['Net Sales (Excl. GST)', formatMoneyPdf(pdfNetSales)],
+      ['Total Collection (Incl. GST)', formatMoneyPdf(pdfTotalCollection)]
+    );
+
+    var drawerMetricRows = [
+      ['Opening Float', formatMoneyPdf(sum.opening_float)],
+      ['Cash In', '+ ' + formatMoneyPdf(sum.cash_in)],
+      ['Cash Out / Payouts', '- ' + formatMoneyPdf(sum.cash_out)],
+      ['Cash Sales Collected', '+ ' + formatMoneyPdf(sum.cash_sales)],
+      ['Cash Refunds Paid', '- ' + formatMoneyPdf(sum.cash_refunds)],
+      ['Expected Cash in Drawer', formatMoneyPdf(sum.expected_cash)],
+      ['Actual Counted Cash', actualStr],
+      ['Cash Discrepancy / Variance', discStr],
+    ];
+
+    var combinedRows = [];
+    var maxRows = Math.max(revenueMetricRows.length, drawerMetricRows.length);
+    for (var ri = 0; ri < maxRows; ri++) {
+      var revPair = revenueMetricRows[ri] || ['', ''];
+      var drwPair = drawerMetricRows[ri] || ['', ''];
+      combinedRows.push([revPair[0], revPair[1], drwPair[0], drwPair[1]]);
+    }
+
     doc.autoTable({
       startY: curY,
       margin: { left: 40, right: 40 },
       head: [['Revenue Metric', 'Amount', 'Cash Float Movement', 'Amount']],
-      body: [
-        ['Gross Sales (Items Total)', formatMoneyPdf(pdfGross), 'Opening Float', formatMoneyPdf(sum.opening_float)],
-        ['Discounts (Item & Cart)', '- ' + formatMoneyPdf(pdfDiscount), 'Cash In', '+ ' + formatMoneyPdf(sum.cash_in)],
-        ['Coupons & Promo Codes', '- ' + formatMoneyPdf(pdfCoupons), 'Cash Out / Payouts', '- ' + formatMoneyPdf(sum.cash_out)],
-        ['GST / Tax Amount', '+ ' + formatMoneyPdf(pdfGst), 'Cash Sales Collected', '+ ' + formatMoneyPdf(sum.cash_sales)],
-        ['Round Off Adjustment', formatMoneyPdf(pdfRoundOff), 'Cash Refunds Paid', '- ' + formatMoneyPdf(sum.cash_refunds)],
-        ['Net Sales (Excl. GST)', formatMoneyPdf(pdfNetSales), 'Expected Cash in Drawer', formatMoneyPdf(sum.expected_cash)],
-        ['Total Collection (Incl. GST)', formatMoneyPdf(pdfTotalCollection), 'Actual Counted Cash', actualStr],
-        ['', '', 'Cash Discrepancy / Variance', discStr],
-      ],
+      body: combinedRows,
       theme: 'grid',
       headStyles: { fillColor: [51, 65, 85], textColor: 255, fontSize: 8.5 },
       bodyStyles: { fontSize: 8 },

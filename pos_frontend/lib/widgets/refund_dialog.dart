@@ -34,6 +34,7 @@ class _RefundDialogState extends State<RefundDialog> {
 
   Map<String, dynamic>? _orderData;
   List<dynamic> _items = [];
+  ({bool enabled, String type, double value})? _fallbackRoundOff;
 
   // Refund Mode: 'Partial' | 'Full'
   String _refundMode = 'Partial';
@@ -153,6 +154,12 @@ class _RefundDialogState extends State<RefundDialog> {
     });
 
     final res = await OrderService.instance.getRefundableOrder(orderId);
+    ({bool enabled, String type, double value})? fbRo;
+    try {
+      fbRo = await SettingsService.instance.getRoundOffSettings();
+    } catch (_) {
+      fbRo = null;
+    }
 
     if (!mounted) return;
 
@@ -163,6 +170,7 @@ class _RefundDialogState extends State<RefundDialog> {
       setState(() {
         _orderData = order;
         _items = items;
+        _fallbackRoundOff = fbRo;
         _refundQuantities.clear();
         for (final it in items) {
           final id = AppConstants.parseInt(it['id']);
@@ -258,6 +266,9 @@ class _RefundDialogState extends State<RefundDialog> {
       isAllRefunded: _isFinishingAllItems,
       refundItems: selectedRefundItems,
       orderItems: _items,
+      fallbackRoundOffEnabled: _fallbackRoundOff?.enabled,
+      fallbackRoundOffType: _fallbackRoundOff?.type,
+      fallbackRoundOffValue: _fallbackRoundOff?.value,
     );
   }
 
@@ -265,6 +276,7 @@ class _RefundDialogState extends State<RefundDialog> {
   double get _refundAllocatedDiscount => _snapshot.currentReduction.discountAmount;
   double get _refundAllocatedCoupon => _snapshot.currentReduction.couponAmount;
   double get _refundAllocatedTax => _snapshot.currentReduction.taxAmount;
+  double get _refundAllocatedRoundOff => _snapshot.currentReduction.roundOffAmount;
   double get _refundGrandTotal => _snapshot.currentReduction.finalTotal;
 
   // ── SUBMIT REFUND ──────────────────────────────────────────────
@@ -682,8 +694,24 @@ class _RefundDialogState extends State<RefundDialog> {
                                   ),
                                 if (_refundAllocatedCoupon > 0)
                                   _confirmRow('Coupon Reduction', _refundAllocatedCoupon, prefix: '- ', valueColor: AppConstants.posGreenDark),
+                                if (_refundAllocatedRoundOff.abs() > 0.0001)
+                                  _confirmRow(
+                                    'Round-Off Adjustment',
+                                    _refundAllocatedRoundOff.abs(),
+                                    prefix: _refundAllocatedRoundOff > 0 ? '+ ' : '- ',
+                                    valueColor: _refundAllocatedRoundOff > 0 ? AppConstants.posGreenDark : AppConstants.posRed,
+                                  ),
+                                if (_snapshot.newRemaining.hasRoundOff)
+                                  _confirmRow(
+                                    'Remaining Round-Off',
+                                    _snapshot.newRemaining.roundOffAmount.abs(),
+                                    prefix: _snapshot.newRemaining.roundOffAmount > 0 ? '+ ' : '- ',
+                                    valueColor: _snapshot.newRemaining.roundOffAmount > 0 ? AppConstants.posGreenDark : AppConstants.posRed,
+                                  ),
                                 _confirmRow(
-                                  'Remaining Order Total',
+                                  (_snapshot.roundOffEnabled || _snapshot.original.hasRoundOff || _snapshot.newRemaining.hasRoundOff)
+                                      ? 'Remaining Payable Amount'
+                                      : 'Remaining Order Total',
                                   _snapshot.newRemaining.finalTotal,
                                   valueColor: AppConstants.posTextDark,
                                   bold: true,
@@ -1836,15 +1864,40 @@ class _RefundDialogState extends State<RefundDialog> {
           ],
 
           const Divider(height: 12, color: Color(0xFFCBD5E1)),
-          _breakdownRow(
-            'Final Total',
-            orig.finalTotal,
-            red.finalTotal,
-            rem.finalTotal,
-            isBold: true,
-            redColor: const Color(0xFFD97706),
-            remColor: AppConstants.posGreenDark,
-          ),
+          if (snap.roundOffEnabled || orig.hasRoundOff || rem.hasRoundOff) ...[
+            _breakdownRow(
+              'Total',
+              orig.originalAmount,
+              red.originalAmount,
+              rem.originalAmount,
+            ),
+            _roundOffBreakdownRow(
+              snap.roundOffType != null && snap.roundOffType!.isNotEmpty
+                  ? 'Round-Off (${snap.roundOffType})'
+                  : 'Round-Off',
+              orig.roundOffAmount,
+              red.roundOffAmount,
+              rem.roundOffAmount,
+            ),
+            _breakdownRow(
+              'Payable Amount',
+              orig.payableAmount,
+              red.payableAmount,
+              rem.payableAmount,
+              isBold: true,
+              redColor: const Color(0xFFD97706),
+              remColor: AppConstants.posGreenDark,
+            ),
+          ] else
+            _breakdownRow(
+              'Final Total',
+              orig.finalTotal,
+              red.finalTotal,
+              rem.finalTotal,
+              isBold: true,
+              redColor: const Color(0xFFD97706),
+              remColor: AppConstants.posGreenDark,
+            ),
 
           const Divider(height: 16, color: Color(0xFFE2E8F0)),
           Row(
@@ -1923,6 +1976,79 @@ class _RefundDialogState extends State<RefundDialog> {
                 fontSize: isBold ? 12.5 : 11.5,
                 fontWeight: fw,
                 color: remColor ?? AppConstants.posTextDark,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _roundOffBreakdownRow(
+    String label,
+    double origVal,
+    double redVal,
+    double remVal,
+  ) {
+    String fmtSigned(double v, {bool isRedCol = false}) {
+      if (v.abs() <= 0.0001) return '₹0.00';
+      return '${v > 0 ? '+ ' : '- '}₹${v.abs().toStringAsFixed(2)}';
+    }
+
+    Color colorFor(double v) {
+      if (v > 0.0001) return AppConstants.posGreenDark;
+      if (v < -0.0001) return AppConstants.posRed;
+      return const Color(0xFF94A3B8);
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 4,
+            child: Text(
+              label,
+              style: GoogleFonts.inter(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: const Color(0xFF475569),
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(
+              fmtSigned(origVal),
+              textAlign: TextAlign.right,
+              style: GoogleFonts.inter(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: colorFor(origVal),
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(
+              fmtSigned(redVal, isRedCol: true),
+              textAlign: TextAlign.right,
+              style: GoogleFonts.inter(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: redVal.abs() > 0.0001 ? const Color(0xFFD97706) : const Color(0xFF94A3B8),
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(
+              fmtSigned(remVal),
+              textAlign: TextAlign.right,
+              style: GoogleFonts.inter(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: colorFor(remVal),
               ),
             ),
           ),

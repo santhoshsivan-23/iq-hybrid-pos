@@ -9,6 +9,7 @@ import '../models/receipt_routing_model.dart';
 import '../models/tax_model.dart';
 import '../printing/esc_pos.dart';
 import '../utils/kitchen_delta.dart';
+import '../utils/refund_calculator.dart';
 import '../widgets/receipt_preview_dialog.dart';
 import 'auth_service.dart';
 import 'business_module_service.dart';
@@ -238,6 +239,15 @@ class ReceiptService {
     final discount  = AppConstants.parseDouble(refundData['refund_discount_amount']);
     final couponDisc = AppConstants.parseDouble(refundData['refund_coupon_amount']);
     final taxAmount = AppConstants.parseDouble(refundData['refund_tax_amount']);
+    final refundRoundOff = AppConstants.parseDouble(refundData['refund_round_off_amount']);
+    final hasRefundRoundOff = refundRoundOff.abs() > 0.0001;
+    final refundOriginalAmt = hasRefundRoundOff
+        ? RefundCalculator.round2((total - refundRoundOff).clamp(0.0, double.infinity))
+        : total;
+    final roundOffType = refundData['round_off_type'] as String? ??
+        (refundData['original_summary'] is Map
+            ? (refundData['original_summary'] as Map)['round_off_type'] as String?
+            : null);
     final taxPct    = refundData['tax_percentage'] != null
         ? AppConstants.parseDouble(refundData['tax_percentage'])
         : null;
@@ -280,6 +290,10 @@ class ReceiptService {
       taxPercentage: taxPct,
       taxBreakdown: refundTaxBreakdown,
       total: total,
+      originalAmount: hasRefundRoundOff ? refundOriginalAmt : null,
+      roundOffAmount: hasRefundRoundOff ? refundRoundOff : 0.0,
+      payableAmount: total,
+      roundOffType: roundOffType,
       createdAt: DateTime.now(),
       customerName: 'Reason: $reason',
       paymentMethod: payMethod,

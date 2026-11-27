@@ -13,7 +13,7 @@ const {
 } = require('../utils/couponValidator');
 const { computeOrderRefundSnapshot } = require('../utils/refundCalculator');
 const { getBusinessTaxConfig, parseJsonField } = require('../utils/taxHelper');
-const { computeRoundOff, getBusinessRoundOffSettings } = require('../utils/roundOffCalculator');
+const { computeRoundOff, getBusinessRoundOffSettings, resolveOrderRoundOffSettings } = require('../utils/roundOffCalculator');
 const { getPendingSyncForTerminal, parseTerminalId } = require('../utils/productSyncTracker');
 const {
   getDefaultBusinessId,
@@ -26,7 +26,7 @@ const {
   expireTokensForOrder,
 } = require('../services/dynamicQrService');
 
-function attachRefundSummaries(orders) {
+function attachRefundSummaries(orders, roundOffSettings = null) {
   if (!Array.isArray(orders)) return;
   for (const ord of orders) {
     if (ord.tax_breakdown !== undefined) {
@@ -45,7 +45,10 @@ function attachRefundSummaries(orders) {
         }
       }
     }
-    const snap = computeOrderRefundSnapshot(ord, { currentRefundSubtotal: 0 });
+    const snap = computeOrderRefundSnapshot(ord, {
+      currentRefundSubtotal: 0,
+      roundOffSettings,
+    });
     ord.original_summary = snap.original;
     ord.remaining_summary = snap.previous_remaining;
     ord.refunded_summary = snap.already_refunded;
@@ -53,6 +56,15 @@ function attachRefundSummaries(orders) {
     ord.original_tax_breakdown = snap.original_tax_breakdown || [];
     ord.remaining_tax_breakdown = snap.previous_remaining_tax_breakdown || [];
     ord.refunded_tax_breakdown_summary = snap.already_refunded_tax_breakdown || [];
+    if (ord.round_off_enabled == null) {
+      ord.round_off_enabled = snap.round_off_enabled;
+    }
+    if (!ord.round_off_type && snap.round_off_type) {
+      ord.round_off_type = snap.round_off_type;
+    }
+    if (ord.round_off_value == null && snap.round_off_value != null) {
+      ord.round_off_value = snap.round_off_value;
+    }
   }
 }
 
@@ -1146,11 +1158,14 @@ async function createOrder(req, res) {
     const appliedCouponCode = appliedCoupon ? appliedCoupon.coupon_code : null;
 
     // Apply Round-Off matching POS calculation
-    const roundOffSettings = await getBusinessRoundOffSettings(conn);
+    const roundOffSettings = await getBusinessRoundOffSettings(conn, businessId);
     let originalAmountVal = totalVal;
     let roundOffAmountVal = 0.0;
     let payableAmountVal = totalVal;
     let finalGrandTotalVal = totalVal;
+    const roStepVal = roundOffSettings.enabled ? (parseFloat(roundOffSettings.value) || 0.05) : null;
+    const roTypeVal = roundOffSettings.enabled ? (roundOffSettings.type || 'Round Up') : null;
+    const roEnabledFlag = roundOffSettings.enabled ? 1 : 0;
 
     if (statusVal === 'Completed' || roundOffSettings.enabled || (req.body.round_off_amount !== undefined && Math.abs(parseFloat(req.body.round_off_amount)) > 0)) {
       const ro = computeRoundOff(totalVal, roundOffSettings);
@@ -1213,6 +1228,7 @@ async function createOrder(req, res) {
             subtotal = ?, discount_type = ?, discount_value = ?, discount_amount = ?,
             tax_group_id = ?, tax_group_name = ?, tax_percentage = ?, tax_amount = ?, tax_breakdown = ?, grand_total = ?,
             original_amount = ?, round_off_amount = ?, payable_amount = ?,
+            round_off_enabled = ?, round_off_type = ?, round_off_value = ?,
             applied_coupon_id = ?, applied_coupon_code = ?,
             coupon_discount_amount = ?, coupon_deduction_mode = ?,
             pax = CASE WHEN ? > 0 THEN ? ELSE pax END,
@@ -1228,6 +1244,7 @@ async function createOrder(req, res) {
             subtotalVal, discountTypeVal, discountVal, discountAmt,
             orderTaxGroupId, orderTaxGroupName, effectiveTaxPctVal, taxAmt, taxBreakdownJson, finalGrandTotalVal,
             originalAmountVal, roundOffAmountVal, payableAmountVal,
+            roEnabledFlag, roTypeVal, roStepVal,
             appliedCouponId, appliedCouponCode, couponDiscountAmt, couponDeductionMode,
             paxVal, paxVal,
             resolvedCustomerId, finalPaymentMethod, splitJson,
@@ -1257,12 +1274,13 @@ async function createOrder(req, res) {
         `INSERT INTO orders
           (order_number, business_id, subtotal, discount_type, discount_value, discount_amount,
            tax_group_id, tax_group_name, tax_percentage, tax_amount, tax_breakdown, grand_total, original_amount, round_off_amount, payable_amount,
+           round_off_enabled, round_off_type, round_off_value,
            applied_coupon_id, applied_coupon_code, coupon_discount_amount, coupon_deduction_mode,
            payment_status, order_status,
            floor_id, floor_name, table_id, table_name, pax, order_type,
            customer_id, payment_method, split_payments,
            terminal_id, terminal_name, terminal_type, user_id, username, cash_shift_id, order_source)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           finalOrderNum,
           businessId,
@@ -1279,6 +1297,9 @@ async function createOrder(req, res) {
           originalAmountVal,
           roundOffAmountVal,
           payableAmountVal,
+          roEnabledFlag,
+          roTypeVal,
+          roStepVal,
           appliedCouponId,
           appliedCouponCode,
           couponDiscountAmt,
@@ -1586,6 +1607,9 @@ async function createOrder(req, res) {
       original_amount: originalAmountVal,
       round_off_amount: roundOffAmountVal,
       payable_amount: payableAmountVal,
+      round_off_enabled: Boolean(roundOffSettings.enabled),
+      round_off_type: roTypeVal,
+      round_off_value: roStepVal,
       order_status: statusVal,
       order_type: typeVal,
       payment_method: finalPaymentMethod,
@@ -1621,6 +1645,9 @@ async function createOrder(req, res) {
         original_amount: originalAmountVal,
         round_off_amount: roundOffAmountVal,
         payable_amount: payableAmountVal,
+        round_off_enabled: Boolean(roundOffSettings.enabled),
+        round_off_type: roTypeVal,
+        round_off_value: roStepVal,
         order_status: statusVal,
         order_type: typeVal,
         table_id: tId,
@@ -1780,7 +1807,9 @@ async function getOrders(req, res) {
     await attachKitchenSentItems(orders);
     await attachKitchenVoidItems(orders);
     await attachCouponDetails(orders);
-    attachRefundSummaries(orders);
+    const listBizId = resolvedBizId && resolvedBizId !== 'all' ? resolvedBizId : (orders[0]?.business_id || null);
+    const listRoSettings = listBizId ? await getBusinessRoundOffSettings(db, listBizId) : null;
+    attachRefundSummaries(orders, listRoSettings);
 
     return res.status(200).json({
       success: true,
@@ -2357,9 +2386,15 @@ async function updateOrderStatus(req, res) {
     let origAmount = nextGrandTotal;
     let roundOffAmount = 0.0;
     let payableAmount = nextGrandTotal;
+    let updateRoEnabledFlag = orderRow.round_off_enabled ?? null;
+    let updateRoTypeVal = orderRow.round_off_type ?? null;
+    let updateRoStepVal = orderRow.round_off_value ?? null;
 
     if (order_status === 'Completed') {
-      const roundOffSettings = await getBusinessRoundOffSettings(conn);
+      const roundOffSettings = await getBusinessRoundOffSettings(conn, orderBusinessId);
+      updateRoEnabledFlag = roundOffSettings.enabled ? 1 : 0;
+      updateRoTypeVal = roundOffSettings.enabled ? (roundOffSettings.type || 'Round Up') : null;
+      updateRoStepVal = roundOffSettings.enabled ? (parseFloat(roundOffSettings.value) || 0.05) : null;
       const ro = computeRoundOff(origAmount, roundOffSettings);
       origAmount = ro.original_amount;
       roundOffAmount = ro.round_off_amount;
@@ -2443,6 +2478,9 @@ async function updateOrderStatus(req, res) {
               original_amount = ?,
               round_off_amount = ?,
               payable_amount = ?,
+              round_off_enabled = ?,
+              round_off_type = ?,
+              round_off_value = ?,
               applied_coupon_id = ?,
               applied_coupon_code = ?,
               coupon_discount_amount = ?,
@@ -2472,6 +2510,9 @@ async function updateOrderStatus(req, res) {
         origAmount,
         roundOffAmount,
         payableAmount,
+        updateRoEnabledFlag,
+        updateRoTypeVal,
+        updateRoStepVal,
         nextAppliedCouponId,
         nextAppliedCouponCode,
         nextCouponDiscountAmount,
@@ -3250,7 +3291,8 @@ async function claimKitchenPrint(req, res) {
         await attachKitchenSentItems([order]);
         await attachKitchenVoidItems([order]);
         await attachCouponDetails([order]);
-        attachRefundSummaries([order]);
+        const orderRoSettings = await getBusinessRoundOffSettings(db, businessId);
+        attachRefundSummaries([order], orderRoSettings);
 
         // Attach refund records if any
         const [refundRows] = await db.execute(
@@ -3612,11 +3654,14 @@ async function claimKitchenPrint(req, res) {
         const grandTotal = totals.grand_total;
 
         // Apply Round-Off matching POS calculation
-        const roundOffSettings = await getBusinessRoundOffSettings(db);
+        const roundOffSettings = await getBusinessRoundOffSettings(db, bId);
         let originalAmt = grandTotal;
         let roundOffAmt = 0.00;
         let payableAmt = grandTotal;
         let finalGt = grandTotal;
+        const appendRoEnabledFlag = roundOffSettings.enabled ? 1 : 0;
+        const appendRoTypeVal = roundOffSettings.enabled ? (roundOffSettings.type || 'Round Up') : null;
+        const appendRoStepVal = roundOffSettings.enabled ? (parseFloat(roundOffSettings.value) || 0.05) : null;
 
         if (roundOffSettings.enabled || (req.body.round_off_amount !== undefined && Math.abs(parseFloat(req.body.round_off_amount)) > 0)) {
           const ro = computeRoundOff(grandTotal, roundOffSettings);
@@ -3666,6 +3711,9 @@ async function claimKitchenPrint(req, res) {
         original_amount = ?,
         round_off_amount = ?,
         payable_amount = ?,
+        round_off_enabled = ?,
+        round_off_type = ?,
+        round_off_value = ?,
         applied_coupon_id = ?,
         applied_coupon_code = ?,
         coupon_discount_amount = ?,
@@ -3688,6 +3736,9 @@ async function claimKitchenPrint(req, res) {
             originalAmt,
             roundOffAmt,
             payableAmt,
+            appendRoEnabledFlag,
+            appendRoTypeVal,
+            appendRoStepVal,
             appliedCoupon ? appliedCoupon.id : null,
             appliedCoupon ? appliedCoupon.coupon_code : null,
             totals.coupon_discount_amount,
@@ -3859,9 +3910,10 @@ async function claimKitchenPrint(req, res) {
           [orderId]
         );
 
+        const refundRoSettings = await getBusinessRoundOffSettings(db, businessId);
         const snapshot = computeOrderRefundSnapshot(
           { ...order, items },
-          { currentRefundSubtotal: 0 }
+          { currentRefundSubtotal: 0, roundOffSettings: refundRoSettings }
         );
         const orig = snapshot.original;
         const isAfterGstCoupon = snapshot.deduction_mode === 'after_gst';
@@ -3953,6 +4005,12 @@ async function claimKitchenPrint(req, res) {
             refunded_coupon_amount: parseFloat(order.refunded_coupon_amount) || 0,
             remaining_refundable_amount: remainingRefundableAmount,
             refund_status: order.refund_status || 'No Refund',
+            original_amount: orig.original_amount ?? parseFloat(order.original_amount) ?? orig.final_total,
+            round_off_amount: orig.round_off_amount ?? (parseFloat(order.round_off_amount) || 0),
+            payable_amount: orig.payable_amount ?? orig.final_total,
+            round_off_enabled: snapshot.round_off_enabled,
+            round_off_type: order.round_off_type || snapshot.round_off_type || null,
+            round_off_value: order.round_off_value != null ? parseFloat(order.round_off_value) : snapshot.round_off_value,
             original_summary: snapshot.original,
             remaining_summary: snapshot.previous_remaining,
             refunded_summary: snapshot.already_refunded,
@@ -4156,11 +4214,13 @@ async function claimKitchenPrint(req, res) {
           lineRawShares.push({ orderItem, refund_quantity, price, lineSubtotal });
         }
 
+        const refundRoSettings = await getBusinessRoundOffSettings(conn, businessId);
         const snapshot = computeOrderRefundSnapshot(
           { ...order, items: dbItems },
           {
             currentRefundSubtotal: grossSubtotalRef,
             isAllRefunded: isFinishingAllItems,
+            roundOffSettings: refundRoSettings,
             refundItems: itemsToRefund.map(({ orderItem, refund_quantity }) => ({
               order_item_id: orderItem.id,
               refund_quantity,
@@ -4174,6 +4234,7 @@ async function claimKitchenPrint(req, res) {
         const allocatedTaxableRef = snapshot.current_reduction.taxable_subtotal;
         const allocatedTaxRef = snapshot.current_reduction.tax_amount;
         const allocatedTotalInclGstRef = snapshot.current_reduction.total_incl_gst;
+        const allocatedRoundOffRef = snapshot.current_reduction.round_off_amount || 0;
         const netRefundTotal = snapshot.current_reduction.final_total;
         const currentTaxBreakdownRef = snapshot.current_reduction_tax_breakdown || [];
         const itemTaxRefundsMap = snapshot.item_tax_refunds || {};
@@ -4280,10 +4341,10 @@ async function claimKitchenPrint(req, res) {
           `INSERT INTO order_refunds
         (refund_number, order_id, business_id, refund_type, refund_subtotal,
          refund_discount_amount, refund_coupon_amount, refund_taxable_subtotal,
-         refund_tax_amount, refund_tax_breakdown, refund_total_incl_gst, refund_total_amount,
+         refund_tax_amount, refund_tax_breakdown, refund_round_off_amount, refund_total_incl_gst, refund_total_amount,
          refund_reason, refund_payment_method, refund_status,
          terminal_id, terminal_name, terminal_type, user_id, username, notes, items, cash_shift_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed', ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed', ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             refundNumber,
             orderId,
@@ -4295,6 +4356,7 @@ async function claimKitchenPrint(req, res) {
             allocatedTaxableRef,
             allocatedTaxRef,
             refundTaxBreakdownJson,
+            allocatedRoundOffRef,
             allocatedTotalInclGstRef,
             netRefundTotal,
             String(refund_reason).trim(),
@@ -4377,7 +4439,8 @@ async function claimKitchenPrint(req, res) {
         refunded_discount_amount = ?,
         refunded_coupon_amount = ?,
         refunded_tax_amount = ?,
-        refunded_tax_breakdown = ?
+        refunded_tax_breakdown = ?,
+        refunded_round_off_amount = ?
        WHERE id = ?`,
           [
             newRefundStatus,
@@ -4387,6 +4450,7 @@ async function claimKitchenPrint(req, res) {
             cumRef.coupon_amount,
             cumRef.tax_amount,
             cumRefTaxBreakdownJson,
+            cumRef.round_off_amount || 0,
             orderId,
           ]
         );
@@ -4489,8 +4553,12 @@ async function claimKitchenPrint(req, res) {
             refund_taxable_subtotal: allocatedTaxableRef,
             refund_tax_amount: allocatedTaxRef,
             refund_tax_breakdown: currentTaxBreakdownRef,
+            refund_round_off_amount: allocatedRoundOffRef,
             refund_total_incl_gst: allocatedTotalInclGstRef,
             refund_total_amount: netRefundTotal,
+            round_off_enabled: snapshot.round_off_enabled,
+            round_off_type: order.round_off_type || snapshot.round_off_type || null,
+            round_off_value: order.round_off_value != null ? parseFloat(order.round_off_value) : snapshot.round_off_value,
             tax_percentage: snapshot.tax_percentage,
             coupon_name: order.coupon_details?.coupon_name || order.coupon_name || null,
             coupon_code: order.coupon_details?.coupon_code || order.applied_coupon_code || null,

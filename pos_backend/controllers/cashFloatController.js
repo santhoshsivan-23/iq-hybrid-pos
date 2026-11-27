@@ -333,6 +333,12 @@ async function computeShiftMetrics(runner, shift, options = {}) {
             ord.original_amount,
             ord.round_off_amount,
             ord.payable_amount,
+            ord.round_off_enabled,
+            ord.round_off_type,
+            ord.round_off_value,
+            ord.refunded_round_off_amount,
+            ord.tax_breakdown,
+            ord.refunded_tax_breakdown,
             scd.coupon_name AS scd_coupon_name,
             scd.coupon_code AS scd_coupon_code,
             scd.coupon_type AS scd_coupon_type,
@@ -360,6 +366,10 @@ async function computeShiftMetrics(runner, shift, options = {}) {
                 COALESCE(original_amount, 0) AS original_amount,
                 COALESCE(round_off_amount, 0) AS round_off_amount,
                 COALESCE(payable_amount, grand_total) AS payable_amount,
+                round_off_enabled,
+                round_off_type,
+                round_off_value,
+                COALESCE(refunded_round_off_amount, 0) AS refunded_round_off_amount,
                 tax_breakdown,
                 refunded_tax_breakdown
            FROM orders
@@ -371,7 +381,11 @@ async function computeShiftMetrics(runner, shift, options = {}) {
     scope.params
   );
 
-  const zReportRevenue = computeZReportRevenueFromOrders(revenueRows);
+  const { getBusinessRoundOffSettings } = require('../utils/roundOffCalculator');
+  const shiftRoSettings = await getBusinessRoundOffSettings(runner, shift.business_id || null);
+  const zReportRevenue = computeZReportRevenueFromOrders(revenueRows, {
+    roundOffSettings: shiftRoSettings,
+  });
 
   return {
     opening_float: openingFloat,
@@ -417,7 +431,9 @@ async function computeShiftMetrics(runner, shift, options = {}) {
  * GST, Gross Sales, Round Off, Round Up, Round Down, Net Sales (= Gross - Discount - Coupons, excl. GST),
  * and Total Collection (= Net Sales + GST + Round Off) from completed order rows.
  */
-function computeZReportRevenueFromOrders(orderRows = []) {
+function computeZReportRevenueFromOrders(orderRows = [], options = {}) {
+  const { roundOffSettings = null } = options || {};
+  const { computeRoundOff, resolveOrderRoundOffSettings } = require('../utils/roundOffCalculator');
   const seenOrderIds = new Set();
   let revGrossSales = 0;
   let revDiscount = 0;
@@ -482,13 +498,6 @@ function computeZReportRevenueFromOrders(orderRows = []) {
     const refTax = Math.max(0, Number(ord.refunded_tax_amount || 0));
     const remTax = isFullyRefunded ? 0 : round2(Math.max(0, origTax - refTax));
 
-    const ro = isFullyRefunded ? 0 : round2(Number(ord.round_off_amount || 0));
-    if (ro > 0) {
-      revRoundUp = round2(revRoundUp + ro);
-    } else if (ro < 0) {
-      revRoundDown = round2(revRoundDown + ro);
-    }
-
     revGrossSales = round2(revGrossSales + remGross);
     revDiscount = round2(revDiscount + remDiscount);
     revGst = round2(revGst + remTax);
@@ -548,6 +557,30 @@ function computeZReportRevenueFromOrders(orderRows = []) {
         const entry = taxBucket.get(displayKey);
         entry.tax_amount = round2(entry.tax_amount + remTax);
       }
+    }
+
+    const isPartiallyRefunded =
+      !isFullyRefunded &&
+      (refSub > 0.001 ||
+        String(ord.refund_status || '').trim() === 'Partially Refunded' ||
+        (Number(ord.total_refunded_amount) || 0) > 0.001);
+
+    let ro = 0;
+    if (isFullyRefunded) {
+      ro = 0;
+    } else if (isPartiallyRefunded) {
+      const remPreRound = round2(Math.max(0, remGross - remDiscount - remCoupon + remTax));
+      const ordRoCfg = resolveOrderRoundOffSettings(ord, roundOffSettings);
+      if (ordRoCfg.enabled && remPreRound > 0) {
+        ro = computeRoundOff(remPreRound, ordRoCfg).round_off_amount;
+      }
+    } else {
+      ro = round2(Number(ord.round_off_amount || 0));
+    }
+    if (ro > 0) {
+      revRoundUp = round2(revRoundUp + ro);
+    } else if (ro < 0) {
+      revRoundDown = round2(revRoundDown + ro);
     }
 
     const pm = String(ord.payment_method || '').trim().toLowerCase();

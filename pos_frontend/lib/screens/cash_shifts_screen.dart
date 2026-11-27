@@ -1730,6 +1730,7 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
             'discount': _dailySummary!['discount'],
             'coupons': _dailySummary!['coupons'],
             'gst': _dailySummary!['gst'],
+            'tax_breakdown': _dailySummary!['tax_breakdown'],
             'credits': _dailySummary!['credits'] ?? _dailySummary!['total_credits_sales'],
             'round_off': _dailySummary!['round_off'],
             'round_up': _dailySummary!['round_up'],
@@ -3221,6 +3222,7 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
             'discount': sum['discount'],
             'coupons': sum['coupons'],
             'gst': sum['gst'],
+            'tax_breakdown': sum['tax_breakdown'],
             'credits': sum['credits'] ?? sum['total_credits_sales'],
             'round_off': sum['round_off'],
             'round_up': sum['round_up'],
@@ -4072,8 +4074,10 @@ class _RevenueAndRoundOffBreakdownSection extends StatelessWidget {
     Widget Function(String, double, {bool bold, bool highlight, double leftIndent, String? customValueText, Color? customColor}) buildRow,
   ) {
     final nestedZ = rev['z_report_revenue'];
-    final rawTb = rev['tax_breakdown'] ??
-        (nestedZ is Map ? nestedZ['tax_breakdown'] : null);
+    final revTb = rev['tax_breakdown'];
+    final rawTb = (revTb is List && revTb.isNotEmpty)
+        ? revTb
+        : (nestedZ is Map ? nestedZ['tax_breakdown'] : null);
     final parsed = OrderTaxBreakdownItem.parseList(rawTb);
     if (!hasDetailedTaxBreakdown(parsed)) return const [];
     return [

@@ -660,9 +660,31 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                               '− ${formatCurrency(order.remainingSummary.couponAmount)}',
                               color: AppConstants.posGreenDark,
                             ),
-                          _totalRow(
-                            'Rem. Final Total',
-                            formatCurrency(order.remainingSummary.finalTotal),
+                          if (order.remainingSummary.hasRoundOff ||
+                              (order.hasRoundOff && order.remainingSummary.payableAmount > 0)) ...[
+                            _totalRow(
+                              'Rem. Total',
+                              formatCurrency(order.remainingSummary.originalAmount),
+                            ),
+                            _totalRow(
+                              'Rem. Round-Off (${order.effectiveRoundOffType})',
+                              order.remainingSummary.roundOffAmount == 0
+                                  ? formatCurrency(0)
+                                  : '${order.remainingSummary.roundOffAmount > 0 ? '+ ' : '− '}${formatCurrency(order.remainingSummary.roundOffAmount.abs())}',
+                              color: order.remainingSummary.roundOffAmount > 0
+                                  ? AppConstants.posGreenDark
+                                  : (order.remainingSummary.roundOffAmount < 0 ? AppConstants.posRed : null),
+                            ),
+                            _totalRow(
+                              'Rem. Payable Amount',
+                              formatCurrency(order.remainingSummary.payableAmount),
+                              bold: true,
+                              color: AppConstants.posGreenDark,
+                            ),
+                          ] else
+                            _totalRow(
+                              'Rem. Final Total',
+                              formatCurrency(order.remainingSummary.finalTotal),
                             bold: true,
                           ),
                         ],

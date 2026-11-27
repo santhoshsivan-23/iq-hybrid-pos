@@ -693,12 +693,39 @@ class OrderPdfService {
                     valueColor: darkGreen,
                   ),
                 ],
-                pw.SizedBox(height: 2),
-                _buildSummaryLine(
-                  'Rem. Final Total',
-                  'Rs. ${receiptOrder.remainingSummary.finalTotal.toStringAsFixed(2)}',
-                  valueColor: darkGreen,
-                ),
+                if (receiptOrder.remainingSummary.hasRoundOff ||
+                    (hasRo && receiptOrder.remainingSummary.payableAmount > 0)) ...[
+                  pw.SizedBox(height: 2),
+                  _buildSummaryLine(
+                    'Rem. Total',
+                    'Rs. ${receiptOrder.remainingSummary.originalAmount.toStringAsFixed(2)}',
+                  ),
+                  pw.SizedBox(height: 2),
+                  _buildSummaryLine(
+                    'Rem. Round-Off ($roType)',
+                    receiptOrder.remainingSummary.roundOffAmount == 0
+                        ? 'Rs. 0.00'
+                        : '${receiptOrder.remainingSummary.roundOffAmount > 0 ? '+ ' : '- '}Rs. ${receiptOrder.remainingSummary.roundOffAmount.abs().toStringAsFixed(2)}',
+                    valueColor: receiptOrder.remainingSummary.roundOffAmount > 0
+                        ? darkGreen
+                        : (receiptOrder.remainingSummary.roundOffAmount < 0
+                            ? const PdfColor.fromInt(0xFFDC2626)
+                            : null),
+                  ),
+                  pw.SizedBox(height: 2),
+                  _buildSummaryLine(
+                    'Rem. Payable Amount',
+                    'Rs. ${receiptOrder.remainingSummary.payableAmount.toStringAsFixed(2)}',
+                    valueColor: darkGreen,
+                  ),
+                ] else ...[
+                  pw.SizedBox(height: 2),
+                  _buildSummaryLine(
+                    'Rem. Final Total',
+                    'Rs. ${receiptOrder.remainingSummary.finalTotal.toStringAsFixed(2)}',
+                    valueColor: darkGreen,
+                  ),
+                ],
               ],
             ],
           ],

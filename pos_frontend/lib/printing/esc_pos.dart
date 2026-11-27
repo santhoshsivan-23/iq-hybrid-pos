@@ -618,11 +618,27 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
         parts.add(_bytes(
             '${padLine('Rem. Coupon', '- ${formatMoney(rem.couponAmount)}', width)}\n'));
       }
-      parts.addAll([
-        _boldOn,
-        _bytes('${padLine('Rem. Final Total', formatMoney(rem.finalTotal), width)}\n'),
-        _boldOff,
-      ]);
+      if (rem.hasRoundOff || (order.hasRoundOff && rem.payableAmount > 0)) {
+        final remRo = rem.roundOffAmount;
+        final remRoType = order.effectiveRoundOffType;
+        final remRoLabel = (width >= 40) ? 'Rem. Round-Off ($remRoType)' : 'Rem. Round-Off';
+        final remRoStr = remRo == 0
+            ? formatMoney(0)
+            : '${remRo > 0 ? '+ ' : '- '}${formatMoney(remRo.abs())}';
+        parts.add(_bytes('${padLine('Rem. Total', formatMoney(rem.originalAmount), width)}\n'));
+        parts.add(_bytes('${padLine(remRoLabel, remRoStr, width)}\n'));
+        parts.addAll([
+          _boldOn,
+          _bytes('${padLine('Rem. Payable Amount', formatMoney(rem.payableAmount), width)}\n'),
+          _boldOff,
+        ]);
+      } else {
+        parts.addAll([
+          _boldOn,
+          _bytes('${padLine('Rem. Final Total', formatMoney(rem.finalTotal), width)}\n'),
+          _boldOff,
+        ]);
+      }
     }
   }
   if (order.paymentMethod != null && order.paymentMethod!.trim().isNotEmpty) {
@@ -1566,8 +1582,9 @@ List<ThermalReceiptLine> buildShiftZReportLines({
       ThermalReceiptLine(padLine('GST:', formatRs(revGst), width)),
     ]);
     // Multi-tax sub-rows under GST
+    final revTb = rev['tax_breakdown'];
     final parsedTaxBreakdown = OrderTaxBreakdownItem.parseList(
-      rev['tax_breakdown'] ?? summary['tax_breakdown'],
+      (revTb is List && revTb.isNotEmpty) ? revTb : summary['tax_breakdown'],
     );
     if (hasDetailedTaxBreakdown(parsedTaxBreakdown)) {
       for (final t in parsedTaxBreakdown) {
@@ -2439,8 +2456,9 @@ Uint8List buildDailyConsolidatedReport({
 
   if (hasZRev) {
     // Insert multi-tax sub-rows under GST for daily consolidated
+    final zRevTb = zRev['tax_breakdown'];
     final parsedDailyTaxBd = OrderTaxBreakdownItem.parseList(
-      zRev['tax_breakdown'] ?? summary['tax_breakdown'],
+      (zRevTb is List && zRevTb.isNotEmpty) ? zRevTb : summary['tax_breakdown'],
     );
     if (hasDetailedTaxBreakdown(parsedDailyTaxBd)) {
       // Find the GST line index to insert after it

@@ -166,6 +166,9 @@ class ReceiptOrder {
   final double? roundOffAmount;
   final double? payableAmount;
   final String? roundOffType;
+  final bool roundOffEnabled;
+  final double? roundOffValue;
+  final RefundSummaryValues? remainingSummaryData;
   final double totalRefundedAmount;
   final double refundedSubtotal;
   final double refundedDiscountAmount;
@@ -216,6 +219,9 @@ class ReceiptOrder {
     this.roundOffAmount,
     this.payableAmount,
     this.roundOffType,
+    this.roundOffEnabled = false,
+    this.roundOffValue,
+    this.remainingSummaryData,
     this.totalRefundedAmount = 0.0,
     this.refundedSubtotal = 0.0,
     this.refundedDiscountAmount = 0.0,
@@ -256,11 +262,12 @@ class ReceiptOrder {
           refundedTaxAmount > 0);
 
   RefundSummaryValues get remainingSummary {
+    if (remainingSummaryData != null) return remainingSummaryData!;
     final s0 = RefundCalculator.round2((subtotal ?? 0.0).clamp(0.0, double.infinity));
     final d0 = RefundCalculator.round2((discount ?? 0.0).clamp(0.0, double.infinity));
     final c0 = RefundCalculator.round2(couponDiscount.clamp(0.0, double.infinity));
     final tax0 = RefundCalculator.round2((taxAmount ?? 0.0).clamp(0.0, double.infinity));
-    final g0 = RefundCalculator.round2((total ?? 0.0).clamp(0.0, double.infinity));
+    final g0 = RefundCalculator.round2(effectivePayableAmount.clamp(0.0, double.infinity));
 
     final isAllRefunded =
         refundStatus == 'Fully Refunded' || (s0 > 0 && refundedSubtotal >= s0 - 0.001);
@@ -274,6 +281,41 @@ class ReceiptOrder {
         ? RefundCalculator.round2((remSub - remDisc - remCoup).clamp(0.0, double.infinity))
         : RefundCalculator.round2((remSub - remDisc).clamp(0.0, double.infinity));
     final remTotalIncl = RefundCalculator.round2(remTaxable + remTax);
+    final remPreRound = isBeforeGstCoupon
+        ? remTotalIncl
+        : RefundCalculator.round2((remTotalIncl - remCoup).clamp(0.0, double.infinity));
+
+    final roCfg = RefundCalculator.resolveOrderRoundOffSettings({
+      'original_amount': originalAmount ?? effectiveOriginalAmount,
+      'round_off_amount': roundOffAmount ?? 0.0,
+      'payable_amount': g0,
+      'grand_total': total ?? g0,
+      'round_off_enabled': roundOffEnabled || hasRoundOff,
+      'round_off_type': roundOffType,
+      'round_off_value': roundOffValue,
+    });
+
+    if (roCfg.enabled) {
+      final ro = RefundCalculator.applyRoundOff(
+        remPreRound,
+        enabled: true,
+        type: roCfg.type,
+        value: roCfg.value,
+      );
+      return RefundSummaryValues(
+        subtotal: remSub,
+        discountAmount: remDisc,
+        couponAmount: remCoup,
+        taxableSubtotal: remTaxable,
+        taxAmount: remTax,
+        totalInclGst: remTotalIncl,
+        originalAmount: ro.originalAmount,
+        roundOffAmount: ro.roundOffAmount,
+        payableAmount: ro.payableAmount,
+        finalTotal: ro.payableAmount,
+      );
+    }
+
     final remFinal = RefundCalculator.round2((g0 - totalRefundedAmount).clamp(0.0, double.infinity));
 
     return RefundSummaryValues(
@@ -283,6 +325,9 @@ class ReceiptOrder {
       taxableSubtotal: remTaxable,
       taxAmount: remTax,
       totalInclGst: remTotalIncl,
+      originalAmount: remPreRound,
+      roundOffAmount: 0.0,
+      payableAmount: remFinal,
       finalTotal: remFinal,
     );
   }
@@ -444,6 +489,19 @@ class ReceiptOrder {
     final roType = _nonEmptyString(raw['round_off_type']) ??
         _nonEmptyString(raw['round_off_direction']) ??
         (hasRo ? (parsedRoAmt > 0 ? 'Round Up' : 'Round Down') : null);
+    final rawRoEnabled = raw['round_off_enabled'];
+    final parsedRoEnabled = hasRo ||
+        rawRoEnabled == true ||
+        rawRoEnabled == 1 ||
+        rawRoEnabled?.toString().trim().toLowerCase() == 'true' ||
+        rawRoEnabled?.toString().trim() == '1';
+    final parsedRoVal = raw['round_off_value'] != null
+        ? AppConstants.parseDouble(raw['round_off_value'])
+        : null;
+    final rawRemSum = raw['remaining_summary'];
+    final RefundSummaryValues? parsedRemSum = rawRemSum is Map
+        ? RefundSummaryValues.fromJson(Map<String, dynamic>.from(rawRemSum))
+        : null;
 
     return ReceiptOrder(
       orderNumber: raw['order_number'] as String?,
@@ -462,6 +520,9 @@ class ReceiptOrder {
       roundOffAmount: hasRo ? parsedRoAmt : 0.0,
       payableAmount: payAmt,
       roundOffType: roType,
+      roundOffEnabled: parsedRoEnabled,
+      roundOffValue: (parsedRoVal != null && parsedRoVal > 0) ? parsedRoVal : null,
+      remainingSummaryData: parsedRemSum,
       totalRefundedAmount:
           AppConstants.parseDouble(raw['total_refunded_amount']),
       refundedSubtotal:

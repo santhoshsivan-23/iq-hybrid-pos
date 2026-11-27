@@ -1019,6 +1019,11 @@ async function ensureRefundSchema() {
         'refunded_tax_amount',
         'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
       );
+      await ensureColumn(
+        'orders',
+        'refunded_round_off_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
       await ensureIndex('orders', 'idx_orders_refund_status', 'refund_status');
     }
 
@@ -1045,6 +1050,7 @@ async function ensureRefundSchema() {
           refund_coupon_amount   DECIMAL(10,2) NOT NULL DEFAULT 0.00,
           refund_taxable_subtotal DECIMAL(10,2) NOT NULL DEFAULT 0.00,
           refund_tax_amount      DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          refund_round_off_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
           refund_total_incl_gst  DECIMAL(10,2) NOT NULL DEFAULT 0.00,
           refund_total_amount    DECIMAL(10,2) NOT NULL DEFAULT 0.00,
           refund_reason          VARCHAR(255)  NOT NULL,
@@ -1080,6 +1086,11 @@ async function ensureRefundSchema() {
       await ensureColumn(
         'order_refunds',
         'refund_total_incl_gst',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'order_refunds',
+        'refund_round_off_amount',
         'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
       );
     }
@@ -1348,6 +1359,9 @@ async function ensureRoundOffSchema() {
       await ensureColumn('orders', 'original_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
       await ensureColumn('orders', 'round_off_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
       await ensureColumn('orders', 'payable_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('orders', 'round_off_enabled', 'TINYINT(1) NULL DEFAULT NULL');
+      await ensureColumn('orders', 'round_off_type', 'VARCHAR(30) NULL DEFAULT NULL');
+      await ensureColumn('orders', 'round_off_value', 'DECIMAL(10,2) NULL DEFAULT NULL');
 
       try {
         await db.execute(

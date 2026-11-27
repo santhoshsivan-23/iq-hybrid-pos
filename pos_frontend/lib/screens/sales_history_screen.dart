@@ -2546,14 +2546,35 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
               receiptOrder: receiptInfo,
             ),
             const SizedBox(height: 6),
-            Row(
-              children: [
-                Text('Grand Total:', style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w700, color: Colors.black)),
-                const Spacer(),
-                Text('₹${grandTotal.toStringAsFixed(2)}',
-                    style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: AppConstants.posGreen)),
-              ],
-            ),
+            if (receiptInfo.hasRoundOff) ...[
+              widget.state._summaryRow('Total', receiptInfo.effectiveOriginalAmount),
+              widget.state._summaryRow(
+                'Round-Off (${receiptInfo.effectiveRoundOffType})',
+                (receiptInfo.roundOffAmount ?? 0).abs(),
+                prefix: (receiptInfo.roundOffAmount ?? 0) > 0 ? '+ ' : '- ',
+                color: (receiptInfo.roundOffAmount ?? 0) > 0
+                    ? AppConstants.posGreenDark
+                    : AppConstants.posRed,
+              ),
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Text('Payable Amount:', style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w700, color: Colors.black)),
+                  const Spacer(),
+                  Text('₹${receiptInfo.effectivePayableAmount.toStringAsFixed(2)}',
+                      style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: AppConstants.posGreen)),
+                ],
+              ),
+            ] else ...[
+              Row(
+                children: [
+                  Text('Grand Total:', style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w700, color: Colors.black)),
+                  const Spacer(),
+                  Text('₹${grandTotal.toStringAsFixed(2)}',
+                      style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: AppConstants.posGreen)),
+                ],
+              ),
+            ],
             if (totalRefunded > 0) ...[
               const SizedBox(height: 4),
               widget.state._summaryRow('Refunded Amount', totalRefunded, prefix: '- ', color: const Color(0xFFB45309)),
@@ -2618,11 +2639,30 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
                           color: AppConstants.posGreenDark,
                         ),
                       ],
-                      widget.state._summaryRow(
-                        'Rem. Final Total',
-                        receiptInfo.remainingSummary.finalTotal,
-                        color: AppConstants.posGreenDark,
-                      ),
+                      if (receiptInfo.remainingSummary.hasRoundOff ||
+                          (receiptInfo.hasRoundOff && receiptInfo.remainingSummary.payableAmount > 0)) ...[
+                        widget.state._summaryRow('Rem. Total', receiptInfo.remainingSummary.originalAmount),
+                        widget.state._summaryRow(
+                          'Rem. Round-Off (${receiptInfo.effectiveRoundOffType})',
+                          receiptInfo.remainingSummary.roundOffAmount.abs(),
+                          prefix: receiptInfo.remainingSummary.roundOffAmount == 0
+                              ? ''
+                              : (receiptInfo.remainingSummary.roundOffAmount > 0 ? '+ ' : '- '),
+                          color: receiptInfo.remainingSummary.roundOffAmount > 0
+                              ? AppConstants.posGreenDark
+                              : (receiptInfo.remainingSummary.roundOffAmount < 0 ? AppConstants.posRed : null),
+                        ),
+                        widget.state._summaryRow(
+                          'Rem. Payable Amount',
+                          receiptInfo.remainingSummary.payableAmount,
+                          color: AppConstants.posGreenDark,
+                        ),
+                      ] else
+                        widget.state._summaryRow(
+                          'Rem. Final Total',
+                          receiptInfo.remainingSummary.finalTotal,
+                          color: AppConstants.posGreenDark,
+                        ),
                     ],
                   ),
                 ),
