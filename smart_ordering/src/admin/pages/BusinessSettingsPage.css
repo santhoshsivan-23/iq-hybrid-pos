@@ -543,6 +543,131 @@
   .bs-stat-row {
     grid-template-columns: repeat(2, 1fr);
   }
+  .bs-gst-mode-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.bs-gst-status-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 15px 18px;
+  border-radius: 12px;
+  margin-bottom: 18px;
+  border: 1px solid #d1fae5;
+  background: linear-gradient(135deg, #f0fdf4 0%, #ecfdf5 100%);
+}
+
+.bs-gst-status-banner.fallback-mode {
+  border-color: #fde68a;
+  background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+}
+
+.bs-gst-status-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #16a34a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
+  flex-shrink: 0;
+}
+
+.bs-gst-status-banner.fallback-mode .bs-gst-status-icon {
+  color: #d97706;
+}
+
+.bs-gst-status-heading {
+  font-size: 14px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.bs-gst-status-sub {
+  font-size: 12.2px;
+  color: #475569;
+  margin-top: 2px;
+  line-height: 1.45;
+}
+
+.bs-gst-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.bs-gst-mode-panel {
+  border: 1.5px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 16px;
+  background: #ffffff;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.bs-gst-mode-panel.selected {
+  border-color: #22b53c;
+  background: #fcfffd;
+  box-shadow: 0 4px 14px rgba(34, 181, 60, 0.08);
+}
+
+.bs-gst-mode-panel.selected-amber {
+  border-color: #f59e0b;
+  background: #fffdf7;
+  box-shadow: 0 4px 14px rgba(245, 158, 11, 0.08);
+}
+
+.bs-gst-panel-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.bs-gst-panel-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.bs-gst-quick-rates {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.bs-gst-rate-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #d8e0ea;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.bs-gst-rate-pill:hover {
+  border-color: #22b53c;
+  color: #15803d;
+}
+
+.bs-gst-rate-pill.active {
+  background: #16a34a;
+  border-color: #16a34a;
+  color: #ffffff;
 }
 
 @media (max-width: 600px) {

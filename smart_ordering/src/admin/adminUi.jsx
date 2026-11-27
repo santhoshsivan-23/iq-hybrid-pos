@@ -1,8 +1,105 @@
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
-import { FiCheckCircle, FiAlertCircle, FiX, FiAlertTriangle } from 'react-icons/fi';
+import DatePicker from 'react-datepicker';
+import 'react-datepicker/dist/react-datepicker.css';
+import {
+  FiCheckCircle,
+  FiAlertCircle,
+  FiX,
+  FiAlertTriangle,
+  FiCalendar,
+  FiTrash2,
+  FiCheck,
+} from 'react-icons/fi';
 import './AdminShared.css';
 
 const AdminFeedbackContext = createContext(null);
+
+function parseYmdLocal(val) {
+  if (!val) return null;
+  if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val;
+  const s = String(val).trim();
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) {
+    return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  }
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function toYmdLocal(d) {
+  if (!(d instanceof Date) || Number.isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function AdminDatePicker({
+  value,
+  onChange,
+  placeholder = 'Select date',
+  minDate,
+  maxDate,
+  selectsStart = false,
+  selectsEnd = false,
+  startDate,
+  endDate,
+  isClearable = false,
+  disabled = false,
+  size = 'md',
+  id,
+  name,
+  required = false,
+}) {
+  const selectedDate = parseYmdLocal(value);
+  const parsedMin = parseYmdLocal(minDate);
+  const parsedMax = parseYmdLocal(maxDate);
+  const parsedStart = parseYmdLocal(startDate);
+  const parsedEnd = parseYmdLocal(endDate);
+
+  return (
+    <div className={`adm-dp-wrap ${size === 'sm' ? 'sm' : ''}`}>
+      <span className="adm-dp-icon">
+        <FiCalendar />
+      </span>
+      <DatePicker
+        id={id}
+        name={name}
+        selected={selectedDate}
+        onChange={(date) => onChange(date ? toYmdLocal(date) : '')}
+        dateFormat="dd MMM yyyy"
+        placeholderText={placeholder}
+        minDate={parsedMin || undefined}
+        maxDate={parsedMax || undefined}
+        selectsStart={selectsStart}
+        selectsEnd={selectsEnd}
+        startDate={parsedStart || undefined}
+        endDate={parsedEnd || undefined}
+        disabled={disabled}
+        required={required}
+        className="adm-dp-input"
+        calendarClassName="adm-dp-calendar"
+        popperPlacement="bottom-start"
+        showPopperArrow={false}
+        autoComplete="off"
+        showMonthDropdown
+        showYearDropdown
+        dropdownMode="select"
+      />
+      {isClearable && value && !disabled ? (
+        <button
+          type="button"
+          className="adm-dp-clear"
+          title="Clear date"
+          aria-label="Clear date"
+          onClick={() => onChange('')}
+        >
+          <FiX />
+        </button>
+      ) : null}
+    </div>
+  );
+}
 
 export function AdminFeedbackProvider({ children }) {
   const [toasts, setToasts] = useState([]);
@@ -21,6 +118,7 @@ export function AdminFeedbackProvider({ children }) {
       setConfirmState({
         title: options?.title || 'Confirm Action',
         message: options?.message || 'Are you sure?',
+        itemName: options?.itemName || '',
         confirmLabel: options?.confirmLabel || 'Confirm',
         cancelLabel: options?.cancelLabel || 'Cancel',
         danger: Boolean(options?.danger),
@@ -90,25 +188,35 @@ export function AdminFeedbackProvider({ children }) {
               </button>
             </div>
             <div className="admin-modal-body">
-              <p style={{ color: '#475569', fontSize: '14px', lineHeight: 1.55 }}>
-                {confirmState.message}
-              </p>
+              <div className="adm-confirm-card">
+                {confirmState.itemName ? (
+                  <div className={`adm-confirm-target ${confirmState.danger ? '' : 'warn'}`}>
+                    <FiAlertTriangle size={15} />
+                    <span>{confirmState.itemName}</span>
+                  </div>
+                ) : null}
+                <p style={{ color: '#475569', fontSize: '13.8px', lineHeight: 1.58, margin: 0 }}>
+                  {confirmState.message}
+                </p>
+              </div>
             </div>
             <div className="admin-modal-foot">
               <button
                 type="button"
-                className="am-btn am-btn-secondary"
+                className="adm-btn adm-btn-secondary"
                 onClick={() => settleConfirm(false)}
               >
-                {confirmState.cancelLabel}
+                <FiX />
+                <span>{confirmState.cancelLabel}</span>
               </button>
               <button
                 type="button"
-                className={`am-btn ${confirmState.danger ? 'am-btn-danger' : 'am-btn-primary'}`}
+                className={`adm-btn ${confirmState.danger ? 'adm-btn-danger-solid' : 'adm-btn-primary'}`}
                 onClick={() => settleConfirm(true)}
                 autoFocus
               >
-                {confirmState.confirmLabel}
+                {confirmState.danger ? <FiTrash2 /> : <FiCheck />}
+                <span>{confirmState.confirmLabel}</span>
               </button>
             </div>
           </div>
@@ -252,19 +360,31 @@ export function AdminDrawer({
   );
 }
 
-export function AdminPagination({ page, totalPages, total, pageSize = 20, itemLabel = 'items', onPageChange }) {
+export function AdminPagination({
+  page,
+  totalPages,
+  total,
+  pageSize = 20,
+  limit,
+  itemLabel = 'items',
+  label,
+  onPageChange,
+}) {
+  const effectiveSize = limit ?? pageSize;
+  const effectiveLabel = label ?? itemLabel;
+
   if (total === 0 || totalPages <= 1) {
     return (
       <div className="admin-pagination">
         <span className="admin-pagination-info">
-          {total} {itemLabel}
+          {total} {effectiveLabel}
         </span>
       </div>
     );
   }
 
-  const from = (page - 1) * pageSize + 1;
-  const to = Math.min(page * pageSize, total);
+  const from = (page - 1) * effectiveSize + 1;
+  const to = Math.min(page * effectiveSize, total);
 
   const delta = 2;
   const pages = [];
@@ -283,7 +403,7 @@ export function AdminPagination({ page, totalPages, total, pageSize = 20, itemLa
   return (
     <div className="admin-pagination">
       <span className="admin-pagination-info">
-        Showing {from}–{to} of {total} {itemLabel}
+        Showing {from}–{to} of {total} {effectiveLabel}
       </span>
       <div className="admin-pagination-controls">
         <button

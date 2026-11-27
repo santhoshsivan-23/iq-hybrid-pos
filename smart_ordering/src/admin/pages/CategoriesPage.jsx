@@ -11,6 +11,7 @@ import {
   FiSearch,
   FiTag,
   FiTrash2,
+  FiX,
 } from 'react-icons/fi';
 import { AdminApi } from '../adminApi';
 import { AdminModal, AdminPagination, useAdminFeedback } from '../adminUi';
@@ -105,9 +106,10 @@ export default function CategoriesPage() {
 
   const handleDelete = async (cat) => {
     const ok = await confirm({
-      title: 'Delete this category?',
-      message: `Products filed under "${cat.name}" keep their record but lose this category. This cannot be undone.`,
-      confirmLabel: 'Delete',
+      title: 'Delete Category?',
+      itemName: cat.name,
+      message: 'Products filed under this category keep their record but lose this category assignment. This cannot be undone.',
+      confirmLabel: 'Delete Category',
       danger: true,
     });
     if (!ok) return;
@@ -233,21 +235,22 @@ export default function CategoriesPage() {
                       </td>
                       <td>
                         <span className={`adm-badge ${isActive ? 'adm-badge-green' : 'adm-badge-red'}`}>
+                          <span className="adm-status-dot" />
                           {isActive ? 'Active' : 'Inactive'}
                         </span>
                       </td>
                       <td>
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                        <div className="adm-act-group">
                           <button
                             type="button"
-                            className="adm-btn adm-btn-secondary adm-btn-sm"
+                            className="adm-act-btn edit"
                             onClick={() => openModal(c)}
                           >
                             <FiEdit2 /> Edit
                           </button>
                           <button
                             type="button"
-                            className="adm-btn adm-btn-danger adm-btn-sm"
+                            className="adm-act-btn delete"
                             onClick={() => handleDelete(c)}
                           >
                             <FiTrash2 /> Delete
@@ -284,7 +287,8 @@ export default function CategoriesPage() {
         footer={
           <>
             <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setModalOpen(false)}>
-              Cancel
+              <FiX />
+              <span>Cancel</span>
             </button>
             <button type="button" className="adm-btn adm-btn-primary" disabled={saving} onClick={handleSave}>
               <FiSave />

@@ -20,6 +20,7 @@ import {
   FiSettings,
   FiTrash2,
   FiWifi,
+  FiX,
 } from 'react-icons/fi';
 import { MdKitchen } from 'react-icons/md';
 import { AdminApi } from '../adminApi';
@@ -239,8 +240,9 @@ export default function PrintersPage({ businessId }) {
 
   const handleDelete = async (p) => {
     const ok = await confirm({
-      title: 'Delete Printer',
-      message: `Are you sure you want to delete printer "${p.printer_name}"? Active terminals using this printer will lose connection.`,
+      title: 'Delete Printer?',
+      itemName: `${p.printer_name} (${(p.connection_type || 'lan').toUpperCase()})`,
+      message: 'Active terminals using this printer will lose connection. This action cannot be undone.',
       confirmLabel: 'Delete Printer',
       danger: true,
     });
@@ -450,20 +452,25 @@ export default function PrintersPage({ businessId }) {
 
                       <td>
                         <span className={`adm-badge ${p.is_enabled ? 'adm-badge-green' : 'adm-badge-red'}`}>
+                          <span className="adm-status-dot" />
                           {p.is_enabled ? 'Enabled' : 'Disabled'}
                         </span>
                       </td>
 
                       <td>
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 7 }}>
-                          <button type="button" className="adm-btn adm-btn-secondary adm-btn-sm" onClick={() => openEdit(p)}>
+                        <div className="adm-act-group">
+                          <button type="button" className="adm-act-btn edit" onClick={() => openEdit(p)}>
                             <FiEdit2 /> Edit
                           </button>
-                          <button type="button" className="adm-btn adm-btn-secondary adm-btn-sm" onClick={() => handleToggle(p)}>
+                          <button
+                            type="button"
+                            className={`adm-act-btn ${p.is_enabled ? 'deactivate' : 'activate'}`}
+                            onClick={() => handleToggle(p)}
+                          >
                             {p.is_enabled ? <FiPauseCircle /> : <FiPlayCircle />}
                             {p.is_enabled ? 'Disable' : 'Enable'}
                           </button>
-                          <button type="button" className="adm-btn adm-btn-danger adm-btn-sm" onClick={() => handleDelete(p)}>
+                          <button type="button" className="adm-act-btn delete" onClick={() => handleDelete(p)}>
                             <FiTrash2 /> Delete
                           </button>
                         </div>
@@ -493,7 +500,8 @@ export default function PrintersPage({ businessId }) {
         footer={
           <>
             <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setModalOpen(false)}>
-              Cancel
+              <FiX />
+              <span>Cancel</span>
             </button>
             <button type="button" className="adm-btn adm-btn-primary" disabled={saving} onClick={handleSubmit}>
               <FiSave />

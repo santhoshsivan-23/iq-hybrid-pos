@@ -15,6 +15,7 @@ import {
   FiTrash2,
   FiUser,
   FiUsers,
+  FiX,
   FiXCircle,
 } from 'react-icons/fi';
 import { AdminApi } from '../adminApi';
@@ -140,9 +141,10 @@ export default function UsersPage({ user: currentUser }) {
 
   const handleDelete = async (u) => {
     const ok = await confirm({
-      title: 'Delete user',
-      message: `Delete "${u.username}"? This cannot be undone. Deactivate the account instead if the person may return.`,
-      confirmLabel: 'Delete',
+      title: 'Delete User?',
+      itemName: `${u.username} (${u.email})`,
+      message: 'This cannot be undone. Deactivate the account instead if this staff member may return.',
+      confirmLabel: 'Delete User',
       danger: true,
     });
     if (!ok) return;
@@ -296,6 +298,7 @@ export default function UsersPage({ user: currentUser }) {
 
                       <td>
                         <span className={`adm-badge ${u.status === 'Active' ? 'adm-badge-green' : 'adm-badge-red'}`}>
+                          <span className="adm-status-dot" />
                           {u.status}
                         </span>
                       </td>
@@ -307,10 +310,10 @@ export default function UsersPage({ user: currentUser }) {
                       </td>
 
                       <td>
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 7 }}>
+                        <div className="adm-act-group">
                           <button
                             type="button"
-                            className="adm-btn adm-btn-secondary adm-btn-sm"
+                            className="adm-act-btn edit"
                             disabled={isAdmin}
                             title={isAdmin ? lockReason : undefined}
                             onClick={() => openEdit(u)}
@@ -319,7 +322,7 @@ export default function UsersPage({ user: currentUser }) {
                           </button>
                           <button
                             type="button"
-                            className="adm-btn adm-btn-secondary adm-btn-sm"
+                            className={`adm-act-btn ${u.status === 'Active' ? 'deactivate' : 'activate'}`}
                             disabled={locked}
                             title={locked ? lockReason : undefined}
                             onClick={() => handleToggle(u)}
@@ -329,7 +332,7 @@ export default function UsersPage({ user: currentUser }) {
                           </button>
                           <button
                             type="button"
-                            className="adm-btn adm-btn-danger adm-btn-sm"
+                            className="adm-act-btn delete"
                             disabled={locked}
                             title={locked ? lockReason : undefined}
                             onClick={() => handleDelete(u)}
@@ -368,11 +371,12 @@ export default function UsersPage({ user: currentUser }) {
         footer={
           <>
             <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setModalOpen(false)}>
-              Cancel
+              <FiX />
+              <span>Cancel</span>
             </button>
             <button type="button" className="adm-btn adm-btn-primary" disabled={saving} onClick={handleSave}>
               <FiSave />
-              <span>{saving ? 'Saving…' : 'Save User'}</span>
+              <span>{saving ? 'Saving…' : editingId ? 'Save Changes' : 'Save User'}</span>
             </button>
           </>
         }

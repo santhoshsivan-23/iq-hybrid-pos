@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   FiCheck,
+  FiCheckCircle,
   FiCreditCard,
   FiDollarSign,
   FiEdit2,
@@ -14,6 +15,7 @@ import {
   FiSettings,
   FiTag,
   FiTrash2,
+  FiX,
 } from 'react-icons/fi';
 import { AdminApi } from '../adminApi';
 import { AdminModal, useAdminFeedback } from '../adminUi';
@@ -310,7 +312,8 @@ export default function BusinessSettingsPage({ businessId }) {
   const handleDeleteTax = async (taxObj) => {
     const ok = await confirm({
       title: 'Delete Tax?',
-      message: `Delete "${taxObj.name} (${fmtPct(taxObj.percentage)}%)"? It will also be removed from any Tax Groups using it (past orders keep their snapshots).`,
+      itemName: `${taxObj.name} (${fmtPct(taxObj.percentage)}%)`,
+      message: 'Remove this tax rate? It will also be unlinked from any Tax Groups using it (past orders keep their snapshots).',
       confirmLabel: 'Delete Tax',
       danger: true,
     });
@@ -411,7 +414,8 @@ export default function BusinessSettingsPage({ businessId }) {
   const handleDeleteTaxGroup = async (groupObj) => {
     const ok = await confirm({
       title: 'Delete Tax Group?',
-      message: `Delete "${groupObj.name}"? If currently active for carts, checkout will revert to the default tax rate (past orders keep their snapshots).`,
+      itemName: `${groupObj.name} (${fmtPct(groupObj.total_percentage)}%)`,
+      message: 'Remove this tax group? If currently active for carts, checkout will revert to the default fallback rate.',
       confirmLabel: 'Delete Group',
       danger: true,
     });
@@ -509,9 +513,10 @@ export default function BusinessSettingsPage({ businessId }) {
       return;
     }
     const ok = await confirm({
-      title: 'Delete Payment Type',
-      message: `Delete "${m.name}"? Orders that used this payment type will keep their record, but it will no longer be available for new transactions.`,
-      confirmLabel: 'Delete',
+      title: 'Delete Payment Type?',
+      itemName: `${m.name} (${m.code})`,
+      message: 'Orders that used this payment type will keep their record, but it will no longer be available for new transactions.',
+      confirmLabel: 'Delete Payment',
       danger: true,
     });
     if (!ok) return;
@@ -658,17 +663,17 @@ export default function BusinessSettingsPage({ businessId }) {
                             </span>
                           </td>
                           <td>
-                            <div className="bs-actions">
+                            <div className="adm-act-group">
                               <button
                                 type="button"
-                                className="adm-btn adm-btn-secondary adm-btn-sm"
+                                className="adm-act-btn edit"
                                 onClick={() => openTaxModal(t)}
                               >
                                 <FiEdit2 /> Edit
                               </button>
                               <button
                                 type="button"
-                                className="adm-btn adm-btn-danger adm-btn-sm"
+                                className="adm-act-btn delete"
                                 onClick={() => handleDeleteTax(t)}
                               >
                                 <FiTrash2 /> Delete
@@ -756,11 +761,11 @@ export default function BusinessSettingsPage({ businessId }) {
                             <strong style={{ fontSize: 15 }}>{fmtPct(g.total_percentage)}%</strong>
                           </td>
                           <td>
-                            <div className="bs-actions">
+                            <div className="adm-act-group">
                               {!isCurrentActive && !isInactive ? (
                                 <button
                                   type="button"
-                                  className="adm-btn adm-btn-primary adm-btn-sm"
+                                  className="adm-act-btn activate"
                                   onClick={() => handleActivateTaxGroup(g.id)}
                                 >
                                   <FiCheck /> Set Active
@@ -768,14 +773,14 @@ export default function BusinessSettingsPage({ businessId }) {
                               ) : null}
                               <button
                                 type="button"
-                                className="adm-btn adm-btn-secondary adm-btn-sm"
+                                className="adm-act-btn edit"
                                 onClick={() => openTaxGroupModal(g)}
                               >
                                 <FiEdit2 /> Edit
                               </button>
                               <button
                                 type="button"
-                                className="adm-btn adm-btn-danger adm-btn-sm"
+                                className="adm-act-btn delete"
                                 onClick={() => handleDeleteTaxGroup(g)}
                               >
                                 <FiTrash2 /> Delete
@@ -800,69 +805,137 @@ export default function BusinessSettingsPage({ businessId }) {
                 </div>
                 <div>
                   <h2>Activate GST Tax &amp; Fallback Rate</h2>
-                  <p>Configure the default tax group and fallback rate for your business.</p>
+                  <p>Control whether multi-component GST Tax Groups or a single fallback rate applies to bills.</p>
                 </div>
               </div>
+              <span className={`adm-badge ${activeTaxGroupId ? 'adm-badge-green' : 'adm-badge-amber'}`}>
+                <span className="adm-status-dot" />
+                {activeTaxGroupId ? 'Tax Group Active' : 'Fallback Rate Active'}
+              </span>
             </div>
 
             <form className="bs-gst-content" onSubmit={handleSaveTaxConfig}>
-              <p className="bs-gst-desc">
-                Choose a Tax Group to apply to all products in POS. If no Tax Group is set, a default Fallback Rate will
-                be used.
-              </p>
+              {(() => {
+                const selectedGroup = taxGroupsList.find((g) => Number(g.id) === Number(activeTaxGroupId)) || null;
+                return (
+                  <>
+                    <div className={`bs-gst-status-banner ${selectedGroup ? 'group-mode' : 'fallback-mode'}`}>
+                      <div className="bs-gst-status-icon">
+                        {selectedGroup ? <FiLayers /> : <FiPercent />}
+                      </div>
+                      <div style={{ flex: 1, minWidth: 200 }}>
+                        <div className="bs-gst-status-heading">
+                          {selectedGroup
+                            ? `Active Tax Rule: ${selectedGroup.name} (${fmtPct(selectedGroup.total_percentage)}%)`
+                            : `Fallback Tax Rule Active: ${fmtPct(fallbackTax || 0)}% Single Rate`}
+                        </div>
+                        <div className="bs-gst-status-sub">
+                          {selectedGroup
+                            ? 'All POS & Smart Ordering carts automatically split taxes using this group unless overridden per product.'
+                            : 'No Tax Group is currently selected. Checkout will apply the single fallback percentage below.'}
+                        </div>
+                      </div>
+                      {selectedGroup?.taxes?.length ? (
+                        <div className="bs-tax-tags">
+                          {selectedGroup.taxes.map((tx) => (
+                            <span key={tx.id} className="bs-tax-tag">
+                              {tx.name} {fmtPct(tx.percentage)}%
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
 
-              <div className="adm-field" style={{ maxWidth: 440 }}>
-                <label className="adm-label" htmlFor="bs-active-tg">
-                  <FiLayers /> Active Tax Group for All Products
-                </label>
-                <select
-                  id="bs-active-tg"
-                  className="adm-select"
-                  value={activeTaxGroupId ? String(activeTaxGroupId) : ''}
-                  onChange={(e) => setActiveTaxGroupId(e.target.value ? Number(e.target.value) : null)}
-                >
-                  <option value="">-- Use Default Single Tax Rate (No Group) --</option>
-                  {taxGroupsList
-                    .filter((g) => g.status !== 'Inactive' || Number(g.id) === Number(activeTaxGroupId))
-                    .map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.name} ({Number(g.total_percentage || 0).toFixed(2)}% · {(g.taxes || []).length} tax
-                        {(g.taxes || []).length === 1 ? '' : 'es'})
-                      </option>
-                    ))}
-                </select>
-                <span className="adm-hint">
-                  This tax group will be applied automatically to all products unless overridden at the product level.
-                </span>
-              </div>
+                    <div className="bs-gst-mode-grid">
+                      <div className={`bs-gst-mode-panel ${activeTaxGroupId ? 'selected' : ''}`}>
+                        <div className="bs-gst-panel-top">
+                          <span className="bs-gst-panel-title">
+                            <FiLayers /> 1. Tax Group Activation
+                          </span>
+                          <span className={`adm-badge ${activeTaxGroupId ? 'adm-badge-green' : 'adm-badge-gray'}`}>
+                            <span className="adm-status-dot" />
+                            {activeTaxGroupId ? 'Primary Active' : 'Not Selected'}
+                          </span>
+                        </div>
+                        <div className="adm-field" style={{ marginBottom: 8 }}>
+                          <label className="adm-label" htmlFor="bs-active-tg">
+                            Active Tax Group for All Products
+                          </label>
+                          <select
+                            id="bs-active-tg"
+                            className="adm-select"
+                            value={activeTaxGroupId ? String(activeTaxGroupId) : ''}
+                            onChange={(e) => setActiveTaxGroupId(e.target.value ? Number(e.target.value) : null)}
+                          >
+                            <option value="">-- Use Default Single Tax Rate (No Group) --</option>
+                            {taxGroupsList
+                              .filter((g) => g.status !== 'Inactive' || Number(g.id) === Number(activeTaxGroupId))
+                              .map((g) => (
+                                <option key={g.id} value={g.id}>
+                                  {g.name} ({Number(g.total_percentage || 0).toFixed(2)}% · {(g.taxes || []).length} tax
+                                  {(g.taxes || []).length === 1 ? '' : 'es'})
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+                        <span className="adm-hint">
+                          Choose a Tax Group (e.g. CGST + SGST) or switch back to single fallback mode anytime.
+                        </span>
+                      </div>
 
-              <div className="adm-field" style={{ maxWidth: 440 }}>
-                <label className="adm-label" htmlFor="bs-fallback-rate">
-                  <FiPercent /> Default / Fallback Single Tax Rate (%) *
-                </label>
-                <div className="bs-input-suffix-wrap">
-                  <input
-                    id="bs-fallback-rate"
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    max="100"
-                    className="adm-input"
-                    value={fallbackTax}
-                    onChange={(e) => setFallbackTax(e.target.value)}
-                    required
-                  />
-                  <span className="bs-input-suffix">%</span>
-                </div>
-                <span className="adm-hint">
-                  Used when no Active Tax Group is selected (e.g. <code>5.00</code> for 5% Tax).
-                </span>
-              </div>
+                      <div className={`bs-gst-mode-panel ${!activeTaxGroupId ? 'selected-amber' : ''}`}>
+                        <div className="bs-gst-panel-top">
+                          <span className="bs-gst-panel-title">
+                            <FiPercent /> 2. Default / Fallback Rate
+                          </span>
+                          <span className={`adm-badge ${!activeTaxGroupId ? 'adm-badge-amber' : 'adm-badge-gray'}`}>
+                            <span className="adm-status-dot" />
+                            {!activeTaxGroupId ? 'Live Fallback' : 'Standby'}
+                          </span>
+                        </div>
+                        <div className="adm-field" style={{ marginBottom: 8 }}>
+                          <label className="adm-label" htmlFor="bs-fallback-rate">
+                            Fallback Single Tax Rate (%) *
+                          </label>
+                          <div className="bs-input-suffix-wrap" style={{ maxWidth: '100%' }}>
+                            <input
+                              id="bs-fallback-rate"
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              max="100"
+                              className="adm-input"
+                              value={fallbackTax}
+                              onChange={(e) => setFallbackTax(e.target.value)}
+                              required
+                            />
+                            <span className="bs-input-suffix">%</span>
+                          </div>
+                        </div>
+                        <div className="bs-gst-quick-rates">
+                          {['0', '5', '12', '18', '28'].map((rate) => (
+                            <button
+                              key={rate}
+                              type="button"
+                              className={`bs-gst-rate-pill ${Number(fallbackTax) === Number(rate) ? 'active' : ''}`}
+                              onClick={() => setFallbackTax(rate)}
+                            >
+                              {rate}%
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
 
-              <button type="submit" className="adm-btn adm-btn-primary" disabled={savingTaxCfg}>
-                <FiCheck />
-                <span>{savingTaxCfg ? 'Saving…' : 'Save Tax Configuration'}</span>
-              </button>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 18 }}>
+                      <button type="submit" className="adm-btn adm-btn-primary" disabled={savingTaxCfg}>
+                        <FiCheckCircle />
+                        <span>{savingTaxCfg ? 'Saving…' : 'Save Tax Configuration'}</span>
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
             </form>
           </section>
         </main>
@@ -980,25 +1053,25 @@ export default function BusinessSettingsPage({ businessId }) {
                             </label>
                           </td>
                           <td>
-                            <div className="bs-actions">
+                            <div className="adm-act-group">
                               <button
                                 type="button"
-                                className="adm-btn adm-btn-secondary adm-btn-sm"
+                                className="adm-act-btn edit"
                                 onClick={() => openPaymentModal(m)}
                               >
                                 <FiEdit2 /> Edit
                               </button>
                               {permanent ? (
                                 <span
-                                  style={{ fontSize: 12, color: '#94a3b8', fontWeight: 600 }}
+                                  className="adm-badge adm-badge-gray"
                                   title="Cash is permanent and cannot be deleted"
                                 >
-                                  Protected
+                                  <FiLock size={11} /> Protected
                                 </span>
                               ) : (
                                 <button
                                   type="button"
-                                  className="adm-btn adm-btn-danger adm-btn-sm"
+                                  className="adm-act-btn delete"
                                   onClick={() => handleDeletePayment(m)}
                                 >
                                   <FiTrash2 /> Delete
@@ -1164,7 +1237,8 @@ export default function BusinessSettingsPage({ businessId }) {
         footer={
           <>
             <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setTaxModalOpen(false)}>
-              Cancel
+              <FiX />
+              <span>Cancel</span>
             </button>
             <button type="button" className="adm-btn adm-btn-primary" disabled={savingTaxItem} onClick={handleSaveTaxItem}>
               <FiSave />
@@ -1238,7 +1312,8 @@ export default function BusinessSettingsPage({ businessId }) {
         footer={
           <>
             <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setGroupModalOpen(false)}>
-              Cancel
+              <FiX />
+              <span>Cancel</span>
             </button>
             <button type="button" className="adm-btn adm-btn-primary" disabled={savingGroup} onClick={handleSaveTaxGroup}>
               <FiSave />
@@ -1349,7 +1424,8 @@ export default function BusinessSettingsPage({ businessId }) {
         footer={
           <>
             <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setPaymentModalOpen(false)}>
-              Cancel
+              <FiX />
+              <span>Cancel</span>
             </button>
             <button type="button" className="adm-btn adm-btn-primary" disabled={savingPayment} onClick={handleSavePayment}>
               <FiSave />

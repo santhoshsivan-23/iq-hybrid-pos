@@ -406,17 +406,17 @@ export default function CustomersPage({ businessId, onNavigate }) {
                         <span style={{ color: '#64748b', fontSize: 12 }}>{dateStr}</span>
                       </td>
                       <td>
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                        <div className="adm-act-group">
                           <button
                             type="button"
-                            className="adm-btn adm-btn-secondary adm-btn-sm"
+                            className="adm-act-btn view"
                             onClick={() => onNavigate('customer-credits', { search: c.phone })}
                           >
                             <FiCreditCard /> Credits
                           </button>
                           <button
                             type="button"
-                            className="adm-btn adm-btn-danger adm-btn-sm"
+                            className="adm-act-btn delete"
                             onClick={() => handleDeleteCustomer(c)}
                           >
                             <FiTrash2 /> Delete

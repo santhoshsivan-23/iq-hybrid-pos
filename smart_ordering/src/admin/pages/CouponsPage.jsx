@@ -19,7 +19,7 @@ import {
   FiZap,
 } from 'react-icons/fi';
 import { AdminApi } from '../adminApi';
-import { AdminModal, useAdminFeedback } from '../adminUi';
+import { AdminDatePicker, AdminModal, useAdminFeedback } from '../adminUi';
 import './CouponsPage.css';
 
 function pad2(n) {
@@ -301,9 +301,10 @@ export default function CouponsPage() {
 
   const handleDelete = async (c) => {
     const ok = await confirm({
-      title: 'Delete coupon?',
-      message: `Remove "${c.coupon_name}" (${c.coupon_code})? Past completed sales keep their saved coupon details snapshot.`,
-      confirmLabel: 'Delete',
+      title: 'Delete Coupon?',
+      itemName: `${c.coupon_name} · ${c.coupon_code}`,
+      message: 'Remove this coupon from your store? Past completed sales will keep their saved coupon snapshot.',
+      confirmLabel: 'Delete Coupon',
       danger: true,
     });
     if (!ok) return;
@@ -518,9 +519,10 @@ export default function CouponsPage() {
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                           <span className={`adm-badge ${isActive ? 'adm-badge-green' : 'adm-badge-red'}`}>
+                            <span className="adm-status-dot" />
                             {c.status}
                           </span>
-                          <label className="adm-switch">
+                          <label className="adm-switch" title={isActive ? 'Deactivate coupon' : 'Activate coupon'}>
                             <input
                               type="checkbox"
                               checked={isActive}
@@ -531,17 +533,17 @@ export default function CouponsPage() {
                         </div>
                       </td>
                       <td>
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                        <div className="adm-act-group">
                           <button
                             type="button"
-                            className="adm-btn adm-btn-secondary adm-btn-sm"
+                            className="adm-act-btn edit"
                             onClick={() => openEditModal(c)}
                           >
                             <FiEdit2 /> Edit
                           </button>
                           <button
                             type="button"
-                            className="adm-btn adm-btn-danger adm-btn-sm"
+                            className="adm-act-btn delete"
                             onClick={() => handleDelete(c)}
                           >
                             <FiTrash2 /> Delete
@@ -755,61 +757,72 @@ export default function CouponsPage() {
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 10 }}>
-            <div className="adm-field" style={{ marginBottom: 0 }}>
-              <label className="adm-label" htmlFor="cpn-start-date">
-                <FiCalendar /> Start Date *
-              </label>
-              <input
-                id="cpn-start-date"
-                className="adm-input"
-                type="date"
-                value={form.start_date}
-                onChange={(e) => setForm((p) => ({ ...p, start_date: e.target.value }))}
-                required
-              />
+          <div className="adm-modal-section" style={{ marginBottom: 0 }}>
+            <div className="adm-modal-section-title">
+              <FiCalendar /> Validity Schedule
             </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12 }}>
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label" htmlFor="cpn-start-date">
+                  <FiCalendar /> Start Date *
+                </label>
+                <AdminDatePicker
+                  id="cpn-start-date"
+                  value={form.start_date}
+                  selectsStart
+                  startDate={form.start_date}
+                  endDate={form.end_date}
+                  maxDate={form.end_date || undefined}
+                  placeholder="Start date"
+                  required
+                  onChange={(val) => setForm((p) => ({ ...p, start_date: val }))}
+                />
+              </div>
 
-            <div className="adm-field" style={{ marginBottom: 0 }}>
-              <label className="adm-label" htmlFor="cpn-end-date">
-                <FiCalendar /> End Date *
-              </label>
-              <input
-                id="cpn-end-date"
-                className="adm-input"
-                type="date"
-                value={form.end_date}
-                onChange={(e) => setForm((p) => ({ ...p, end_date: e.target.value }))}
-                required
-              />
-            </div>
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label" htmlFor="cpn-end-date">
+                  <FiCalendar /> End Date *
+                </label>
+                <AdminDatePicker
+                  id="cpn-end-date"
+                  value={form.end_date}
+                  selectsEnd
+                  startDate={form.start_date}
+                  endDate={form.end_date}
+                  minDate={form.start_date || undefined}
+                  placeholder="End date"
+                  required
+                  onChange={(val) => setForm((p) => ({ ...p, end_date: val }))}
+                />
+              </div>
 
-            <div className="adm-field" style={{ marginBottom: 0 }}>
-              <label className="adm-label" htmlFor="cpn-start-time">
-                <FiClock /> Start Time *
-              </label>
-              <input
-                id="cpn-start-time"
-                className="adm-input"
-                type="time"
-                value={form.start_time}
-                onChange={(e) => setForm((p) => ({ ...p, start_time: e.target.value }))}
-                required
-              />
-            </div>
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label" htmlFor="cpn-start-time">
+                  <FiClock /> Start Time *
+                </label>
+                <input
+                  id="cpn-start-time"
+                  className="adm-input"
+                  type="time"
+                  value={form.start_time}
+                  onChange={(e) => setForm((p) => ({ ...p, start_time: e.target.value }))}
+                  required
+                />
+              </div>
 
-            <div className="adm-field" style={{ marginBottom: 0 }}>
-              <label className="adm-label" htmlFor="cpn-end-time">
-                <FiClock /> End Time *
-              </label>
-              <input
-                id="cpn-end-time"
-                className="adm-input"
-                type="time"
-                value={form.end_time}
-                onChange={(e) => setForm((p) => ({ ...p, end_time: e.target.value }))}
-                required
-              />
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label" htmlFor="cpn-end-time">
+                  <FiClock /> End Time *
+                </label>
+                <input
+                  id="cpn-end-time"
+                  className="adm-input"
+                  type="time"
+                  value={form.end_time}
+                  onChange={(e) => setForm((p) => ({ ...p, end_time: e.target.value }))}
+                  required
+                />
+              </div>
             </div>
           </div>
         </form>

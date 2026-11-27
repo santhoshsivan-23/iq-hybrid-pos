@@ -15,7 +15,7 @@ import {
   FiBox,
 } from 'react-icons/fi';
 import { AdminApi, ADMIN_API_BASE } from '../adminApi';
-import { formatMoneyIN, useAdminFeedback } from '../adminUi';
+import { AdminDatePicker, formatMoneyIN, useAdminFeedback } from '../adminUi';
 import './ReportsPage.css';
 
 function formatLocalDate(d) {
@@ -276,28 +276,38 @@ export default function ReportsPage({ user, businessId }) {
             </select>
           </div>
 
-          <div className="rep-form-group">
-            <label>Start Date</label>
-            <input
-              className="date-input"
-              type="date"
+          <div className="rep-form-group" style={{ minWidth: 165 }}>
+            <label htmlFor="rep-start-date">Start Date</label>
+            <AdminDatePicker
+              id="rep-start-date"
+              size="sm"
               value={startDate}
-              onChange={(e) => {
+              selectsStart
+              startDate={startDate}
+              endDate={endDate}
+              maxDate={endDate || undefined}
+              placeholder="Start date"
+              onChange={(val) => {
                 setPreset('custom');
-                setStartDate(e.target.value);
+                setStartDate(val);
               }}
             />
           </div>
 
-          <div className="rep-form-group">
-            <label>End Date</label>
-            <input
-              className="date-input"
-              type="date"
+          <div className="rep-form-group" style={{ minWidth: 165 }}>
+            <label htmlFor="rep-end-date">End Date</label>
+            <AdminDatePicker
+              id="rep-end-date"
+              size="sm"
               value={endDate}
-              onChange={(e) => {
+              selectsEnd
+              startDate={startDate}
+              endDate={endDate}
+              minDate={startDate || undefined}
+              placeholder="End date"
+              onChange={(val) => {
                 setPreset('custom');
-                setEndDate(e.target.value);
+                setEndDate(val);
               }}
             />
           </div>
@@ -325,10 +335,10 @@ export default function ReportsPage({ user, businessId }) {
           <span>{error}</span>
           <button
             type="button"
-            className="am-btn am-btn-secondary"
+            className="adm-btn adm-btn-secondary adm-btn-sm"
             onClick={() => fetchReport(reportType, startDate, endDate)}
           >
-            Retry
+            <FiRotateCcw /> Retry
           </button>
         </div>
       ) : reportData ? (

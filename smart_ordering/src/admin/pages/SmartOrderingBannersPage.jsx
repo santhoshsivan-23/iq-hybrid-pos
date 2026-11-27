@@ -125,8 +125,9 @@ export default function SmartOrderingBannersPage({ businessId }) {
 
   const handleDelete = async (img) => {
     const ok = await confirm({
-      title: 'Delete Image Asset',
-      message: 'Are you sure you want to delete this image? If active, it will stop appearing on customer devices.',
+      title: 'Delete Image Asset?',
+      itemName: img.title || `${img.image_type} asset`,
+      message: 'Are you sure you want to delete this image? If currently active, it will stop appearing on customer devices.',
       confirmLabel: 'Delete Image',
       danger: true,
     });
@@ -415,7 +416,7 @@ export default function SmartOrderingBannersPage({ businessId }) {
 
                       <button
                         type="button"
-                        className="adm-btn adm-btn-danger adm-btn-sm"
+                        className="adm-act-btn delete"
                         onClick={() => handleDelete(img)}
                       >
                         <FiTrash2 /> Delete

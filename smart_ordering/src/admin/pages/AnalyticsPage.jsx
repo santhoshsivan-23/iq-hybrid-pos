@@ -16,7 +16,7 @@ import {
 } from 'react-icons/fi';
 import { MdOutlineTableRestaurant } from 'react-icons/md';
 import { AdminApi } from '../adminApi';
-import { formatMoneyIN, useAdminFeedback } from '../adminUi';
+import { AdminDatePicker, formatMoneyIN, useAdminFeedback } from '../adminUi';
 import './AnalyticsPage.css';
 
 function formatYMD(d) {
@@ -127,20 +127,34 @@ export default function AnalyticsPage() {
 
         <div className="an-header-actions">
           <div className="an-date-filter">
-            <span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 700, color: '#475569' }}>
               <FiCalendar /> Range:
             </span>
-            <input
-              type="date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-            />
-            <span>–</span>
-            <input
-              type="date"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-            />
+            <div style={{ width: 148 }}>
+              <AdminDatePicker
+                size="sm"
+                value={startDate}
+                selectsStart
+                startDate={startDate}
+                endDate={endDate}
+                maxDate={endDate || undefined}
+                placeholder="Start date"
+                onChange={setStartDate}
+              />
+            </div>
+            <span style={{ color: '#94a3b8', fontWeight: 700 }}>–</span>
+            <div style={{ width: 148 }}>
+              <AdminDatePicker
+                size="sm"
+                value={endDate}
+                selectsEnd
+                startDate={startDate}
+                endDate={endDate}
+                minDate={startDate || undefined}
+                placeholder="End date"
+                onChange={setEndDate}
+              />
+            </div>
           </div>
 
           <button

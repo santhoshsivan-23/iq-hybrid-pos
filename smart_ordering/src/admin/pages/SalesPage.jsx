@@ -17,6 +17,7 @@ import {
 } from 'react-icons/fi';
 import { AdminApi } from '../adminApi';
 import {
+  AdminDatePicker,
   AdminDrawer,
   AdminModal,
   AdminPagination,
@@ -405,23 +406,35 @@ export default function SalesPage() {
             </select>
           </div>
 
-          <div className="sales-filter-group">
+          <div className="sales-filter-group" style={{ minWidth: 165 }}>
             <label htmlFor="sales-filter-start">Start Date</label>
-            <input
+            <AdminDatePicker
               id="sales-filter-start"
-              type="date"
+              size="sm"
               value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
+              onChange={setStartDate}
+              selectsStart
+              startDate={startDate}
+              endDate={endDate}
+              maxDate={endDate || undefined}
+              placeholder="Start date"
+              isClearable
             />
           </div>
 
-          <div className="sales-filter-group">
+          <div className="sales-filter-group" style={{ minWidth: 165 }}>
             <label htmlFor="sales-filter-end">End Date</label>
-            <input
+            <AdminDatePicker
               id="sales-filter-end"
-              type="date"
+              size="sm"
               value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
+              onChange={setEndDate}
+              selectsEnd
+              startDate={startDate}
+              endDate={endDate}
+              minDate={startDate || undefined}
+              placeholder="End date"
+              isClearable
             />
           </div>
 
@@ -569,18 +582,18 @@ export default function SalesPage() {
                           <div className="sales-refund-sub">Ref: - {formatMoney(totalRefunded)}</div>
                         )}
                       </td>
-                      <td style={{ textAlign: 'center' }}>
-                        <div className="sales-actions">
+                      <td style={{ textAlign: 'right' }}>
+                        <div className="adm-act-group">
                           <button
                             type="button"
-                            className="sales-action-btn sales-view-btn"
+                            className="adm-act-btn view"
                             onClick={() => openSaleDrawer(ord.id)}
                           >
                             <FiEye /> View
                           </button>
                           <button
                             type="button"
-                            className="sales-action-btn sales-delete-btn"
+                            className="adm-act-btn delete"
                             onClick={() => handleDeleteSale(ord.id, orderNum)}
                           >
                             <FiTrash2 /> Delete
@@ -905,18 +918,18 @@ export default function SalesPage() {
           <>
             <button
               type="button"
-              className="am-btn am-btn-secondary"
+              className="adm-btn adm-btn-secondary"
               onClick={() => setConfirmOpen(false)}
             >
-              Back / Cancel
+              <FiXCircle /> Back / Cancel
             </button>
             <button
               type="button"
-              className="am-btn am-btn-warning"
+              className="adm-btn adm-btn-warning"
               disabled={submittingRefund}
               onClick={handleExecuteRefund}
             >
-              {submittingRefund ? 'Processing…' : 'Confirm Refund'}
+              <FiCheckCircle /> {submittingRefund ? 'Processing…' : 'Confirm Refund'}
             </button>
           </>
         }

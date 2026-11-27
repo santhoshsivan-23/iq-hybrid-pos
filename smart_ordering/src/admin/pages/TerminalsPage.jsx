@@ -14,6 +14,7 @@ import {
   FiSave,
   FiSearch,
   FiTrash2,
+  FiX,
 } from 'react-icons/fi';
 import { AdminApi } from '../adminApi';
 import { AdminModal, formatDate, useAdminFeedback } from '../adminUi';
@@ -125,11 +126,12 @@ export default function TerminalsPage() {
   const handleToggle = async (t) => {
     const next = t.status === 'Active' ? 'Inactive' : 'Active';
     const ok = await confirm({
-      title: next === 'Active' ? 'Activate terminal' : 'Deactivate terminal',
+      title: next === 'Active' ? 'Activate Terminal?' : 'Deactivate Terminal?',
+      itemName: `${t.terminal_name} (${t.terminal_code})`,
       message:
         next === 'Active'
-          ? `Staff will be able to select "${t.terminal_name}" again when signing in.`
-          : `"${t.terminal_name}" will stop appearing on the terminal selection screen. Existing orders are not affected.`,
+          ? 'Staff will be able to select this terminal again when signing in.'
+          : 'This terminal will stop appearing on the terminal selection screen. Existing orders are not affected.',
       confirmLabel: next === 'Active' ? 'Activate' : 'Deactivate',
       danger: next === 'Inactive',
     });
@@ -145,9 +147,10 @@ export default function TerminalsPage() {
 
   const handleDelete = async (t) => {
     const ok = await confirm({
-      title: 'Delete terminal',
-      message: `Delete "${t.terminal_name}" (${t.terminal_code})? This cannot be undone.`,
-      confirmLabel: 'Delete',
+      title: 'Delete Terminal?',
+      itemName: `${t.terminal_name} (${t.terminal_code})`,
+      message: 'Permanently delete this terminal? This action cannot be undone.',
+      confirmLabel: 'Delete Terminal',
       danger: true,
     });
     if (!ok) return;
@@ -296,6 +299,7 @@ export default function TerminalsPage() {
                     </td>
                     <td>
                       <span className={`adm-badge ${t.status === 'Active' ? 'adm-badge-green' : 'adm-badge-red'}`}>
+                        <span className="adm-status-dot" />
                         {t.status}
                       </span>
                     </td>
@@ -305,15 +309,19 @@ export default function TerminalsPage() {
                       </span>
                     </td>
                     <td>
-                      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                        <button type="button" className="adm-btn adm-btn-secondary adm-btn-sm" onClick={() => openEdit(t)}>
+                      <div className="adm-act-group">
+                        <button type="button" className="adm-act-btn edit" onClick={() => openEdit(t)}>
                           <FiEdit2 /> Edit
                         </button>
-                        <button type="button" className="adm-btn adm-btn-secondary adm-btn-sm" onClick={() => handleToggle(t)}>
+                        <button
+                          type="button"
+                          className={`adm-act-btn ${t.status === 'Active' ? 'deactivate' : 'activate'}`}
+                          onClick={() => handleToggle(t)}
+                        >
                           {t.status === 'Active' ? <FiPauseCircle /> : <FiPlayCircle />}
                           {t.status === 'Active' ? 'Deactivate' : 'Activate'}
                         </button>
-                        <button type="button" className="adm-btn adm-btn-danger adm-btn-sm" onClick={() => handleDelete(t)}>
+                        <button type="button" className="adm-act-btn delete" onClick={() => handleDelete(t)}>
                           <FiTrash2 /> Delete
                         </button>
                       </div>
@@ -343,11 +351,12 @@ export default function TerminalsPage() {
         footer={
           <>
             <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setModalOpen(false)}>
-              Cancel
+              <FiX />
+              <span>Cancel</span>
             </button>
             <button type="button" className="adm-btn adm-btn-primary" disabled={saving} onClick={handleSave}>
               <FiSave />
-              <span>{saving ? 'Saving…' : 'Save Terminal'}</span>
+              <span>{saving ? 'Saving…' : editingId ? 'Save Changes' : 'Save Terminal'}</span>
             </button>
           </>
         }

@@ -148,8 +148,9 @@ export default function PrinterGroupsPage() {
 
   const handleDelete = async (g) => {
     const ok = await confirm({
-      title: 'Delete Printer Group',
-      message: `Are you sure you want to delete "${g.name}"? Printers using this group will fall back to default behavior.`,
+      title: 'Delete Printer Group?',
+      itemName: `${g.name} (${g.assignment_type || 'Category'})`,
+      message: 'Printers using this group will fall back to default print routing behavior.',
       confirmLabel: 'Delete Group',
       danger: true,
     });
@@ -366,17 +367,17 @@ export default function PrinterGroupsPage() {
                       </td>
 
                       <td>
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                        <div className="adm-act-group">
                           <button
                             type="button"
-                            className="adm-btn adm-btn-secondary adm-btn-sm"
+                            className="adm-act-btn edit"
                             onClick={() => openEditModal(g)}
                           >
                             <FiEdit2 /> Edit
                           </button>
                           <button
                             type="button"
-                            className="adm-btn adm-btn-danger adm-btn-sm"
+                            className="adm-act-btn delete"
                             onClick={() => handleDelete(g)}
                           >
                             <FiTrash2 /> Delete
@@ -409,7 +410,8 @@ export default function PrinterGroupsPage() {
         footer={
           <>
             <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setModalOpen(false)}>
-              Cancel
+              <FiX />
+              <span>Cancel</span>
             </button>
             <button type="button" className="adm-btn adm-btn-primary" disabled={saving} onClick={handleSubmit}>
               <FiSave />

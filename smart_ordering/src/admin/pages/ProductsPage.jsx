@@ -336,9 +336,10 @@ export default function ProductsPage() {
 
   const handleDelete = async (p) => {
     const ok = await confirm({
-      title: 'Delete this product?',
-      message: `"${p.name}" will be removed from the menu. This cannot be undone.`,
-      confirmLabel: 'Delete',
+      title: 'Delete Product?',
+      itemName: p.name,
+      message: 'This product will be removed from POS & Smart Ordering menus. Past order records remain unchanged.',
+      confirmLabel: 'Delete Product',
       danger: true,
     });
     if (!ok) return;
@@ -587,11 +588,17 @@ export default function ProductsPage() {
                       <td>
                         {isTracked ? (
                           stockQty <= 0 || outOfStock ? (
-                            <span className="adm-badge adm-badge-red">0 in stock</span>
+                            <span className="adm-badge adm-badge-red">
+                              <span className="adm-status-dot" /> 0 in stock
+                            </span>
                           ) : stockQty <= 5 ? (
-                            <span className="adm-badge adm-badge-amber">{stockQty} left (low)</span>
+                            <span className="adm-badge adm-badge-amber">
+                              <span className="adm-status-dot" /> {stockQty} left (low)
+                            </span>
                           ) : (
-                            <span className="adm-badge adm-badge-green">{stockQty} in stock</span>
+                            <span className="adm-badge adm-badge-green">
+                              <span className="adm-status-dot" /> {stockQty} in stock
+                            </span>
                           )
                         ) : (
                           <span className="adm-badge adm-badge-gray">∞ Unlimited</span>
@@ -599,26 +606,28 @@ export default function ProductsPage() {
                       </td>
                       <td>
                         <span className={`adm-badge ${outOfStock ? 'adm-badge-red' : 'adm-badge-green'}`}>
+                          <span className="adm-status-dot" />
                           {outOfStock ? 'Out of Stock' : 'In Stock'}
                         </span>
                       </td>
                       <td>
                         <span className={`adm-badge ${p.status === 'Inactive' ? 'adm-badge-gray' : 'adm-badge-green'}`}>
+                          <span className="adm-status-dot" />
                           {p.status === 'Inactive' ? 'Inactive' : 'Active'}
                         </span>
                       </td>
                       <td>
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                        <div className="adm-act-group">
                           <button
                             type="button"
-                            className="adm-btn adm-btn-secondary adm-btn-sm"
+                            className="adm-act-btn edit"
                             onClick={() => openSingleModal(p)}
                           >
                             <FiEdit2 /> Edit
                           </button>
                           <button
                             type="button"
-                            className="adm-btn adm-btn-danger adm-btn-sm"
+                            className="adm-act-btn delete"
                             onClick={() => handleDelete(p)}
                           >
                             <FiTrash2 /> Delete
@@ -655,7 +664,8 @@ export default function ProductsPage() {
         footer={
           <>
             <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setModalOpen(false)}>
-              Cancel
+              <FiX />
+              <span>Cancel</span>
             </button>
             <button type="button" className="adm-btn adm-btn-primary" disabled={saving} onClick={handleSaveSingle}>
               <FiSave />
@@ -985,7 +995,8 @@ export default function ProductsPage() {
         size="md"
         footer={
           <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setBulkTypeOpen(false)}>
-            Cancel
+            <FiX />
+            <span>Cancel</span>
           </button>
         }
       >
@@ -1088,7 +1099,7 @@ export default function ProductsPage() {
                   </button>
                   <button
                     type="button"
-                    className="adm-btn adm-btn-danger adm-btn-sm"
+                    className="adm-act-btn delete"
                     onClick={() => setBulkRows((p) => p.filter((_, i) => i !== idx))}
                   >
                     <FiTrash2 /> Remove

@@ -197,8 +197,9 @@ export default function TablesPage({ businessId }) {
 
   const handleDeleteTable = async (t) => {
     const ok = await confirm({
-      title: 'Delete Table',
-      message: `Are you sure you want to delete table "${t.table_name}" (ID #${t.id})? This action cannot be undone.`,
+      title: 'Delete Table?',
+      itemName: `${t.table_name} · Table #${t.id}`,
+      message: 'Are you sure you want to permanently remove this table and its floor placement? This action cannot be undone.',
       confirmLabel: 'Delete Table',
       danger: true,
     });
@@ -610,19 +611,19 @@ export default function TablesPage({ businessId }) {
                         </span>
                       </td>
                       <td>
-                        <div className="tbl-row-actions">
+                        <div className="adm-act-group">
                           {isStaticQr ? (
                             <>
                               <button
                                 type="button"
-                                className="adm-btn adm-btn-secondary adm-btn-sm"
+                                className="adm-act-btn copy"
                                 onClick={() => handleCopyTableLink(t)}
                               >
                                 <FiCopy /> Copy Link
                               </button>
                               <button
                                 type="button"
-                                className="adm-btn adm-btn-primary adm-btn-sm"
+                                className="adm-act-btn qr"
                                 onClick={() => openQrModal(t)}
                               >
                                 <MdQrCode2 /> QR Code
@@ -631,14 +632,14 @@ export default function TablesPage({ businessId }) {
                           ) : null}
                           <button
                             type="button"
-                            className="adm-btn adm-btn-secondary adm-btn-sm"
+                            className="adm-act-btn edit"
                             onClick={() => openEditModal(t)}
                           >
                             <FiEdit2 /> Edit
                           </button>
                           <button
                             type="button"
-                            className="adm-btn adm-btn-danger adm-btn-sm"
+                            className="adm-act-btn delete"
                             onClick={() => handleDeleteTable(t)}
                           >
                             <FiTrash2 /> Delete
@@ -675,11 +676,12 @@ export default function TablesPage({ businessId }) {
         footer={
           <>
             <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setTableModalOpen(false)}>
-              Cancel
+              <FiX />
+              <span>Cancel</span>
             </button>
             <button type="button" className="adm-btn adm-btn-primary" disabled={savingTable} onClick={handleSaveTable}>
               <FiSave />
-              <span>{savingTable ? 'Saving…' : editingId ? 'Save Changes' : 'Create'}</span>
+              <span>{savingTable ? 'Saving…' : editingId ? 'Save Changes' : 'Create Table'}</span>
             </button>
           </>
         }
@@ -687,91 +689,101 @@ export default function TablesPage({ businessId }) {
         <form onSubmit={handleSaveTable}>
           {formErr ? <div className="adm-alert-error">{formErr}</div> : null}
 
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="tbl-floor">
-              <FiLayout /> Floor *
-            </label>
-            <select
-              id="tbl-floor"
-              className="adm-select"
-              value={formState.floor_id}
-              onChange={(e) => setFormState((p) => ({ ...p, floor_id: e.target.value }))}
-              required
-            >
-              <option value="" disabled>Select Floor</option>
-              {floors.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="tbl-name">
-              <FiHash /> Table Name *
-            </label>
-            <input
-              id="tbl-name"
-              className="adm-input"
-              type="text"
-              placeholder="Table 1"
-              value={formState.table_name}
-              onChange={(e) => setFormState((p) => ({ ...p, table_name: e.target.value }))}
-              required
-            />
-            <span className="adm-hint">
-              The unique Table ID from MySQL will be embedded directly into the QR code.
-            </span>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <div className="adm-field">
-              <label className="adm-label" htmlFor="tbl-pax">
-                <FiUsers /> Pax Count
-              </label>
-              <input
-                id="tbl-pax"
-                className="adm-input"
-                type="number"
-                min="0"
-                step="1"
-                placeholder="e.g. 4"
-                value={formState.pax}
-                onChange={(e) => setFormState((p) => ({ ...p, pax: e.target.value }))}
-              />
+          <div className="adm-modal-section">
+            <div className="adm-modal-section-title">
+              <FiLayout /> Location &amp; Identity
             </div>
-
             <div className="adm-field">
-              <label className="adm-label" htmlFor="tbl-shape">
-                <FiGrid /> Table Shape
+              <label className="adm-label" htmlFor="tbl-floor">
+                <FiLayout /> Floor *
               </label>
               <select
-                id="tbl-shape"
+                id="tbl-floor"
                 className="adm-select"
-                value={formState.shape}
-                onChange={(e) => setFormState((p) => ({ ...p, shape: e.target.value }))}
+                value={formState.floor_id}
+                onChange={(e) => setFormState((p) => ({ ...p, floor_id: e.target.value }))}
+                required
               >
-                <option value="Square">Square (Default)</option>
-                <option value="Rectangle">Rectangle</option>
-                <option value="Circle">Circle</option>
+                <option value="" disabled>Select Floor</option>
+                {floors.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
               </select>
+            </div>
+
+            <div className="adm-field" style={{ marginBottom: 0 }}>
+              <label className="adm-label" htmlFor="tbl-name">
+                <FiHash /> Table Name *
+              </label>
+              <input
+                id="tbl-name"
+                className="adm-input"
+                type="text"
+                placeholder="Table 1"
+                value={formState.table_name}
+                onChange={(e) => setFormState((p) => ({ ...p, table_name: e.target.value }))}
+                required
+              />
+              <span className="adm-hint">
+                The unique Table ID from MySQL will be embedded directly into the QR code.
+              </span>
             </div>
           </div>
 
-          <div className="adm-field" style={{ marginBottom: 0 }}>
-            <label className="adm-label" htmlFor="tbl-status">
-              <FiCheckSquare /> Initial Status
-            </label>
-            <select
-              id="tbl-status"
-              className="adm-select"
-              value={formState.status}
-              onChange={(e) => setFormState((p) => ({ ...p, status: e.target.value }))}
-            >
-              <option value="Available">Available</option>
-              <option value="Reserved">Reserved</option>
-            </select>
+          <div className="adm-modal-section" style={{ marginBottom: 0 }}>
+            <div className="adm-modal-section-title">
+              <FiUsers /> Seating, Shape &amp; Status
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="adm-field">
+                <label className="adm-label" htmlFor="tbl-pax">
+                  <FiUsers /> Pax Count
+                </label>
+                <input
+                  id="tbl-pax"
+                  className="adm-input"
+                  type="number"
+                  min="0"
+                  step="1"
+                  placeholder="e.g. 4"
+                  value={formState.pax}
+                  onChange={(e) => setFormState((p) => ({ ...p, pax: e.target.value }))}
+                />
+              </div>
+
+              <div className="adm-field">
+                <label className="adm-label" htmlFor="tbl-shape">
+                  <FiGrid /> Table Shape
+                </label>
+                <select
+                  id="tbl-shape"
+                  className="adm-select"
+                  value={formState.shape}
+                  onChange={(e) => setFormState((p) => ({ ...p, shape: e.target.value }))}
+                >
+                  <option value="Square">Square (Default)</option>
+                  <option value="Rectangle">Rectangle</option>
+                  <option value="Circle">Circle</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="adm-field" style={{ marginBottom: 0 }}>
+              <label className="adm-label" htmlFor="tbl-status">
+                <FiCheckSquare /> Initial Status
+              </label>
+              <select
+                id="tbl-status"
+                className="adm-select"
+                value={formState.status}
+                onChange={(e) => setFormState((p) => ({ ...p, status: e.target.value }))}
+              >
+                <option value="Available">Available</option>
+                <option value="Reserved">Reserved</option>
+              </select>
+            </div>
           </div>
         </form>
       </AdminModal>
