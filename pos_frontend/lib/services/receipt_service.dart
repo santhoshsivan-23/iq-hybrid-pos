@@ -281,6 +281,8 @@ class ReceiptService {
       );
     }
 
+    final refundDestinations = RefundCalculator.parseRefundDestinationTotals(refundData);
+
     final refundOrder = ReceiptOrder(
       orderNumber: '$refundNum (Order #$orderNum)',
       status: 'REFUNDED ($payMethod)',
@@ -290,6 +292,7 @@ class ReceiptService {
       taxPercentage: taxPct,
       taxBreakdown: refundTaxBreakdown,
       total: total,
+      refundDestinationTotals: refundDestinations,
       originalAmount: hasRefundRoundOff ? refundOriginalAmt : null,
       roundOffAmount: hasRefundRoundOff ? refundRoundOff : 0.0,
       payableAmount: total,

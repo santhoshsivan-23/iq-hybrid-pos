@@ -404,12 +404,16 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   Future<void> _handleRefundForOrder(Map<String, dynamic> order) async {
     final res = await showRefundDialog(context, rawOrder: order);
     if (res != null && res['success'] == true && mounted) {
-      _showSnackBar(
-        'Refund processed: ₹${AppConstants.parseDouble(res['refund']?['refund_total_amount']).toStringAsFixed(2)}',
-      );
+      final refMap = res['refund'] as Map<String, dynamic>?;
+      final amt = AppConstants.parseDouble(refMap?['refund_total_amount']);
+      final creditsRestored = AppConstants.parseDouble(refMap?['credits_restored']);
+      final msg = creditsRestored > 0
+          ? 'Refund processed: ₹${amt.toStringAsFixed(2)} (₹${creditsRestored.toStringAsFixed(2)} restored to Customer Credits)'
+          : 'Refund processed: ₹${amt.toStringAsFixed(2)}';
+      _showSnackBar(msg);
       _fetchData();
       if (mounted) {
-        _promptPrintRefundReceipt(res['refund'] as Map<String, dynamic>?);
+        _promptPrintRefundReceipt(refMap);
       }
     }
   }
@@ -2651,6 +2655,64 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
                   ),
                 ],
               ),
+              if (receiptInfo.refundDestinationTotals.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFFBEB),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFFDE68A)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'REFUND DETAILS',
+                        style: GoogleFonts.inter(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          color: const Color(0xFFB45309),
+                          letterSpacing: 0.4,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      for (final d in receiptInfo.refundDestinationTotals)
+                        if (AppConstants.parseDouble(d['amount']) > 0)
+                          widget.state._summaryRow(
+                            '${d['refund_method']} Refund',
+                            AppConstants.parseDouble(d['amount']),
+                            color: RefundCalculator.isCreditsPaymentMethod(
+                                    d['refund_method']?.toString())
+                                ? AppConstants.posGreenDark
+                                : const Color(0xFF92400E),
+                          ),
+                      Row(
+                        children: [
+                          Text(
+                            'Total Refunded',
+                            style: GoogleFonts.inter(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: const Color(0xFFB45309),
+                            ),
+                          ),
+                          const Spacer(),
+                          Text(
+                            '₹${totalRefunded.toStringAsFixed(2)}',
+                            style: GoogleFonts.inter(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                              color: const Color(0xFFB45309),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               if (receiptInfo.hasProportionalRefundDetails) ...[
                 const SizedBox(height: 8),
                 Container(

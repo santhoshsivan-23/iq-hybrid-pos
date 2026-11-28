@@ -335,6 +335,7 @@ class ReceiptOrder {
   final List<Map<String, dynamic>>? splitPayments;
   final int pointsEarned;
   final int pointsRedeemed;
+  final List<Map<String, dynamic>> refundDestinationTotals;
 
   /// Coupon snapshot fields (populated from `sales_coupon_details` or active
   /// order checkout snapshot). Supports both single legacy fields and multi-coupon `coupons`.
@@ -383,6 +384,7 @@ class ReceiptOrder {
     this.splitPayments,
     this.pointsEarned = 0,
     this.pointsRedeemed = 0,
+    this.refundDestinationTotals = const [],
     this.couponName,
     this.couponCode,
     this.couponType,
@@ -793,6 +795,7 @@ class ReceiptOrder {
       pointsRedeemed: raw['points_redeemed'] != null
           ? AppConstants.parseInt(raw['points_redeemed'])
           : 0,
+      refundDestinationTotals: RefundCalculator.parseRefundDestinationTotals(raw),
       couponName: cName,
       couponCode: cCode,
       couponType: cType,

@@ -155,19 +155,45 @@ async function computeShiftMetrics(runner, shift, options = {}) {
     }
   }
 
-  // 2. Completed refunds grouped by refund payment method
+  // 2. Completed refunds grouped by refund payment destination (itemized via order_refund_payments with legacy fallback)
   const [refundRows] = await runner.execute(
-    `SELECT COALESCE(NULLIF(TRIM(MAX(refund_payment_method)), ''), 'Cash') AS raw_pm,
-            LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash'))) AS pm,
-            COUNT(*) AS refund_count,
+    `SELECT COALESCE(NULLIF(TRIM(MAX(raw_pm)), ''), 'Cash') AS raw_pm,
+            LOWER(TRIM(COALESCE(NULLIF(raw_pm, ''), 'Cash'))) AS pm,
+            COUNT(DISTINCT refund_id) AS refund_count,
             COUNT(DISTINCT order_id) AS refunded_order_count,
-            COALESCE(SUM(refund_total_amount), 0) AS total_amount
-       FROM order_refunds
-      WHERE ${scope.clause}
-        AND refund_status = 'Completed'
-      GROUP BY LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash')))
+            COALESCE(SUM(amount), 0) AS total_amount
+       FROM (
+         SELECT orp.refund_id,
+                orp.order_id,
+                COALESCE(NULLIF(TRIM(orp.refund_method), ''), 'Cash') AS raw_pm,
+                orp.amount
+           FROM (
+             SELECT id
+               FROM order_refunds
+              WHERE ${scope.clause}
+                AND refund_status = 'Completed'
+           ) r
+           JOIN order_refund_payments orp ON orp.refund_id = r.id
+          WHERE orp.refund_status = 'Completed'
+
+         UNION ALL
+
+         SELECT r.id AS refund_id,
+                r.order_id,
+                COALESCE(NULLIF(TRIM(r.refund_payment_method), ''), 'Cash') AS raw_pm,
+                r.refund_total_amount AS amount
+           FROM (
+             SELECT id, order_id, refund_payment_method, refund_total_amount
+               FROM order_refunds
+              WHERE ${scope.clause}
+                AND refund_status = 'Completed'
+           ) r
+           LEFT JOIN order_refund_payments orp ON orp.refund_id = r.id
+          WHERE orp.id IS NULL
+       ) combined_refunds
+      GROUP BY LOWER(TRIM(COALESCE(NULLIF(raw_pm, ''), 'Cash')))
       ORDER BY total_amount DESC`,
-    scope.params
+    [...scope.params, ...scope.params]
   );
 
   const [totalRefundedOrdersRow] = await runner.execute(
@@ -192,7 +218,7 @@ async function computeShiftMetrics(runner, shift, options = {}) {
     if (pm === 'cash') displayName = 'Cash';
     else if (pm.includes('card')) displayName = rawName.toLowerCase().includes('credit') ? 'Card' : rawName;
     else if (pm === 'upi' || pm === 'gpay' || pm === 'phonepe' || pm === 'paytm') displayName = 'UPI';
-    else if (pm === 'credits' || pm === 'credit') displayName = 'Credits';
+    else if (pm === 'credits' || pm === 'credit' || pm.includes('credit balance')) displayName = 'Credits';
     else if (pm === 'points' || pm === 'point') displayName = 'Points';
 
     const amt = round2(row.total_amount);
@@ -292,7 +318,15 @@ async function computeShiftMetrics(runner, shift, options = {}) {
       `SELECT COUNT(*) AS cnt FROM order_refunds
         WHERE ${wholeScope.clause}
           AND refund_status = 'Completed'
-          AND LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash'))) = 'cash'
+          AND (
+            LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash'))) = 'cash'
+            OR EXISTS (
+              SELECT 1 FROM order_refund_payments orp
+               WHERE orp.refund_id = order_refunds.id
+                 AND orp.refund_status = 'Completed'
+                 AND LOWER(TRIM(orp.refund_method)) = 'cash'
+            )
+          )
           AND (terminal_id IS NULL OR terminal_id <> ?)`,
       [...wholeScope.params, filterTerminalId]
     );
@@ -2035,7 +2069,7 @@ async function getShiftDetails(req, res) {
 
     // Refunds linked or within unlinked shift window
     const [refunds] = await db.execute(
-      `SELECT id, refund_number, order_id, refund_type, refund_payment_method, refund_total_amount,
+      `SELECT id, refund_number, order_id, customer_id, refund_type, refund_payment_method, refund_breakdown, refund_total_amount,
               refund_reason, refund_status, terminal_id, terminal_name, terminal_type, created_at, username
          FROM order_refunds
         WHERE ${scope.clause}
@@ -2608,7 +2642,7 @@ async function getTerminalShiftReport(req, res) {
         }
 
         const [refRows] = await db.execute(
-          `SELECT id, refund_number, order_id, refund_type, refund_payment_method,
+          `SELECT id, refund_number, order_id, customer_id, refund_type, refund_payment_method, refund_breakdown,
                   refund_total_amount, refund_reason, refund_status,
                   terminal_id, terminal_name, terminal_type, created_at, username
              FROM order_refunds

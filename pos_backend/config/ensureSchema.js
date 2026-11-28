@@ -1105,6 +1105,133 @@ async function ensureRefundSchema() {
         'refund_round_off_amount',
         'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
       );
+      await ensureColumn(
+        'order_refunds',
+        'customer_id',
+        'INT NULL DEFAULT NULL'
+      );
+      await ensureColumn(
+        'order_refunds',
+        'refund_breakdown',
+        'JSON NULL DEFAULT NULL'
+      );
+      await ensureIndex(
+        'order_refunds',
+        'idx_order_refunds_biz_status_created',
+        'business_id, refund_status, created_at'
+      );
+      await ensureIndex(
+        'order_refunds',
+        'idx_order_refunds_customer',
+        'customer_id'
+      );
+    }
+
+    // 4. Composite covering index on orders for fast Today's Report & shift date-range queries
+    if (await tableExists('orders')) {
+      await ensureIndex(
+        'orders',
+        'idx_orders_biz_status_created',
+        'business_id, order_status, created_at'
+      );
+    }
+
+    // 5. Ensure normalized order_refund_payments table exists for fast indexed refund reporting
+    //    and exact multi-destination split refund tracking.
+    if (await tableExists('order_refunds')) {
+      if (!(await tableExists('order_refund_payments'))) {
+        await db.query(`
+          CREATE TABLE order_refund_payments (
+            id                    INT AUTO_INCREMENT PRIMARY KEY,
+            refund_id             INT NOT NULL,
+            order_id              INT NOT NULL,
+            business_id           VARCHAR(50) NOT NULL DEFAULT '100',
+            cash_shift_id         INT NULL,
+            terminal_id           INT NULL,
+            customer_id           INT NULL,
+            source_payment_method VARCHAR(100) NOT NULL,
+            refund_method         VARCHAR(100) NOT NULL,
+            amount                DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+            refund_status         ENUM('Completed', 'Cancelled') NOT NULL DEFAULT 'Completed',
+            created_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            KEY idx_orp_biz_id (business_id, id),
+            KEY idx_orp_biz_status_created (business_id, refund_status, created_at),
+            KEY idx_orp_biz_shift_status (business_id, cash_shift_id, refund_status),
+            KEY idx_orp_refund (refund_id),
+            KEY idx_orp_order (order_id),
+            KEY idx_orp_shift (cash_shift_id),
+            KEY idx_orp_terminal (terminal_id),
+            KEY idx_orp_customer (customer_id),
+            KEY idx_orp_method (refund_method),
+            CONSTRAINT fk_orp_refund
+              FOREIGN KEY (refund_id) REFERENCES order_refunds(id) ON DELETE CASCADE
+          ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        `);
+        console.log('🛠️  Created table order_refund_payments');
+      } else {
+        await ensureColumn('order_refund_payments', 'refund_id', 'INT NOT NULL');
+        await ensureColumn('order_refund_payments', 'order_id', 'INT NOT NULL');
+        await ensureColumn('order_refund_payments', 'business_id', "VARCHAR(50) NOT NULL DEFAULT '100'");
+        await ensureColumn('order_refund_payments', 'cash_shift_id', 'INT NULL');
+        await ensureColumn('order_refund_payments', 'terminal_id', 'INT NULL');
+        await ensureColumn('order_refund_payments', 'customer_id', 'INT NULL');
+        await ensureColumn('order_refund_payments', 'source_payment_method', 'VARCHAR(100) NOT NULL');
+        await ensureColumn('order_refund_payments', 'refund_method', 'VARCHAR(100) NOT NULL');
+        await ensureColumn('order_refund_payments', 'amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+        await ensureColumn('order_refund_payments', 'refund_status', "ENUM('Completed', 'Cancelled') NOT NULL DEFAULT 'Completed'");
+        await ensureColumn('order_refund_payments', 'created_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP');
+
+        await ensureIndex('order_refund_payments', 'idx_orp_biz_id', 'business_id, id');
+        await ensureIndex('order_refund_payments', 'idx_orp_biz_status_created', 'business_id, refund_status, created_at');
+        await ensureIndex('order_refund_payments', 'idx_orp_biz_shift_status', 'business_id, cash_shift_id, refund_status');
+        await ensureIndex('order_refund_payments', 'idx_orp_refund', 'refund_id');
+        await ensureIndex('order_refund_payments', 'idx_orp_order', 'order_id');
+        await ensureIndex('order_refund_payments', 'idx_orp_shift', 'cash_shift_id');
+        await ensureIndex('order_refund_payments', 'idx_orp_terminal', 'terminal_id');
+        await ensureIndex('order_refund_payments', 'idx_orp_customer', 'customer_id');
+        await ensureIndex('order_refund_payments', 'idx_orp_method', 'refund_method');
+      }
+
+      // Backfill customer_id onto existing order_refunds where missing
+      try {
+        await db.query(`
+          UPDATE order_refunds r
+          JOIN orders o ON o.id = r.order_id
+             SET r.customer_id = o.customer_id
+           WHERE r.customer_id IS NULL
+             AND o.customer_id IS NOT NULL
+        `);
+      } catch (bfCustErr) {
+        console.warn('⚠️  Could not backfill order_refunds.customer_id:', bfCustErr.message);
+      }
+
+      // Backfill existing legacy order_refunds into order_refund_payments so reports
+      // can hit indexed order_refund_payments rows cleanly without repeated fallback scans
+      try {
+        await db.query(`
+          INSERT INTO order_refund_payments
+            (refund_id, order_id, business_id, cash_shift_id, terminal_id, customer_id,
+             source_payment_method, refund_method, amount, refund_status, created_at)
+          SELECT r.id,
+                 r.order_id,
+                 r.business_id,
+                 r.cash_shift_id,
+                 r.terminal_id,
+                 COALESCE(r.customer_id, o.customer_id),
+                 COALESCE(NULLIF(TRIM(r.refund_payment_method), ''), 'Cash'),
+                 COALESCE(NULLIF(TRIM(r.refund_payment_method), ''), 'Cash'),
+                 r.refund_total_amount,
+                 r.refund_status,
+                 r.created_at
+            FROM order_refunds r
+            LEFT JOIN orders o ON o.id = r.order_id
+            LEFT JOIN order_refund_payments orp ON orp.refund_id = r.id
+           WHERE orp.id IS NULL
+             AND r.refund_total_amount > 0
+        `);
+      } catch (bfOrpErr) {
+        console.warn('⚠️  Could not backfill order_refund_payments:', bfOrpErr.message);
+      }
     }
   } catch (error) {
     console.error('⚠️  ensureRefundSchema failed:', error.message);

@@ -36,6 +36,12 @@ const {
   parsePointsUsedFromReference,
   getBusinessPointsConfig,
 } = require('../utils/pointsHelper');
+const {
+  allocateRefundDestinations,
+  extractOriginalPaymentLines,
+  normalizePaymentMethodName,
+  isCreditsMethod,
+} = require('../utils/refundPaymentAllocator');
 
 function attachRefundSummaries(orders, roundOffSettings = null) {
   if (!Array.isArray(orders)) return;
@@ -76,6 +82,109 @@ function attachRefundSummaries(orders, roundOffSettings = null) {
     if (ord.round_off_value == null && snap.round_off_value != null) {
       ord.round_off_value = snap.round_off_value;
     }
+  }
+}
+
+function buildRefundDestinationTotals(refunds = [], refundPaymentRows = []) {
+  const map = new Map();
+  const ordered = [];
+
+  const addDest = (method, amount) => {
+    const cleanMethod = normalizePaymentMethodName(method || 'Cash');
+    const key = cleanMethod.toLowerCase();
+    const amt = round2(Number(amount) || 0);
+    if (amt <= 0) return;
+    if (!map.has(key)) {
+      const entry = { refund_method: cleanMethod, amount: 0 };
+      map.set(key, entry);
+      ordered.push(entry);
+    }
+    map.get(key).amount = round2(map.get(key).amount + amt);
+  };
+
+  const coveredRefundIds = new Set();
+  if (Array.isArray(refundPaymentRows)) {
+    for (const rp of refundPaymentRows) {
+      if (!rp || rp.refund_status === 'Cancelled') continue;
+      if (rp.refund_id != null) coveredRefundIds.add(Number(rp.refund_id));
+      addDest(rp.refund_method, rp.amount);
+    }
+  }
+
+  if (Array.isArray(refunds)) {
+    for (const ref of refunds) {
+      if (!ref || ref.refund_status === 'Cancelled') continue;
+      if (ref.id != null && coveredRefundIds.has(Number(ref.id))) continue;
+      const bk = parseJsonField(ref.refund_breakdown, null);
+      if (bk && Array.isArray(bk.destinations) && bk.destinations.length > 0) {
+        for (const d of bk.destinations) {
+          addDest(d.refund_method || d.method, d.amount);
+        }
+      } else {
+        addDest(ref.refund_payment_method || 'Cash', ref.refund_total_amount);
+      }
+    }
+  }
+
+  return ordered;
+}
+
+async function attachOrderRefundDetails(orders, runner = db) {
+  if (!Array.isArray(orders) || orders.length === 0) return;
+
+  const refundedOrderIds = [];
+  for (const ord of orders) {
+    if (!ord || !ord.id) continue;
+    const totRef = Number(ord.total_refunded_amount) || 0;
+    const refSt = String(ord.refund_status || '').trim();
+    if (totRef > 0 || (refSt && refSt !== 'No Refund')) {
+      refundedOrderIds.push(ord.id);
+    } else {
+      ord.refund_destination_totals = [];
+    }
+  }
+
+  if (refundedOrderIds.length === 0) return;
+
+  const placeholders = refundedOrderIds.map(() => '?').join(', ');
+  const [refundRows] = await runner.execute(
+    `SELECT * FROM order_refunds WHERE order_id IN (${placeholders}) ORDER BY created_at DESC`,
+    refundedOrderIds
+  );
+  const [orpRows] = await runner.execute(
+    `SELECT * FROM order_refund_payments WHERE order_id IN (${placeholders}) AND refund_status = 'Completed' ORDER BY id ASC`,
+    refundedOrderIds
+  );
+
+  const refundsByOrder = new Map();
+  for (const r of refundRows) {
+    const parsedItems = parseJsonField(r.items, []);
+    const parsedTaxBk = parseJsonField(r.refund_tax_breakdown, []);
+    const parsedBk = parseJsonField(r.refund_breakdown, null);
+    const enriched = {
+      ...r,
+      items: Array.isArray(parsedItems) ? parsedItems : [],
+      refund_tax_breakdown: Array.isArray(parsedTaxBk) ? parsedTaxBk : [],
+      refund_breakdown: parsedBk,
+    };
+    if (!refundsByOrder.has(r.order_id)) refundsByOrder.set(r.order_id, []);
+    refundsByOrder.get(r.order_id).push(enriched);
+  }
+
+  const orpByOrder = new Map();
+  for (const rp of orpRows) {
+    if (!orpByOrder.has(rp.order_id)) orpByOrder.set(rp.order_id, []);
+    orpByOrder.get(rp.order_id).push(rp);
+  }
+
+  for (const ord of orders) {
+    if (!ord || !ord.id) continue;
+    const oRefs = refundsByOrder.get(ord.id) || [];
+    const oOrps = orpByOrder.get(ord.id) || [];
+    if (!Array.isArray(ord.refunds) || ord.refunds.length === 0) {
+      ord.refunds = oRefs;
+    }
+    ord.refund_destination_totals = buildRefundDestinationTotals(ord.refunds, oOrps);
   }
 }
 
@@ -2354,6 +2463,7 @@ async function getOrders(req, res) {
     const listRoSettings = listBizId ? await getBusinessRoundOffSettings(db, listBizId) : null;
     attachRefundSummaries(orders, listRoSettings);
     await attachOrderPointsDetails(orders, db);
+    await attachOrderRefundDetails(orders, db);
 
     return res.status(200).json({
       success: true,
@@ -3961,15 +4071,27 @@ async function claimKitchenPrint(req, res) {
           'SELECT * FROM order_refunds WHERE order_id = ? AND business_id = ? ORDER BY created_at DESC',
           [id, businessId]
         );
+        const [refundPaymentRows] = await db.execute(
+          `SELECT * FROM order_refund_payments WHERE order_id = ? AND business_id = ? AND refund_status = 'Completed' ORDER BY id ASC`,
+          [id, businessId]
+        );
+        order.refund_payments = refundPaymentRows;
         order.refunds = refundRows.map((r) => {
           const rItems = parseJsonField(r.items, []);
           const rTaxBreakdown = parseJsonField(r.refund_tax_breakdown, []);
+          const rBreakdown = parseJsonField(r.refund_breakdown, null);
           return {
             ...r,
             items: Array.isArray(rItems) ? rItems : [],
             refund_tax_breakdown: Array.isArray(rTaxBreakdown) ? rTaxBreakdown : [],
+            refund_breakdown: rBreakdown,
           };
         });
+        order.refund_destination_totals = buildRefundDestinationTotals(
+          order.refunds,
+          refundPaymentRows
+        );
+        order.original_payments = extractOriginalPaymentLines(order, paymentRows);
 
         return res.status(200).json({ success: true, order });
       } catch (error) {
@@ -4588,13 +4710,27 @@ async function claimKitchenPrint(req, res) {
           return res.status(400).json({ success: false, message: 'Business ID is required.' });
         }
 
-        const [orderRows] = await db.execute('SELECT * FROM orders WHERE id = ? AND business_id = ?', [orderId, businessId]);
+        const [orderRows] = await db.execute(
+          `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points
+             FROM orders o
+             LEFT JOIN customers c ON o.customer_id = c.id
+            WHERE o.id = ? AND o.business_id = ?`,
+          [orderId, businessId]
+        );
         if (orderRows.length === 0) {
           return res.status(404).json({ success: false, message: 'Order not found.' });
         }
 
         const order = orderRows[0];
         await attachCouponDetails([order]);
+
+        const [orderPayments] = await db.execute(
+          'SELECT * FROM order_payments WHERE order_id = ? ORDER BY id ASC',
+          [orderId]
+        );
+        order.order_payments = orderPayments;
+        const parsedOrderSplit = parseSplitPayments(order.split_payments);
+        order.split_payments = parsedOrderSplit.length > 0 ? parsedOrderSplit : null;
 
         const [items] = await db.execute(
           'SELECT id, order_id, product_id, product_name, quantity, COALESCE(refunded_quantity, 0) AS refunded_quantity, price, total, tax_breakdown, COALESCE(refunded_tax_amount, 0) AS refunded_tax_amount, refunded_tax_breakdown FROM order_items WHERE order_id = ?',
@@ -4669,16 +4805,35 @@ async function claimKitchenPrint(req, res) {
           'SELECT * FROM order_refunds WHERE order_id = ? ORDER BY created_at DESC',
           [orderId]
         );
+        const [refundPaymentRows] = await db.execute(
+          `SELECT * FROM order_refund_payments WHERE order_id = ? AND refund_status = 'Completed' ORDER BY id ASC`,
+          [orderId]
+        );
 
         const parsedRefunds = refundRows.map((r) => {
           const parsedItems = parseJsonField(r.items, []);
           const parsedTaxBk = parseJsonField(r.refund_tax_breakdown, []);
+          const parsedBk = parseJsonField(r.refund_breakdown, null);
           return {
             ...r,
             items: Array.isArray(parsedItems) ? parsedItems : [],
             refund_tax_breakdown: Array.isArray(parsedTaxBk) ? parsedTaxBk : [],
+            refund_breakdown: parsedBk,
           };
         });
+
+        const allocPreview = allocateRefundDestinations({
+          order,
+          orderPayments,
+          previousRefunds: parsedRefunds,
+          priorRefundPaymentRows: refundPaymentRows,
+          currentRefundTotal: 0,
+          isFinishingAllItems: false,
+        });
+        const refundDestinationTotals = buildRefundDestinationTotals(
+          parsedRefunds,
+          refundPaymentRows
+        );
 
         const grandTotal = orig.final_total;
         const totalRefunded = parseFloat(order.total_refunded_amount) || 0;
@@ -4688,6 +4843,12 @@ async function claimKitchenPrint(req, res) {
           success: true,
           order: {
             ...order,
+            order_payments: orderPayments,
+            original_payments: allocPreview.original_payments,
+            refund_mode: allocPreview.mode,
+            refund_destinations: allocPreview.original_destinations,
+            already_refunded_by_method: allocPreview.already_refunded_by_method,
+            refund_destination_totals: refundDestinationTotals,
             tax_breakdown: snapshot.original_tax_breakdown || [],
             refunded_tax_breakdown: snapshot.already_refunded_tax_breakdown || [],
             remaining_tax_breakdown: snapshot.previous_remaining_tax_breakdown || [],
@@ -4739,6 +4900,7 @@ async function claimKitchenPrint(req, res) {
           ? rawBody
           : {};
 
+        const rawRefundPaymentMethod = safeBody.refund_payment_method;
         const {
           refund_type: rawRefundType,
           return_type: rawReturnType,
@@ -4941,6 +5103,94 @@ async function claimKitchenPrint(req, res) {
           });
         }
 
+        // 5. Compute authoritative refund payment destinations from original payment breakdown
+        let customerMeta = null;
+        if (order.customer_id) {
+          const [cMetaRows] = await conn.execute(
+            'SELECT id, name, phone, credits, points FROM customers WHERE id = ? LIMIT 1',
+            [order.customer_id]
+          );
+          if (cMetaRows.length > 0) customerMeta = cMetaRows[0];
+        }
+
+        const [orderPaymentRows] = await conn.execute(
+          'SELECT id, payment_method, amount, reference_number FROM order_payments WHERE order_id = ? ORDER BY id ASC',
+          [orderId]
+        );
+        const [priorRefundRows] = await conn.execute(
+          'SELECT id, refund_total_amount, refund_payment_method, refund_status, refund_breakdown FROM order_refunds WHERE order_id = ? ORDER BY id ASC',
+          [orderId]
+        );
+        const [priorOrpRows] = await conn.execute(
+          `SELECT * FROM order_refund_payments WHERE order_id = ? AND refund_status = 'Completed' ORDER BY id ASC`,
+          [orderId]
+        );
+
+        const paymentAllocation = allocateRefundDestinations({
+          order: {
+            ...order,
+            customer_name: customerMeta?.name || null,
+            customer_phone: customerMeta?.phone || null,
+          },
+          orderPayments: orderPaymentRows,
+          previousRefunds: priorRefundRows,
+          priorRefundPaymentRows: priorOrpRows,
+          currentRefundTotal: netRefundTotal,
+          isFinishingAllItems: isFinishingAllItems,
+          requestedPaymentMethod: refund_payment_method,
+        });
+
+        const hasExplicitMethodInput =
+          rawRefundPaymentMethod !== undefined &&
+          rawRefundPaymentMethod !== null &&
+          String(rawRefundPaymentMethod).trim() !== '';
+
+        if (
+          paymentAllocation.mode === 'credits_only' &&
+          hasExplicitMethodInput &&
+          !isCreditsMethod(rawRefundPaymentMethod) &&
+          normalizePaymentMethodName(rawRefundPaymentMethod).toLowerCase() !== 'split'
+        ) {
+          await conn.rollback();
+          return res.status(400).json({
+            success: false,
+            message: 'Orders paid with Credits or Points can only be refunded to Customer Credits.',
+          });
+        }
+
+        let creditsRestoreAmount = round2(paymentAllocation.credits_restored || 0);
+        let updatedCustomerCredits = null;
+        if (creditsRestoreAmount > 0) {
+          if (!order.customer_id) {
+            await conn.rollback();
+            return res.status(400).json({
+              success: false,
+              message: 'Cannot restore Credits refund because no customer is assigned to this order.',
+            });
+          }
+          const [lockedCustRows] = await conn.execute(
+            'SELECT id, credits, points FROM customers WHERE id = ? FOR UPDATE',
+            [order.customer_id]
+          );
+          if (lockedCustRows.length === 0) {
+            await conn.rollback();
+            return res.status(400).json({
+              success: false,
+              message: 'Assigned customer not found for Credits refund restoration.',
+            });
+          }
+          const prevCredits = round2(parseFloat(lockedCustRows[0].credits || 0));
+          updatedCustomerCredits = round2(prevCredits + creditsRestoreAmount);
+          await conn.execute(
+            'UPDATE customers SET credits = ? WHERE id = ?',
+            [updatedCustomerCredits, order.customer_id]
+          );
+        }
+
+        const effectiveRefundPaymentMethod = paymentAllocation.summary_payment_method;
+        const cashRefundPortion = round2(paymentAllocation.cash_refund_amount || 0);
+        const refundBreakdownJson = JSON.stringify(paymentAllocation.refund_breakdown);
+
         // Allocate exact line breakdown proportional to lineSubtotal (using stored per-item tax breakdown when available)
         const refundedLines = [];
         let accDisc = 0;
@@ -5014,7 +5264,7 @@ async function claimKitchenPrint(req, res) {
         );
         if (openShifts.length > 0) {
           cashShiftId = openShifts[0].id;
-        } else if (termType === 'Sub' && String(refund_payment_method || 'Cash').trim().toLowerCase() === 'cash') {
+        } else if (termType === 'Sub' && cashRefundPortion > 0) {
           await conn.rollback();
           return res.status(400).json({
             success: false,
@@ -5023,23 +5273,24 @@ async function claimKitchenPrint(req, res) {
           });
         }
 
-        // 7. Insert into order_refunds
+        // 7. Insert into order_refunds and itemized order_refund_payments
         const refundTaxBreakdownJson =
           Array.isArray(currentTaxBreakdownRef) && currentTaxBreakdownRef.length > 0
             ? JSON.stringify(currentTaxBreakdownRef)
             : null;
         const [refundResult] = await conn.execute(
           `INSERT INTO order_refunds
-        (refund_number, order_id, business_id, refund_type, refund_subtotal,
+        (refund_number, order_id, business_id, customer_id, refund_type, refund_subtotal,
          refund_discount_amount, refund_coupon_amount, refund_taxable_subtotal,
          refund_tax_amount, refund_tax_breakdown, refund_round_off_amount, refund_total_incl_gst, refund_total_amount,
-         refund_reason, refund_payment_method, refund_status,
+         refund_reason, refund_payment_method, refund_breakdown, refund_status,
          terminal_id, terminal_name, terminal_type, user_id, username, notes, items, cash_shift_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed', ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed', ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             refundNumber,
             orderId,
             businessId,
+            order.customer_id || null,
             refund_type,
             grossSubtotalRef,
             allocatedDiscountRef,
@@ -5051,7 +5302,8 @@ async function claimKitchenPrint(req, res) {
             allocatedTotalInclGstRef,
             netRefundTotal,
             String(refund_reason).trim(),
-            String(refund_payment_method).trim(),
+            String(effectiveRefundPaymentMethod).trim(),
+            refundBreakdownJson,
             termId,
             termName,
             termType,
@@ -5064,6 +5316,26 @@ async function claimKitchenPrint(req, res) {
         );
 
         const refundId = refundResult.insertId;
+
+        for (const alloc of paymentAllocation.active_allocations) {
+          await conn.execute(
+            `INSERT INTO order_refund_payments
+              (refund_id, order_id, business_id, cash_shift_id, terminal_id, customer_id,
+               source_payment_method, refund_method, amount, refund_status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed')`,
+            [
+              refundId,
+              orderId,
+              String(businessId).trim(),
+              cashShiftId,
+              termId,
+              order.customer_id || null,
+              String(alloc.source_payment_method || alloc.refund_method).trim().substring(0, 100),
+              String(alloc.refund_method).trim().substring(0, 100),
+              round2(alloc.amount),
+            ]
+          );
+        }
 
         // 8. Update order_items refunded_quantity + cumulative refunded_tax_breakdown
         for (const { order_item_id, refund_quantity, item_tax, item_tax_breakdown } of refundedLines) {
@@ -5260,7 +5532,14 @@ async function claimKitchenPrint(req, res) {
             applied_coupons: Array.isArray(order.applied_coupons) ? order.applied_coupons : [],
             coupon_details_list: Array.isArray(order.coupon_details_list) ? order.coupon_details_list : [],
             refund_reason: refund_reason,
-            refund_payment_method: refund_payment_method,
+            refund_payment_method: effectiveRefundPaymentMethod,
+            refund_breakdown: paymentAllocation.refund_breakdown,
+            refund_destinations: paymentAllocation.refund_breakdown.destinations,
+            credits_restored: creditsRestoreAmount,
+            updated_customer_credits: updatedCustomerCredits,
+            customer_id: order.customer_id || null,
+            customer_name: customerMeta?.name || null,
+            customer_phone: customerMeta?.phone || null,
             refund_status: newRefundStatus,
             remaining_balance: remainingBalance,
             original_summary: snapshot.original,
@@ -5300,14 +5579,26 @@ async function claimKitchenPrint(req, res) {
           'SELECT * FROM order_refunds WHERE order_id = ? AND business_id = ? ORDER BY created_at DESC',
           [orderId, businessId]
         );
+        const [orpRows] = await db.execute(
+          `SELECT * FROM order_refund_payments WHERE order_id = ? AND business_id = ? AND refund_status = 'Completed' ORDER BY id ASC`,
+          [orderId, businessId]
+        );
+        const orpByRefund = new Map();
+        for (const rp of orpRows) {
+          if (!orpByRefund.has(rp.refund_id)) orpByRefund.set(rp.refund_id, []);
+          orpByRefund.get(rp.refund_id).push(rp);
+        }
 
         const refunds = rows.map((r) => {
           const items = parseJsonField(r.items, []);
           const refundTaxBreakdown = parseJsonField(r.refund_tax_breakdown, []);
+          const refundBreakdown = parseJsonField(r.refund_breakdown, null);
           return {
             ...r,
             items: Array.isArray(items) ? items : [],
             refund_tax_breakdown: Array.isArray(refundTaxBreakdown) ? refundTaxBreakdown : [],
+            refund_breakdown: refundBreakdown,
+            refund_payments: orpByRefund.get(r.id) || [],
           };
         });
 

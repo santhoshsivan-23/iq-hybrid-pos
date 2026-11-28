@@ -636,6 +636,35 @@ class OrderPdfService {
                   ),
                 ],
               ),
+              if (receiptOrder != null &&
+                  receiptOrder.refundDestinationTotals.isNotEmpty) ...[
+                pw.SizedBox(height: 5),
+                pw.Align(
+                  alignment: pw.Alignment.centerLeft,
+                  child: pw.Text(
+                    'Refund Details:',
+                    style: pw.TextStyle(
+                      fontSize: 9,
+                      fontWeight: pw.FontWeight.bold,
+                      color: textMuted,
+                    ),
+                  ),
+                ),
+                for (final d in receiptOrder.refundDestinationTotals)
+                  if (AppConstants.parseDouble(d['amount']) > 0) ...[
+                    pw.SizedBox(height: 2),
+                    _buildSummaryLine(
+                      '${d['refund_method']} Refund',
+                      'Rs. ${AppConstants.parseDouble(d['amount']).toStringAsFixed(2)}',
+                    ),
+                  ],
+                pw.SizedBox(height: 2),
+                _buildSummaryLine(
+                  'Total Refunded',
+                  'Rs. ${totalRefunded.toStringAsFixed(2)}',
+                  valueColor: const PdfColor.fromInt(0xFFB45309),
+                ),
+              ],
               if (receiptOrder != null && receiptOrder.hasProportionalRefundDetails) ...[
                 pw.Padding(
                   padding: const pw.EdgeInsets.symmetric(vertical: 4),

@@ -632,6 +632,31 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                           formatCurrency(order.netAmount),
                           bold: true,
                         ),
+                        if (order.refundDestinationTotals.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              'Refund Details',
+                              style: GoogleFonts.robotoMono(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.black87,
+                              ),
+                            ),
+                          ),
+                          for (final d in order.refundDestinationTotals)
+                            if (AppConstants.parseDouble(d['amount']) > 0)
+                              _totalRow(
+                                '  ${d['refund_method']} Refund',
+                                formatCurrency(AppConstants.parseDouble(d['amount'])),
+                              ),
+                          _totalRow(
+                            '  Total Refunded',
+                            formatCurrency(order.totalRefundedAmount),
+                            bold: true,
+                          ),
+                        ],
                         if (order.hasProportionalRefundDetails) ...[
                           _sep(),
                           Align(
@@ -732,6 +757,33 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                             ),
                         ] else
                           _totalRow('Payment', order.paymentMethod!.trim()),
+                      ],
+                      if (order.totalRefundedAmount <= 0 &&
+                          order.refundDestinationTotals.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            'Refund Details',
+                            style: GoogleFonts.robotoMono(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.black87,
+                            ),
+                          ),
+                        ),
+                        for (final d in order.refundDestinationTotals)
+                          if (AppConstants.parseDouble(d['amount']) > 0)
+                            _totalRow(
+                              '  ${d['refund_method']} Refund',
+                              formatCurrency(AppConstants.parseDouble(d['amount'])),
+                            ),
+                        if (order.total != null)
+                          _totalRow(
+                            '  Total Refunded',
+                            formatCurrency(order.total!),
+                            bold: true,
+                          ),
                       ],
                       if (order.pointsRedeemed > 0)
                         _totalRow('Points Redeemed', '${order.pointsRedeemed} pts'),

@@ -279,9 +279,23 @@ class _RefundDialogState extends State<RefundDialog> {
   double get _refundAllocatedRoundOff => _snapshot.currentReduction.roundOffAmount;
   double get _refundGrandTotal => _snapshot.currentReduction.finalTotal;
 
+  RefundDestinationPlan get _destinationPlan {
+    return RefundCalculator.allocateRefundDestinations(
+      order: _orderData ?? widget.rawOrder,
+      currentRefundTotal: _refundGrandTotal,
+      isAllRefunded: _isFinishingAllItems,
+      selectedStandardMethod: _selectedPaymentMethod,
+    );
+  }
+
   // ── SUBMIT REFUND ──────────────────────────────────────────────
   Future<void> _handleProcessRefund() async {
-    if (_selectedPaymentMethod.isEmpty) {
+    final plan = _destinationPlan;
+    final submitMethod = plan.isForcedCreditsOnly
+        ? 'Credits'
+        : (plan.isForcedSplit ? plan.summaryPaymentMethod : _selectedPaymentMethod);
+
+    if (plan.isStandard && submitMethod.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('No enabled POS refund method available. Check Admin Panel → Payment Configuration.'),
@@ -291,8 +305,11 @@ class _RefundDialogState extends State<RefundDialog> {
       return;
     }
 
-    // Cash register gating check
-    if (!RegisterClosedDialog.checkCanTransact(context: context, paymentMethod: _selectedPaymentMethod)) {
+    // Cash register gating check applies whenever any Cash refund leaves the drawer
+    final registerCheckMethod = plan.isStandard
+        ? _selectedPaymentMethod
+        : (plan.hasCashRefund ? 'Cash' : 'NonCash');
+    if (!RegisterClosedDialog.checkCanTransact(context: context, paymentMethod: registerCheckMethod)) {
       return;
     }
 
@@ -341,7 +358,7 @@ class _RefundDialogState extends State<RefundDialog> {
       refundType: _refundMode,
       items: itemsPayload,
       refundReason: _selectedReason,
-      refundPaymentMethod: _selectedPaymentMethod,
+      refundPaymentMethod: submitMethod,
       notes: _notesCtrl.text.trim().isNotEmpty ? _notesCtrl.text.trim() : null,
       terminalId: TerminalService.instance.current?.id,
     );
@@ -383,7 +400,16 @@ class _RefundDialogState extends State<RefundDialog> {
       }
     }
     final notesText = _notesCtrl.text.trim();
-    final isCash = _selectedPaymentMethod.trim().toLowerCase() == 'cash';
+    final plan = _destinationPlan;
+    final isCash = plan.isStandard
+        ? _selectedPaymentMethod.trim().toLowerCase() == 'cash'
+        : plan.hasCashRefund;
+    final hasCreditsRestore = plan.creditsRestored > 0;
+    final displayMethodBadge = plan.isForcedCreditsOnly
+        ? 'Credits Refund'
+        : (plan.isForcedSplit
+            ? 'Proportional Split'
+            : _selectedPaymentMethod);
 
     return showDialog<bool>(
       context: context,
@@ -529,46 +555,101 @@ class _RefundDialogState extends State<RefundDialog> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
-                                children: [
-                                  Text(
-                                    'Return Method',
-                                    style: GoogleFonts.inter(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: AppConstants.posTextMedium,
+                              SizedBox(
+                                width: double.infinity,
+                                child: Wrap(
+                                  alignment: WrapAlignment.spaceBetween,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  children: [
+                                    Text(
+                                      'Return Method',
+                                      style: GoogleFonts.inter(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppConstants.posTextMedium,
+                                      ),
                                     ),
-                                  ),
-                                  const Spacer(),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                    decoration: BoxDecoration(
-                                      color: AppConstants.posGreenLight,
-                                      borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(color: AppConstants.posGreenBorder),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        const Icon(
-                                          Icons.payments_outlined,
-                                          size: 14,
-                                          color: AppConstants.posGreenDark,
-                                        ),
-                                        const SizedBox(width: 5),
-                                        Text(
-                                          _selectedPaymentMethod,
-                                          style: GoogleFonts.inter(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w700,
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: AppConstants.posGreenLight,
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(color: AppConstants.posGreenBorder),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(
+                                            Icons.payments_outlined,
+                                            size: 14,
                                             color: AppConstants.posGreenDark,
                                           ),
-                                        ),
-                                      ],
+                                          const SizedBox(width: 5),
+                                          Flexible(
+                                            child: Text(
+                                              displayMethodBadge,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: GoogleFonts.inter(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w700,
+                                                color: AppConstants.posGreenDark,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
+                              if (!plan.isStandard) ...[
+                                const SizedBox(height: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                                  ),
+                                  child: Column(
+                                    children: [
+                                      for (final dest in plan.previewDestinations)
+                                        if (dest.amount > 0 || plan.isForcedCreditsOnly)
+                                          Padding(
+                                            padding: const EdgeInsets.symmetric(vertical: 2),
+                                            child: Row(
+                                              children: [
+                                                Expanded(
+                                                  child: Text(
+                                                    '${dest.refundMethod} Refund',
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: GoogleFonts.inter(
+                                                      fontSize: 12,
+                                                      fontWeight: FontWeight.w600,
+                                                      color: AppConstants.posTextDark,
+                                                    ),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 8),
+                                                Text(
+                                                  '₹${dest.amount.toStringAsFixed(2)}',
+                                                  style: GoogleFonts.inter(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w800,
+                                                    color: RefundCalculator.isCreditsPaymentMethod(dest.refundMethod)
+                                                        ? AppConstants.posGreenDark
+                                                        : AppConstants.posTextDark,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                               const SizedBox(height: 10),
                               Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -742,6 +823,39 @@ class _RefundDialogState extends State<RefundDialog> {
                           ),
                         ),
 
+                        if (hasCreditsRestore) ...[
+                          const SizedBox(height: 12),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF0FDF4),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: AppConstants.posGreenBorder),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Icon(
+                                  Icons.account_balance_wallet_rounded,
+                                  size: 16,
+                                  color: AppConstants.posGreenDark,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    '₹${plan.creditsRestored.toStringAsFixed(2)} will be added back to the customer\'s Credits balance (Points are never restored).',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppConstants.posGreenDark,
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                         if (isCash) ...[
                           const SizedBox(height: 12),
                           Container(
@@ -1432,6 +1546,136 @@ class _RefundDialogState extends State<RefundDialog> {
   }
 
   Widget _buildReturnMethodDropdownField() {
+    final plan = _destinationPlan;
+    if (!plan.isStandard) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            plan.isForcedCreditsOnly
+                ? 'REFUND DESTINATION *'
+                : 'RETURN METHOD (PROPORTIONAL SPLIT) *',
+            style: GoogleFonts.inter(
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              color: const Color(0xFF64748B),
+              letterSpacing: 0.4,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Container(
+            key: const ValueKey('auto_refund_destination_box'),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: plan.isForcedCreditsOnly
+                  ? const Color(0xFFF0FDF4)
+                  : const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: plan.isForcedCreditsOnly
+                    ? AppConstants.posGreenBorder
+                    : const Color(0xFFCBD5E1),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (plan.isForcedCreditsOnly) ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.account_balance_wallet_rounded,
+                              size: 16,
+                              color: AppConstants.posGreenDark,
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                'Credits Refund',
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.inter(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppConstants.posGreenDark,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '₹${_refundGrandTotal.toStringAsFixed(2)}',
+                        style: GoogleFonts.inter(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posGreenDark,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Returned directly to customer\'s Credits balance.',
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                      color: const Color(0xFF15803D),
+                    ),
+                  ),
+                ] else ...[
+                  for (final dest in plan.previewDestinations)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              '${dest.refundMethod} Refund (Paid ₹${dest.originalAmount.toStringAsFixed(2)})',
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.inter(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: AppConstants.posTextDark,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '₹${dest.amount.toStringAsFixed(2)}',
+                            style: GoogleFonts.inter(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: RefundCalculator.isCreditsPaymentMethod(dest.refundMethod)
+                                  ? AppConstants.posGreenDark
+                                  : AppConstants.posTextDark,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Auto-calculated from original payment breakdown (Points → Credits).',
+                    style: GoogleFonts.inter(
+                      fontSize: 10.5,
+                      color: const Color(0xFF64748B),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

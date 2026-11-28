@@ -88,13 +88,24 @@ async function getTodaysReport(req, res) {
 
     const { startDate, endDate, startDt, endDt, isRange, label } = range;
 
-    // 1. All Completed orders on targetDate across all terminals/shifts (itemized via order_payments with legacy fallback)
-    const [orderRows] = await db.execute(
-      `SELECT pm,
+    // Run independent Today's Report aggregation queries concurrently over the connection pool,
+    // leveraging covering composite indexes on orders, order_payments, order_refund_payments,
+    // and cash_float_transactions.
+    const [
+      [orderRows],
+      [refundRows],
+      [totalRefundedOrdersRow],
+      [txRows],
+      [openShiftRows],
+      [revenueRows],
+      reportRoundOffSettings,
+    ] = await Promise.all([
+      // 1. All Completed orders on targetDate across all terminals/shifts
+      db.execute(
+        `SELECT pm,
                 SUM(order_count) AS order_count,
                 COALESCE(SUM(total_amount), 0) AS total_amount
            FROM (
-             -- Itemized payments recorded in order_payments (includes split tender and completed single payments)
              SELECT COALESCE(NULLIF(TRIM(op.payment_method), ''), 'Cash') AS pm,
                     COUNT(DISTINCT o.id) AS order_count,
                     COALESCE(SUM(op.amount), 0) AS total_amount
@@ -110,7 +121,6 @@ async function getTodaysReport(req, res) {
 
              UNION ALL
 
-             -- Legacy completed orders without order_payments records
              SELECT COALESCE(NULLIF(TRIM(o.payment_method), ''), 'Cash') AS pm,
                     COUNT(*) AS order_count,
                     COALESCE(SUM(o.payable_amount), 0) AS total_amount
@@ -127,8 +137,143 @@ async function getTodaysReport(req, res) {
            ) combined
           GROUP BY pm
           ORDER BY total_amount DESC`,
-      [businessId, startDt, endDt, businessId, startDt, endDt]
-    );
+        [businessId, startDt, endDt, businessId, startDt, endDt]
+      ),
+      // 2. All Completed refunds on targetDate grouped by refund destination
+      //    (fast covering index scan on order_refund_payments with legacy fallback)
+      db.execute(
+        `SELECT COALESCE(NULLIF(TRIM(MAX(raw_pm)), ''), 'Cash') AS raw_pm,
+                LOWER(TRIM(COALESCE(NULLIF(raw_pm, ''), 'Cash'))) AS pm,
+                COUNT(DISTINCT refund_id) AS refund_count,
+                COUNT(DISTINCT order_id) AS refunded_order_count,
+                COALESCE(SUM(amount), 0) AS total_amount
+           FROM (
+             SELECT orp.refund_id,
+                    orp.order_id,
+                    COALESCE(NULLIF(TRIM(orp.refund_method), ''), 'Cash') AS raw_pm,
+                    orp.amount
+               FROM order_refund_payments orp
+              WHERE orp.business_id = ?
+                AND orp.refund_status = 'Completed'
+                AND orp.created_at >= ? AND orp.created_at <= ?
+
+             UNION ALL
+
+             SELECT r.id AS refund_id,
+                    r.order_id,
+                    COALESCE(NULLIF(TRIM(r.refund_payment_method), ''), 'Cash') AS raw_pm,
+                    r.refund_total_amount AS amount
+               FROM order_refunds r
+               LEFT JOIN order_refund_payments orp ON orp.refund_id = r.id
+              WHERE r.business_id = ?
+                AND r.refund_status = 'Completed'
+                AND r.created_at >= ? AND r.created_at <= ?
+                AND orp.id IS NULL
+           ) combined_refunds
+          GROUP BY LOWER(TRIM(COALESCE(NULLIF(raw_pm, ''), 'Cash')))
+          ORDER BY total_amount DESC`,
+        [businessId, startDt, endDt, businessId, startDt, endDt]
+      ),
+      db.execute(
+        `SELECT COUNT(DISTINCT order_id) AS total_refunded_orders
+           FROM order_refunds
+          WHERE business_id = ?
+            AND refund_status = 'Completed'
+            AND created_at >= ? AND created_at <= ?`,
+        [businessId, startDt, endDt]
+      ),
+      // 3. Cash float transactions recorded on targetDate
+      db.execute(
+        `SELECT transaction_type,
+                COALESCE(SUM(amount), 0) AS total_amount,
+                COUNT(*) AS tx_count
+           FROM cash_float_transactions
+          WHERE business_id = ?
+            AND created_at >= ? AND created_at <= ?
+          GROUP BY transaction_type`,
+        [businessId, startDt, endDt]
+      ),
+      db.execute(
+        `SELECT COUNT(*) AS cnt FROM cash_shifts WHERE business_id = ? AND status = 'Open'`,
+        [businessId]
+      ),
+      // 4. Discount, Coupon Breakdown & Total Revenue metrics across all completed orders on targetDate
+      db.execute(
+        `SELECT ord.id,
+                ord.payment_method,
+                ord.split_payments,
+                ord.subtotal,
+                ord.discount_amount,
+                ord.coupon_discount_amount,
+                ord.tax_amount,
+                ord.tax_percentage,
+                ord.grand_total,
+                ord.refund_status,
+                ord.refunded_subtotal,
+                ord.refunded_discount_amount,
+                ord.refunded_coupon_amount,
+                ord.refunded_tax_amount,
+                ord.applied_coupon_id,
+                ord.applied_coupon_code,
+                ord.coupon_before_gst_amount,
+                ord.coupon_after_gst_amount,
+                ord.coupon_deduction_mode,
+                ord.original_amount,
+                COALESCE(ord.round_off_amount, 0) AS round_off_amount,
+                ord.payable_amount,
+                ord.round_off_enabled,
+                ord.round_off_type,
+                ord.round_off_value,
+                ord.refunded_round_off_amount,
+                ord.tax_breakdown,
+                ord.refunded_tax_breakdown,
+                scd.coupon_name AS scd_coupon_name,
+                scd.coupon_code AS scd_coupon_code,
+                scd.coupon_type AS scd_coupon_type,
+                scd.actual_discount_amount AS scd_actual_discount_amount,
+                c.coupon_name AS c_coupon_name,
+                c.coupon_code AS c_coupon_code,
+                c.coupon_type AS c_coupon_type
+           FROM (
+             SELECT id,
+                    payment_method,
+                    split_payments,
+                    subtotal,
+                    discount_amount,
+                    coupon_discount_amount,
+                    tax_amount,
+                    tax_percentage,
+                    grand_total,
+                    refund_status,
+                    refunded_subtotal,
+                    refunded_discount_amount,
+                    refunded_coupon_amount,
+                    refunded_tax_amount,
+                    applied_coupon_id,
+                    applied_coupon_code,
+                    coupon_before_gst_amount,
+                    coupon_after_gst_amount,
+                    coupon_deduction_mode,
+                    original_amount,
+                    COALESCE(round_off_amount, 0) AS round_off_amount,
+                    payable_amount,
+                    tax_breakdown,
+                    refunded_tax_breakdown,
+                    round_off_enabled,
+                    round_off_type,
+                    round_off_value,
+                    COALESCE(refunded_round_off_amount, 0) AS refunded_round_off_amount
+               FROM orders
+              WHERE business_id = ?
+                AND order_status = 'Completed'
+                AND created_at >= ? AND created_at <= ?
+           ) ord
+           LEFT JOIN sales_coupon_details scd ON scd.sale_id = ord.id
+           LEFT JOIN coupons c ON c.id = COALESCE(scd.coupon_id, ord.applied_coupon_id)`,
+        [businessId, startDt, endDt]
+      ),
+      getBusinessRoundOffSettings(db, businessId),
+    ]);
 
     let cashSales = 0;
     let cashOrderCount = 0;
@@ -177,30 +322,6 @@ async function getTodaysReport(req, res) {
       }
     }
 
-    // 2. All Completed refunds on targetDate across all terminals/shifts
-    const [refundRows] = await db.execute(
-      `SELECT COALESCE(NULLIF(TRIM(MAX(refund_payment_method)), ''), 'Cash') AS raw_pm,
-                LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash'))) AS pm,
-                COUNT(*) AS refund_count,
-                COUNT(DISTINCT order_id) AS refunded_order_count,
-                COALESCE(SUM(refund_total_amount), 0) AS total_amount
-           FROM order_refunds
-          WHERE business_id = ?
-            AND refund_status = 'Completed'
-            AND created_at >= ? AND created_at <= ?
-          GROUP BY LOWER(TRIM(COALESCE(NULLIF(refund_payment_method, ''), 'Cash')))
-          ORDER BY total_amount DESC`,
-      [businessId, startDt, endDt]
-    );
-
-    const [totalRefundedOrdersRow] = await db.execute(
-      `SELECT COUNT(DISTINCT order_id) AS total_refunded_orders
-           FROM order_refunds
-          WHERE business_id = ?
-            AND refund_status = 'Completed'
-            AND created_at >= ? AND created_at <= ?`,
-      [businessId, startDt, endDt]
-    );
     const totalRefundedOrders = Number(totalRefundedOrdersRow[0]?.total_refunded_orders || 0);
 
     let cashRefunds = 0;
@@ -216,7 +337,7 @@ async function getTodaysReport(req, res) {
       if (pm === 'cash') displayName = 'Cash';
       else if (pm.includes('card')) displayName = rawName.toLowerCase().includes('credit') ? 'Card' : rawName;
       else if (pm === 'upi' || pm === 'gpay' || pm === 'phonepe' || pm === 'paytm') displayName = 'UPI';
-      else if (pm === 'credits' || pm === 'credit') displayName = 'Credits';
+      else if (pm === 'credits' || pm === 'credit' || pm.includes('credit balance')) displayName = 'Credits';
       else if (pm === 'points' || pm === 'point') displayName = 'Points';
 
       const amt = round2(row.total_amount);
@@ -242,18 +363,6 @@ async function getTodaysReport(req, res) {
     const totalRefunds = round2(cashRefunds + nonCashRefunds);
     const totalRefundCount = cashRefundCount + nonCashRefundCount;
 
-    // 3. Cash float transactions recorded on targetDate (no shift filtering)
-    const [txRows] = await db.execute(
-      `SELECT transaction_type,
-              COALESCE(SUM(amount), 0) AS total_amount,
-              COUNT(*) AS tx_count
-         FROM cash_float_transactions
-        WHERE business_id = ?
-          AND created_at >= ? AND created_at <= ?
-        GROUP BY transaction_type`,
-      [businessId, startDt, endDt]
-    );
-
     let openingFloat = 0;
     let cashIn = 0;
     let cashOut = 0;
@@ -275,11 +384,6 @@ async function getTodaysReport(req, res) {
       }
     }
 
-    // Determine whether register has an open shift so Actual/Variance mirror Shift History accurately
-    const [openShiftRows] = await db.execute(
-      `SELECT COUNT(*) AS cnt FROM cash_shifts WHERE business_id = ? AND status = 'Open'`,
-      [businessId]
-    );
     const hasOpenShift = Number(openShiftRows[0]?.cnt || 0) > 0;
 
     const expectedCash = round2(
@@ -294,82 +398,6 @@ async function getTodaysReport(req, res) {
     const totalOrderCount =
       cashOrderCount + cardOrderCount + upiOrderCount + creditsOrderCount + pointsOrderCount + otherOrderCount;
 
-    // 4. Discount, Coupon Breakdown & Total Revenue metrics across all completed orders on targetDate
-    const [revenueRows] = await db.execute(
-      `SELECT ord.id,
-              ord.payment_method,
-              ord.split_payments,
-              ord.subtotal,
-              ord.discount_amount,
-              ord.coupon_discount_amount,
-              ord.tax_amount,
-              ord.tax_percentage,
-              ord.grand_total,
-              ord.refund_status,
-              ord.refunded_subtotal,
-              ord.refunded_discount_amount,
-              ord.refunded_coupon_amount,
-              ord.refunded_tax_amount,
-              ord.applied_coupon_id,
-              ord.applied_coupon_code,
-              ord.coupon_before_gst_amount,
-              ord.coupon_after_gst_amount,
-              ord.coupon_deduction_mode,
-              ord.original_amount,
-              COALESCE(ord.round_off_amount, 0) AS round_off_amount,
-              ord.payable_amount,
-              ord.round_off_enabled,
-              ord.round_off_type,
-              ord.round_off_value,
-              ord.refunded_round_off_amount,
-              ord.tax_breakdown,
-              ord.refunded_tax_breakdown,
-              scd.coupon_name AS scd_coupon_name,
-              scd.coupon_code AS scd_coupon_code,
-              scd.coupon_type AS scd_coupon_type,
-              scd.actual_discount_amount AS scd_actual_discount_amount,
-              c.coupon_name AS c_coupon_name,
-              c.coupon_code AS c_coupon_code,
-              c.coupon_type AS c_coupon_type
-         FROM (
-           SELECT id,
-                  payment_method,
-                  split_payments,
-                  subtotal,
-                  discount_amount,
-                  coupon_discount_amount,
-                  tax_amount,
-                  tax_percentage,
-                  grand_total,
-                  refund_status,
-                  refunded_subtotal,
-                  refunded_discount_amount,
-                  refunded_coupon_amount,
-                  refunded_tax_amount,
-                  applied_coupon_id,
-                  applied_coupon_code,
-                  coupon_before_gst_amount,
-                  coupon_after_gst_amount,
-                  coupon_deduction_mode,
-                  original_amount,
-                  COALESCE(round_off_amount, 0) AS round_off_amount,
-                  payable_amount,
-                  tax_breakdown,
-                  refunded_tax_breakdown,
-                  round_off_enabled,
-                  round_off_type,
-                  round_off_value,
-                  COALESCE(refunded_round_off_amount, 0) AS refunded_round_off_amount
-             FROM orders
-            WHERE business_id = ?
-              AND order_status = 'Completed'
-              AND created_at >= ? AND created_at <= ?
-         ) ord
-         LEFT JOIN sales_coupon_details scd ON scd.sale_id = ord.id
-         LEFT JOIN coupons c ON c.id = COALESCE(scd.coupon_id, ord.applied_coupon_id)`,
-      [businessId, startDt, endDt]
-    );
-    const reportRoundOffSettings = await getBusinessRoundOffSettings(db, businessId);
     const rawRevenue = computeZReportRevenueFromOrders(revenueRows, {
       roundOffSettings: reportRoundOffSettings,
     });

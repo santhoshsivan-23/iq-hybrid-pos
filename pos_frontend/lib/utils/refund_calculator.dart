@@ -116,6 +116,45 @@ class RefundCalculationSnapshot {
       tax_model.hasDetailedTaxBreakdown(originalTaxBreakdown);
 }
 
+class RefundPaymentDestinationAllocation {
+  final String refundMethod;
+  final String sourcePaymentMethod;
+  final double originalAmount;
+  final double alreadyRefunded;
+  final double amount;
+
+  const RefundPaymentDestinationAllocation({
+    required this.refundMethod,
+    required this.sourcePaymentMethod,
+    required this.originalAmount,
+    required this.alreadyRefunded,
+    required this.amount,
+  });
+}
+
+class RefundDestinationPlan {
+  final String mode; // 'credits_only' | 'forced_split' | 'standard'
+  final List<RefundPaymentDestinationAllocation> allocations;
+  final List<RefundPaymentDestinationAllocation> previewDestinations;
+  final String summaryPaymentMethod;
+  final double creditsRestored;
+  final double cashRefundAmount;
+
+  const RefundDestinationPlan({
+    required this.mode,
+    required this.allocations,
+    required this.previewDestinations,
+    required this.summaryPaymentMethod,
+    required this.creditsRestored,
+    required this.cashRefundAmount,
+  });
+
+  bool get isForcedCreditsOnly => mode == 'credits_only';
+  bool get isForcedSplit => mode == 'forced_split';
+  bool get isStandard => mode == 'standard';
+  bool get hasCashRefund => cashRefundAmount > 0.001;
+}
+
 class RefundCalculator {
   static double round2(double value) => OrderPricing.round2(value);
 
@@ -1069,6 +1108,429 @@ class RefundCalculator {
               ? multiTax.alreadyRefundedBreakdown
               : multiTax.cumulativeBreakdown),
     );
+  }
+
+  static bool isCreditsPaymentMethod(String? method) {
+    final m = (method ?? '').trim().toLowerCase();
+    return m == 'credits' ||
+        m == 'credit' ||
+        m == 'customer credits' ||
+        m == 'credit balance';
+  }
+
+  static bool isPointsPaymentMethod(String? method) {
+    final m = (method ?? '').trim().toLowerCase();
+    return m == 'points' ||
+        m == 'point' ||
+        m == 'customer points' ||
+        m == 'loyalty points';
+  }
+
+  static bool isCashPaymentMethod(String? method) {
+    return (method ?? '').trim().toLowerCase() == 'cash';
+  }
+
+  static String normalizePaymentMethodName(String? method) {
+    final raw = (method ?? '').trim();
+    if (raw.isEmpty) return 'Cash';
+    if (isCreditsPaymentMethod(raw)) return 'Credits';
+    if (isPointsPaymentMethod(raw)) return 'Points';
+    if (isCashPaymentMethod(raw)) return 'Cash';
+    return raw;
+  }
+
+  static String mapSourceMethodToRefundMethod(String? sourceMethod) {
+    final norm = normalizePaymentMethodName(sourceMethod);
+    if (norm == 'Credits' || norm == 'Points') {
+      return 'Credits';
+    }
+    return norm;
+  }
+
+  static List<Map<String, dynamic>> extractOriginalPaymentLines(
+      Map<String, dynamic> order) {
+    final lines = <Map<String, dynamic>>[];
+
+    void parseList(dynamic raw) {
+      dynamic decoded = raw;
+      if (decoded is String && decoded.trim().isNotEmpty) {
+        try {
+          decoded = jsonDecode(decoded);
+        } catch (_) {
+          decoded = null;
+        }
+      }
+      if (decoded is! List) return;
+      for (final item in decoded) {
+        if (item is! Map) continue;
+        final amt = round2(AppConstants.parseDouble(item['amount']));
+        if (amt <= 0) continue;
+        final m = normalizePaymentMethodName(
+          item['payment_method']?.toString() ??
+              item['method']?.toString() ??
+              'Cash',
+        );
+        lines.add({'payment_method': m, 'amount': amt});
+      }
+    }
+
+    parseList(order['original_payments']);
+    if (lines.isEmpty) parseList(order['order_payments']);
+    if (lines.isEmpty) parseList(order['split_payments']);
+
+    if (lines.isEmpty) {
+      final single = normalizePaymentMethodName(order['payment_method']?.toString());
+      final payable = round2(
+        AppConstants.parseDouble(order['payable_amount']) > 0
+            ? AppConstants.parseDouble(order['payable_amount'])
+            : AppConstants.parseDouble(order['grand_total']),
+      );
+      lines.add({
+        'payment_method': single == 'Split' ? 'Cash' : single,
+        'amount': payable > 0 ? payable : 0.0,
+      });
+    }
+
+    return lines;
+  }
+
+  static Map<String, double> extractPriorRefundsByMethod(
+      Map<String, dynamic> order) {
+    final map = <String, double>{};
+
+    final rawAlready = order['already_refunded_by_method'];
+    if (rawAlready is Map && rawAlready.isNotEmpty) {
+      rawAlready.forEach((k, v) {
+        final key = normalizePaymentMethodName(k.toString()).toLowerCase();
+        final amt = round2(AppConstants.parseDouble(v));
+        if (amt > 0) map[key] = round2((map[key] ?? 0.0) + amt);
+      });
+      return map;
+    }
+
+    final rawDestTotals = order['refund_destination_totals'];
+    if (rawDestTotals is List && rawDestTotals.isNotEmpty) {
+      for (final item in rawDestTotals) {
+        if (item is! Map) continue;
+        final key = normalizePaymentMethodName(
+                item['refund_method']?.toString() ?? item['method']?.toString())
+            .toLowerCase();
+        final amt = round2(AppConstants.parseDouble(item['amount']));
+        if (amt > 0) map[key] = round2((map[key] ?? 0.0) + amt);
+      }
+      if (map.isNotEmpty) return map;
+    }
+
+    final prevRefunds =
+        order['previous_refunds'] as List? ?? order['refunds'] as List? ?? const [];
+    for (final r in prevRefunds) {
+      if (r is! Map) continue;
+      if ((r['refund_status']?.toString() ?? 'Completed') == 'Cancelled') continue;
+      dynamic bk = r['refund_breakdown'];
+      if (bk is String && bk.trim().isNotEmpty) {
+        try {
+          bk = jsonDecode(bk);
+        } catch (_) {
+          bk = null;
+        }
+      }
+      if (bk is Map && bk['destinations'] is List && (bk['destinations'] as List).isNotEmpty) {
+        for (final d in bk['destinations'] as List) {
+          if (d is! Map) continue;
+          final key = normalizePaymentMethodName(
+                  d['refund_method']?.toString() ?? d['method']?.toString())
+              .toLowerCase();
+          final amt = round2(AppConstants.parseDouble(d['amount']));
+          if (amt > 0) map[key] = round2((map[key] ?? 0.0) + amt);
+        }
+      } else {
+        final legacyDest = mapSourceMethodToRefundMethod(
+            r['refund_payment_method']?.toString() ?? 'Cash');
+        final key = legacyDest.toLowerCase();
+        final amt = round2(AppConstants.parseDouble(r['refund_total_amount']));
+        if (amt > 0) map[key] = round2((map[key] ?? 0.0) + amt);
+      }
+    }
+    return map;
+  }
+
+  /// Computes live proportional refund destination allocations mirroring backend `refundPaymentAllocator.js`.
+  static RefundDestinationPlan allocateRefundDestinations({
+    required Map<String, dynamic> order,
+    required double currentRefundTotal,
+    required bool isAllRefunded,
+    String? selectedStandardMethod,
+  }) {
+    final origLines = extractOriginalPaymentLines(order);
+    final destMap = <String, Map<String, dynamic>>{};
+    final destOrder = <Map<String, dynamic>>[];
+
+    for (final l in origLines) {
+      final src = normalizePaymentMethodName(l['payment_method']?.toString());
+      final dest = mapSourceMethodToRefundMethod(src);
+      final key = dest.toLowerCase();
+      final amt = round2(AppConstants.parseDouble(l['amount']));
+      if (!destMap.containsKey(key)) {
+        final entry = <String, dynamic>{
+          'refund_method': dest,
+          'original_amount': 0.0,
+          'sources': <String>[],
+        };
+        destMap[key] = entry;
+        destOrder.add(entry);
+      }
+      final bucket = destMap[key]!;
+      bucket['original_amount'] = round2((bucket['original_amount'] as double) + amt);
+      final sources = bucket['sources'] as List<String>;
+      if (!sources.contains(src)) sources.add(src);
+    }
+
+    final hasLoyalty = origLines.any((l) {
+      final m = l['payment_method']?.toString();
+      return isCreditsPaymentMethod(m) || isPointsPaymentMethod(m);
+    });
+    final allToCredits = destOrder.length == 1 &&
+        (destOrder.first['refund_method'] as String).toLowerCase() == 'credits';
+
+    final String mode;
+    if (hasLoyalty && allToCredits) {
+      mode = 'credits_only';
+    } else if (destOrder.length > 1) {
+      mode = 'forced_split';
+    } else {
+      mode = 'standard';
+    }
+
+    final origTotalPaid = round2(
+      destOrder.fold<double>(0.0, (s, d) => s + (d['original_amount'] as double)),
+    );
+    final priorMap = extractPriorRefundsByMethod(order);
+    final priorTotalRefunded = round2(
+      AppConstants.parseDouble(order['total_refunded_amount']) > 0
+          ? AppConstants.parseDouble(order['total_refunded_amount'])
+          : priorMap.values.fold<double>(0.0, (s, v) => s + v),
+    );
+    final refundAmt = round2(currentRefundTotal.clamp(0.0, double.infinity));
+
+    final preview = <RefundPaymentDestinationAllocation>[];
+
+    if (mode == 'standard') {
+      final chosen = normalizePaymentMethodName(
+        (selectedStandardMethod != null && selectedStandardMethod.trim().isNotEmpty)
+            ? selectedStandardMethod
+            : (destOrder.isNotEmpty ? destOrder.first['refund_method'] as String : 'Cash'),
+      );
+      final src = origLines.isNotEmpty
+          ? (origLines.first['payment_method']?.toString() ?? chosen)
+          : chosen;
+      preview.add(
+        RefundPaymentDestinationAllocation(
+          refundMethod: chosen,
+          sourcePaymentMethod: src,
+          originalAmount: origTotalPaid,
+          alreadyRefunded: priorTotalRefunded,
+          amount: refundAmt,
+        ),
+      );
+    } else if (mode == 'credits_only') {
+      final d = destOrder.isNotEmpty
+          ? destOrder.first
+          : <String, dynamic>{
+              'refund_method': 'Credits',
+              'original_amount': origTotalPaid,
+              'sources': <String>['Credits'],
+            };
+      preview.add(
+        RefundPaymentDestinationAllocation(
+          refundMethod: 'Credits',
+          sourcePaymentMethod: (d['sources'] as List<String>).join(' + '),
+          originalAmount: d['original_amount'] as double,
+          alreadyRefunded: round2(priorMap['credits'] ?? 0.0),
+          amount: refundAmt,
+        ),
+      );
+    } else {
+      final cumAfter = round2(priorTotalRefunded + refundAmt);
+      final amounts = <double>[];
+      final remCaps = <double>[];
+      final priors = <double>[];
+
+      for (final d in destOrder) {
+        final key = (d['refund_method'] as String).toLowerCase();
+        final origAmt = d['original_amount'] as double;
+        final prior = round2(priorMap[key] ?? 0.0);
+        final remCap = round2((origAmt - prior).clamp(0.0, double.infinity));
+        final ratio = origTotalPaid > 0 ? origAmt / origTotalPaid : 0.0;
+        final targetCum = isAllRefunded ? origAmt : round2(cumAfter * ratio);
+        final curr = round2((targetCum - prior).clamp(0.0, remCap));
+        priors.add(prior);
+        remCaps.add(remCap);
+        amounts.add(curr);
+      }
+
+      var delta = round2(
+        refundAmt - amounts.fold<double>(0.0, (s, v) => round2(s + v)),
+      );
+      for (var i = amounts.length - 1; i >= 0 && delta.abs() > 0.0001; i--) {
+        if (delta > 0) {
+          final room = round2((remCaps[i] - amounts[i]).clamp(0.0, double.infinity));
+          final add = delta < room ? delta : room;
+          if (add > 0) {
+            amounts[i] = round2(amounts[i] + add);
+            delta = round2(delta - add);
+          }
+        } else {
+          final sub = delta.abs() < amounts[i] ? delta.abs() : amounts[i];
+          if (sub > 0) {
+            amounts[i] = round2(amounts[i] - sub);
+            delta = round2(delta + sub);
+          }
+        }
+      }
+      if (delta > 0.0001 && amounts.isNotEmpty) {
+        final idx = destOrder.indexWhere(
+          (d) => !isCreditsPaymentMethod(d['refund_method'] as String),
+        );
+        final targetIdx = idx >= 0 ? idx : amounts.length - 1;
+        amounts[targetIdx] = round2(amounts[targetIdx] + delta);
+      }
+
+      for (var i = 0; i < destOrder.length; i++) {
+        final d = destOrder[i];
+        preview.add(
+          RefundPaymentDestinationAllocation(
+            refundMethod: d['refund_method'] as String,
+            sourcePaymentMethod: (d['sources'] as List<String>).join(' + '),
+            originalAmount: d['original_amount'] as double,
+            alreadyRefunded: priors[i],
+            amount: amounts[i],
+          ),
+        );
+      }
+    }
+
+    final active = preview.where((a) => a.amount > 0).toList();
+    final creditsRestored = round2(
+      preview
+          .where((a) => isCreditsPaymentMethod(a.refundMethod))
+          .fold<double>(0.0, (s, a) => s + a.amount),
+    );
+    final cashAmt = round2(
+      preview
+          .where((a) => isCashPaymentMethod(a.refundMethod))
+          .fold<double>(0.0, (s, a) => s + a.amount),
+    );
+
+    final String summaryMethod;
+    if (mode == 'credits_only') {
+      summaryMethod = 'Credits';
+    } else if (mode == 'standard') {
+      summaryMethod = preview.isNotEmpty ? preview.first.refundMethod : 'Cash';
+    } else {
+      summaryMethod =
+          active.length == 1 ? active.first.refundMethod : 'Split';
+    }
+
+    return RefundDestinationPlan(
+      mode: mode,
+      allocations: active,
+      previewDestinations: preview,
+      summaryPaymentMethod: summaryMethod,
+      creditsRestored: creditsRestored,
+      cashRefundAmount: cashAmt,
+    );
+  }
+
+  /// Parses aggregated refunded amounts grouped by destination method for receipts & order summaries.
+  static List<Map<String, dynamic>> parseRefundDestinationTotals(
+      Map<String, dynamic> rawOrder) {
+    final map = <String, Map<String, dynamic>>{};
+    final ordered = <Map<String, dynamic>>[];
+
+    void addEntry(String? method, double amt) {
+      final cleanAmt = round2(amt);
+      if (cleanAmt <= 0) return;
+      final cleanName = normalizePaymentMethodName(method);
+      final key = cleanName.toLowerCase();
+      if (!map.containsKey(key)) {
+        final e = <String, dynamic>{'refund_method': cleanName, 'amount': 0.0};
+        map[key] = e;
+        ordered.add(e);
+      }
+      map[key]!['amount'] = round2((map[key]!['amount'] as double) + cleanAmt);
+    }
+
+    final rawTotals = rawOrder['refund_destination_totals'] ??
+        rawOrder['refund_destinations'];
+    if (rawTotals is List && rawTotals.isNotEmpty) {
+      for (final item in rawTotals) {
+        if (item is! Map) continue;
+        addEntry(
+          item['refund_method']?.toString() ?? item['method']?.toString(),
+          AppConstants.parseDouble(item['amount']),
+        );
+      }
+      if (ordered.isNotEmpty) return ordered;
+    }
+
+    final refundsList = rawOrder['refunds'] as List? ??
+        rawOrder['previous_refunds'] as List? ??
+        const [];
+    if (refundsList.isNotEmpty) {
+      for (final r in refundsList) {
+        if (r is! Map) continue;
+        if ((r['refund_status']?.toString() ?? 'Completed') == 'Cancelled') {
+          continue;
+        }
+        dynamic bk = r['refund_breakdown'];
+        if (bk is String && bk.trim().isNotEmpty) {
+          try {
+            bk = jsonDecode(bk);
+          } catch (_) {
+            bk = null;
+          }
+        }
+        if (bk is Map &&
+            bk['destinations'] is List &&
+            (bk['destinations'] as List).isNotEmpty) {
+          for (final d in bk['destinations'] as List) {
+            if (d is! Map) continue;
+            addEntry(
+              d['refund_method']?.toString() ?? d['method']?.toString(),
+              AppConstants.parseDouble(d['amount']),
+            );
+          }
+        } else {
+          final dest = mapSourceMethodToRefundMethod(
+            r['refund_payment_method']?.toString() ?? 'Cash',
+          );
+          addEntry(dest, AppConstants.parseDouble(r['refund_total_amount']));
+        }
+      }
+      if (ordered.isNotEmpty) return ordered;
+    }
+
+    dynamic ownBk = rawOrder['refund_breakdown'];
+    if (ownBk is String && ownBk.trim().isNotEmpty) {
+      try {
+        ownBk = jsonDecode(ownBk);
+      } catch (_) {
+        ownBk = null;
+      }
+    }
+    if (ownBk is Map &&
+        ownBk['destinations'] is List &&
+        (ownBk['destinations'] as List).isNotEmpty) {
+      for (final d in ownBk['destinations'] as List) {
+        if (d is! Map) continue;
+        addEntry(
+          d['refund_method']?.toString() ?? d['method']?.toString(),
+          AppConstants.parseDouble(d['amount']),
+        );
+      }
+    }
+
+    return ordered;
   }
 }
 

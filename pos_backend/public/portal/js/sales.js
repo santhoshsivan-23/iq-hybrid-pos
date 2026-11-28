@@ -70,6 +70,7 @@
     refundItemsTbody: document.getElementById('refund-items-tbody'),
     refundReasonSelect: document.getElementById('refund-reason-select'),
     refundPaymentMethodSelect: document.getElementById('refund-payment-method-select'),
+    refundAutoMethodBox: document.getElementById('refund-auto-method-box'),
     refundNotesBadge: document.getElementById('refund-notes-badge'),
     refundNotesInput: document.getElementById('refund-notes-input'),
     refundRestockCheck: document.getElementById('refund-restock-check'),
@@ -718,6 +719,16 @@
         var rfReason = rf.refund_reason || 'Customer refund';
         var rfDate = formatDateTime(rf.created_at);
         var rfMethod = rf.refund_payment_method || 'Cash';
+        var rfBk = rf.refund_breakdown;
+        if (typeof rfBk === 'string' && rfBk.trim()) {
+          try { rfBk = JSON.parse(rfBk); } catch (_) { rfBk = null; }
+        }
+        var rfDestStr = '';
+        if (rfBk && Array.isArray(rfBk.destinations) && rfBk.destinations.length > 0) {
+          rfDestStr = rfBk.destinations.filter(function (d) { return (parseFloat(d.amount) || 0) > 0; }).map(function (d) {
+            return escapeHtml(d.refund_method || d.method || 'Cash') + ' Refund: ' + formatMoney(d.amount);
+          }).join(' · ');
+        }
 
         var rfTaxBk = Array.isArray(rf.refund_tax_breakdown) ? rf.refund_tax_breakdown : [];
         var rfTaxStr = rfTaxBk.filter(function (t) { return (parseFloat(t.tax_amount) || 0) > 0; }).map(function (t) {
@@ -732,6 +743,7 @@
               '<span style="color:#b45309;">- ' + formatMoney(rfAmt) + '</span>' +
             '</div>' +
             '<div style="color:var(--text); margin-bottom:2px;">Reason: ' + escapeHtml(rfReason) + '</div>' +
+            (rfDestStr ? '<div style="font-size:11px; font-weight:600; color:#15803d; margin-bottom:3px;">' + rfDestStr + '</div>' : '') +
             (rfTaxStr ? '<div style="font-size:11px; color:#0284c7; margin-bottom:3px;">Tax Refunded: ' + rfTaxStr + '</div>' : '') +
             '<div style="display:flex; justify-content:space-between; font-size:11px; color:var(--text-med);">' +
               '<span>Method: ' + escapeHtml(rfMethod) + '</span>' +
@@ -818,6 +830,193 @@
     } else {
       elements.refundNotesBadge.textContent = 'OPTIONAL';
       elements.refundNotesBadge.className = 'notes-badge badge-opt';
+    }
+  }
+
+  function normalizePortalMethod(m) {
+    var raw = String(m || '').trim();
+    var low = raw.toLowerCase();
+    if (!raw || low === 'cash') return 'Cash';
+    if (low === 'credits' || low === 'credit' || low === 'customer credits' || low === 'credit balance') return 'Credits';
+    if (low === 'points' || low === 'point' || low === 'customer points' || low === 'loyalty points') return 'Points';
+    return raw;
+  }
+
+  function mapPortalSourceToRefundDest(src) {
+    var norm = normalizePortalMethod(src);
+    return (norm === 'Credits' || norm === 'Points') ? 'Credits' : norm;
+  }
+
+  function computePortalRefundPlan(order, currentRefundTotal, isAllRefunded) {
+    var round2 = (window.RefundCalculator && window.RefundCalculator.round2)
+      ? window.RefundCalculator.round2
+      : function (v) { return Math.round(((Number(v) || 0) + Number.EPSILON) * 100) / 100; };
+
+    var origLines = [];
+    var rawLines = (Array.isArray(order.original_payments) && order.original_payments.length > 0)
+      ? order.original_payments
+      : (Array.isArray(order.order_payments) && order.order_payments.length > 0)
+        ? order.order_payments
+        : (Array.isArray(order.split_payments) ? order.split_payments : []);
+
+    rawLines.forEach(function (l) {
+      var amt = round2(parseFloat(l.amount) || 0);
+      if (amt > 0) {
+        origLines.push({
+          payment_method: normalizePortalMethod(l.payment_method || l.method || 'Cash'),
+          amount: amt,
+        });
+      }
+    });
+    if (origLines.length === 0) {
+      var single = normalizePortalMethod(order.payment_method || 'Cash');
+      var payAmt = round2(parseFloat(order.payable_amount) > 0 ? parseFloat(order.payable_amount) : (parseFloat(order.grand_total) || 0));
+      origLines.push({ payment_method: single === 'Split' ? 'Cash' : single, amount: payAmt });
+    }
+
+    var destMap = {};
+    var destOrder = [];
+    origLines.forEach(function (l) {
+      var dest = mapPortalSourceToRefundDest(l.payment_method);
+      var key = dest.toLowerCase();
+      if (!destMap[key]) {
+        destMap[key] = { refund_method: dest, original_amount: 0 };
+        destOrder.push(destMap[key]);
+      }
+      destMap[key].original_amount = round2(destMap[key].original_amount + l.amount);
+    });
+
+    var hasLoyalty = origLines.some(function (l) {
+      return l.payment_method === 'Credits' || l.payment_method === 'Points';
+    });
+    var mode = 'standard';
+    if (hasLoyalty && destOrder.length === 1 && destOrder[0].refund_method === 'Credits') {
+      mode = 'credits_only';
+    } else if (destOrder.length > 1) {
+      mode = 'forced_split';
+    }
+
+    var priorMap = {};
+    if (order.already_refunded_by_method && typeof order.already_refunded_by_method === 'object') {
+      Object.keys(order.already_refunded_by_method).forEach(function (k) {
+        priorMap[normalizePortalMethod(k).toLowerCase()] = round2(parseFloat(order.already_refunded_by_method[k]) || 0);
+      });
+    }
+    var origTotalPaid = round2(destOrder.reduce(function (s, d) { return s + d.original_amount; }, 0));
+    var priorTotal = round2(parseFloat(order.total_refunded_amount) || 0);
+    var refundAmt = round2(Math.max(0, Number(currentRefundTotal) || 0));
+
+    var preview = [];
+    if (mode === 'standard') {
+      preview.push({
+        refund_method: normalizePortalMethod(refundState.selectedPaymentMethod || 'Cash'),
+        original_amount: origTotalPaid,
+        amount: refundAmt,
+      });
+    } else if (mode === 'credits_only') {
+      preview.push({
+        refund_method: 'Credits',
+        original_amount: origTotalPaid,
+        amount: refundAmt,
+      });
+    } else {
+      var cumAfter = round2(priorTotal + refundAmt);
+      var remCaps = [];
+      destOrder.forEach(function (d) {
+        var prior = round2(priorMap[d.refund_method.toLowerCase()] || 0);
+        var remCap = round2(Math.max(0, d.original_amount - prior));
+        var ratio = origTotalPaid > 0 ? (d.original_amount / origTotalPaid) : 0;
+        var targetCum = isAllRefunded ? d.original_amount : round2(cumAfter * ratio);
+        var curr = Math.min(Math.max(round2(targetCum - prior), 0), remCap);
+        remCaps.push(remCap);
+        preview.push({
+          refund_method: d.refund_method,
+          original_amount: d.original_amount,
+          amount: curr,
+        });
+      });
+
+      var sumAmt = round2(preview.reduce(function (s, p) { return s + p.amount; }, 0));
+      var delta = round2(refundAmt - sumAmt);
+      for (var i = preview.length - 1; i >= 0 && Math.abs(delta) > 0.0001; i--) {
+        if (delta > 0) {
+          var room = round2(Math.max(0, remCaps[i] - preview[i].amount));
+          var add = Math.min(delta, room);
+          if (add > 0) {
+            preview[i].amount = round2(preview[i].amount + add);
+            delta = round2(delta - add);
+          }
+        } else {
+          var sub = Math.min(Math.abs(delta), preview[i].amount);
+          if (sub > 0) {
+            preview[i].amount = round2(preview[i].amount - sub);
+            delta = round2(delta + sub);
+          }
+        }
+      }
+      if (delta > 0.0001 && preview.length > 0) {
+        var idx = preview.findIndex(function (p) { return p.refund_method !== 'Credits'; });
+        var target = idx >= 0 ? idx : (preview.length - 1);
+        preview[target].amount = round2(preview[target].amount + delta);
+      }
+    }
+
+    var active = preview.filter(function (p) { return p.amount > 0; });
+    var creditsRestored = round2(preview.filter(function (p) { return p.refund_method === 'Credits'; }).reduce(function (s, p) { return s + p.amount; }, 0));
+    var cashAmt = round2(preview.filter(function (p) { return p.refund_method === 'Cash'; }).reduce(function (s, p) { return s + p.amount; }, 0));
+    var summaryMethod = mode === 'credits_only'
+      ? 'Credits'
+      : (mode === 'standard'
+          ? (preview[0] ? preview[0].refund_method : 'Cash')
+          : (active.length === 1 ? active[0].refund_method : 'Split'));
+
+    return {
+      mode: mode,
+      preview: preview,
+      active: active,
+      creditsRestored: creditsRestored,
+      cashAmount: cashAmt,
+      summaryMethod: summaryMethod,
+    };
+  }
+
+  function renderRefundPaymentMethodSection(plan, netRefund) {
+    if (!elements.refundPaymentMethodSelect || !elements.refundAutoMethodBox) return;
+    if (!plan || plan.mode === 'standard') {
+      elements.refundPaymentMethodSelect.style.display = '';
+      elements.refundAutoMethodBox.style.display = 'none';
+      elements.refundAutoMethodBox.innerHTML = '';
+      return;
+    }
+
+    elements.refundPaymentMethodSelect.style.display = 'none';
+    elements.refundAutoMethodBox.style.display = 'block';
+    refundState.selectedPaymentMethod = plan.summaryMethod;
+
+    if (plan.mode === 'credits_only') {
+      elements.refundAutoMethodBox.innerHTML =
+        '<div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:9px 12px;">' +
+          '<div style="display:flex; justify-content:space-between; align-items:center; font-weight:700; font-size:13px; color:#15803d;">' +
+            '<span>💳 Credits Refund</span>' +
+            '<span>' + formatMoney(netRefund) + '</span>' +
+          '</div>' +
+          '<div style="font-size:11px; color:#166534; margin-top:3px;">Returned directly to customer Credits balance (Points are not restored).</div>' +
+        '</div>';
+    } else {
+      var rowsHtml = plan.preview.map(function (d) {
+        var color = d.refund_method === 'Credits' ? '#15803d' : 'var(--text)';
+        return (
+          '<div style="display:flex; justify-content:space-between; font-size:12px; padding:2px 0;">' +
+            '<span style="font-weight:600; color:var(--text);">' + escapeHtml(d.refund_method) + ' Refund (Paid ' + formatMoney(d.original_amount) + ')</span>' +
+            '<span style="font-weight:800; color:' + color + ';">' + formatMoney(d.amount) + '</span>' +
+          '</div>'
+        );
+      }).join('');
+      elements.refundAutoMethodBox.innerHTML =
+        '<div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:9px 12px;">' +
+          rowsHtml +
+          '<div style="font-size:10.5px; color:#64748b; margin-top:4px;">Proportional split from original payment breakdown (Points → Credits).</div>' +
+        '</div>';
     }
   }
 
@@ -1064,8 +1263,11 @@
 
     elements.refundSummaryCard.innerHTML = html;
 
-    // Update Submit Button
+    // Update Submit Button & Payment Method Preview
     var netRefund = red.finalTotal;
+    var plan = computePortalRefundPlan(refundState.order, netRefund, allRefunded);
+    refundState.currentPlan = plan;
+    renderRefundPaymentMethodSection(plan, netRefund);
     elements.btnSubmitRefund.textContent = 'Process Refund (' + formatMoney(netRefund) + ')';
     elements.btnSubmitRefund.disabled = (totalUnits <= 0);
   }
@@ -1181,7 +1383,11 @@
       return;
     }
 
-    if (!refundState.selectedPaymentMethod) {
+    var plan = computePortalRefundPlan(refundState.order, red.finalTotal, allRefunded);
+    refundState.currentPlan = plan;
+    var effectiveMethod = plan.mode === 'standard' ? refundState.selectedPaymentMethod : plan.summaryMethod;
+
+    if (!effectiveMethod) {
       alert('Please select a return payment method.');
       return;
     }
@@ -1211,7 +1417,21 @@
       }
     });
 
-    var isCash = (String(refundState.selectedPaymentMethod || '').trim().toLowerCase() === 'cash');
+    var isCash = plan.mode === 'standard'
+      ? (String(refundState.selectedPaymentMethod || '').trim().toLowerCase() === 'cash')
+      : (plan.cashAmount > 0);
+    var methodBadgeLabel = plan.mode === 'credits_only'
+      ? 'Credits Refund'
+      : (plan.mode === 'forced_split' ? 'Proportional Split' : refundState.selectedPaymentMethod);
+    var splitMethodRowsHtml = (plan.mode !== 'standard')
+      ? ('<div style="background:#fff; border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px; margin-bottom:10px;">' +
+          plan.preview.filter(function (d) { return d.amount > 0 || plan.mode === 'credits_only'; }).map(function (d) {
+            return '<div style="display:flex; justify-content:space-between; font-size:12px; padding:2px 0;"><span>' +
+              escapeHtml(d.refund_method) + ' Refund</span><strong style="color:' +
+              (d.refund_method === 'Credits' ? '#15803d' : 'var(--text)') + ';">' + formatMoney(d.amount) + '</strong></div>';
+          }).join('') +
+        '</div>')
+      : '';
 
     var bodyHtml =
       // 1. Highlight Amount Box
@@ -1228,9 +1448,10 @@
         '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">' +
           '<span style="font-size:12.5px; font-weight:600; color:var(--text-med);">Return Method</span>' +
           '<span class="badge" style="background:#ecfdf5; color:#065f46; border:1px solid #a7f3d0; font-weight:700;">' +
-            '💳 ' + escapeHtml(refundState.selectedPaymentMethod) +
+            '💳 ' + escapeHtml(methodBadgeLabel) +
           '</span>' +
         '</div>' +
+        splitMethodRowsHtml +
         '<div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:10px;">' +
           '<span style="font-size:12.5px; font-weight:600; color:var(--text-med);">Refund Reason</span>' +
           '<span style="font-size:12.5px; font-weight:700; color:var(--text); text-align:right;">' +
@@ -1283,11 +1504,17 @@
         ) : '') +
       '</div>' +
 
-      // Cash drawer Notice
+      // Cash drawer / Credits Notice
+      (plan.creditsRestored > 0 ? (
+        '<div class="confirm-cash-notice" style="background:#f0fdf4; border-color:#bbf7d0; color:#15803d;">' +
+          '<span style="font-size:16px;">💳</span>' +
+          '<span>' + formatMoney(plan.creditsRestored) + ' will be added back to the customer\'s Credits balance (Points are not restored).</span>' +
+        '</div>'
+      ) : '') +
       (isCash ? (
         '<div class="confirm-cash-notice">' +
           '<span style="font-size:16px;">💵</span>' +
-          '<span>This cash refund will be recorded as a cash refund for this order.</span>' +
+          '<span>Cash refund (' + formatMoney(plan.mode === 'standard' ? red.finalTotal : plan.cashAmount) + ') will be recorded as a cash refund for this order.</span>' +
         '</div>'
       ) : '');
 
@@ -1320,10 +1547,11 @@
     elements.btnExecuteRefund.disabled = true;
     elements.btnExecuteRefund.innerHTML = '<span>⏳</span> Processing…';
 
+    var submitPlan = refundState.currentPlan || computePortalRefundPlan(refundState.order, getSelectedRefundSubtotal(), isFinishingAllItems());
     var payload = {
       refund_type: refundState.refundMode,
       refund_reason: refundState.selectedReason,
-      refund_payment_method: refundState.selectedPaymentMethod,
+      refund_payment_method: submitPlan.mode === 'standard' ? refundState.selectedPaymentMethod : submitPlan.summaryMethod,
       notes: refundState.notes ? refundState.notes.trim() : null,
       items: itemsPayload,
       restock: elements.refundRestockCheck ? elements.refundRestockCheck.checked : true,
