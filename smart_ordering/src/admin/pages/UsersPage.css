@@ -46,69 +46,71 @@
 .usr-stats-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 17px;
-  margin-bottom: 24px;
+  gap: 12px;
+  margin-bottom: 18px;
 }
 
 .usr-stat-card {
-  min-height: 118px;
-  padding: 20px;
+  min-height: 72px;
+  padding: 12px 14px;
   background: #ffffff;
   border: 1px solid #e1e7ef;
-  border-radius: 15px;
+  border-radius: 10px;
   display: flex;
   align-items: center;
-  gap: 18px;
-  box-shadow: 0 2px 8px rgba(20, 40, 70, 0.04);
+  gap: 12px;
+  box-shadow: 0 1px 3px rgba(20, 40, 70, 0.04);
 }
 
-.usr-stat-card.green { background: #f0fff5; border-color: #c9f0d7; }
-.usr-stat-card.blue { background: #f1f8ff; border-color: #d0e6ff; }
-.usr-stat-card.orange { background: #fff8f1; border-color: #ffe1c8; }
+.usr-stat-card.green { background: #f2fff7; border-color: #d1f3dd; }
+.usr-stat-card.blue { background: #f2f8ff; border-color: #d4e7ff; }
+.usr-stat-card.orange { background: #fffaf3; border-color: #ffe7c8; }
 
 .usr-stat-icon {
-  width: 60px;
-  height: 60px;
-  border-radius: 50%;
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 27px;
+  font-size: 19px;
   flex-shrink: 0;
 }
 
-.usr-stat-card.green .usr-stat-icon { background: #d8f9e1; color: #18ad3b; }
-.usr-stat-card.blue .usr-stat-icon { background: #dceeff; color: #1684e7; }
-.usr-stat-card.orange .usr-stat-icon { background: #ffead5; color: #ec810c; }
+.usr-stat-card.green .usr-stat-icon { background: #d7f8e5; color: #159b3d; }
+.usr-stat-card.blue .usr-stat-icon { background: #dceeff; color: #1688ec; }
+.usr-stat-card.orange .usr-stat-icon { background: #ffead0; color: #ef9000; }
 
 .usr-stat-card p {
-  font-size: 12.5px;
+  font-size: 11px;
   color: #64748b;
   font-weight: 600;
-  margin: 0 0 8px 0;
+  margin: 0 0 2px 0;
   text-transform: uppercase;
+  letter-spacing: 0.3px;
 }
 
 .usr-stat-card h2 {
-  font-size: 28px;
+  font-size: 20px;
   font-weight: 700;
   margin: 0;
+  line-height: 1.1;
 }
 
 .usr-main-card {
   background: #ffffff;
   border: 1px solid #e1e7ef;
-  border-radius: 16px;
+  border-radius: 12px;
   overflow: hidden;
-  box-shadow: 0 3px 12px rgba(20, 40, 70, 0.045);
+  box-shadow: 0 1px 4px rgba(20, 40, 70, 0.04);
 }
 
 .usr-card-header {
-  padding: 18px 23px;
+  padding: 12px 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   border-bottom: 1px solid #e9edf3;
   flex-wrap: wrap;
 }
@@ -116,23 +118,24 @@
 .usr-card-title {
   display: flex;
   align-items: center;
-  gap: 13px;
+  gap: 10px;
 }
 
 .usr-card-title-icon {
-  width: 45px;
-  height: 45px;
-  background: #e7f9ec;
-  color: #19a83a;
-  border-radius: 12px;
+  width: 32px;
+  height: 32px;
+  background: #dcfce7;
+  color: #16a34a;
+  border: 1px solid #86efac;
+  border-radius: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 21px;
+  font-size: 16px;
 }
 
 .usr-card-title h2 {
-  font-size: 18.5px;
+  font-size: 15px;
   font-weight: 700;
   color: #15203a;
   margin: 0;
@@ -144,20 +147,21 @@
 
 .usr-search-wrap svg {
   position: absolute;
-  left: 12px;
+  left: 10px;
   top: 50%;
   transform: translateY(-50%);
   color: #71809a;
   pointer-events: none;
+  font-size: 14px;
 }
 
 .usr-search-input {
-  width: 300px;
-  height: 42px;
+  width: 240px;
+  height: 36px;
   border: 1px solid #dce3ee;
-  border-radius: 10px;
-  padding: 0 14px 0 36px;
-  font-size: 13.5px;
+  border-radius: 8px;
+  padding: 0 12px 0 32px;
+  font-size: 12.5px;
   color: #334155;
   outline: none;
   font-family: inherit;
@@ -175,25 +179,25 @@
 }
 
 .usr-table thead {
-  background: #eaf8ee;
+  background: #f8fafc;
 }
 
 .usr-table th {
-  padding: 16px 20px;
+  padding: 10px 14px;
   text-align: left;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
   color: #53637c;
   text-transform: uppercase;
   white-space: nowrap;
-  border-bottom: 1px solid #dfede3;
+  border-bottom: 1px solid #e2e8f0;
 }
 
 .usr-table td {
-  padding: 16px 20px;
+  padding: 10px 14px;
   border-bottom: 1px solid #edf0f5;
   vertical-align: middle;
-  font-size: 13.5px;
+  font-size: 12.5px;
   color: #26344e;
 }
 
@@ -202,13 +206,13 @@
 }
 
 .usr-avatar {
-  width: 44px;
-  height: 44px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 17px;
+  font-size: 13px;
   font-weight: 700;
   flex-shrink: 0;
   text-transform: uppercase;

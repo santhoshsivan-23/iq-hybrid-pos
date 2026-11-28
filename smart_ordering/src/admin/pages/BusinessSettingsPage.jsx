@@ -566,12 +566,14 @@ export default function BusinessSettingsPage({ businessId }) {
   return (
     <div className="bs-page">
       <header className="bs-header">
-        <div className="bs-header-icon">
-          <FiSettings />
-        </div>
-        <div>
-          <h1>Business Settings</h1>
-          <p>Configure tax, payment methods, and Round-Off settings for your business.</p>
+        <div className="bs-header-left">
+          <div className="bs-header-icon">
+            <FiSettings />
+          </div>
+          <div>
+            <h1>Business Settings</h1>
+            <p>Configure tax, payment methods, and Round-Off settings for your business.</p>
+          </div>
         </div>
       </header>
 
@@ -605,6 +607,149 @@ export default function BusinessSettingsPage({ businessId }) {
       {/* TAB 1: TAX CONFIGURATION */}
       {activeTab === 'tax' && (
         <main className="bs-grid">
+          {/* GST & Fallback Config */}
+          <section className="bs-card bs-gst-card">
+            <div className="bs-card-header">
+              <div className="bs-card-title">
+                <div className="bs-section-icon">
+                  <FiRefreshCw />
+                </div>
+                <div>
+                  <h2>Activate GST Tax &amp; Fallback Rate</h2>
+                  <p>Control whether multi-component GST Tax Groups or a single fallback rate applies to bills.</p>
+                </div>
+              </div>
+              <span className={`adm-badge ${activeTaxGroupId ? 'adm-badge-green' : 'adm-badge-amber'}`}>
+                <span className="adm-status-dot" />
+                {activeTaxGroupId ? 'Tax Group Active' : 'Fallback Rate Active'}
+              </span>
+            </div>
+
+            <form className="bs-gst-content" onSubmit={handleSaveTaxConfig}>
+              {(() => {
+                const selectedGroup = taxGroupsList.find((g) => Number(g.id) === Number(activeTaxGroupId)) || null;
+                return (
+                  <>
+                    <div className={`bs-gst-status-banner ${selectedGroup ? 'group-mode' : 'fallback-mode'}`}>
+                      <div className="bs-gst-status-icon">
+                        {selectedGroup ? <FiLayers /> : <FiPercent />}
+                      </div>
+                      <div style={{ flex: 1, minWidth: 200 }}>
+                        <div className="bs-gst-status-heading">
+                          {selectedGroup
+                            ? `Active Tax Rule: ${selectedGroup.name} (${fmtPct(selectedGroup.total_percentage)}%)`
+                            : `Fallback Tax Rule Active: ${fmtPct(fallbackTax || 0)}% Single Rate`}
+                        </div>
+                        <div className="bs-gst-status-sub">
+                          {selectedGroup
+                            ? 'All POS & Smart Ordering carts automatically split taxes using this group unless overridden per product.'
+                            : 'No Tax Group is currently selected. Checkout will apply the single fallback percentage below.'}
+                        </div>
+                      </div>
+                      {selectedGroup?.taxes?.length ? (
+                        <div className="bs-tax-tags">
+                          {selectedGroup.taxes.map((tx) => (
+                            <span key={tx.id} className="bs-tax-tag">
+                              {tx.name} {fmtPct(tx.percentage)}%
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+
+                    <div className="bs-gst-mode-grid">
+                      <div className={`bs-gst-mode-panel ${activeTaxGroupId ? 'selected' : ''}`}>
+                        <div className="bs-gst-panel-top">
+                          <span className="bs-gst-panel-title">
+                            <FiLayers /> 1. Tax Group Activation
+                          </span>
+                          <span className={`adm-badge ${activeTaxGroupId ? 'adm-badge-green' : 'adm-badge-gray'}`}>
+                            <span className="adm-status-dot" />
+                            {activeTaxGroupId ? 'Primary Active' : 'Not Selected'}
+                          </span>
+                        </div>
+                        <div className="adm-field" style={{ marginBottom: 8 }}>
+                          <label className="adm-label" htmlFor="bs-active-tg">
+                            Active Tax Group for All Products
+                          </label>
+                          <select
+                            id="bs-active-tg"
+                            className="adm-select"
+                            value={activeTaxGroupId ? String(activeTaxGroupId) : ''}
+                            onChange={(e) => setActiveTaxGroupId(e.target.value ? Number(e.target.value) : null)}
+                          >
+                            <option value="">-- Use Default Single Tax Rate (No Group) --</option>
+                            {taxGroupsList
+                              .filter((g) => g.status !== 'Inactive' || Number(g.id) === Number(activeTaxGroupId))
+                              .map((g) => (
+                                <option key={g.id} value={g.id}>
+                                  {g.name} ({Number(g.total_percentage || 0).toFixed(2)}% · {(g.taxes || []).length} tax
+                                  {(g.taxes || []).length === 1 ? '' : 'es'})
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+                        <span className="adm-hint">
+                          Choose a Tax Group (e.g. CGST + SGST) or switch back to single fallback mode anytime.
+                        </span>
+                      </div>
+
+                      <div className={`bs-gst-mode-panel ${!activeTaxGroupId ? 'selected-amber' : ''}`}>
+                        <div className="bs-gst-panel-top">
+                          <span className="bs-gst-panel-title">
+                            <FiPercent /> 2. Default / Fallback Rate
+                          </span>
+                          <span className={`adm-badge ${!activeTaxGroupId ? 'adm-badge-amber' : 'adm-badge-gray'}`}>
+                            <span className="adm-status-dot" />
+                            {!activeTaxGroupId ? 'Live Fallback' : 'Standby'}
+                          </span>
+                        </div>
+                        <div className="adm-field" style={{ marginBottom: 8 }}>
+                          <label className="adm-label" htmlFor="bs-fallback-rate">
+                            Fallback Single Tax Rate (%) *
+                          </label>
+                          <div className="bs-input-suffix-wrap" style={{ maxWidth: '100%' }}>
+                            <input
+                              id="bs-fallback-rate"
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              max="100"
+                              className="adm-input"
+                              value={fallbackTax}
+                              onChange={(e) => setFallbackTax(e.target.value)}
+                              required
+                            />
+                            <span className="bs-input-suffix">%</span>
+                          </div>
+                        </div>
+                        <div className="bs-gst-quick-rates">
+                          {['0', '5', '12', '18', '28'].map((rate) => (
+                            <button
+                              key={rate}
+                              type="button"
+                              className={`bs-gst-rate-pill ${Number(fallbackTax) === Number(rate) ? 'active' : ''}`}
+                              onClick={() => setFallbackTax(rate)}
+                            >
+                              {rate}%
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 18 }}>
+                      <button type="submit" className="adm-btn adm-btn-primary" disabled={savingTaxCfg}>
+                        <FiCheckCircle />
+                        <span>{savingTaxCfg ? 'Saving…' : 'Save Tax Configuration'}</span>
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
+            </form>
+          </section>
+
           {/* Individual Taxes */}
           <section className="bs-card">
             <div className="bs-card-header">
@@ -794,149 +939,6 @@ export default function BusinessSettingsPage({ businessId }) {
                 </tbody>
               </table>
             </div>
-          </section>
-
-          {/* GST & Fallback Config */}
-          <section className="bs-card bs-gst-card">
-            <div className="bs-card-header">
-              <div className="bs-card-title">
-                <div className="bs-section-icon">
-                  <FiRefreshCw />
-                </div>
-                <div>
-                  <h2>Activate GST Tax &amp; Fallback Rate</h2>
-                  <p>Control whether multi-component GST Tax Groups or a single fallback rate applies to bills.</p>
-                </div>
-              </div>
-              <span className={`adm-badge ${activeTaxGroupId ? 'adm-badge-green' : 'adm-badge-amber'}`}>
-                <span className="adm-status-dot" />
-                {activeTaxGroupId ? 'Tax Group Active' : 'Fallback Rate Active'}
-              </span>
-            </div>
-
-            <form className="bs-gst-content" onSubmit={handleSaveTaxConfig}>
-              {(() => {
-                const selectedGroup = taxGroupsList.find((g) => Number(g.id) === Number(activeTaxGroupId)) || null;
-                return (
-                  <>
-                    <div className={`bs-gst-status-banner ${selectedGroup ? 'group-mode' : 'fallback-mode'}`}>
-                      <div className="bs-gst-status-icon">
-                        {selectedGroup ? <FiLayers /> : <FiPercent />}
-                      </div>
-                      <div style={{ flex: 1, minWidth: 200 }}>
-                        <div className="bs-gst-status-heading">
-                          {selectedGroup
-                            ? `Active Tax Rule: ${selectedGroup.name} (${fmtPct(selectedGroup.total_percentage)}%)`
-                            : `Fallback Tax Rule Active: ${fmtPct(fallbackTax || 0)}% Single Rate`}
-                        </div>
-                        <div className="bs-gst-status-sub">
-                          {selectedGroup
-                            ? 'All POS & Smart Ordering carts automatically split taxes using this group unless overridden per product.'
-                            : 'No Tax Group is currently selected. Checkout will apply the single fallback percentage below.'}
-                        </div>
-                      </div>
-                      {selectedGroup?.taxes?.length ? (
-                        <div className="bs-tax-tags">
-                          {selectedGroup.taxes.map((tx) => (
-                            <span key={tx.id} className="bs-tax-tag">
-                              {tx.name} {fmtPct(tx.percentage)}%
-                            </span>
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
-
-                    <div className="bs-gst-mode-grid">
-                      <div className={`bs-gst-mode-panel ${activeTaxGroupId ? 'selected' : ''}`}>
-                        <div className="bs-gst-panel-top">
-                          <span className="bs-gst-panel-title">
-                            <FiLayers /> 1. Tax Group Activation
-                          </span>
-                          <span className={`adm-badge ${activeTaxGroupId ? 'adm-badge-green' : 'adm-badge-gray'}`}>
-                            <span className="adm-status-dot" />
-                            {activeTaxGroupId ? 'Primary Active' : 'Not Selected'}
-                          </span>
-                        </div>
-                        <div className="adm-field" style={{ marginBottom: 8 }}>
-                          <label className="adm-label" htmlFor="bs-active-tg">
-                            Active Tax Group for All Products
-                          </label>
-                          <select
-                            id="bs-active-tg"
-                            className="adm-select"
-                            value={activeTaxGroupId ? String(activeTaxGroupId) : ''}
-                            onChange={(e) => setActiveTaxGroupId(e.target.value ? Number(e.target.value) : null)}
-                          >
-                            <option value="">-- Use Default Single Tax Rate (No Group) --</option>
-                            {taxGroupsList
-                              .filter((g) => g.status !== 'Inactive' || Number(g.id) === Number(activeTaxGroupId))
-                              .map((g) => (
-                                <option key={g.id} value={g.id}>
-                                  {g.name} ({Number(g.total_percentage || 0).toFixed(2)}% · {(g.taxes || []).length} tax
-                                  {(g.taxes || []).length === 1 ? '' : 'es'})
-                                </option>
-                              ))}
-                          </select>
-                        </div>
-                        <span className="adm-hint">
-                          Choose a Tax Group (e.g. CGST + SGST) or switch back to single fallback mode anytime.
-                        </span>
-                      </div>
-
-                      <div className={`bs-gst-mode-panel ${!activeTaxGroupId ? 'selected-amber' : ''}`}>
-                        <div className="bs-gst-panel-top">
-                          <span className="bs-gst-panel-title">
-                            <FiPercent /> 2. Default / Fallback Rate
-                          </span>
-                          <span className={`adm-badge ${!activeTaxGroupId ? 'adm-badge-amber' : 'adm-badge-gray'}`}>
-                            <span className="adm-status-dot" />
-                            {!activeTaxGroupId ? 'Live Fallback' : 'Standby'}
-                          </span>
-                        </div>
-                        <div className="adm-field" style={{ marginBottom: 8 }}>
-                          <label className="adm-label" htmlFor="bs-fallback-rate">
-                            Fallback Single Tax Rate (%) *
-                          </label>
-                          <div className="bs-input-suffix-wrap" style={{ maxWidth: '100%' }}>
-                            <input
-                              id="bs-fallback-rate"
-                              type="number"
-                              step="0.01"
-                              min="0"
-                              max="100"
-                              className="adm-input"
-                              value={fallbackTax}
-                              onChange={(e) => setFallbackTax(e.target.value)}
-                              required
-                            />
-                            <span className="bs-input-suffix">%</span>
-                          </div>
-                        </div>
-                        <div className="bs-gst-quick-rates">
-                          {['0', '5', '12', '18', '28'].map((rate) => (
-                            <button
-                              key={rate}
-                              type="button"
-                              className={`bs-gst-rate-pill ${Number(fallbackTax) === Number(rate) ? 'active' : ''}`}
-                              onClick={() => setFallbackTax(rate)}
-                            >
-                              {rate}%
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 18 }}>
-                      <button type="submit" className="adm-btn adm-btn-primary" disabled={savingTaxCfg}>
-                        <FiCheckCircle />
-                        <span>{savingTaxCfg ? 'Saving…' : 'Save Tax Configuration'}</span>
-                      </button>
-                    </div>
-                  </>
-                );
-              })()}
-            </form>
           </section>
         </main>
       )}

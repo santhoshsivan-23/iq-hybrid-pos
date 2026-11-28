@@ -4,13 +4,20 @@ import {
   FiBarChart2,
   FiBox,
   FiBriefcase,
+  FiCalendar,
   FiCheck,
+  FiCheckCircle,
+  FiClock,
   FiGrid,
+  FiHash,
   FiLayers,
   FiMail,
+  FiPhone,
   FiPrinter,
   FiSave,
   FiSmartphone,
+  FiTag,
+  FiUser,
   FiZap,
 } from 'react-icons/fi';
 import { MdQrCodeScanner } from 'react-icons/md';
@@ -171,39 +178,60 @@ export default function BusinessDetailsPage() {
         <div className="bd-info-body">
           <div className="bd-info-grid">
             <div className="bd-info-item">
-              <div className="bd-info-label">Business ID</div>
+              <div className="bd-info-label">
+                <FiHash />
+                <span>Business ID</span>
+              </div>
               <div className="bd-info-value">
                 <span className="bd-id-badge">{business?.business_id || '—'}</span>
               </div>
             </div>
 
             <div className="bd-info-item">
-              <div className="bd-info-label">Company Name</div>
+              <div className="bd-info-label">
+                <FiBriefcase />
+                <span>Company Name</span>
+              </div>
               <div className="bd-info-value">{business?.company_name || '—'}</div>
             </div>
 
             <div className="bd-info-item">
-              <div className="bd-info-label">Owner / Username</div>
+              <div className="bd-info-label">
+                <FiUser />
+                <span>Owner / Username</span>
+              </div>
               <div className="bd-info-value">{business?.username || '—'}</div>
             </div>
 
             <div className="bd-info-item">
-              <div className="bd-info-label">Email Address</div>
+              <div className="bd-info-label">
+                <FiMail />
+                <span>Email Address</span>
+              </div>
               <div className="bd-info-value">{business?.email || '—'}</div>
             </div>
 
             <div className="bd-info-item">
-              <div className="bd-info-label">Phone Number</div>
+              <div className="bd-info-label">
+                <FiPhone />
+                <span>Phone Number</span>
+              </div>
               <div className="bd-info-value">{business?.phone || '—'}</div>
             </div>
 
             <div className="bd-info-item">
-              <div className="bd-info-label">Business Type</div>
+              <div className="bd-info-label">
+                <FiTag />
+                <span>Business Type</span>
+              </div>
               <div className="bd-info-value">{business?.industry || 'Restaurant'}</div>
             </div>
 
             <div className="bd-info-item">
-              <div className="bd-info-label">Account Status</div>
+              <div className="bd-info-label">
+                <FiCheckCircle />
+                <span>Account Status</span>
+              </div>
               <div className="bd-info-value">
                 <span className={`bd-status-badge ${isStatusActive ? 'bd-status-active' : 'bd-status-disabled'}`}>
                   {isStatusActive ? 'Active' : 'Inactive'}
@@ -212,12 +240,18 @@ export default function BusinessDetailsPage() {
             </div>
 
             <div className="bd-info-item">
-              <div className="bd-info-label">Registration Date</div>
+              <div className="bd-info-label">
+                <FiCalendar />
+                <span>Registration Date</span>
+              </div>
               <div className="bd-info-value">{formatDate(business?.created_at)}</div>
             </div>
 
             <div className="bd-info-item">
-              <div className="bd-info-label">License Expiration Date</div>
+              <div className="bd-info-label">
+                <FiClock />
+                <span>License Expiration Date</span>
+              </div>
               <div className="bd-info-value">
                 <span className="bd-status-badge bd-expiry-badge">{resolvedExp}</span>
               </div>

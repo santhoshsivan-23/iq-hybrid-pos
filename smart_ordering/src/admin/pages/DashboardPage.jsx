@@ -171,14 +171,16 @@ export default function DashboardPage({ user, businessId, onNavigate }) {
   return (
     <div className="dash-page">
       <div className="dash-header">
-        <div className="dash-header-icon">
-          <FiGrid />
-        </div>
-        <div>
-          <h1>Admin Panel</h1>
-          <p>
-            Signed in as {user?.username || 'Admin'} · Business {businessId || user?.business_id || '—'}
-          </p>
+        <div className="dash-header-left">
+          <div className="dash-header-icon">
+            <FiGrid />
+          </div>
+          <div>
+            <h1>Admin Panel</h1>
+            <p>
+              Signed in as {user?.username || 'Admin'} · Business {businessId || user?.business_id || '—'}
+            </p>
+          </div>
         </div>
       </div>
 

@@ -116,6 +116,15 @@
   letter-spacing: 0.35px;
   margin-bottom: 8px;
   font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bd-info-label svg {
+  font-size: 13.5px;
+  color: #16a34a;
+  flex-shrink: 0;
 }
 
 .bd-info-value {

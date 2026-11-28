@@ -597,11 +597,24 @@
 
 /* Unified Table Row Action Buttons */
 .adm-act-group {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  flex-wrap: nowrap;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 6px !important;
+  flex-wrap: nowrap !important;
+  width: 100% !important;
+  margin-left: auto !important;
+  box-sizing: border-box !important;
+}
+
+td:has(> .adm-act-group),
+td:has(.adm-act-group) {
+  text-align: right !important;
+}
+
+table td > .adm-act-group {
+  margin-left: auto !important;
+  justify-content: flex-end !important;
 }
 
 .adm-act-btn {
@@ -1338,4 +1351,158 @@
   .adm-act-group {
     flex-wrap: wrap;
   }
+}
+
+/* ==========================================================================
+   UNIFIED PAGE HEADERS (TITLE, DESCRIPTION & ICON)
+   Dashboard -> Users: Exact same size, clean, light-green bg, green border & green icon
+   ========================================================================== */
+
+.dash-header,
+.sales-page-header,
+.rep-header,
+.an-header,
+.bd-header,
+.bs-header,
+.tbl-header,
+.so-head,
+.cus-header,
+.cpn-header,
+.cat-header,
+.prd-header,
+.prn-header,
+.pg-header,
+.trm-header,
+.usr-header {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 14px !important;
+  margin-bottom: 20px !important;
+  flex-wrap: wrap !important;
+}
+
+.dash-header-left,
+.sales-header-left,
+.rep-header-left,
+.an-header-left,
+.bd-header-left,
+.bs-header-left,
+.tbl-header-left,
+.so-head-left,
+.cus-header-left,
+.cpn-header-left,
+.cat-header-left,
+.prd-header-left,
+.prn-header-left,
+.pg-header-left,
+.trm-header-left,
+.usr-header-left {
+  display: flex !important;
+  align-items: center !important;
+  gap: 12px !important;
+  min-width: 0 !important;
+}
+
+.dash-header-icon,
+.sales-header-icon,
+.rep-header-icon,
+.an-header-icon,
+.bd-header-icon,
+.bs-header-icon,
+.tbl-header-icon,
+.so-head-icon,
+.cus-header-icon,
+.cpn-header-icon,
+.cat-header-icon,
+.prd-header-icon,
+.prn-header-icon,
+.pg-header-icon,
+.trm-header-icon,
+.usr-header-icon {
+  width: 38px !important;
+  height: 38px !important;
+  min-width: 38px !important;
+  max-width: 38px !important;
+  min-height: 38px !important;
+  max-height: 38px !important;
+  border-radius: 9px !important;
+  background: #dcfce7 !important;
+  border: 1px solid #86efac !important;
+  color: #16a34a !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  font-size: 19px !important;
+  flex-shrink: 0 !important;
+  box-shadow: 0 1px 2px rgba(22, 163, 74, 0.08) !important;
+}
+
+.dash-header-icon svg,
+.sales-header-icon svg,
+.rep-header-icon svg,
+.an-header-icon svg,
+.bd-header-icon svg,
+.bs-header-icon svg,
+.tbl-header-icon svg,
+.so-head-icon svg,
+.cus-header-icon svg,
+.cpn-header-icon svg,
+.cat-header-icon svg,
+.prd-header-icon svg,
+.prn-header-icon svg,
+.pg-header-icon svg,
+.trm-header-icon svg,
+.usr-header-icon svg {
+  width: 19px !important;
+  height: 19px !important;
+  font-size: 19px !important;
+  color: #16a34a !important;
+  stroke: currentColor !important;
+}
+
+.dash-header h1,
+.sales-page-header h1,
+.rep-header h1,
+.an-header h1,
+.bd-header h1,
+.bs-header h1,
+.tbl-header h1,
+.so-head h1,
+.cus-header h1,
+.cpn-header h1,
+.cat-header h1,
+.prd-header h1,
+.prn-header h1,
+.pg-header h1,
+.trm-header h1,
+.usr-header h1 {
+  font-size: 18px !important;
+  font-weight: 700 !important;
+  color: #17213b !important;
+  margin: 0 0 3px 0 !important;
+  line-height: 1.25 !important;
+  letter-spacing: -0.2px !important;
+}
+
+.dash-header p,
+.sales-page-header p,
+.rep-header p,
+.an-header p,
+.bd-header p,
+.bs-header p,
+.tbl-header p,
+.so-head p,
+.cus-header p,
+.cpn-header p,
+.cat-header p,
+.prd-header p,
+.prn-header p,
+.pg-header p,
+.trm-header p,
+.usr-header p {
+  font-size: 12.5px !important;
+  color: #64748b !important;
+  margin: 0 !important;
+  line-height: 1.4 !important;
 }

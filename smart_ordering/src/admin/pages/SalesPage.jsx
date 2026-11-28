@@ -325,11 +325,18 @@ export default function SalesPage() {
   return (
     <div className="sales-page">
       <div className="sales-page-header">
-        <h1>Sales Management</h1>
-        <p>
-          Review real-time sales transactions, filter orders by date or status, view detailed receipts,
-          and manage records.
-        </p>
+        <div className="sales-header-left">
+          <div className="sales-header-icon">
+            <FiDollarSign />
+          </div>
+          <div>
+            <h1>Sales Management</h1>
+            <p>
+              Review real-time sales transactions, filter orders by date or status, view detailed receipts,
+              and manage records.
+            </p>
+          </div>
+        </div>
       </div>
 
       {/* 4 Summary Cards */}
@@ -477,7 +484,7 @@ export default function SalesPage() {
                 <th>Coupon / Discount</th>
                 <th>Status</th>
                 <th style={{ textAlign: 'right' }}>Total Amount</th>
-                <th style={{ textAlign: 'center' }}>Actions</th>
+                <th style={{ textAlign: 'right' }}>Actions</th>
               </tr>
             </thead>
             <tbody>

@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   FiFileText,
-  FiSearch,
   FiDownload,
   FiCheckCircle,
   FiClock,
@@ -228,14 +227,16 @@ export default function ReportsPage({ user, businessId }) {
   return (
     <div className="reports-page">
       <header className="rep-header">
-        <div className="rep-header-icon">
-          <FiBarChart2 />
-        </div>
-        <div>
-          <h1>Business Reports</h1>
-          <p>
-            Generate, analyze, and export sales, product, category, and hourly performance reports.
-          </p>
+        <div className="rep-header-left">
+          <div className="rep-header-icon">
+            <FiBarChart2 />
+          </div>
+          <div>
+            <h1>Business Reports</h1>
+            <p>
+              Generate, analyze, and export sales, product, category, and hourly performance reports.
+            </p>
+          </div>
         </div>
       </header>
 
@@ -290,6 +291,9 @@ export default function ReportsPage({ user, businessId }) {
               onChange={(val) => {
                 setPreset('custom');
                 setStartDate(val);
+                if (val && endDate) {
+                  fetchReport(reportType, val, endDate);
+                }
               }}
             />
           </div>
@@ -308,17 +312,12 @@ export default function ReportsPage({ user, businessId }) {
               onChange={(val) => {
                 setPreset('custom');
                 setEndDate(val);
+                if (startDate && val) {
+                  fetchReport(reportType, startDate, val);
+                }
               }}
             />
           </div>
-
-          <button
-            type="button"
-            className="rep-btn rep-btn-primary"
-            onClick={() => fetchReport(reportType, startDate, endDate)}
-          >
-            <FiSearch /> View Report
-          </button>
 
           <div className="rep-download-wrap">
             <button type="button" className="rep-btn rep-btn-download" onClick={handleDownloadPdf}>

@@ -280,7 +280,6 @@ export default function AdminSidebar({
           <div className="brand-logo">IQ</div>
           <div className="brand-info">
             <h2>Admin Panel</h2>
-            <p title={displayCompany}>{displayCompany}</p>
           </div>
           {onToggleCollapse ? (
             <button
