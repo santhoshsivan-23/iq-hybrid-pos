@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   FiClipboard,
   FiCheckCircle,
@@ -62,6 +62,11 @@ function RefundPill({ refundStatus }) {
 
 export default function SalesPage() {
   const { toast, confirm } = useAdminFeedback();
+  const toastRef = useRef(toast);
+
+  useEffect(() => {
+    toastRef.current = toast;
+  }, [toast]);
 
   const [selectedStatus, setSelectedStatus] = useState('All');
   const [startDate, setStartDate] = useState('');
@@ -122,12 +127,12 @@ export default function SalesPage() {
       setTotalPages(pg.totalPages || 1);
       setPage(pg.page || targetPage);
     } catch (err) {
-      toast(err.message || 'Failed to load sales.', 'error');
+      toastRef.current(err.message || 'Failed to load sales.', 'error');
       setOrders([]);
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, []);
 
   useEffect(() => {
     loadStats();

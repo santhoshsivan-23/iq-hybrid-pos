@@ -46,45 +46,49 @@
 /* STATS GRID */
 .tbl-stats-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 18px;
-  margin-bottom: 22px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
 }
 
 .tbl-stat-card {
   background: #ffffff;
   border: 1px solid #dfe5eb;
-  border-radius: 12px;
-  min-height: 90px;
-  padding: 17px 20px;
+  border-radius: 10px;
+  min-height: 72px;
+  padding: 12px 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.03);
+  gap: 12px;
+  box-shadow: 0 1px 3px rgba(20, 40, 70, 0.04);
 }
 
 .tbl-stat-label {
-  font-size: 12px;
+  font-size: 11px;
   text-transform: uppercase;
   color: #64748b;
   font-weight: 700;
-  margin-bottom: 8px;
+  margin-bottom: 2px;
+  letter-spacing: 0.3px;
 }
 
 .tbl-stat-value {
-  font-size: 24px;
+  font-size: 20px;
   font-weight: 700;
   color: #111827;
+  line-height: 1.1;
 }
 
 .tbl-stat-icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 11px;
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 22px;
+  font-size: 19px;
+  flex-shrink: 0;
 }
 
 .tbl-stat-icon.total { background: #e9f8ed; color: #168c3b; }
@@ -494,10 +498,10 @@
   }
 
   .tbl-stat-card {
-    min-height: 70px;
-    padding: 11px 12px;
-    border-radius: 11px;
-    gap: 8px;
+    min-height: 66px;
+    padding: 10px 11px;
+    border-radius: 10px;
+    gap: 9px;
     min-width: 0;
   }
 
@@ -507,16 +511,16 @@
   }
 
   .tbl-stat-label {
-    font-size: 10.5px;
-    margin-bottom: 3px;
+    font-size: 10px;
+    margin-bottom: 2px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .tbl-stat-value {
-    font-size: 19px;
-    line-height: 1.15;
+    font-size: 18px;
+    line-height: 1.1;
   }
 
   .tbl-stat-icon {

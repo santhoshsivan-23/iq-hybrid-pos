@@ -14,7 +14,20 @@ import {
 } from 'react-icons/fi';
 import './AdminShared.css';
 
-const AdminFeedbackContext = createContext(null);
+const AdminFeedbackContext =
+  (typeof globalThis !== 'undefined' && globalThis.__ADMIN_FEEDBACK_CONTEXT__) ||
+  (() => {
+    const ctx = createContext(null);
+    if (typeof globalThis !== 'undefined') {
+      globalThis.__ADMIN_FEEDBACK_CONTEXT__ = ctx;
+    }
+    return ctx;
+  })();
+
+const FALLBACK_FEEDBACK = Object.freeze({
+  toast: () => {},
+  confirm: async () => false,
+});
 
 export function AdminSelect({
   value,
@@ -58,16 +71,16 @@ export function AdminSelect({
     const nextWidth = Math.max(rect.width, 130);
     setCoords((prev) =>
       prev.top === nextTop &&
-      prev.left === nextLeft &&
-      prev.width === nextWidth &&
-      prev.openUp === openUp
+        prev.left === nextLeft &&
+        prev.width === nextWidth &&
+        prev.openUp === openUp
         ? prev
         : {
-            top: nextTop,
-            left: nextLeft,
-            width: nextWidth,
-            openUp,
-          }
+          top: nextTop,
+          left: nextLeft,
+          width: nextWidth,
+          openUp,
+        }
     );
   }, [items.length]);
 
@@ -493,13 +506,7 @@ export function AdminFeedbackProvider({ children }) {
 
 export function useAdminFeedback() {
   const ctx = useContext(AdminFeedbackContext);
-  if (!ctx) {
-    return {
-      toast: () => {},
-      confirm: async () => false,
-    };
-  }
-  return ctx;
+  return ctx || FALLBACK_FEEDBACK;
 }
 
 export function AdminModal({
