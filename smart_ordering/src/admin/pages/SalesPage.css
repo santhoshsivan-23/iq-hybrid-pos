@@ -25,6 +25,9 @@
 
 .sales-stats-container {
   display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 18px;
+  margin-bottom: 22px;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 18px;
@@ -33,11 +36,16 @@
 .sales-stat-card {
   background: #ffffff;
   border: 1px solid #e0e5eb;
+  border-radius: 13px;
+  min-height: 100px;
+  padding: 18px 22px;
   border-radius: 10px;
   min-height: 72px;
   padding: 12px 14px;
   display: flex;
   align-items: center;
+  gap: 16px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
   gap: 12px;
   box-shadow: 0 1px 3px rgba(20, 40, 70, 0.04);
   cursor: pointer;
@@ -53,12 +61,16 @@
 }
 
 .sales-stat-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
   width: 38px;
   height: 38px;
   border-radius: 9px;
   display: flex;
   align-items: center;
   justify-content: center;
+  font-size: 22px;
   font-size: 19px;
   flex-shrink: 0;
 }
@@ -84,8 +96,10 @@
 }
 
 .sales-stat-info p {
+  font-size: 12.5px;
   font-size: 11px;
   color: #64748b;
+  margin-bottom: 5px;
   margin-bottom: 2px;
   text-transform: uppercase;
   font-weight: 600;
@@ -93,6 +107,7 @@
 }
 
 .sales-stat-info h2 {
+  font-size: 25px;
   font-size: 20px;
   font-weight: 700;
   color: #111827;
@@ -924,6 +939,10 @@
   }
 
   .sales-stat-card {
+    min-height: 70px;
+    padding: 11px 12px;
+    gap: 10px;
+    border-radius: 11px;
     min-height: 66px;
     padding: 10px 11px;
     gap: 9px;
@@ -932,9 +951,12 @@
   }
 
   .sales-stat-icon {
+    width: 36px;
+    height: 36px;
     width: 34px;
     height: 34px;
     border-radius: 9px;
+    font-size: 17px;
     font-size: 16px;
   }
 
@@ -944,6 +966,7 @@
   }
 
   .sales-stat-info p {
+    font-size: 10.5px;
     font-size: 10px;
     margin-bottom: 2px;
     white-space: nowrap;
@@ -953,6 +976,7 @@
 
   .sales-stat-info h2 {
     font-size: 18px;
+    line-height: 1.15;
     line-height: 1.1;
   }
 
