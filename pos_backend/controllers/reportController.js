@@ -138,6 +138,8 @@ async function getTodaysReport(req, res) {
     let upiOrderCount = 0;
     let creditsSales = 0;
     let creditsOrderCount = 0;
+    let pointsSales = 0;
+    let pointsOrderCount = 0;
     let otherSales = 0;
     let otherOrderCount = 0;
     const paymentBreakdown = [];
@@ -166,6 +168,9 @@ async function getTodaysReport(req, res) {
       } else if (pm === 'credits' || pm === 'credit' || pm.includes('credit balance')) {
         creditsSales = round2(creditsSales + amt);
         creditsOrderCount += cnt;
+      } else if (pm === 'points' || pm === 'point' || pm.includes('customer point') || pm.includes('loyalty point')) {
+        pointsSales = round2(pointsSales + amt);
+        pointsOrderCount += cnt;
       } else {
         otherSales = round2(otherSales + amt);
         otherOrderCount += cnt;
@@ -212,6 +217,7 @@ async function getTodaysReport(req, res) {
       else if (pm.includes('card')) displayName = rawName.toLowerCase().includes('credit') ? 'Card' : rawName;
       else if (pm === 'upi' || pm === 'gpay' || pm === 'phonepe' || pm === 'paytm') displayName = 'UPI';
       else if (pm === 'credits' || pm === 'credit') displayName = 'Credits';
+      else if (pm === 'points' || pm === 'point') displayName = 'Points';
 
       const amt = round2(row.total_amount);
       const cnt = Number(row.refund_count || 0);
@@ -283,10 +289,10 @@ async function getTodaysReport(req, res) {
     const actualCash = !hasOpenShift && closingCountTx > 0 ? closingCountSum : null;
     const discrepancy = actualCash !== null ? round2(actualCash - expectedCash) : null;
 
-    const grossSales = round2(cashSales + cardSales + upiSales + creditsSales + otherSales);
+    const grossSales = round2(cashSales + cardSales + upiSales + creditsSales + pointsSales + otherSales);
     const netSales = round2(grossSales - totalRefunds);
     const totalOrderCount =
-      cashOrderCount + cardOrderCount + upiOrderCount + creditsOrderCount + otherOrderCount;
+      cashOrderCount + cardOrderCount + upiOrderCount + creditsOrderCount + pointsOrderCount + otherOrderCount;
 
     // 4. Discount, Coupon Breakdown & Total Revenue metrics across all completed orders on targetDate
     const [revenueRows] = await db.execute(
@@ -419,6 +425,10 @@ async function getTodaysReport(req, res) {
         credits_order_count: creditsOrderCount,
         credits: zReportRevenue.credits !== undefined ? zReportRevenue.credits : creditsSales,
         total_credits_sales: creditsSales,
+        points_sales: pointsSales,
+        points_order_count: pointsOrderCount,
+        points: zReportRevenue.points !== undefined ? zReportRevenue.points : pointsSales,
+        total_points_sales: pointsSales,
         other_sales: otherSales,
         other_order_count: otherOrderCount,
         total_order_count: totalOrderCount,
@@ -694,6 +704,15 @@ async function getHourlyReport(req, res) {
              ELSE 0
            END
          ), 0) AS credits,
+         COALESCE(SUM(
+           CASE
+             WHEN EXISTS (SELECT 1 FROM order_payments op WHERE op.order_id = orders.id)
+             THEN (SELECT COALESCE(SUM(op.amount), 0) FROM order_payments op WHERE op.order_id = orders.id AND LOWER(TRIM(op.payment_method)) IN ('points', 'point', 'customer points', 'loyalty points'))
+             WHEN LOWER(TRIM(COALESCE(payment_method, ''))) IN ('points', 'point', 'customer points', 'loyalty points')
+             THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0))
+             ELSE 0
+           END
+         ), 0) AS points,
          COALESCE(SUM(GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0))), 0) AS net_sales
        FROM orders
       WHERE business_id = ?
@@ -711,6 +730,7 @@ async function getHourlyReport(req, res) {
     let totalDiscount = 0;
     let totalCoupon = 0;
     let totalCredits = 0;
+    let totalPoints = 0;
     let totalNet = 0;
 
     const hours = rows.map((r) => {
@@ -724,6 +744,7 @@ async function getHourlyReport(req, res) {
       const discount = round2(r.discount);
       const coupon = round2(r.coupon);
       const credits = round2(r.credits);
+      const points = round2(r.points);
       const netSales = round2(r.net_sales);
 
       totalOrders += orderCount;
@@ -732,6 +753,7 @@ async function getHourlyReport(req, res) {
       totalDiscount = round2(totalDiscount + discount);
       totalCoupon = round2(totalCoupon + coupon);
       totalCredits = round2(totalCredits + credits);
+      totalPoints = round2(totalPoints + points);
       totalNet = round2(totalNet + netSales);
 
       return {
@@ -743,6 +765,7 @@ async function getHourlyReport(req, res) {
         discount,
         coupon,
         credits,
+        points,
         net_sales: netSales,
       };
     });
@@ -762,6 +785,8 @@ async function getHourlyReport(req, res) {
         coupon: totalCoupon,
         credits: totalCredits,
         total_credits: totalCredits,
+        points: totalPoints,
+        total_points: totalPoints,
         net_sales: totalNet,
       },
     });

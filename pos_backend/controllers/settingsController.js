@@ -12,6 +12,13 @@ const {
   getBusinessTaxConfig,
   setBusinessActiveTaxGroup,
 } = require('../utils/taxHelper');
+const {
+  POINTS_VALUE_KEY,
+  POINTS_MIN_ORDER_AMOUNT_KEY,
+  POINTS_REDEEM_AMOUNT_KEY,
+  getBusinessPointsConfig,
+  saveBusinessPointsConfig,
+} = require('../utils/pointsHelper');
 
 // GET /api/settings
 async function getSettings(req, res) {
@@ -35,11 +42,16 @@ async function getSettings(req, res) {
     });
     settingsObj[QR_ORDER_TYPE_KEY] = String(qrOrderType);
 
-    const [bizTaxCfg, taxes, taxGroups] = await Promise.all([
+    const [bizTaxCfg, taxes, taxGroups, pointsCfg] = await Promise.all([
       getBusinessTaxConfig(db, businessId),
       fetchTaxesForBusiness(db, businessId, { activeOnly: true }),
       fetchTaxGroupsForBusiness(db, businessId, { activeOnly: true }),
+      getBusinessPointsConfig(db, businessId),
     ]);
+
+    settingsObj[POINTS_VALUE_KEY] = String(pointsCfg.points_value);
+    settingsObj[POINTS_MIN_ORDER_AMOUNT_KEY] = pointsCfg.points_min_order_amount.toFixed(2);
+    settingsObj[POINTS_REDEEM_AMOUNT_KEY] = pointsCfg.points_redeem_amount.toFixed(2);
 
     return res.status(200).json({
       success: true,
@@ -51,6 +63,10 @@ async function getSettings(req, res) {
       tax_groups: taxGroups,
       order_type: qrOrderType,
       qr_order_type: qrOrderType,
+      points_value: pointsCfg.points_value,
+      points_min_order_amount: pointsCfg.points_min_order_amount,
+      points_redeem_amount: pointsCfg.points_redeem_amount,
+      points_conversion_base: pointsCfg.points_conversion_base,
       settings: settingsObj,
     });
   } catch (error) {
@@ -66,10 +82,44 @@ async function getSettings(req, res) {
 async function updateSetting(req, res) {
   try {
     const businessId = req.businessId;
-    const { setting_key, setting_value, settings } = req.body;
+    const {
+      setting_key,
+      setting_value,
+      settings,
+      points_value,
+      points_min_order_amount,
+      points_redeem_amount,
+    } = req.body;
 
-    if (settings && typeof settings === 'object' && !Array.isArray(settings)) {
-      const keys = Object.keys(settings);
+    // Support direct top-level points config payload alongside `{ settings: {...} }`
+    const mergedSettings =
+      settings && typeof settings === 'object' && !Array.isArray(settings)
+        ? { ...settings }
+        : (!setting_key &&
+            (points_value !== undefined ||
+              points_min_order_amount !== undefined ||
+              points_redeem_amount !== undefined)
+          ? {}
+          : null);
+
+    if (mergedSettings) {
+      if (points_value !== undefined && mergedSettings[POINTS_VALUE_KEY] === undefined) {
+        mergedSettings[POINTS_VALUE_KEY] = points_value;
+      }
+      if (
+        points_min_order_amount !== undefined &&
+        mergedSettings[POINTS_MIN_ORDER_AMOUNT_KEY] === undefined
+      ) {
+        mergedSettings[POINTS_MIN_ORDER_AMOUNT_KEY] = points_min_order_amount;
+      }
+      if (
+        points_redeem_amount !== undefined &&
+        mergedSettings[POINTS_REDEEM_AMOUNT_KEY] === undefined
+      ) {
+        mergedSettings[POINTS_REDEEM_AMOUNT_KEY] = points_redeem_amount;
+      }
+
+      const keys = Object.keys(mergedSettings);
       if (keys.length === 0) {
         return res.status(400).json({
           success: false,
@@ -77,14 +127,40 @@ async function updateSetting(req, res) {
         });
       }
 
+      const pointsPatch = {};
+      let hasPointsPatch = false;
+      const otherKeys = [];
+
       for (const k of keys) {
         const keyTrimmed = String(k).trim();
-        if (keyTrimmed === QR_ORDER_TYPE_KEY) {
-          await saveBusinessQrOrderType(businessId, settings[k]);
-        } else if (keyTrimmed === ACTIVE_TAX_GROUP_KEY) {
-          await setBusinessActiveTaxGroup(db, businessId, settings[k]);
+        if (
+          keyTrimmed === POINTS_VALUE_KEY ||
+          keyTrimmed === POINTS_MIN_ORDER_AMOUNT_KEY ||
+          keyTrimmed === POINTS_REDEEM_AMOUNT_KEY
+        ) {
+          pointsPatch[keyTrimmed] = mergedSettings[k];
+          hasPointsPatch = true;
         } else {
-          const valStr = String(settings[k] !== undefined && settings[k] !== null ? settings[k] : '').trim();
+          otherKeys.push(keyTrimmed);
+        }
+      }
+
+      let savedPointsCfg = null;
+      if (hasPointsPatch) {
+        savedPointsCfg = await saveBusinessPointsConfig(db, businessId, pointsPatch);
+        mergedSettings[POINTS_VALUE_KEY] = String(savedPointsCfg.points_value);
+        mergedSettings[POINTS_MIN_ORDER_AMOUNT_KEY] = savedPointsCfg.points_min_order_amount.toFixed(2);
+        mergedSettings[POINTS_REDEEM_AMOUNT_KEY] = savedPointsCfg.points_redeem_amount.toFixed(2);
+      }
+
+      for (const keyTrimmed of otherKeys) {
+        if (keyTrimmed === QR_ORDER_TYPE_KEY) {
+          await saveBusinessQrOrderType(businessId, mergedSettings[keyTrimmed]);
+        } else if (keyTrimmed === ACTIVE_TAX_GROUP_KEY) {
+          await setBusinessActiveTaxGroup(db, businessId, mergedSettings[keyTrimmed]);
+        } else {
+          const rawVal = mergedSettings[keyTrimmed];
+          const valStr = String(rawVal !== undefined && rawVal !== null ? rawVal : '').trim();
           await db.execute(
             `INSERT INTO settings (setting_key, setting_value, business_id) 
              VALUES (?, ?, ?) 
@@ -98,7 +174,15 @@ async function updateSetting(req, res) {
         success: true,
         business_id: businessId,
         message: 'Settings saved successfully.',
-        settings,
+        ...(savedPointsCfg
+          ? {
+              points_value: savedPointsCfg.points_value,
+              points_min_order_amount: savedPointsCfg.points_min_order_amount,
+              points_redeem_amount: savedPointsCfg.points_redeem_amount,
+              points_conversion_base: savedPointsCfg.points_conversion_base,
+            }
+          : {}),
+        settings: mergedSettings,
       });
     }
 
@@ -111,6 +195,27 @@ async function updateSetting(req, res) {
 
     const keyStr = String(setting_key).trim();
     const valStr = String(setting_value).trim();
+
+    if (
+      keyStr === POINTS_VALUE_KEY ||
+      keyStr === POINTS_MIN_ORDER_AMOUNT_KEY ||
+      keyStr === POINTS_REDEEM_AMOUNT_KEY
+    ) {
+      const savedPts = await saveBusinessPointsConfig(db, businessId, {
+        [keyStr]: setting_value,
+      });
+      return res.status(200).json({
+        success: true,
+        business_id: businessId,
+        message: 'Setting saved successfully.',
+        key: keyStr,
+        value: String(savedPts[keyStr]),
+        points_value: savedPts.points_value,
+        points_min_order_amount: savedPts.points_min_order_amount,
+        points_redeem_amount: savedPts.points_redeem_amount,
+        points_conversion_base: savedPts.points_conversion_base,
+      });
+    }
 
     if (keyStr === QR_ORDER_TYPE_KEY) {
       const savedOt = await saveBusinessQrOrderType(businessId, valStr);
@@ -151,6 +256,12 @@ async function updateSetting(req, res) {
       value: valStr,
     });
   } catch (error) {
+    if (error.statusCode === 400) {
+      return res.status(400).json({
+        success: false,
+        message: error.message,
+      });
+    }
     console.error('updateSetting error:', error);
     return res.status(500).json({
       success: false,
@@ -219,11 +330,16 @@ async function syncSettings(req, res) {
     const parsedTax = parseFloat(settingsObj.tax_percentage);
     const taxPercentage = Number.isFinite(parsedTax) ? parsedTax : 5.0;
 
-    const [taxes, taxGroups, bizTaxCfg] = await Promise.all([
+    const [taxes, taxGroups, bizTaxCfg, pointsCfg] = await Promise.all([
       fetchTaxesForBusiness(db, businessId, { activeOnly: true }),
       fetchTaxGroupsForBusiness(db, businessId, { activeOnly: true }),
       getBusinessTaxConfig(db, businessId),
+      getBusinessPointsConfig(db, businessId),
     ]);
+
+    settingsObj[POINTS_VALUE_KEY] = String(pointsCfg.points_value);
+    settingsObj[POINTS_MIN_ORDER_AMOUNT_KEY] = pointsCfg.points_min_order_amount.toFixed(2);
+    settingsObj[POINTS_REDEEM_AMOUNT_KEY] = pointsCfg.points_redeem_amount.toFixed(2);
 
     const roundOffEnabled = settingsObj.round_off_enabled === 'true' || settingsObj.round_off_enabled === '1';
     const roundOffType = settingsObj.round_off_type || 'Round Up';
@@ -260,6 +376,10 @@ async function syncSettings(req, res) {
       round_off_value: roundOffValue,
       order_type: qrOrderType,
       qr_order_type: qrOrderType,
+      points_value: pointsCfg.points_value,
+      points_min_order_amount: pointsCfg.points_min_order_amount,
+      points_redeem_amount: pointsCfg.points_redeem_amount,
+      points_conversion_base: pointsCfg.points_conversion_base,
       floors,
       tables: formattedTables,
       payment_methods: paymentMethods,

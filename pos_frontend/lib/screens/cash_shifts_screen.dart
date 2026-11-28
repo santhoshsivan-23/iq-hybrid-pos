@@ -1305,6 +1305,9 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
     if (shift.totalCreditsSales > 0) {
       statItems.add(_StatEntry('Credits', formatCurrency(shift.totalCreditsSales)));
     }
+    if (shift.totalPointsSales > 0) {
+      statItems.add(_StatEntry('Points', formatCurrency(shift.totalPointsSales)));
+    }
 
     final netSales = shift.zReportNetSales;
     final totalColl = shift.zReportTotalCollection;
@@ -1732,6 +1735,7 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
             'gst': _dailySummary!['gst'],
             'tax_breakdown': _dailySummary!['tax_breakdown'],
             'credits': _dailySummary!['credits'] ?? _dailySummary!['total_credits_sales'],
+            'points': _dailySummary!['points'] ?? _dailySummary!['total_points_sales'],
             'round_off': _dailySummary!['round_off'],
             'round_up': _dailySummary!['round_up'],
             'round_down': _dailySummary!['round_down'],
@@ -3224,6 +3228,7 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
             'gst': sum['gst'],
             'tax_breakdown': sum['tax_breakdown'],
             'credits': sum['credits'] ?? sum['total_credits_sales'],
+            'points': sum['points'] ?? sum['total_points_sales'],
             'round_off': sum['round_off'],
             'round_up': sum['round_up'],
             'round_down': sum['round_down'],
@@ -3492,6 +3497,7 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
                       final nonCash = shiftModel.totalCardSales +
                           shiftModel.totalUpiSales +
                           shiftModel.totalCreditsSales +
+                          shiftModel.totalPointsSales +
                           shiftModel.totalOtherSales;
                       final ordCount = AppConstants.parseInt(shiftMap['total_order_count']);
 
@@ -3916,6 +3922,7 @@ class _SalesRevenueTotals {
   final double totalCouponVoucher;
   final double totalCoupons;
   final double totalCredits;
+  final double totalPoints;
   final double netSales;
   final double roundUp;
   final double roundDown;
@@ -3934,6 +3941,7 @@ class _SalesRevenueTotals {
     required this.totalCouponVoucher,
     required this.totalCoupons,
     required this.totalCredits,
+    this.totalPoints = 0.0,
     required this.netSales,
     required this.roundUp,
     required this.roundDown,
@@ -4001,6 +4009,15 @@ class _SalesRevenueTotals {
                 : AppConstants.parseDouble(
                     sum['credits'] ?? sum['total_credits_sales'] ?? sum['credits_sales'])));
 
+    final totalPoints = rev.containsKey('points')
+        ? AppConstants.parseDouble(rev['points'])
+        : (rev.containsKey('total_points_sales')
+            ? AppConstants.parseDouble(rev['total_points_sales'])
+            : (rev.containsKey('points_sales')
+                ? AppConstants.parseDouble(rev['points_sales'])
+                : AppConstants.parseDouble(
+                    sum['points'] ?? sum['total_points_sales'] ?? sum['points_sales'])));
+
     final hasFullComponents = rev.containsKey('gross_sales') &&
         (rev.containsKey('discount') ||
             rev.containsKey('coupons') ||
@@ -4047,6 +4064,7 @@ class _SalesRevenueTotals {
       totalCouponVoucher: totalCouponVoucher,
       totalCoupons: totalCoupons,
       totalCredits: totalCredits,
+      totalPoints: totalPoints,
       netSales: revNetSales,
       roundUp: roundUp,
       roundDown: roundDown,
@@ -4100,6 +4118,7 @@ class _RevenueAndRoundOffBreakdownSection extends StatelessWidget {
     final totalCouponVoucher = totals.totalCouponVoucher;
     final totalCoupons = totals.totalCoupons;
     final totalCredits = totals.totalCredits;
+    final totalPoints = totals.totalPoints;
     final revNetSales = totals.netSales;
     final roundUp = totals.roundUp;
     final roundDown = totals.roundDown;
@@ -4310,6 +4329,23 @@ class _RevenueAndRoundOffBreakdownSection extends StatelessWidget {
                   ),
                 ),
                 buildKeyValueRow('TOTAL CREDITS', totalCredits, bold: true, highlight: true),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: const BoxDecoration(
+                    color: Color(0xFFF9FAFB),
+                    border: Border(top: BorderSide(color: Color(0xFFE5E7EB))),
+                  ),
+                  child: Text(
+                    'D. POINTS',
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: AppConstants.posTextMedium,
+                    ),
+                  ),
+                ),
+                buildKeyValueRow('TOTAL POINTS', totalPoints, bold: true, highlight: true),
               ],
             ),
           ),
@@ -4636,7 +4672,7 @@ class _ShiftBreakdownDialogState extends State<_ShiftBreakdownDialog> {
         : (sum.containsKey('total_collection')
             ? AppConstants.parseDouble(sum['total_collection'])
             : s.zReportTotalCollection);
-    final nonCashSales = s.totalCardSales + s.totalUpiSales + s.totalCreditsSales + s.totalOtherSales;
+    final nonCashSales = s.totalCardSales + s.totalUpiSales + s.totalCreditsSales + s.totalPointsSales + s.totalOtherSales;
     final creditsUsed = salesTotals != null
         ? salesTotals.totalCredits
         : (sum.containsKey('credits')
@@ -4644,6 +4680,13 @@ class _ShiftBreakdownDialogState extends State<_ShiftBreakdownDialog> {
             : (sum.containsKey('total_credits_sales')
                 ? AppConstants.parseDouble(sum['total_credits_sales'])
                 : s.totalCreditsSales));
+    final pointsUsed = salesTotals != null
+        ? salesTotals.totalPoints
+        : (sum.containsKey('points')
+            ? AppConstants.parseDouble(sum['points'])
+            : (sum.containsKey('total_points_sales')
+                ? AppConstants.parseDouble(sum['total_points_sales'])
+                : s.totalPointsSales));
 
     final rawBreakdown = sum['payment_breakdown'] ??
         (rawShift is Map ? rawShift['payment_breakdown'] : null);
@@ -4671,6 +4714,7 @@ class _ShiftBreakdownDialogState extends State<_ShiftBreakdownDialog> {
       _StatEntry('Expected in Till', formatCurrency(s.expectedCash), bold: true),
       _StatEntry('Non-Cash Sales', formatCurrency(nonCashSales)),
       _StatEntry('Credits Used', formatCurrency(creditsUsed)),
+      _StatEntry('Points Used', formatCurrency(pointsUsed)),
       _StatEntry('Gross Sales', formatCurrency(grossSales), bold: true),
       _StatEntry('Total Refunds', formatCurrency(totalRefunds)),
       _StatEntry('Net Sales', formatCurrency(netSales), bold: true),
@@ -4924,7 +4968,7 @@ class _ShiftBreakdownDialogState extends State<_ShiftBreakdownDialog> {
         child: Text(
           widget.terminalId != null
               ? 'No completed payments recorded for this terminal in this shift.'
-              : 'Cash: ${formatCurrency(s.totalCashSales)}  •  Card: ${formatCurrency(s.totalCardSales)}  •  UPI: ${formatCurrency(s.totalUpiSales)}  •  Credits: ${formatCurrency(s.totalCreditsSales)}  •  Other: ${formatCurrency(s.totalOtherSales)}',
+              : 'Cash: ${formatCurrency(s.totalCashSales)}  •  Card: ${formatCurrency(s.totalCardSales)}  •  UPI: ${formatCurrency(s.totalUpiSales)}  •  Credits: ${formatCurrency(s.totalCreditsSales)}  •  Points: ${formatCurrency(s.totalPointsSales)}  •  Other: ${formatCurrency(s.totalOtherSales)}',
           style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
         ),
       );

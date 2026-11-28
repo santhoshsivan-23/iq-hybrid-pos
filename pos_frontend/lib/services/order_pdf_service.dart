@@ -312,6 +312,22 @@ class OrderPdfService {
                       ),
                     );
                   }),
+                if ((receiptOrder?.pointsRedeemed ?? 0) > 0)
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.only(top: 3),
+                    child: pw.Text(
+                      'Points Redeemed: ${receiptOrder!.pointsRedeemed} pts',
+                      style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold, color: const PdfColor.fromInt(0xFF1D4ED8)),
+                    ),
+                  ),
+                if ((receiptOrder?.pointsEarned ?? 0) > 0)
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.only(top: 3),
+                    child: pw.Text(
+                      'Points Earned: +${receiptOrder!.pointsEarned} pts',
+                      style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold, color: darkGreen),
+                    ),
+                  ),
               ],
             ),
         ],

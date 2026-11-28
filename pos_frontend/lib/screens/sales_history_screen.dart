@@ -319,6 +319,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     required int? customerId,
     required String? customerName,
     required double? customerCredits,
+    int? customerPoints,
     required int orderId,
   }) async {
     // Call GET /api/products/sync-status before Complete Order
@@ -341,6 +342,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
       customerId: customerId,
       customerName: customerName,
       customerCredits: customerCredits,
+      customerPoints: customerPoints,
     );
     if (selection == null || !mounted) return;
     final chosenPayment = selection.paymentMethod;
@@ -376,6 +378,10 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
         'coupon_discount_amount',
         'coupon_deduction_mode',
         'coupon_details',
+        'customer_credits',
+        'customer_points',
+        'points_earned',
+        'points_redeemed',
       ]) {
         if (res[key] != null) completedOrder[key] = res[key];
       }
@@ -2066,6 +2072,7 @@ class _PendingOrderActionsDialogState extends State<_PendingOrderActionsDialog> 
     final customerId = order['customer_id'] != null ? AppConstants.parseInt(order['customer_id']) : null;
     final customerName = order['customer_name'] as String?;
     final customerCredits = order['customer_credits'] != null ? AppConstants.parseDouble(order['customer_credits']) : null;
+    final customerPoints = order['customer_points'] != null ? AppConstants.parseInt(order['customer_points']) : null;
 
     return SingleChildScrollView(
       child: Column(
@@ -2184,6 +2191,7 @@ class _PendingOrderActionsDialogState extends State<_PendingOrderActionsDialog> 
                 customerId: customerId,
                 customerName: customerName,
                 customerCredits: customerCredits,
+                customerPoints: customerPoints,
                 orderId: orderId,
               );
             },

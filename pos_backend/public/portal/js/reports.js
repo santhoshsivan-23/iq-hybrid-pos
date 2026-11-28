@@ -878,6 +878,7 @@
     var discount = parseFloat(sum.discount) || 0;
     var coupon = parseFloat(sum.coupon) || 0;
     var credits = parseFloat(sum.credits) || 0;
+    var points = parseFloat(sum.points) || 0;
     var netSales = parseFloat(sum.net_sales) || 0;
     var activeHours = hours.length;
 
@@ -975,6 +976,7 @@
                 '<th class="text-right">Discount</th>' +
                 '<th class="text-right">Coupon</th>' +
                 '<th class="text-right">Credits</th>' +
+                '<th class="text-right">Points</th>' +
                 '<th class="text-right">Net Sales</th>' +
               '</tr>' +
             '</thead>' +
@@ -987,6 +989,7 @@
         var hDisc = parseFloat(h.discount) || 0;
         var hCpn = parseFloat(h.coupon) || 0;
         var hCred = parseFloat(h.credits) || 0;
+        var hPts = parseFloat(h.points) || 0;
         var hNet = parseFloat(h.net_sales) || 0;
 
         html +=
@@ -1001,6 +1004,7 @@
             '<td class="text-right" style="color: ' + (hDisc > 0 ? '#f43f5e' : '#94a3b8') + ';">' + (hDisc > 0 ? '- ' + formatMoney(hDisc) : '₹0.00') + '</td>' +
             '<td class="text-right" style="color: ' + (hCpn > 0 ? '#f43f5e' : '#94a3b8') + ';">' + (hCpn > 0 ? '- ' + formatMoney(hCpn) : '₹0.00') + '</td>' +
             '<td class="text-right" style="color: ' + (hCred > 0 ? '#8b5cf6' : '#94a3b8') + ';">' + formatMoney(hCred) + '</td>' +
+            '<td class="text-right" style="color: ' + (hPts > 0 ? '#2563eb' : '#94a3b8') + ';">' + formatMoney(hPts) + '</td>' +
             '<td class="text-right"><strong style="color: #0f172a; font-size: 13.5px;">' + formatMoney(hNet) + '</strong></td>' +
           '</tr>';
       });
@@ -1016,6 +1020,7 @@
                 '<td class="text-right" style="color: #f43f5e;">- ' + formatMoney(discount) + '</td>' +
                 '<td class="text-right" style="color: #f43f5e;">- ' + formatMoney(coupon) + '</td>' +
                 '<td class="text-right" style="color: #8b5cf6;">' + formatMoney(credits) + '</td>' +
+                '<td class="text-right" style="color: #2563eb;">' + formatMoney(points) + '</td>' +
                 '<td class="text-right" style="color: #10b981; font-size: 14.5px;"><strong>' + formatMoney(netSales) + '</strong></td>' +
               '</tr>' +
             '</tfoot>' +
@@ -1530,6 +1535,7 @@
         formatMoneyPdf(h.discount),
         formatMoneyPdf(h.coupon),
         formatMoneyPdf(h.credits),
+        formatMoneyPdf(h.points),
         formatMoneyPdf(h.net_sales),
       ];
     });
@@ -1537,8 +1543,8 @@
     doc.autoTable({
       startY: curY,
       margin: { left: 40, right: 40 },
-      head: [['Time Window', 'Orders', 'Gross Sales', 'GST / Tax', 'Discount', 'Coupon', 'Credits', 'Net Sales']],
-      body: rows.length > 0 ? rows : [['No activity recorded', '-', 'Rs 0.00', 'Rs 0.00', 'Rs 0.00', 'Rs 0.00', 'Rs 0.00', 'Rs 0.00']],
+      head: [['Time Window', 'Orders', 'Gross Sales', 'GST / Tax', 'Discount', 'Coupon', 'Credits', 'Points', 'Net Sales']],
+      body: rows.length > 0 ? rows : [['No activity recorded', '-', 'Rs 0.00', 'Rs 0.00', 'Rs 0.00', 'Rs 0.00', 'Rs 0.00', 'Rs 0.00', 'Rs 0.00']],
       foot: [[
         'Total',
         formatInt(sum.total_orders),
@@ -1547,6 +1553,7 @@
         formatMoneyPdf(sum.discount),
         formatMoneyPdf(sum.coupon),
         formatMoneyPdf(sum.credits),
+        formatMoneyPdf(sum.points),
         formatMoneyPdf(sum.net_sales),
       ]],
       theme: 'striped',
@@ -1561,6 +1568,7 @@
         5: { halign: 'right' },
         6: { halign: 'right' },
         7: { halign: 'right' },
+        8: { halign: 'right' },
       },
     });
 

@@ -314,6 +314,9 @@ class KitchenInTScreenState extends State<KitchenInTScreen> {
     final customerCredits = order['customer_credits'] != null
         ? AppConstants.parseDouble(order['customer_credits'])
         : null;
+    final customerPoints = order['customer_points'] != null
+        ? AppConstants.parseInt(order['customer_points'])
+        : null;
 
     final selection = await showPaymentMethodSelectionDialog(
       context,
@@ -323,6 +326,7 @@ class KitchenInTScreenState extends State<KitchenInTScreen> {
       customerId: customerId,
       customerName: customerName,
       customerCredits: customerCredits,
+      customerPoints: customerPoints,
       preLoadCheck: () async {
         final syncStatus = await ProductService.instance.checkSyncStatus();
         if (syncStatus.syncRequired) {

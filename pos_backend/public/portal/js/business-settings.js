@@ -61,6 +61,7 @@
     tax: document.getElementById('tab-pane-tax'),
     payments: document.getElementById('tab-pane-payments'),
     roundoff: document.getElementById('tab-pane-roundoff'),
+    points: document.getElementById('tab-pane-points'),
   };
 
   function switchTab(tabKey) {
@@ -1195,6 +1196,125 @@ btnSaveRoundoff.addEventListener('click', function () {
 });
 
 // ══════════════════════════════════════════════════════════
+// 4. CUSTOMER POINTS CONFIGURATION
+// ══════════════════════════════════════════════════════════
+var fieldPointsValue = document.getElementById('field-points-value');
+var fieldPointsMinOrder = document.getElementById('field-points-min-order');
+var fieldPointsRedeemAmount = document.getElementById('field-points-redeem-amount');
+var pointsConversionBadge = document.getElementById('points-conversion-badge');
+var pointsPreviewFormula = document.getElementById('points-preview-formula');
+var pointsPreview100 = document.getElementById('points-preview-100');
+var pointsPreview200 = document.getElementById('points-preview-200');
+var pointsPreview500 = document.getElementById('points-preview-500');
+var pointsPreview1000 = document.getElementById('points-preview-1000');
+var pointsFormError = document.getElementById('points-form-error');
+var btnSavePoints = document.getElementById('btn-save-points');
+
+function showPointsError(msg) {
+  if (!pointsFormError) return;
+  if (!msg) {
+    pointsFormError.style.display = 'none';
+    pointsFormError.textContent = '';
+  } else {
+    pointsFormError.style.display = 'block';
+    pointsFormError.textContent = msg;
+  }
+}
+
+function updatePointsPreview() {
+  if (!fieldPointsRedeemAmount) return;
+  var rate = parseFloat(fieldPointsRedeemAmount.value);
+  var validRate = isFinite(rate) && rate > 0 ? rate : 1;
+  var rateText = validRate % 1 === 0 ? validRate.toFixed(0) : validRate.toFixed(2);
+  if (pointsConversionBadge) {
+    pointsConversionBadge.textContent = '100 Points = ₹' + validRate.toFixed(2);
+  }
+  if (pointsPreviewFormula) {
+    pointsPreviewFormula.textContent = '100 Points = ₹' + rateText;
+  }
+  if (pointsPreview100) pointsPreview100.textContent = '₹' + ((100 / 100) * validRate).toFixed(2);
+  if (pointsPreview200) pointsPreview200.textContent = '₹' + ((200 / 100) * validRate).toFixed(2);
+  if (pointsPreview500) pointsPreview500.textContent = '₹' + ((500 / 100) * validRate).toFixed(2);
+  if (pointsPreview1000) pointsPreview1000.textContent = '₹' + ((1000 / 100) * validRate).toFixed(2);
+}
+
+function loadPointsSettings(settingsObj, fullData) {
+  var src = settingsObj || {};
+  var root = fullData || {};
+  var ptsVal = src.points_value !== undefined ? src.points_value : (root.points_value !== undefined ? root.points_value : '100');
+  var minAmt = src.points_min_order_amount !== undefined ? src.points_min_order_amount : (root.points_min_order_amount !== undefined ? root.points_min_order_amount : '10.00');
+  var redeemAmt = src.points_redeem_amount !== undefined ? src.points_redeem_amount : (root.points_redeem_amount !== undefined ? root.points_redeem_amount : '1.00');
+
+  if (fieldPointsValue) fieldPointsValue.value = String(parseInt(ptsVal, 10) >= 0 ? parseInt(ptsVal, 10) : 100);
+  if (fieldPointsMinOrder) fieldPointsMinOrder.value = (isFinite(parseFloat(minAmt)) ? parseFloat(minAmt) : 10).toFixed(2);
+  if (fieldPointsRedeemAmount) fieldPointsRedeemAmount.value = (isFinite(parseFloat(redeemAmt)) && parseFloat(redeemAmt) > 0 ? parseFloat(redeemAmt) : 1).toFixed(2);
+  updatePointsPreview();
+}
+
+if (fieldPointsRedeemAmount) {
+  fieldPointsRedeemAmount.addEventListener('input', updatePointsPreview);
+}
+
+if (btnSavePoints) {
+  btnSavePoints.addEventListener('click', function () {
+    showPointsError('');
+    var ptsRaw = fieldPointsValue ? fieldPointsValue.value.trim() : '';
+    var minRaw = fieldPointsMinOrder ? fieldPointsMinOrder.value.trim() : '';
+    var redeemRaw = fieldPointsRedeemAmount ? fieldPointsRedeemAmount.value.trim() : '';
+
+    var ptsVal = Number(ptsRaw);
+    var minAmt = Number(minRaw);
+    var redeemAmt = Number(redeemRaw);
+
+    if (ptsRaw === '' || !isFinite(ptsVal) || Math.floor(ptsVal) !== ptsVal || ptsVal < 0) {
+      showPointsError('Points Value must be a non-negative whole number (e.g. 100).');
+      return;
+    }
+    if (minRaw === '' || !isFinite(minAmt) || minAmt < 0) {
+      showPointsError('Minimum Order Amount must be 0 or greater (e.g. 10).');
+      return;
+    }
+    if (redeemRaw === '' || !isFinite(redeemAmt) || redeemAmt <= 0) {
+      showPointsError('Points Redemption Amount must be greater than 0 (e.g. 1, 1.25, 0.50).');
+      return;
+    }
+
+    btnSavePoints.disabled = true;
+    btnSavePoints.textContent = 'Saving…';
+
+    fetch(withBizQuery(API_SETTINGS), {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        business_id: businessId,
+        settings: {
+          points_value: String(ptsVal),
+          points_min_order_amount: minAmt.toFixed(2),
+          points_redeem_amount: redeemAmt.toFixed(2),
+        },
+      }),
+    })
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        btnSavePoints.disabled = false;
+        btnSavePoints.textContent = 'Save Points Settings';
+        if (data.success) {
+          loadPointsSettings(data.settings, data);
+          toast('Customer Points settings saved successfully.', 'success');
+        } else {
+          showPointsError(data.message || 'Failed to save Customer Points settings.');
+        }
+      })
+      .catch(function (err) {
+        console.error(err);
+        btnSavePoints.disabled = false;
+        btnSavePoints.textContent = 'Save Points Settings';
+        showPointsError('Network error saving Customer Points settings.');
+      });
+  });
+}
+
+// ══════════════════════════════════════════════════════════
 // INITIAL DATA FETCH
 // ══════════════════════════════════════════════════════════
 function initAllSettings() {
@@ -1208,6 +1328,7 @@ function initAllSettings() {
       if (data.success && data.settings) {
         loadTaxSettings(data.settings);
         loadRoundOffSettings(data.settings);
+        loadPointsSettings(data.settings, data);
       } else {
         fetchTaxSettings();
       }

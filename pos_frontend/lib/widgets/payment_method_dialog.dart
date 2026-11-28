@@ -18,10 +18,12 @@ import 'product_sync_required_dialog.dart';
 class PaymentSelectionResult {
   final String paymentMethod;
   final List<Map<String, dynamic>>? splitPayments;
+  final int? pointsUsed;
 
   const PaymentSelectionResult({
     required this.paymentMethod,
     this.splitPayments,
+    this.pointsUsed,
   });
 
   bool get isSplit =>
@@ -37,21 +39,34 @@ class PaymentSelectionResult {
 class _SplitPaymentLine {
   String method;
   final TextEditingController controller;
+  final TextEditingController pointsController;
   final FocusNode focusNode;
+  final FocusNode pointsFocusNode;
+  bool isSyncing = false;
 
   _SplitPaymentLine({
     required this.method,
     required double initialAmount,
+    int? initialPoints,
   })  : controller = TextEditingController(
           text: initialAmount > 0 ? initialAmount.toStringAsFixed(2) : '',
         ),
-        focusNode = FocusNode();
+        pointsController = TextEditingController(
+          text: (initialPoints != null && initialPoints > 0)
+              ? initialPoints.toString()
+              : '',
+        ),
+        focusNode = FocusNode(),
+        pointsFocusNode = FocusNode();
 
   double get amount => double.tryParse(controller.text.trim()) ?? 0.0;
+  int get points => int.tryParse(pointsController.text.trim()) ?? 0;
 
   void dispose() {
     controller.dispose();
+    pointsController.dispose();
     focusNode.dispose();
+    pointsFocusNode.dispose();
   }
 }
 
@@ -71,6 +86,7 @@ Future<PaymentSelectionResult?> showPaymentMethodSelectionDialog(
   int? customerId,
   String? customerName,
   double? customerCredits,
+  int? customerPoints,
   Future<void> Function()? preLoadCheck,
 }) {
   return showDialog<PaymentSelectionResult>(
@@ -83,6 +99,7 @@ Future<PaymentSelectionResult?> showPaymentMethodSelectionDialog(
       customerId: customerId,
       customerName: customerName,
       customerCredits: customerCredits,
+      customerPoints: customerPoints,
       preLoadCheck: preLoadCheck,
     ),
   );
@@ -92,6 +109,12 @@ IconData iconForPaymentMethod({String? code, String? name}) {
   final haystack = '${code ?? ''} ${name ?? ''}'.trim().toLowerCase();
   if (haystack.contains('credit balance') || haystack == 'credits' || haystack == 'credit') {
     return Icons.account_balance_wallet_rounded;
+  }
+  if (haystack == 'points' ||
+      haystack == 'point' ||
+      haystack.contains('customer point') ||
+      haystack.contains('loyalty point')) {
+    return Icons.stars_rounded;
   }
   if (haystack.contains('cash')) return Icons.payments_rounded;
   if (haystack.contains('card') ||
@@ -123,6 +146,7 @@ class PaymentMethodSelectionDialog extends StatefulWidget {
   final int? customerId;
   final String? customerName;
   final double? customerCredits;
+  final int? customerPoints;
   final Future<void> Function()? preLoadCheck;
 
   const PaymentMethodSelectionDialog({
@@ -133,6 +157,7 @@ class PaymentMethodSelectionDialog extends StatefulWidget {
     this.customerId,
     this.customerName,
     this.customerCredits,
+    this.customerPoints,
     this.preLoadCheck,
   });
 
@@ -155,10 +180,25 @@ class _PaymentMethodSelectionDialogState
   bool _isSplitMode = false;
   final List<_SplitPaymentLine> _splitLines = [];
 
+  // Locally synchronized points redemption conversion (100 Points = ₹X)
+  double _pointsRedeemAmount = SettingsService.defaultPointsRedeemAmount;
+
   @override
   void initState() {
     super.initState();
+    _pointsRedeemAmount = SettingsService.instance.cachedPointsRedeemAmount;
+    _loadSyncedPointsSettings();
     _loadPosPaymentMethods();
+  }
+
+  Future<void> _loadSyncedPointsSettings() async {
+    final cfg = await SettingsService.instance.getPointsSettings();
+    if (!mounted) return;
+    if ((cfg.redeemAmount - _pointsRedeemAmount).abs() > 0.001) {
+      setState(() {
+        _pointsRedeemAmount = cfg.redeemAmount;
+      });
+    }
   }
 
   Future<void> _handleUpdateProduct() async {
@@ -215,20 +255,55 @@ class _PaymentMethodSelectionDialogState
     return name == 'credits' || name == 'credit balance';
   }
 
+  static bool _isPointsMethod(Map<String, dynamic> method) {
+    final code = method['code']?.toString().toLowerCase().trim() ?? '';
+    final name = method['name']?.toString().toLowerCase().trim() ?? '';
+    return code == 'points' ||
+        name == 'points' ||
+        name == 'point' ||
+        name == 'customer points' ||
+        name == 'loyalty points';
+  }
+
+  static bool _isPointsLine(_SplitPaymentLine line) {
+    final name = line.method.trim().toLowerCase();
+    return name == 'points' ||
+        name == 'point' ||
+        name == 'customer points' ||
+        name == 'loyalty points';
+  }
+
   void _applyMethods(List<Map<String, dynamic>> list) {
     final processed = List<Map<String, dynamic>>.from(list);
     if (widget.customerId != null) {
-      final exists = processed.any(_isCreditsMethod);
-      if (!exists) {
+      var creditsIdx = processed.indexWhere(_isCreditsMethod);
+      if (creditsIdx == -1) {
         processed.insert(0, {
           'id': -999,
           'name': 'Credits',
           'code': 'credits',
           'channel': 'POS',
         });
+        creditsIdx = 0;
       }
+
+      // Always place Points directly below Credits when a customer is attached
+      final existingPtsIdx = processed.indexWhere(_isPointsMethod);
+      Map<String, dynamic> pointsEntry;
+      if (existingPtsIdx != -1) {
+        pointsEntry = processed.removeAt(existingPtsIdx);
+        creditsIdx = processed.indexWhere(_isCreditsMethod);
+      } else {
+        pointsEntry = {
+          'id': -998,
+          'name': 'Points',
+          'code': 'points',
+          'channel': 'POS',
+        };
+      }
+      processed.insert(creditsIdx + 1, pointsEntry);
     } else {
-      processed.removeWhere(_isCreditsMethod);
+      processed.removeWhere((m) => _isCreditsMethod(m) || _isPointsMethod(m));
     }
 
     String? defaultSelection = _selectedName;
@@ -361,6 +436,32 @@ class _PaymentMethodSelectionDialogState
     return avail < needed;
   }
 
+  bool get _isPointsSelected {
+    if (_selectedName == null) return false;
+    final match = _methods.firstWhere(
+      (m) => m['name']?.toString() == _selectedName,
+      orElse: () => const {},
+    );
+    return match.isNotEmpty && _isPointsMethod(match);
+  }
+
+  int get _pointsRequiredForTotal {
+    final total = widget.grandTotal ?? 0.0;
+    if (total <= 0) return 0;
+    return SettingsService.computePointsRequiredForCurrency(
+      total,
+      redeemAmount: _pointsRedeemAmount,
+    );
+  }
+
+  bool get _hasInsufficientPointsSingle {
+    if (!_isPointsSelected) return false;
+    final total = widget.grandTotal ?? 0.0;
+    if (total <= 0) return false;
+    final avail = widget.customerPoints ?? 0;
+    return avail <= 0 || avail < _pointsRequiredForTotal;
+  }
+
   // ── Split Payment Helpers ─────────────────────────────────────
 
   void _onSplitLinesChanged() {
@@ -402,11 +503,79 @@ class _PaymentMethodSelectionDialogState
     return false;
   }
 
+  int _pointsUsedForLine(_SplitPaymentLine line) {
+    if (!_isPointsLine(line)) return 0;
+    if (line.points > 0) return line.points;
+    return SettingsService.computePointsRequiredForCurrency(
+      line.amount,
+      redeemAmount: _pointsRedeemAmount,
+    );
+  }
+
+  bool _hasInvalidPointsLine() {
+    final avail = widget.customerPoints ?? 0;
+    for (final line in _splitLines) {
+      if (_isPointsLine(line)) {
+        if (line.amount <= 0) return true;
+        final pts = _pointsUsedForLine(line);
+        if (pts <= 0 || pts > avail) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  void _syncSplitAmountFromPoints(_SplitPaymentLine line) {
+    if (line.isSyncing) return;
+    line.isSyncing = true;
+    final pts = line.points;
+    if (pts <= 0) {
+      line.controller.text = '';
+    } else {
+      final val = SettingsService.computePointsValueInCurrency(
+        pts,
+        redeemAmount: _pointsRedeemAmount,
+      );
+      line.controller.text = val.toStringAsFixed(2);
+    }
+    line.isSyncing = false;
+    setState(() {});
+  }
+
+  void _syncSplitPointsFromAmount(_SplitPaymentLine line) {
+    if (line.isSyncing || !_isPointsLine(line)) return;
+    line.isSyncing = true;
+    final amt = line.amount;
+    if (amt <= 0) {
+      line.pointsController.text = '';
+    } else {
+      final pts = SettingsService.computePointsRequiredForCurrency(
+        amt,
+        redeemAmount: _pointsRedeemAmount,
+      );
+      line.pointsController.text = pts.toString();
+    }
+    line.isSyncing = false;
+  }
+
+  void _applyMaxPointsToLine(_SplitPaymentLine line, int maxUsablePoints, double maxUsableCurrency) {
+    if (maxUsablePoints <= 0 || maxUsableCurrency <= 0) return;
+    line.isSyncing = true;
+    line.pointsController.text = maxUsablePoints.toString();
+    line.controller.text = maxUsableCurrency.toStringAsFixed(2);
+    line.controller.selection =
+        TextSelection.collapsed(offset: line.controller.text.length);
+    line.isSyncing = false;
+    setState(() {});
+  }
+
   bool get _canConfirmSplit {
     if (_isLoading || _errorMessage != null || _methods.isEmpty) return false;
     if (_splitLines.length < 2) return false;
     if (_hasDuplicateMethods) return false;
     if (_hasInvalidCreditLine()) return false;
+    if (_hasInvalidPointsLine()) return false;
     for (final line in _splitLines) {
       if (line.amount <= 0) return false;
     }
@@ -419,8 +588,14 @@ class _PaymentMethodSelectionDialogState
       final firstMethod =
           _selectedName ?? _methods.first['name']?.toString() ?? 'Cash';
       final secondMethodItem = _methods.firstWhere(
-        (m) => m['name']?.toString() != firstMethod && !_isCreditsMethod(m),
-        orElse: () => _methods.length > 1 ? _methods[1] : _methods.first,
+        (m) =>
+            m['name']?.toString() != firstMethod &&
+            !_isCreditsMethod(m) &&
+            !_isPointsMethod(m),
+        orElse: () => _methods.firstWhere(
+          (m) => m['name']?.toString() != firstMethod,
+          orElse: () => _methods.length > 1 ? _methods[1] : _methods.first,
+        ),
       );
       final secondMethod = secondMethodItem['name']?.toString() ?? 'Card';
 
@@ -428,13 +603,19 @@ class _PaymentMethodSelectionDialogState
         method: firstMethod,
         initialAmount: 0.0,
       );
-      line1.controller.addListener(_onSplitLinesChanged);
+      line1.controller.addListener(() {
+        _syncSplitPointsFromAmount(line1);
+        _onSplitLinesChanged();
+      });
 
       final line2 = _SplitPaymentLine(
         method: secondMethod,
         initialAmount: 0.0,
       );
-      line2.controller.addListener(_onSplitLinesChanged);
+      line2.controller.addListener(() {
+        _syncSplitPointsFromAmount(line2);
+        _onSplitLinesChanged();
+      });
 
       _splitLines.addAll([line1, line2]);
     }
@@ -452,6 +633,11 @@ class _PaymentMethodSelectionDialogState
               (widget.customerCredits ?? 0.0) > 0 &&
               !usedMethods.contains(name.toLowerCase());
         }
+        if (_isPointsMethod(m)) {
+          return widget.customerId != null &&
+              (widget.customerPoints ?? 0) > 0 &&
+              !usedMethods.contains(name.toLowerCase());
+        }
         return !usedMethods.contains(name.toLowerCase());
       },
       orElse: () => _methods.first,
@@ -465,7 +651,13 @@ class _PaymentMethodSelectionDialogState
       method: nextMethod,
       initialAmount: initialAmt,
     );
-    line.controller.addListener(_onSplitLinesChanged);
+    if (_isPointsLine(line) && initialAmt > 0) {
+      _syncSplitPointsFromAmount(line);
+    }
+    line.controller.addListener(() {
+      _syncSplitPointsFromAmount(line);
+      _onSplitLinesChanged();
+    });
 
     setState(() {
       _splitLines.add(line);
@@ -483,30 +675,50 @@ class _PaymentMethodSelectionDialogState
   void _fillRemaining(_SplitPaymentLine line) {
     final current = line.amount;
     final remaining = _splitRemaining;
-    final newAmt = current + remaining;
+    var newAmt = current + remaining;
+    if (_isPointsLine(line)) {
+      final maxPtsAmt = SettingsService.computeMaxRedeemableCurrency(
+        widget.customerPoints ?? 0,
+        redeemAmount: _pointsRedeemAmount,
+      );
+      if (maxPtsAmt <= 0) return;
+      if (newAmt > maxPtsAmt) newAmt = maxPtsAmt;
+    }
     if (newAmt > 0) {
       line.controller.text = newAmt.toStringAsFixed(2);
       line.controller.selection =
           TextSelection.collapsed(offset: line.controller.text.length);
+      _syncSplitPointsFromAmount(line);
       setState(() {});
     }
   }
 
   void _confirmSingle() {
-    if (_selectedName == null || _hasInsufficientCreditsSingle) return;
+    if (_selectedName == null ||
+        _hasInsufficientCreditsSingle ||
+        _hasInsufficientPointsSingle) {
+      return;
+    }
     Navigator.pop(
       context,
-      PaymentSelectionResult(paymentMethod: _selectedName!),
+      PaymentSelectionResult(
+        paymentMethod: _selectedName!,
+        pointsUsed: _isPointsSelected ? _pointsRequiredForTotal : null,
+      ),
     );
   }
 
   void _confirmSplit() {
     if (!_canConfirmSplit) return;
     final splitList = _splitLines.map((l) {
-      return {
+      final entry = <String, dynamic>{
         'payment_method': l.method,
         'amount': double.parse(l.amount.toStringAsFixed(2)),
       };
+      if (_isPointsLine(l)) {
+        entry['points_used'] = _pointsUsedForLine(l);
+      }
+      return entry;
     }).toList();
 
     Navigator.pop(
@@ -524,7 +736,8 @@ class _PaymentMethodSelectionDialogState
         _errorMessage == null &&
         _methods.isNotEmpty &&
         _selectedName != null &&
-        !_hasInsufficientCreditsSingle;
+        !_hasInsufficientCreditsSingle &&
+        !_hasInsufficientPointsSingle;
 
     final canConfirm = _isSplitMode ? _canConfirmSplit : canConfirmSingle;
 
@@ -966,6 +1179,10 @@ class _PaymentMethodSelectionDialogState
           if (i > 0) const SizedBox(height: 8),
           _buildMethodTile(_methods[i]),
         ],
+        if (_isPointsSelected) ...[
+          const SizedBox(height: 14),
+          _buildSinglePointsConversionPanel(),
+        ],
         if (_hasInsufficientCreditsSingle) ...[
           const SizedBox(height: 14),
           Container(
@@ -1012,7 +1229,154 @@ class _PaymentMethodSelectionDialogState
             ),
           ),
         ],
+        if (_hasInsufficientPointsSingle) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFEF2F2),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFFECACA)),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(
+                  Icons.error_outline_rounded,
+                  color: Color(0xFFDC2626),
+                  size: 20,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Insufficient Points',
+                        style: GoogleFonts.inter(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: const Color(0xFF991B1B),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Customer has ${widget.customerPoints ?? 0} Points (${formatCurrency(SettingsService.computePointsValueInCurrency(widget.customerPoints ?? 0, redeemAmount: _pointsRedeemAmount))}), but $_pointsRequiredForTotal Points are required for ${formatCurrency(widget.grandTotal ?? 0.0)}. Use Split Payment to pay partially with Points and the remaining balance with Cash/Card.',
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          color: const Color(0xFFB91C1C),
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ],
+    );
+  }
+
+  Widget _buildSinglePointsConversionPanel() {
+    final availablePoints = widget.customerPoints ?? 0;
+    final redeemableAmt = SettingsService.computePointsValueInCurrency(
+      availablePoints,
+      redeemAmount: _pointsRedeemAmount,
+    );
+    final rateDisplay = _pointsRedeemAmount % 1 == 0
+        ? _pointsRedeemAmount.toStringAsFixed(0)
+        : _pointsRedeemAmount.toStringAsFixed(2);
+    final reqPoints = _pointsRequiredForTotal;
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFEFF6FF),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFBFDBFE)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.stars_rounded, size: 17, color: Color(0xFF2563EB)),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Customer Points Redemption',
+                      style: GoogleFonts.inter(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFF1E3A8A),
+                      ),
+                    ),
+                  ],
+                ),
+                Text(
+                  '100 Points = ₹$rateDisplay',
+                  style: GoogleFonts.inter(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: const Color(0xFF2563EB),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                Text(
+                  'Available: $availablePoints Points',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                Text(
+                  'Redeemable: ${formatCurrency(redeemableAmt)}',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: const Color(0xFF1D4ED8),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if ((widget.grandTotal ?? 0) > 0) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Points required for ${formatCurrency(widget.grandTotal!)}: $reqPoints Points',
+              style: GoogleFonts.inter(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: _hasInsufficientPointsSingle
+                    ? const Color(0xFFDC2626)
+                    : AppConstants.posGreenDark,
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -1021,9 +1385,19 @@ class _PaymentMethodSelectionDialogState
     final code = method['code']?.toString().trim() ?? '';
     final isSelected = _selectedName == name;
     final isCredits = _isCreditsMethod(method);
+    final isPoints = _isPointsMethod(method);
     final availableCredits = widget.customerCredits ?? 0.0;
+    final availablePoints = widget.customerPoints ?? 0;
+    final redeemablePointsAmt = SettingsService.computePointsValueInCurrency(
+      availablePoints,
+      redeemAmount: _pointsRedeemAmount,
+    );
     final total = widget.grandTotal ?? 0.0;
     final isCreditsInsufficient = isCredits && availableCredits < total;
+    final isPointsInsufficient =
+        isPoints && total > 0 && (availablePoints <= 0 || availablePoints < _pointsRequiredForTotal);
+    final isSelectedInvalid =
+        (isCredits && isCreditsInsufficient) || (isPoints && isPointsInsufficient);
 
     return InkWell(
       onTap: () => setState(() => _selectedName = name),
@@ -1033,14 +1407,14 @@ class _PaymentMethodSelectionDialogState
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: BoxDecoration(
           color: isSelected
-              ? (isCreditsInsufficient
+              ? (isSelectedInvalid
                   ? const Color(0xFFFEF2F2)
                   : AppConstants.posGreenLight)
               : Colors.white,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: isSelected
-                ? (isCreditsInsufficient
+                ? (isSelectedInvalid
                     ? const Color(0xFFEF4444)
                     : AppConstants.posGreen)
                 : const Color(0xFFE2E8F0),
@@ -1054,7 +1428,7 @@ class _PaymentMethodSelectionDialogState
               height: 38,
               decoration: BoxDecoration(
                 color: isSelected
-                    ? (isCreditsInsufficient
+                    ? (isSelectedInvalid
                         ? const Color(0xFFFEE2E2)
                         : AppConstants.posGreen.withValues(alpha: 0.16))
                     : const Color(0xFFF1F5F9),
@@ -1064,7 +1438,7 @@ class _PaymentMethodSelectionDialogState
                 iconForPaymentMethod(code: code, name: name),
                 size: 20,
                 color: isSelected
-                    ? (isCreditsInsufficient
+                    ? (isSelectedInvalid
                         ? const Color(0xFFDC2626)
                         : AppConstants.posGreenDark)
                     : const Color(0xFF475569),
@@ -1084,7 +1458,7 @@ class _PaymentMethodSelectionDialogState
                           fontSize: 14,
                           fontWeight: FontWeight.w700,
                           color: isSelected
-                              ? (isCreditsInsufficient
+                              ? (isSelectedInvalid
                                   ? const Color(0xFF991B1B)
                                   : AppConstants.posGreenDark)
                               : AppConstants.posTextDark,
@@ -1110,6 +1484,26 @@ class _PaymentMethodSelectionDialogState
                           ),
                         ),
                       ],
+                      if (isPoints && isPointsInsufficient) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFEE2E2),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: const Color(0xFFFECACA)),
+                          ),
+                          child: Text(
+                            'Insufficient Pts',
+                            style: GoogleFonts.inter(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: const Color(0xFFDC2626),
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                   if (isCredits) ...[
@@ -1125,6 +1519,19 @@ class _PaymentMethodSelectionDialogState
                       ),
                     ),
                   ],
+                  if (isPoints) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      'Available: $availablePoints pts (${formatCurrency(redeemablePointsAmt)})',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: isPointsInsufficient
+                            ? const Color(0xFFDC2626)
+                            : const Color(0xFF2563EB),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1133,7 +1540,7 @@ class _PaymentMethodSelectionDialogState
                   ? Icons.radio_button_checked_rounded
                   : Icons.radio_button_unchecked_rounded,
               color: isSelected
-                  ? (isCreditsInsufficient
+                  ? (isSelectedInvalid
                       ? const Color(0xFFDC2626)
                       : AppConstants.posGreen)
                   : const Color(0xFFCBD5E1),
@@ -1329,10 +1736,35 @@ class _PaymentMethodSelectionDialogState
 
   Widget _buildSplitLineCard(int index, _SplitPaymentLine line) {
     final isCredits = _isCreditsLine(line);
+    final isPoints = _isPointsLine(line);
     final availableCredits = widget.customerCredits ?? 0.0;
+    final availablePoints = widget.customerPoints ?? 0;
+    final maxPointsCurrency = SettingsService.computeMaxRedeemableCurrency(
+      availablePoints,
+      redeemAmount: _pointsRedeemAmount,
+    );
+    final linePointsUsed = _pointsUsedForLine(line);
     final isCreditsExceeded = isCredits && line.amount > availableCredits + 0.005;
+    final isPointsExceeded =
+        isPoints && line.amount > 0 && linePointsUsed > availablePoints;
     final remaining = _splitRemaining;
     final canFillRemaining = remaining > 0.005;
+
+    final maxCapCurrency = (line.amount + remaining)
+        .clamp(0.0, maxPointsCurrency);
+    final maxUsablePts = maxCapCurrency <= 0
+        ? 0
+        : availablePoints.clamp(
+            0,
+            SettingsService.computePointsRequiredForCurrency(
+              maxCapCurrency,
+              redeemAmount: _pointsRedeemAmount,
+            ),
+          );
+    final maxUsableCurrency = SettingsService.computePointsValueInCurrency(
+      maxUsablePts,
+      redeemAmount: _pointsRedeemAmount,
+    );
 
     return Container(
       padding: const EdgeInsets.all(12),
@@ -1340,7 +1772,7 @@ class _PaymentMethodSelectionDialogState
         color: const Color(0xFFF8FAFC),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: isCreditsExceeded
+          color: (isCreditsExceeded || isPointsExceeded)
               ? const Color(0xFFFECACA)
               : const Color(0xFFE2E8F0),
         ),
@@ -1394,6 +1826,7 @@ class _PaymentMethodSelectionDialogState
                     final name = m['name']?.toString().trim() ?? '';
                     final code = m['code']?.toString().trim() ?? '';
                     final isCred = _isCreditsMethod(m);
+                    final isPts = _isPointsMethod(m);
                     return DropdownMenuItem<String>(
                       value: name,
                       child: Row(
@@ -1408,7 +1841,9 @@ class _PaymentMethodSelectionDialogState
                             child: Text(
                               isCred
                                   ? '$name (${formatCurrency(availableCredits)})'
-                                  : name,
+                                  : (isPts
+                                      ? '$name ($availablePoints pts)'
+                                      : name),
                               style: GoogleFonts.inter(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w600,
@@ -1424,6 +1859,9 @@ class _PaymentMethodSelectionDialogState
                     if (val != null && val != line.method) {
                       setState(() {
                         line.method = val;
+                        if (_isPointsLine(line)) {
+                          _syncSplitPointsFromAmount(line);
+                        }
                       });
                     }
                   },
@@ -1489,8 +1927,112 @@ class _PaymentMethodSelectionDialogState
             ],
           ),
 
+          // Points Conversion & Partial Redemption Row in Split Mode
+          if (isPoints) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFEFF6FF),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0xFFBFDBFE)),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Available: $availablePoints pts (${formatCurrency(SettingsService.computePointsValueInCurrency(availablePoints, redeemAmount: _pointsRedeemAmount))})',
+                          style: GoogleFonts.inter(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: const Color(0xFF1D4ED8),
+                          ),
+                        ),
+                        Text(
+                          '100 Points = ${formatCurrency(_pointsRedeemAmount)}',
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            color: const Color(0xFF475569),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 110,
+                    child: TextFormField(
+                      controller: line.pointsController,
+                      focusNode: line.pointsFocusNode,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                      ],
+                      textAlign: TextAlign.end,
+                      onChanged: (_) => _syncSplitAmountFromPoints(line),
+                      style: GoogleFonts.inter(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppConstants.posTextDark,
+                      ),
+                      decoration: InputDecoration(
+                        hintText: 'Points',
+                        suffixText: ' pts',
+                        suffixStyle: GoogleFonts.inter(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF64748B),
+                        ),
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 7),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(6),
+                          borderSide:
+                              const BorderSide(color: Color(0xFF93C5FD)),
+                        ),
+                        filled: true,
+                        fillColor: Colors.white,
+                      ),
+                    ),
+                  ),
+                  if (maxUsablePts > 0 && linePointsUsed != maxUsablePts) ...[
+                    const SizedBox(width: 6),
+                    InkWell(
+                      onTap: () => _applyMaxPointsToLine(
+                          line, maxUsablePts, maxUsableCurrency),
+                      borderRadius: BorderRadius.circular(6),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFDBEAFE),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: const Color(0xFF93C5FD)),
+                        ),
+                        child: Text(
+                          'Use Max ($maxUsablePts)',
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: const Color(0xFF1D4ED8),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+
           // Line Helpers & Validation Messages
-          if (isCreditsExceeded || (canFillRemaining && line.amount == 0)) ...[
+          if (isCreditsExceeded ||
+              isPointsExceeded ||
+              (canFillRemaining && line.amount == 0 && !isPoints)) ...[
             const SizedBox(height: 6),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
@@ -1504,7 +2046,16 @@ class _PaymentMethodSelectionDialogState
                       color: const Color(0xFFDC2626),
                     ),
                   ),
-                if (canFillRemaining && line.amount == 0)
+                if (isPointsExceeded)
+                  Text(
+                    'Requires $linePointsUsed pts (Available: $availablePoints pts)',
+                    style: GoogleFonts.inter(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: const Color(0xFFDC2626),
+                    ),
+                  ),
+                if (canFillRemaining && line.amount == 0 && !isPoints)
                   InkWell(
                     onTap: () => _fillRemaining(line),
                     borderRadius: BorderRadius.circular(6),

@@ -781,6 +781,18 @@ async function ensurePaymentMethodsSchema() {
       );
       console.log('🛠️  Inserted default Credits payment method');
     }
+
+    // Ensure Points method exists for POS alongside Credits
+    const [pointsRows] = await db.execute(
+      "SELECT id FROM payment_methods WHERE LOWER(code) = 'points' OR LOWER(TRIM(name)) = 'points' LIMIT 1"
+    );
+    if (pointsRows.length === 0) {
+      await db.execute(
+        `INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent)
+         VALUES ('Points', 'points', 1, 7, 'POS', 0)`
+      );
+      console.log('🛠️  Inserted default Points payment method');
+    }
   } catch (error) {
     console.error('⚠️  ensurePaymentMethodsSchema failed:', error.message);
   }
@@ -2186,6 +2198,91 @@ async function ensureMultiTaxSchema() {
   }
 }
 
+async function ensureCustomerPointsSchema() {
+  try {
+    // 1. Add exact three new columns to the existing settings table
+    await ensureColumn('settings', 'points_value', 'INT NOT NULL DEFAULT 100');
+    await ensureColumn('settings', 'points_min_order_amount', 'DECIMAL(10, 2) NOT NULL DEFAULT 10.00');
+    await ensureColumn('settings', 'points_redeem_amount', 'DECIMAL(10, 2) NOT NULL DEFAULT 1.00');
+
+    // 2. Ensure exact one points column on customers table
+    await ensureColumn('customers', 'points', 'INT NOT NULL DEFAULT 0');
+    await db.query('UPDATE customers SET points = 0 WHERE points IS NULL');
+
+    // 3. Seed & sync default points settings for every business_id cleanly
+    const [b1Rows] = await db.query(
+      "SELECT DISTINCT business_id FROM businesses WHERE business_id IS NOT NULL AND business_id != ''"
+    );
+    const [b2Rows] = await db.query(
+      "SELECT DISTINCT business_id FROM settings WHERE business_id IS NOT NULL AND business_id != ''"
+    );
+    const bizSet = new Set();
+    for (const r of b1Rows) bizSet.add(String(r.business_id).trim());
+    for (const r of b2Rows) bizSet.add(String(r.business_id).trim());
+
+    const { getBusinessPointsConfig, saveBusinessPointsConfig, DEFAULT_POINTS_VALUE, DEFAULT_POINTS_MIN_ORDER_AMOUNT, DEFAULT_POINTS_REDEEM_AMOUNT } = require('../utils/pointsHelper');
+
+    for (const bizId of bizSet) {
+      if (!bizId) continue;
+
+      const [existingKv] = await db.query(
+        `SELECT setting_key, setting_value
+           FROM settings
+          WHERE business_id = ?
+            AND setting_key IN ('points_value', 'points_min_order_amount', 'points_redeem_amount')`,
+        [bizId]
+      );
+
+      if (existingKv.length < 3) {
+        const current = await getBusinessPointsConfig(db, bizId);
+        await saveBusinessPointsConfig(db, bizId, {
+          points_value: current.points_value ?? DEFAULT_POINTS_VALUE,
+          points_min_order_amount: current.points_min_order_amount ?? DEFAULT_POINTS_MIN_ORDER_AMOUNT,
+          points_redeem_amount: current.points_redeem_amount ?? DEFAULT_POINTS_REDEEM_AMOUNT,
+        });
+      } else {
+        const current = await getBusinessPointsConfig(db, bizId);
+        await db.query(
+          `UPDATE settings
+              SET points_value = ?,
+                  points_min_order_amount = ?,
+                  points_redeem_amount = ?
+            WHERE business_id = ?`,
+          [
+            current.points_value,
+            current.points_min_order_amount.toFixed(2),
+            current.points_redeem_amount.toFixed(2),
+            bizId,
+          ]
+        );
+      }
+
+      // Ensure Points payment method exists for each business that has payment_methods
+      const [pmCountRows] = await db.query(
+        'SELECT COUNT(*) AS cnt FROM payment_methods WHERE business_id = ?',
+        [bizId]
+      );
+      if ((pmCountRows[0]?.cnt || 0) > 0) {
+        const [ptsPmRows] = await db.query(
+          `SELECT id FROM payment_methods
+            WHERE business_id = ? AND (LOWER(code) = 'points' OR LOWER(TRIM(name)) = 'points')
+            LIMIT 1`,
+          [bizId]
+        );
+        if (ptsPmRows.length === 0) {
+          await db.query(
+            `INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent, business_id)
+             VALUES ('Points', 'points', 1, 7, 'POS', 0, ?)`,
+            [bizId]
+          );
+        }
+      }
+    }
+  } catch (error) {
+    console.error('⚠️  ensureCustomerPointsSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -2216,6 +2313,7 @@ module.exports = {
   ensureDynamicQrSchema,
   ensureQrOrderTypeSchema,
   ensureMultiTaxSchema,
+  ensureCustomerPointsSchema,
 };
 
 

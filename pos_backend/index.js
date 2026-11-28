@@ -56,6 +56,7 @@ const {
   ensureDynamicQrSchema,
   ensureQrOrderTypeSchema,
   ensureMultiTaxSchema,
+  ensureCustomerPointsSchema,
 } = require('./config/ensureSchema');
 const cryptoUtil = require('./utils/cryptoUtil');
 const { requireAuth } = require('./middleware/requireAuth');
@@ -257,6 +258,7 @@ server.listen(PORT, async () => {
   await ensureDynamicQrSchema();
   // Multi-tax configuration, tax groups, and order tax snapshot schema
   await ensureMultiTaxSchema();
+  await ensureCustomerPointsSchema();
 });
 
 

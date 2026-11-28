@@ -140,6 +140,9 @@ class KitchenInScreenState extends State<KitchenInScreen> {
     final customerCredits = order['customer_credits'] != null
         ? AppConstants.parseDouble(order['customer_credits'])
         : null;
+    final customerPoints = order['customer_points'] != null
+        ? AppConstants.parseInt(order['customer_points'])
+        : null;
 
     if (_completingIds.contains(orderId)) return;
 
@@ -163,6 +166,7 @@ class KitchenInScreenState extends State<KitchenInScreen> {
       customerId: customerId,
       customerName: customerName,
       customerCredits: customerCredits,
+      customerPoints: customerPoints,
       preLoadCheck: () async {
         final syncStatus = await ProductService.instance.checkSyncStatus();
         if (syncStatus.syncRequired) {

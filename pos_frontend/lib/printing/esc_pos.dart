@@ -635,6 +635,14 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
           _bytes('${padLine('Payment', order.paymentMethod!.trim(), width)}\n'));
     }
   }
+  if (order.pointsRedeemed > 0) {
+    parts.add(_bytes(
+        '${padLine('Points Redeemed', '${order.pointsRedeemed} pts', width)}\n'));
+  }
+  if (order.pointsEarned > 0) {
+    parts.add(_bytes(
+        '${padLine('Points Earned', '+${order.pointsEarned} pts', width)}\n'));
+  }
   parts.addAll([
     sep,
 
@@ -1177,6 +1185,7 @@ List<ThermalReceiptLine> buildShiftZReportLines({
   final upiSales = parseNum(summary['upi_sales']);
   final upiOrders = parseCount(summary['upi_order_count']);
   final creditsSales = parseNum(summary['credits_sales'] ?? summary['total_credits_sales'] ?? summary['credits']);
+  final pointsSales = parseNum(summary['points_sales'] ?? summary['total_points_sales'] ?? summary['points']);
   final otherSales = parseNum(summary['other_sales']);
   final otherOrders = parseCount(summary['other_order_count']);
 
@@ -1191,7 +1200,7 @@ List<ThermalReceiptLine> buildShiftZReportLines({
   }
 
   final grossSales = parseNullableNum(summary['gross_sales']) ??
-      (cashSales + cardSales + upiSales + creditsSales + otherSales);
+      (cashSales + cardSales + upiSales + creditsSales + pointsSales + otherSales);
   final totalRefunds =
       parseNullableNum(summary['total_refunds']) ?? cashRefunds;
   final netSales =
@@ -1299,7 +1308,8 @@ List<ThermalReceiptLine> buildShiftZReportLines({
           !pm.contains('card') &&
           !pm.contains('upi') &&
           !pm.contains('qr') &&
-          !pm.contains('credit');
+          !pm.contains('credit') &&
+          !pm.contains('point');
     }).toList();
 
     lines.add(const ThermalReceiptLine('--- OTHER PAYMENT METHODS ---', bold: true));
@@ -1431,6 +1441,13 @@ List<ThermalReceiptLine> buildShiftZReportLines({
             : (summary.containsKey('total_credits_sales')
                 ? parseNum(summary['total_credits_sales'])
                 : creditsSales));
+    final revPoints = hasRev && rev.containsKey('points')
+        ? parseNum(rev['points'])
+        : (summary.containsKey('points')
+            ? parseNum(summary['points'])
+            : (summary.containsKey('total_points_sales')
+                ? parseNum(summary['total_points_sales'])
+                : pointsSales));
     final revTotalCollection = (hasComponentSales ||
             (hasRev && (rev.containsKey('gst') || rev.containsKey('round_off'))) ||
             summary.containsKey('round_off'))
@@ -1535,6 +1552,15 @@ List<ThermalReceiptLine> buildShiftZReportLines({
           bold: true),
     ]);
 
+    // D. POINTS
+    lines.addAll([
+      ThermalReceiptLine(sep, isSeparator: true),
+      const ThermalReceiptLine('--- POINTS ---', bold: true),
+      ThermalReceiptLine(
+          padLine('TOTAL POINTS:', formatRs(revPoints), width),
+          bold: true),
+    ]);
+
     // ROUND OFF SECTION
     lines.addAll([
       ThermalReceiptLine(sep, isSeparator: true),
@@ -1556,6 +1582,7 @@ List<ThermalReceiptLine> buildShiftZReportLines({
       ThermalReceiptLine(padLine('DISCOUNT:', formatRs(revDiscount), width)),
       ThermalReceiptLine(padLine('COUPONS:', formatRs(revCoupons), width)),
       ThermalReceiptLine(padLine('CREDITS:', formatRs(revCredits), width)),
+      ThermalReceiptLine(padLine('POINTS:', formatRs(revPoints), width)),
       ThermalReceiptLine(padLine('GST:', formatRs(revGst), width)),
     ]);
     // Multi-tax sub-rows under GST
@@ -1594,6 +1621,8 @@ List<ThermalReceiptLine> buildShiftZReportLines({
           bold: true),
       if (creditsSales > 0)
         ThermalReceiptLine(padLine('Credits Used:', formatRs(creditsSales), width)),
+      if (pointsSales > 0)
+        ThermalReceiptLine(padLine('Points Used:', formatRs(pointsSales), width)),
     ]);
   }
 
@@ -2176,6 +2205,7 @@ List<ThermalReceiptLine> buildHourlyReportLines({
       final discount = parseNum(h['discount']);
       final coupon = parseNum(h['coupon']);
       final credits = parseNum(h['credits']);
+      final points = parseNum(h['points']);
       final netSales = parseNum(h['net_sales']);
 
       lines.add(ThermalReceiptLine(
@@ -2187,6 +2217,7 @@ List<ThermalReceiptLine> buildHourlyReportLines({
       lines.add(ThermalReceiptLine(padLine('  Discount:', formatRs(discount), width)));
       lines.add(ThermalReceiptLine(padLine('  Coupon:', formatRs(coupon), width)));
       lines.add(ThermalReceiptLine(padLine('  Credits:', formatRs(credits), width)));
+      lines.add(ThermalReceiptLine(padLine('  Points:', formatRs(points), width)));
       lines.add(ThermalReceiptLine(padLine('  Net Sales:', formatRs(netSales), width), bold: true));
       lines.add(ThermalReceiptLine(sep, isSeparator: true));
     }
@@ -2198,6 +2229,7 @@ List<ThermalReceiptLine> buildHourlyReportLines({
   final totalDiscount = parseNum(summary['discount']);
   final totalCoupon = parseNum(summary['coupon']);
   final totalCredits = parseNum(summary['credits'] ?? summary['total_credits']);
+  final totalPoints = parseNum(summary['points'] ?? summary['total_points']);
   final totalNet = parseNum(summary['net_sales']);
 
   lines.addAll([
@@ -2209,6 +2241,7 @@ List<ThermalReceiptLine> buildHourlyReportLines({
     ThermalReceiptLine(padLine('Total Discount:', formatRs(totalDiscount), width)),
     ThermalReceiptLine(padLine('Total Coupon:', formatRs(totalCoupon), width)),
     ThermalReceiptLine(padLine('Total Credits:', formatRs(totalCredits), width)),
+    ThermalReceiptLine(padLine('Total Points:', formatRs(totalPoints), width)),
     ThermalReceiptLine(padLine('Total Net Sales:', formatRs(totalNet), width), bold: true),
     ThermalReceiptLine(dSep, isSeparator: true),
   ]);
@@ -2285,9 +2318,10 @@ Uint8List buildDailyConsolidatedReport({
   final totalCardSales = parseNum(summary['total_card_sales']);
   final totalUpiSales = parseNum(summary['total_upi_sales']);
   final totalCreditsSales = parseNum(summary['total_credits_sales'] ?? summary['credits']);
+  final totalPointsSales = parseNum(summary['total_points_sales'] ?? summary['points']);
   final totalOtherSales = parseNum(summary['total_other_sales']);
   final totalGrossSales = parseNullableNum(summary['total_gross_sales']) ??
-      (totalCashSales + totalCardSales + totalUpiSales + totalCreditsSales + totalOtherSales);
+      (totalCashSales + totalCardSales + totalUpiSales + totalCreditsSales + totalPointsSales + totalOtherSales);
   final totalAllRefunds =
       parseNullableNum(summary['total_refunds']) ?? totalCashRefunds;
   final totalNetSales = parseNullableNum(summary['total_net_sales']) ??
@@ -2329,6 +2363,9 @@ Uint8List buildDailyConsolidatedReport({
   final revCredits = hasZRev && zRev.containsKey('credits')
       ? parseNum(zRev['credits'])
       : totalCreditsSales;
+  final revPoints = hasZRev && zRev.containsKey('points')
+      ? parseNum(zRev['points'])
+      : totalPointsSales;
   final revGst = hasZRev ? parseNum(zRev['gst']) : 0.0;
 
   final dailyNetSales = hasZComponents
@@ -2402,6 +2439,8 @@ Uint8List buildDailyConsolidatedReport({
       _bytes('${padLine('Total UPI / QR Sales:', formatRs(totalUpiSales), width)}\n'),
     if (totalCreditsSales > 0)
       _bytes('${padLine('Total Credits Sales:', formatRs(totalCreditsSales), width)}\n'),
+    if (totalPointsSales > 0)
+      _bytes('${padLine('Total Points Sales:', formatRs(totalPointsSales), width)}\n'),
     if (totalOtherSales > 0)
       _bytes('${padLine('Total Other Non-Cash:', formatRs(totalOtherSales), width)}\n'),
     sep,
@@ -2420,6 +2459,7 @@ Uint8List buildDailyConsolidatedReport({
       _bytes('${padLine('Discount:', formatRs(revDiscount), width)}\n'),
       _bytes('${padLine('Coupons:', formatRs(revCoupons), width)}\n'),
       _bytes('${padLine('Credits:', formatRs(revCredits), width)}\n'),
+      _bytes('${padLine('Points:', formatRs(revPoints), width)}\n'),
       _bytes('${padLine('GST:', formatRs(revGst), width)}\n'),
     ] else ...[
       _bytes('${padLine('Total Refunds:', formatRs(totalAllRefunds), width)}\n'),

@@ -2457,6 +2457,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       customerId: _customerId,
       customerName: _customerName,
       customerCredits: _customerCredits,
+      customerPoints: _customerPoints,
       preLoadCheck: () async {
         final syncStatus = await ProductService.instance.checkSyncStatus();
         if (syncStatus.syncRequired) {
@@ -2640,6 +2641,16 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
             ? (double.tryParse('${(res['order'] as Map)['tax_percentage']}') ??
                 _pricing.taxPercentage)
             : _pricing.taxPercentage;
+        final serverPointsEarned = res['points_earned'] != null
+            ? AppConstants.parseInt(res['points_earned'])
+            : (res['order'] is Map && (res['order'] as Map)['points_earned'] != null
+                ? AppConstants.parseInt((res['order'] as Map)['points_earned'])
+                : 0);
+        final serverPointsRedeemed = res['points_redeemed'] != null
+            ? AppConstants.parseInt(res['points_redeemed'])
+            : (res['order'] is Map && (res['order'] as Map)['points_redeemed'] != null
+                ? AppConstants.parseInt((res['order'] as Map)['points_redeemed'])
+                : 0);
         final receiptOrder = ReceiptOrder(
           orderNumber: orderNum,
           status: OrderService.statusCompleted,
@@ -2659,6 +2670,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
           customerPhone: _customerPhone,
           paymentMethod: selectedPaymentMethod,
           splitPayments: splitPayments,
+          pointsEarned: serverPointsEarned,
+          pointsRedeemed: serverPointsRedeemed,
           couponName: couponName,
           couponCode: couponCode,
           couponType: couponType,

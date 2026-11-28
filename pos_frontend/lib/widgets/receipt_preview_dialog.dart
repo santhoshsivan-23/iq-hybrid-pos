@@ -733,6 +733,15 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                         ] else
                           _totalRow('Payment', order.paymentMethod!.trim()),
                       ],
+                      if (order.pointsRedeemed > 0)
+                        _totalRow('Points Redeemed', '${order.pointsRedeemed} pts'),
+                      if (order.pointsEarned > 0)
+                        _totalRow(
+                          'Points Earned',
+                          '+${order.pointsEarned} pts',
+                          bold: true,
+                          color: AppConstants.posGreenDark,
+                        ),
 
                       _sep(),
 

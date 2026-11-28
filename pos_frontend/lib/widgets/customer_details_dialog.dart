@@ -279,104 +279,102 @@ class _CustomerDetailsDialogState extends State<CustomerDetailsDialog> {
               ),
               const SizedBox(height: 16),
 
-              // Balances Section: Available Credits & Points
-              Row(
-                children: [
-                  // Available Credits Card
-                  Expanded(
-                    child: Container(
+              // Balances Section: Customer Credits & Customer Points (balances aligned right)
+              Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF9FAFB),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFE5E7EB)),
+                ),
+                child: Column(
+                  children: [
+                    // Customer Credits row
+                    Container(
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF0FDF4),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFFBBF7D0)),
+                      decoration: const BoxDecoration(
+                        color: Color(0xFFF0FDF4),
+                        borderRadius: BorderRadius.only(
+                          topLeft: Radius.circular(11),
+                          topRight: Radius.circular(11),
+                        ),
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                      child: Row(
                         children: [
-                          Row(
-                            children: [
-                              const Icon(
-                                Icons.account_balance_wallet_rounded,
-                                size: 16,
-                                color: Color(0xFF16A34A),
-                              ),
-                              const SizedBox(width: 6),
-                              Flexible(
-                                child: Text(
-                                  'Available Credits',
-                                  overflow: TextOverflow.ellipsis,
-                                  style: GoogleFonts.inter(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: const Color(0xFF16A34A),
-                                  ),
-                                ),
-                              ),
-                            ],
+                          const Icon(
+                            Icons.account_balance_wallet_rounded,
+                            size: 18,
+                            color: Color(0xFF16A34A),
                           ),
-                          const SizedBox(height: 8),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Available Credits',
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.inter(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: AppConstants.posTextDark,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
                           Text(
                             formatCurrency(_credits),
                             style: GoogleFonts.inter(
-                              fontSize: 18,
+                              fontSize: 16,
                               fontWeight: FontWeight.w800,
                               color: const Color(0xFF15803D),
+                              fontFeatures: const [FontFeature.tabularFigures()],
                             ),
                           ),
                         ],
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-
-                  // Available Points Card
-                  Expanded(
-                    child: Container(
+                    const Divider(height: 1, thickness: 1, color: Color(0xFFE5E7EB)),
+                    // Customer Points row
+                    Container(
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFEFF6FF),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFFBFDBFE)),
+                      decoration: const BoxDecoration(
+                        color: Color(0xFFEFF6FF),
+                        borderRadius: BorderRadius.only(
+                          bottomLeft: Radius.circular(11),
+                          bottomRight: Radius.circular(11),
+                        ),
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                      child: Row(
                         children: [
-                          Row(
-                            children: [
-                              const Icon(
-                                Icons.stars_rounded,
-                                size: 16,
-                                color: Color(0xFF2563EB),
-                              ),
-                              const SizedBox(width: 6),
-                              Flexible(
-                                child: Text(
-                                  'Available Points',
-                                  overflow: TextOverflow.ellipsis,
-                                  style: GoogleFonts.inter(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: const Color(0xFF2563EB),
-                                  ),
-                                ),
-                              ),
-                            ],
+                          const Icon(
+                            Icons.stars_rounded,
+                            size: 18,
+                            color: Color(0xFF2563EB),
                           ),
-                          const SizedBox(height: 8),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Available Points',
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.inter(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: AppConstants.posTextDark,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
                           Text(
                             '$_points pts',
                             style: GoogleFonts.inter(
-                              fontSize: 18,
+                              fontSize: 16,
                               fontWeight: FontWeight.w800,
                               color: const Color(0xFF1D4ED8),
+                              fontFeatures: const [FontFeature.tabularFigures()],
                             ),
                           ),
                         ],
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
               const SizedBox(height: 18),
 

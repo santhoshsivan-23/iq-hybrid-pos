@@ -117,6 +117,8 @@ async function computeShiftMetrics(runner, shift, options = {}) {
   let upiOrderCount = 0;
   let creditsSales = 0;
   let creditsOrderCount = 0;
+  let pointsSales = 0;
+  let pointsOrderCount = 0;
   let otherSales = 0;
   let otherOrderCount = 0;
   const paymentBreakdown = [];
@@ -144,6 +146,9 @@ async function computeShiftMetrics(runner, shift, options = {}) {
     } else if (pm === 'credits' || pm === 'credit' || pm.includes('credit balance')) {
       creditsSales = round2(creditsSales + amt);
       creditsOrderCount += cnt;
+    } else if (pm === 'points' || pm === 'point' || pm.includes('customer point') || pm.includes('loyalty point')) {
+      pointsSales = round2(pointsSales + amt);
+      pointsOrderCount += cnt;
     } else {
       otherSales = round2(otherSales + amt);
       otherOrderCount += cnt;
@@ -188,6 +193,7 @@ async function computeShiftMetrics(runner, shift, options = {}) {
     else if (pm.includes('card')) displayName = rawName.toLowerCase().includes('credit') ? 'Card' : rawName;
     else if (pm === 'upi' || pm === 'gpay' || pm === 'phonepe' || pm === 'paytm') displayName = 'UPI';
     else if (pm === 'credits' || pm === 'credit') displayName = 'Credits';
+    else if (pm === 'points' || pm === 'point') displayName = 'Points';
 
     const amt = round2(row.total_amount);
     const cnt = Number(row.refund_count || 0);
@@ -307,9 +313,9 @@ async function computeShiftMetrics(runner, shift, options = {}) {
     }
   }
 
-  const grossSales = round2(cashSales + cardSales + upiSales + creditsSales + otherSales);
+  const grossSales = round2(cashSales + cardSales + upiSales + creditsSales + pointsSales + otherSales);
   const netSales = round2(grossSales - totalRefunds);
-  const totalOrderCount = cashOrderCount + cardOrderCount + upiOrderCount + creditsOrderCount + otherOrderCount;
+  const totalOrderCount = cashOrderCount + cardOrderCount + upiOrderCount + creditsOrderCount + pointsOrderCount + otherOrderCount;
 
   // 4. Discount, Coupon Breakdown & Z-Report Revenue Metrics (refund-adjusted)
   const [revenueRows] = await runner.execute(
@@ -402,6 +408,8 @@ async function computeShiftMetrics(runner, shift, options = {}) {
     total_upi_sales: upiSales,
     total_credits_sales: creditsSales,
     credits_order_count: creditsOrderCount,
+    total_points_sales: pointsSales,
+    points_order_count: pointsOrderCount,
     total_other_sales: otherSales,
     expected_cash: expectedCash,
     actual_cash: actualCash,
@@ -423,6 +431,7 @@ async function computeShiftMetrics(runner, shift, options = {}) {
     gross_sales: grossSales,
     net_sales: netSales,
     credits: zReportRevenue.credits !== undefined ? zReportRevenue.credits : creditsSales,
+    points: zReportRevenue.points !== undefined ? zReportRevenue.points : pointsSales,
     round_off: zReportRevenue.round_off,
     round_up: zReportRevenue.round_up,
     round_down: zReportRevenue.round_down,
@@ -472,6 +481,7 @@ function computeZReportRevenueFromOrders(orderRows = [], options = {}) {
   let revGrossSales = 0;
   let revDiscount = 0;
   let revCredits = 0;
+  let revPoints = 0;
   let revGst = 0;
   let revRoundUp = 0;
   let revRoundDown = 0;
@@ -615,9 +625,11 @@ function computeZReportRevenueFromOrders(orderRows = [], options = {}) {
 
     const pm = String(ord.payment_method || '').trim().toLowerCase();
     const isCredits = pm === 'credits' || pm === 'credit' || pm.includes('credit balance');
+    const isPoints = pm === 'points' || pm === 'point' || pm.includes('customer point') || pm.includes('loyalty point');
 
-    // Calculate customer credits portion (supporting both single payment and split lines)
+    // Calculate customer credits & points portions (supporting both single payment and split lines)
     let orderCreditsAmount = 0;
+    let orderPointsAmount = 0;
     if (pm === 'split' || ord.split_payments) {
       let splitList = [];
       if (Array.isArray(ord.split_payments)) {
@@ -630,15 +642,22 @@ function computeZReportRevenueFromOrders(orderRows = [], options = {}) {
           const lineMethod = String(line.payment_method || line.paymentMethod || '').trim().toLowerCase();
           if (lineMethod === 'credits' || lineMethod === 'credit' || lineMethod.includes('credit balance')) {
             orderCreditsAmount = round2(orderCreditsAmount + (parseFloat(line.amount) || 0));
+          } else if (lineMethod === 'points' || lineMethod === 'point' || lineMethod.includes('customer point') || lineMethod.includes('loyalty point')) {
+            orderPointsAmount = round2(orderPointsAmount + (parseFloat(line.amount) || 0));
           }
         }
       }
     } else if (isCredits) {
       orderCreditsAmount = isFullyRefunded ? 0 : round2(Math.max(0, remGross - remDiscount - remCoupon + remTax + ro));
+    } else if (isPoints) {
+      orderPointsAmount = isFullyRefunded ? 0 : round2(Math.max(0, remGross - remDiscount - remCoupon + remTax + ro));
     }
 
     if (orderCreditsAmount > 0 && !isFullyRefunded) {
       revCredits = round2(revCredits + orderCreditsAmount);
+    }
+    if (orderPointsAmount > 0 && !isFullyRefunded) {
+      revPoints = round2(revPoints + orderPointsAmount);
     }
 
     if (remCoupon > 0) {
@@ -742,6 +761,7 @@ function computeZReportRevenueFromOrders(orderRows = [], options = {}) {
     discount: revDiscount,
     coupons: totalCoupons,
     credits: revCredits,
+    points: revPoints,
     gst: revGst,
     tax_breakdown: taxBreakdown,
     net_sales: revNetSales,
@@ -765,6 +785,7 @@ function mergeZReportRevenues(revenues = []) {
   let grossSales = 0;
   let discount = 0;
   let credits = 0;
+  let points = 0;
   let gst = 0;
   let roundUp = 0;
   let roundDown = 0;
@@ -790,6 +811,7 @@ function mergeZReportRevenues(revenues = []) {
     grossSales = round2(grossSales + round2(rev.gross_sales));
     discount = round2(discount + round2(rev.discount));
     credits = round2(credits + round2(rev.credits || rev.total_credits_sales || 0));
+    points = round2(points + round2(rev.points || rev.total_points_sales || 0));
     gst = round2(gst + round2(rev.gst));
     roundUp = round2(roundUp + round2(rev.round_up));
     roundDown = round2(roundDown + round2(rev.round_down));
@@ -842,6 +864,7 @@ function mergeZReportRevenues(revenues = []) {
     discount,
     coupons: totalCoupons,
     credits,
+    points,
     gst,
     tax_breakdown: mergedTaxBreakdown,
     net_sales: netSales,
@@ -882,6 +905,9 @@ function formatEnrichedShiftRow(shift, m, selectedTerminal = null) {
     total_credits_sales: m.total_credits_sales,
     credits_order_count: m.credits_order_count,
     credits: m.credits,
+    total_points_sales: m.total_points_sales,
+    points_order_count: m.points_order_count,
+    points: m.points,
     total_other_sales: m.total_other_sales,
     expected_cash: m.expected_cash,
     actual_cash: m.actual_cash,
@@ -1087,6 +1113,8 @@ async function getCurrentShift(req, res) {
         total_cash_out: m.total_cash_out,
         total_card_sales: m.total_card_sales,
         total_upi_sales: m.total_upi_sales,
+        total_credits_sales: m.total_credits_sales,
+        total_points_sales: m.total_points_sales,
         total_other_sales: m.total_other_sales,
         live_cash_sales: m.total_cash_sales,
         live_cash_order_count: m.cash_order_count,
@@ -1096,6 +1124,8 @@ async function getCurrentShift(req, res) {
         live_cash_out: m.total_cash_out,
         live_card_sales: m.total_card_sales,
         live_upi_sales: m.total_upi_sales,
+        live_credits_sales: m.total_credits_sales,
+        live_points_sales: m.total_points_sales,
         live_other_sales: m.total_other_sales,
         gross_sales: m.gross_sales,
         net_sales: m.net_sales,
@@ -1836,6 +1866,8 @@ async function closeShift(req, res) {
         total_cash_refunds: finalCashRefunds,
         total_card_sales: finalCardSales,
         total_upi_sales: finalUpiSales,
+        total_credits_sales: m.total_credits_sales,
+        total_points_sales: m.total_points_sales,
         total_other_sales: finalOtherSales,
         gross_sales: m.gross_sales,
         net_sales: m.net_sales,
@@ -2047,6 +2079,9 @@ async function getShiftDetails(req, res) {
         credits_sales: m.total_credits_sales,
         credits_order_count: m.credits_order_count,
         credits: m.credits,
+        points_sales: m.total_points_sales,
+        points_order_count: m.points_order_count,
+        points: m.points,
         other_sales: m.total_other_sales,
         other_order_count: m.other_order_count,
         total_order_count: m.total_order_count,
@@ -2155,6 +2190,9 @@ async function getShiftSummary(req, res) {
         credits_sales: m.total_credits_sales,
         credits_order_count: m.credits_order_count,
         credits: m.credits,
+        points_sales: m.total_points_sales,
+        points_order_count: m.points_order_count,
+        points: m.points,
         other_sales: m.total_other_sales,
         other_order_count: m.other_order_count,
         total_order_count: m.total_order_count,
@@ -2229,6 +2267,7 @@ async function getDailyConsolidated(req, res) {
     let totalCardSales = 0;
     let totalUpiSales = 0;
     let totalCreditsSales = 0;
+    let totalPointsSales = 0;
     let totalOtherSales = 0;
     let totalGrossSales = 0;
     let totalNetSales = 0;
@@ -2253,6 +2292,7 @@ async function getDailyConsolidated(req, res) {
       totalCardSales = round2(totalCardSales + round2(s.total_card_sales));
       totalUpiSales = round2(totalUpiSales + round2(s.total_upi_sales));
       totalCreditsSales = round2(totalCreditsSales + round2(s.total_credits_sales || s.credits || 0));
+      totalPointsSales = round2(totalPointsSales + round2(s.total_points_sales || s.points || 0));
       totalOtherSales = round2(totalOtherSales + round2(s.total_other_sales));
       totalGrossSales = round2(totalGrossSales + round2(s.gross_sales));
       totalNetSales = round2(totalNetSales + round2(s.net_sales));
@@ -2290,6 +2330,8 @@ async function getDailyConsolidated(req, res) {
         total_upi_sales: totalUpiSales,
         total_credits_sales: totalCreditsSales,
         credits: dailyZRevenue.credits !== undefined ? dailyZRevenue.credits : totalCreditsSales,
+        total_points_sales: totalPointsSales,
+        points: dailyZRevenue.points !== undefined ? dailyZRevenue.points : totalPointsSales,
         total_other_sales: totalOtherSales,
         total_gross_sales: totalGrossSales,
         total_net_sales: totalNetSales,
@@ -2380,6 +2422,8 @@ async function getTerminalShiftReport(req, res) {
       let upiOrderCount = 0;
       let creditsSales = 0;
       let creditsOrderCount = 0;
+      let pointsSales = 0;
+      let pointsOrderCount = 0;
       let otherSales = 0;
       let otherOrderCount = 0;
       let totalRefunds = 0;
@@ -2423,6 +2467,8 @@ async function getTerminalShiftReport(req, res) {
         upiOrderCount += m.upi_order_count;
         creditsSales = round2(creditsSales + (m.total_credits_sales || 0));
         creditsOrderCount += (m.credits_order_count || 0);
+        pointsSales = round2(pointsSales + (m.total_points_sales || 0));
+        pointsOrderCount += (m.points_order_count || 0);
         otherSales = round2(otherSales + m.total_other_sales);
         otherOrderCount += m.other_order_count;
         totalRefunds = round2(totalRefunds + m.total_refunds);
@@ -2448,8 +2494,8 @@ async function getTerminalShiftReport(req, res) {
         continue;
       }
 
-      const nonCashSales = round2(cardSales + upiSales + creditsSales + otherSales);
-      const nonCashOrderCount = cardOrderCount + upiOrderCount + creditsOrderCount + otherOrderCount;
+      const nonCashSales = round2(cardSales + upiSales + creditsSales + pointsSales + otherSales);
+      const nonCashOrderCount = cardOrderCount + upiOrderCount + creditsOrderCount + pointsOrderCount + otherOrderCount;
       const mergedBreakdown = mergePaymentBreakdowns(shiftBreakdowns);
       const mergedRefundBreakdown = mergeRefundBreakdowns(shiftRefundBreakdowns);
       const mergedZRevenue = mergeZReportRevenues(shiftZRevenues);
@@ -2483,6 +2529,9 @@ async function getTerminalShiftReport(req, res) {
           credits_sales: creditsSales,
           credits_order_count: creditsOrderCount,
           credits: mergedZRevenue.credits !== undefined ? mergedZRevenue.credits : creditsSales,
+          points_sales: pointsSales,
+          points_order_count: pointsOrderCount,
+          points: mergedZRevenue.points !== undefined ? mergedZRevenue.points : pointsSales,
           other_sales: otherSales,
           other_order_count: otherOrderCount,
           non_cash_sales: nonCashSales,

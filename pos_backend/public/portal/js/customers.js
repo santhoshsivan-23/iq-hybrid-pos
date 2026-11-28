@@ -193,6 +193,7 @@
         : '<span class="badge badge-sub">Phone Verified</span>';
 
       var creditsVal = parseFloat(c.credits || 0);
+      var pointsVal = parseInt(c.points || 0, 10) || 0;
 
       return (
         '<tr>' +
@@ -200,6 +201,7 @@
           '<td><strong style="color:var(--text);">' + escapeHtml(c.name) + '</strong></td>' +
           '<td>' + escapeHtml(c.phone) + '</td>' +
           '<td><strong style="color:var(--green-dark);">₹' + creditsVal.toFixed(2) + '</strong></td>' +
+          '<td><strong style="color:#2563eb;">' + pointsVal.toLocaleString() + ' pts</strong></td>' +
           '<td>' + securityBadge + '</td>' +
           '<td><span style="color:var(--text-med);font-size:12px;">' + escapeHtml(dateStr) + '</span></td>' +
           '<td>' +
@@ -222,6 +224,7 @@
             '<th>Customer Name</th>' +
             '<th>Phone Number</th>' +
             '<th>Credits Balance</th>' +
+            '<th>Points Balance</th>' +
             '<th>Security</th>' +
             '<th>Registered Date</th>' +
             '<th>Actions</th>' +

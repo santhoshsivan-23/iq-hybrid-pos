@@ -26,6 +26,16 @@ const {
   bindActiveTokensToOrder,
   expireTokensForOrder,
 } = require('../services/dynamicQrService');
+const {
+  isPointsPaymentMethod,
+  hasPointsPaymentUsed,
+  computePointsValueInCurrency,
+  computePointsRequiredForCurrency,
+  calculateEarnedPoints,
+  formatPointsReference,
+  parsePointsUsedFromReference,
+  getBusinessPointsConfig,
+} = require('../utils/pointsHelper');
 
 function attachRefundSummaries(orders, roundOffSettings = null) {
   if (!Array.isArray(orders)) return;
@@ -113,7 +123,7 @@ async function resolveCustomerRecord(runner, { customerId = null, customerName =
   // 1. If customer_id provided, look up from customers table
   if (resolvedId) {
     const [cRows] = await runner.execute(
-      'SELECT id, name, phone, credits FROM customers WHERE id = ? LIMIT 1',
+      'SELECT id, name, phone, credits, points FROM customers WHERE id = ? LIMIT 1',
       [resolvedId]
     );
     if (cRows.length > 0) {
@@ -124,6 +134,7 @@ async function resolveCustomerRecord(runner, { customerId = null, customerName =
         customerName: nameVal,
         customerPhone: phoneVal,
         customerCredits: parseFloat(cRows[0].credits || 0),
+        customerPoints: parseInt(cRows[0].points || 0, 10),
       };
     }
     resolvedId = null;
@@ -131,7 +142,7 @@ async function resolveCustomerRecord(runner, { customerId = null, customerName =
 
   // 2. If phone provided, find or insert customer in centralized table
   if (phoneVal) {
-    let checkSql = 'SELECT id, name, phone, credits FROM customers WHERE phone = ?';
+    let checkSql = 'SELECT id, name, phone, credits, points FROM customers WHERE phone = ?';
     const checkParams = [phoneVal];
     if (businessId) {
       checkSql += ' AND (business_id = ? OR business_id IS NULL)';
@@ -150,12 +161,13 @@ async function resolveCustomerRecord(runner, { customerId = null, customerName =
         customerName: nameVal,
         customerPhone: phoneVal,
         customerCredits: parseFloat(existing[0].credits || 0),
+        customerPoints: parseInt(existing[0].points || 0, 10),
       };
     }
 
     const nameToSave = nameVal || 'Customer';
     const [ins] = await runner.execute(
-      'INSERT INTO customers (name, phone, credits, status, business_id) VALUES (?, ?, 0.00, ?, ?)',
+      'INSERT INTO customers (name, phone, credits, points, status, business_id) VALUES (?, ?, 0.00, 0, ?, ?)',
       [nameToSave, phoneVal, 'Active', businessId]
     );
     return {
@@ -163,13 +175,14 @@ async function resolveCustomerRecord(runner, { customerId = null, customerName =
       customerName: nameToSave,
       customerPhone: phoneVal,
       customerCredits: 0.0,
+      customerPoints: 0,
     };
   }
 
   // 3. If only customer name provided (and not a generic walk-in label)
   if (nameVal && nameVal.toLowerCase() !== 'walk-in' && nameVal.toLowerCase() !== 'walk-in customer') {
     const [ins] = await runner.execute(
-      'INSERT INTO customers (name, phone, credits, status, business_id) VALUES (?, NULL, 0.00, ?, ?)',
+      'INSERT INTO customers (name, phone, credits, points, status, business_id) VALUES (?, NULL, 0.00, 0, ?, ?)',
       [nameVal, 'Active', businessId]
     );
     return {
@@ -177,10 +190,17 @@ async function resolveCustomerRecord(runner, { customerId = null, customerName =
       customerName: nameVal,
       customerPhone: null,
       customerCredits: 0.0,
+      customerPoints: 0,
     };
   }
 
-  return { customerId: null, customerName: nameVal, customerPhone: null, customerCredits: 0.0 };
+  return {
+    customerId: null,
+    customerName: nameVal,
+    customerPhone: null,
+    customerCredits: 0.0,
+    customerPoints: 0,
+  };
 }
 
 const VALID_STATUSES = ['Pending', 'KitchenIn', 'Completed', 'Cancelled', 'Canceled'];
@@ -227,6 +247,9 @@ async function resolvePaymentMethod(rawMethod, { channel = 'POS', strict = true,
   const target = raw.toLowerCase();
   if (target === 'credits' || target === 'credit') {
     return { ok: true, name: 'Credits', code: 'credits' };
+  }
+  if (isPointsPaymentMethod(target)) {
+    return { ok: true, name: 'Points', code: 'points' };
   }
   if (target === 'split' || target === 'split payment' || target === 'split_payment') {
     return { ok: true, name: 'Split', code: 'split' };
@@ -339,14 +362,18 @@ function parseSplitPayments(val) {
  * @returns {Promise<{ ok: boolean, statusCode?: number, message?: string, paymentMethod?: string, splitLines?: Array, splitJson?: string|null, customerCredits?: number|null }>}
  */
 async function validateOrderPayments(runner, {
+  businessId = null,
   paymentMethod = 'Cash',
   rawSplitPayments = null,
   payableAmount = 0,
   customerId = null,
   status = 'Pending',
+  shouldSettleBalances = undefined,
+  rawPointsUsed = undefined,
   channel = 'POS',
 } = {}) {
   const isCompleted = status === 'Completed';
+  const settleNow = shouldSettleBalances !== undefined ? Boolean(shouldSettleBalances) : isCompleted;
   let parsedSplit = null;
 
   if (rawSplitPayments !== undefined && rawSplitPayments !== null) {
@@ -387,12 +414,23 @@ async function validateOrderPayments(runner, {
         splitLines: [],
         splitJson: null,
         customerCredits: null,
+        customerPoints: null,
+        pointsRedeemed: 0,
+        pointsConfig: null,
       };
     }
+
+    const needsPointsConfig = parsedSplit.some((l) =>
+      isPointsPaymentMethod(l?.payment_method || l?.paymentMethod || l?.method)
+    );
+    const pointsCfg = needsPointsConfig
+      ? await getBusinessPointsConfig(runner, businessId)
+      : null;
 
     const normalizedLines = [];
     let splitSum = 0;
     let totalCreditRequired = 0;
+    let totalPointsRequired = 0;
 
     for (let i = 0; i < parsedSplit.length; i++) {
       const line = parsedSplit[i];
@@ -451,13 +489,55 @@ async function validateOrderPayments(runner, {
         totalCreditRequired = round2(totalCreditRequired + roundedAmt);
       }
 
-      normalizedLines.push({
+      let linePointsUsed = null;
+      if (resolvedLine.name === 'Points') {
+        const rawLinePts = line.points_used ?? line.points ?? line.pointsUsed;
+        if (rawLinePts !== undefined && rawLinePts !== null && String(rawLinePts).trim() !== '') {
+          const parsedPts = Number(rawLinePts);
+          if (!Number.isFinite(parsedPts) || !Number.isInteger(parsedPts) || parsedPts <= 0) {
+            return {
+              ok: false,
+              statusCode: 400,
+              message: 'Redeemed points must be a positive whole number.',
+            };
+          }
+          const expectedCurrency = computePointsValueInCurrency(
+            parsedPts,
+            pointsCfg.points_redeem_amount
+          );
+          if (Math.abs(expectedCurrency - roundedAmt) > 0.02) {
+            return {
+              ok: false,
+              statusCode: 400,
+              message: `Points amount mismatch: ${parsedPts} points = ₹${expectedCurrency.toFixed(2)} (received ₹${roundedAmt.toFixed(2)}).`,
+            };
+          }
+          linePointsUsed = parsedPts;
+        } else {
+          linePointsUsed = computePointsRequiredForCurrency(
+            roundedAmt,
+            pointsCfg.points_redeem_amount
+          );
+        }
+        totalPointsRequired += linePointsUsed;
+      }
+
+      const existingRef = (line.reference_number || line.referenceNumber || line.ref)
+        ? String(line.reference_number || line.referenceNumber || line.ref).trim().substring(0, 100)
+        : null;
+
+      const normalizedLine = {
         payment_method: resolvedLine.name,
         amount: roundedAmt,
-        reference_number: (line.reference_number || line.referenceNumber || line.ref)
-          ? String(line.reference_number || line.referenceNumber || line.ref).trim().substring(0, 100)
-          : null,
-      });
+        reference_number:
+          resolvedLine.name === 'Points' && !existingRef && linePointsUsed > 0
+            ? formatPointsReference(linePointsUsed)
+            : existingRef,
+      };
+      if (linePointsUsed !== null) {
+        normalizedLine.points_used = linePointsUsed;
+      }
+      normalizedLines.push(normalizedLine);
     }
 
     const expectedPayable = round2(payableAmount);
@@ -470,16 +550,23 @@ async function validateOrderPayments(runner, {
     }
 
     let customerCredits = null;
-    if (isCompleted && totalCreditRequired > 0) {
+    let customerPoints = null;
+
+    if (settleNow && (totalCreditRequired > 0 || totalPointsRequired > 0)) {
       if (!customerId) {
         return {
           ok: false,
           statusCode: 400,
-          message: 'A customer must be assigned to the order to pay using Credits.',
+          message:
+            totalPointsRequired > 0 && totalCreditRequired === 0
+              ? 'A customer must be assigned to the order to pay using Points.'
+              : totalCreditRequired > 0 && totalPointsRequired === 0
+                ? 'A customer must be assigned to the order to pay using Credits.'
+                : 'A customer must be assigned to the order to pay using Credits or Points.',
         };
       }
       const [custRows] = await runner.execute(
-        'SELECT id, credits FROM customers WHERE id = ? FOR UPDATE',
+        'SELECT id, credits, points FROM customers WHERE id = ? FOR UPDATE',
         [customerId]
       );
       if (custRows.length === 0) {
@@ -490,18 +577,37 @@ async function validateOrderPayments(runner, {
         };
       }
       const availableCredits = round2(parseFloat(custRows[0].credits || 0));
-      if (availableCredits < totalCreditRequired) {
+      const availablePoints = Math.max(0, parseInt(custRows[0].points || 0, 10));
+
+      if (totalCreditRequired > 0 && availableCredits < totalCreditRequired) {
         return {
           ok: false,
           statusCode: 400,
           message: `Insufficient customer credits (Available: ${availableCredits}, Required: ${totalCreditRequired}).`,
         };
       }
-      customerCredits = round2(availableCredits - totalCreditRequired);
+      if (totalPointsRequired > 0 && availablePoints < totalPointsRequired) {
+        return {
+          ok: false,
+          statusCode: 400,
+          message: `Insufficient customer points (Available: ${availablePoints}, Required: ${totalPointsRequired}).`,
+        };
+      }
+
+      const nextCredits = totalCreditRequired > 0
+        ? round2(availableCredits - totalCreditRequired)
+        : availableCredits;
+      const nextPoints = totalPointsRequired > 0
+        ? Math.max(0, availablePoints - totalPointsRequired)
+        : availablePoints;
+
       await runner.execute(
-        'UPDATE customers SET credits = ? WHERE id = ?',
-        [customerCredits, customerId]
+        'UPDATE customers SET credits = ?, points = ? WHERE id = ?',
+        [nextCredits, nextPoints, customerId]
       );
+
+      customerCredits = totalCreditRequired > 0 ? nextCredits : null;
+      customerPoints = nextPoints;
     }
 
     return {
@@ -510,6 +616,9 @@ async function validateOrderPayments(runner, {
       splitLines: normalizedLines,
       splitJson: JSON.stringify(normalizedLines),
       customerCredits,
+      customerPoints,
+      pointsRedeemed: settleNow ? totalPointsRequired : 0,
+      pointsConfig: pointsCfg,
     };
   }
 
@@ -530,8 +639,11 @@ async function validateOrderPayments(runner, {
 
   const finalMethod = resolvedPayment.name;
   let customerCredits = null;
+  let customerPoints = null;
+  let pointsRedeemed = 0;
+  let pointsCfg = null;
 
-  if (isCompleted && finalMethod === 'Credits') {
+  if (settleNow && finalMethod === 'Credits') {
     if (!customerId) {
       return {
         ok: false,
@@ -540,7 +652,7 @@ async function validateOrderPayments(runner, {
       };
     }
     const [custRows] = await runner.execute(
-      'SELECT id, credits FROM customers WHERE id = ? FOR UPDATE',
+      'SELECT id, credits, points FROM customers WHERE id = ? FOR UPDATE',
       [customerId]
     );
     if (custRows.length === 0) {
@@ -551,6 +663,7 @@ async function validateOrderPayments(runner, {
       };
     }
     const availableCredits = round2(parseFloat(custRows[0].credits || 0));
+    const availablePoints = Math.max(0, parseInt(custRows[0].points || 0, 10));
     const requiredCredits = round2(payableAmount);
     if (availableCredits < requiredCredits) {
       return {
@@ -560,9 +673,85 @@ async function validateOrderPayments(runner, {
       };
     }
     customerCredits = round2(availableCredits - requiredCredits);
+    customerPoints = availablePoints;
     await runner.execute(
       'UPDATE customers SET credits = ? WHERE id = ?',
       [customerCredits, customerId]
+    );
+  } else if (settleNow && finalMethod === 'Points') {
+    if (!customerId) {
+      return {
+        ok: false,
+        statusCode: 400,
+        message: 'A customer must be assigned to the order to pay using Points.',
+      };
+    }
+    pointsCfg = await getBusinessPointsConfig(runner, businessId);
+    const [custRows] = await runner.execute(
+      'SELECT id, credits, points FROM customers WHERE id = ? FOR UPDATE',
+      [customerId]
+    );
+    if (custRows.length === 0) {
+      return {
+        ok: false,
+        statusCode: 400,
+        message: 'Assigned customer not found.',
+      };
+    }
+
+    const availablePoints = Math.max(0, parseInt(custRows[0].points || 0, 10));
+    const roundedPayable = round2(payableAmount);
+    let requiredPoints = 0;
+
+    if (rawPointsUsed !== undefined && rawPointsUsed !== null && String(rawPointsUsed).trim() !== '') {
+      const parsedPts = Number(rawPointsUsed);
+      if (!Number.isFinite(parsedPts) || !Number.isInteger(parsedPts) || parsedPts <= 0) {
+        return {
+          ok: false,
+          statusCode: 400,
+          message: 'Redeemed points must be a positive whole number.',
+        };
+      }
+      const expectedCurrency = computePointsValueInCurrency(
+        parsedPts,
+        pointsCfg.points_redeem_amount
+      );
+      if (Math.abs(expectedCurrency - roundedPayable) > 0.02) {
+        return {
+          ok: false,
+          statusCode: 400,
+          message: `Points amount mismatch: ${parsedPts} points = ₹${expectedCurrency.toFixed(2)} (payable ₹${roundedPayable.toFixed(2)}).`,
+        };
+      }
+      requiredPoints = parsedPts;
+    } else {
+      requiredPoints = computePointsRequiredForCurrency(
+        roundedPayable,
+        pointsCfg.points_redeem_amount
+      );
+    }
+
+    if (requiredPoints <= 0) {
+      return {
+        ok: false,
+        statusCode: 400,
+        message: 'Order amount must be greater than 0 to redeem Points.',
+      };
+    }
+
+    if (availablePoints < requiredPoints) {
+      return {
+        ok: false,
+        statusCode: 400,
+        message: `Insufficient customer points (Available: ${availablePoints}, Required: ${requiredPoints}).`,
+      };
+    }
+
+    customerPoints = availablePoints - requiredPoints;
+    pointsRedeemed = requiredPoints;
+    await runner.execute(
+      'UPDATE customers SET points = ? WHERE id = ?',
+      [customerPoints, customerId]
     );
   }
 
@@ -572,6 +761,9 @@ async function validateOrderPayments(runner, {
     splitLines: [],
     splitJson: null,
     customerCredits,
+    customerPoints,
+    pointsRedeemed,
+    pointsConfig: pointsCfg,
   };
 }
 
@@ -588,6 +780,7 @@ async function recordOrderPayments(runner, {
   paymentMethod = 'Cash',
   splitLines = [],
   payableAmount = 0,
+  pointsRedeemed = 0,
 }) {
   if (!orderId) return;
 
@@ -601,6 +794,10 @@ async function recordOrderPayments(runner, {
   // 2. If split payment lines exist, insert each line
   if (Array.isArray(splitLines) && splitLines.length > 0) {
     for (const line of splitLines) {
+      const refNum = line.reference_number
+        || (isPointsPaymentMethod(line.payment_method) && line.points_used > 0
+          ? formatPointsReference(line.points_used)
+          : null);
       await runner.execute(
         `INSERT INTO order_payments
           (order_id, order_number, business_id, cash_shift_id, terminal_id, payment_method, amount, reference_number)
@@ -613,12 +810,16 @@ async function recordOrderPayments(runner, {
           termId,
           line.payment_method,
           round2(line.amount),
-          line.reference_number || null,
+          refNum,
         ]
       );
     }
   } else {
     // 3. Single payment line
+    const singleRef =
+      isPointsPaymentMethod(paymentMethod) && pointsRedeemed > 0
+        ? formatPointsReference(pointsRedeemed)
+        : null;
     await runner.execute(
       `INSERT INTO order_payments
         (order_id, order_number, business_id, cash_shift_id, terminal_id, payment_method, amount, reference_number)
@@ -631,9 +832,172 @@ async function recordOrderPayments(runner, {
         termId,
         paymentMethod,
         round2(payableAmount),
-        null,
+        singleRef,
       ]
     );
+  }
+}
+
+/**
+ * Award customer loyalty points when an order transitions cleanly to Completed.
+ * Never awards if Points were used (full or split) or minimum order amount is unmet.
+ */
+async function applyOrderPointsOnCompletion(conn, {
+  businessId,
+  customerId,
+  orderStatus,
+  isCompletingNow,
+  qualifyingAmount,
+  paymentMethod,
+  splitLines,
+  prelockedCustomerPoints = null,
+  pointsConfig = null,
+}) {
+  if (!customerId || Number(customerId) <= 0) {
+    return { pointsEarned: 0, customerPoints: 0 };
+  }
+
+  if (!isCompletingNow || String(orderStatus || '').trim() !== 'Completed') {
+    let pts = prelockedCustomerPoints;
+    if (pts === null || pts === undefined) {
+      const [rows] = await conn.execute('SELECT points FROM customers WHERE id = ? LIMIT 1', [customerId]);
+      pts = rows.length > 0 ? Math.max(0, parseInt(rows[0].points || 0, 10)) : 0;
+    }
+    return { pointsEarned: 0, customerPoints: pts };
+  }
+
+  const cfg = pointsConfig || await getBusinessPointsConfig(conn, businessId);
+  const pointsEarned = calculateEarnedPoints({
+    orderStatus,
+    customerId,
+    qualifyingAmount,
+    paymentMethod,
+    splitPayments: splitLines,
+    config: cfg,
+  });
+
+  if (pointsEarned > 0) {
+    const [rows] = await conn.execute(
+      'SELECT points FROM customers WHERE id = ? FOR UPDATE',
+      [customerId]
+    );
+    const currentPts = rows.length > 0 ? Math.max(0, parseInt(rows[0].points || 0, 10)) : 0;
+    const nextPts = currentPts + pointsEarned;
+    await conn.execute('UPDATE customers SET points = ? WHERE id = ?', [nextPts, customerId]);
+    return { pointsEarned, customerPoints: nextPts };
+  }
+
+  let pts = prelockedCustomerPoints;
+  if (pts === null || pts === undefined) {
+    const [rows] = await conn.execute('SELECT points FROM customers WHERE id = ? LIMIT 1', [customerId]);
+    pts = rows.length > 0 ? Math.max(0, parseInt(rows[0].points || 0, 10)) : 0;
+  }
+  return { pointsEarned: 0, customerPoints: pts };
+}
+
+/**
+ * Attach computed `points_earned` and `points_redeemed` fields to order rows
+ * returned by listing/detail endpoints using recorded `order_payments` and settings.
+ */
+async function attachOrderPointsDetails(orders, runner = db, pointsConfigOverride = null) {
+  if (!Array.isArray(orders) || orders.length === 0) return;
+
+  const missingPaymentOrderIds = [];
+  const bizIds = new Set();
+
+  for (const ord of orders) {
+    if (!ord || !ord.id) continue;
+    if (ord.business_id) bizIds.add(String(ord.business_id).trim());
+    if (!Array.isArray(ord.order_payments)) {
+      missingPaymentOrderIds.push(ord.id);
+    }
+  }
+
+  const paymentsByOrderId = new Map();
+  if (missingPaymentOrderIds.length > 0) {
+    const placeholders = missingPaymentOrderIds.map(() => '?').join(', ');
+    const [pmRows] = await runner.execute(
+      `SELECT order_id, payment_method, amount, reference_number
+         FROM order_payments
+        WHERE order_id IN (${placeholders})
+        ORDER BY id ASC`,
+      missingPaymentOrderIds
+    );
+    for (const row of pmRows) {
+      if (!paymentsByOrderId.has(row.order_id)) {
+        paymentsByOrderId.set(row.order_id, []);
+      }
+      paymentsByOrderId.get(row.order_id).push(row);
+    }
+  }
+
+  const cfgByBiz = new Map();
+  if (!pointsConfigOverride) {
+    for (const bId of bizIds) {
+      cfgByBiz.set(bId, await getBusinessPointsConfig(runner, bId));
+    }
+  }
+
+  for (const ord of orders) {
+    if (!ord) continue;
+    const isCompleted = String(ord.order_status || '').trim() === 'Completed';
+    const bId = String(ord.business_id || '').trim();
+    const cfg = pointsConfigOverride || cfgByBiz.get(bId) || null;
+    const effectiveCfg = cfg || await getBusinessPointsConfig(runner, bId);
+
+    const opRows = Array.isArray(ord.order_payments)
+      ? ord.order_payments
+      : (paymentsByOrderId.get(ord.id) || []);
+
+    let pointsRedeemed = 0;
+    if (isCompleted) {
+      if (opRows.length > 0) {
+        for (const op of opRows) {
+          if (!isPointsPaymentMethod(op.payment_method)) continue;
+          const refPts = parsePointsUsedFromReference(op.reference_number);
+          pointsRedeemed += refPts != null
+            ? refPts
+            : computePointsRequiredForCurrency(op.amount, effectiveCfg.points_redeem_amount);
+        }
+      } else if (Array.isArray(ord.split_payments) && ord.split_payments.length > 0) {
+        for (const sp of ord.split_payments) {
+          const spMethod = sp.payment_method ?? sp.method ?? sp.paymentMethod;
+          if (!isPointsPaymentMethod(spMethod)) continue;
+          const rawPts = sp.points_used ?? sp.points ?? parsePointsUsedFromReference(sp.reference_number);
+          pointsRedeemed += rawPts != null
+            ? Math.max(0, parseInt(rawPts, 10) || 0)
+            : computePointsRequiredForCurrency(sp.amount, effectiveCfg.points_redeem_amount);
+        }
+      } else if (isPointsPaymentMethod(ord.payment_method)) {
+        const payAmt = ord.payable_amount ?? ord.grand_total ?? 0;
+        pointsRedeemed = computePointsRequiredForCurrency(
+          payAmt,
+          effectiveCfg.points_redeem_amount
+        );
+      }
+    }
+
+    const qualifyingAmount =
+      ord.payable_amount != null && Number(ord.payable_amount) > 0
+        ? ord.payable_amount
+        : ord.grand_total;
+
+    const paymentLinesForCheck =
+      opRows.length > 0
+        ? opRows
+        : ord.split_payments;
+
+    const pointsEarned = calculateEarnedPoints({
+      orderStatus: ord.order_status,
+      customerId: ord.customer_id,
+      qualifyingAmount,
+      paymentMethod: ord.payment_method,
+      splitPayments: paymentLinesForCheck,
+      config: effectiveCfg,
+    });
+
+    ord.points_redeemed = pointsRedeemed;
+    ord.points_earned = pointsEarned;
   }
 }
 
@@ -1308,13 +1672,16 @@ async function createOrder(req, res) {
       }
     }
 
-    // Validate payments (both single method and split payments) & handle credit deductions
+    // Validate payments (both single method and split payments) & handle credit/point deductions
     const paymentValidation = await validateOrderPayments(conn, {
+      businessId,
       paymentMethod: paymentVal,
       rawSplitPayments: split_payments,
       payableAmount: payableAmountVal,
       customerId: resolvedCustomerId,
       status: statusVal,
+      shouldSettleBalances: statusVal === 'Completed',
+      rawPointsUsed: req.body?.points_used ?? req.body?.points_redeemed ?? req.body?.points,
       channel: paymentChannel,
     });
     if (!paymentValidation.ok) {
@@ -1331,6 +1698,11 @@ async function createOrder(req, res) {
     let finalCustomerCredits = paymentValidation.customerCredits != null
       ? paymentValidation.customerCredits
       : (resolvedCustomer.customerCredits ?? 0.0);
+    let finalCustomerPoints = paymentValidation.customerPoints != null
+      ? paymentValidation.customerPoints
+      : (resolvedCustomer.customerPoints ?? 0);
+    const finalPointsRedeemed = paymentValidation.pointsRedeemed || 0;
+    let finalPointsEarned = 0;
 
     // Check if an active KitchenIn order already exists for this DineIn table
     let orderId = null;
@@ -1492,6 +1864,7 @@ async function createOrder(req, res) {
         paymentMethod: finalPaymentMethod,
         splitLines,
         payableAmount: payableAmountVal,
+        pointsRedeemed: finalPointsRedeemed,
       });
     }
 
@@ -1519,6 +1892,23 @@ async function createOrder(req, res) {
         totals.applied_coupons
       );
       couponDetails = couponDetailsList[0] || null;
+    }
+
+    // Award customer points upon successful order completion (if eligible)
+    if (statusVal === 'Completed' && resolvedCustomerId) {
+      const pointsCompletionRes = await applyOrderPointsOnCompletion(conn, {
+        businessId,
+        customerId: resolvedCustomerId,
+        orderStatus: statusVal,
+        isCompletingNow: true,
+        qualifyingAmount: payableAmountVal,
+        paymentMethod: finalPaymentMethod,
+        splitLines,
+        prelockedCustomerPoints: paymentValidation.customerPoints,
+        pointsConfig: paymentValidation.pointsConfig,
+      });
+      finalPointsEarned = pointsCompletionRes.pointsEarned;
+      finalCustomerPoints = pointsCompletionRes.customerPoints;
     }
 
     // Deduct stock for tracked products (or adjust delta for existing DineIn orders)
@@ -1713,6 +2103,9 @@ async function createOrder(req, res) {
         coupon_details: couponDetails,
         tax_amount: taxAmt,
         grand_total: totalVal,
+        points_earned: finalPointsEarned,
+        points_redeemed: finalPointsRedeemed,
+        customer_points: finalCustomerPoints,
         timestamp: new Date().toISOString(),
       });
     } catch (emitError) {
@@ -1762,7 +2155,9 @@ async function createOrder(req, res) {
       customer_name: customerVal,
       customer_phone: customerPhoneVal,
       customer_credits: finalCustomerCredits,
-      customer_points: resolvedCustomer.customerPoints ?? 0,
+      customer_points: finalCustomerPoints,
+      points_earned: finalPointsEarned,
+      points_redeemed: finalPointsRedeemed,
       order: {
         id: orderId,
         order_number: finalOrderNum,
@@ -1799,6 +2194,10 @@ async function createOrder(req, res) {
         customer_id: resolvedCustomerId,
         customer_name: customerVal,
         customer_phone: customerPhoneVal,
+        customer_credits: finalCustomerCredits,
+        customer_points: finalCustomerPoints,
+        points_earned: finalPointsEarned,
+        points_redeemed: finalPointsRedeemed,
         payment_method: finalPaymentMethod,
         split_payments: splitLines.length > 0 ? splitLines : null,
         items: normalizedItems,
@@ -1954,6 +2353,7 @@ async function getOrders(req, res) {
     const listBizId = resolvedBizId && resolvedBizId !== 'all' ? resolvedBizId : (orders[0]?.business_id || null);
     const listRoSettings = listBizId ? await getBusinessRoundOffSettings(db, listBizId) : null;
     attachRefundSummaries(orders, listRoSettings);
+    await attachOrderPointsDetails(orders, db);
 
     return res.status(200).json({
       success: true,
@@ -2619,11 +3019,14 @@ async function updateOrderStatus(req, res) {
     }
 
     const paymentValidation = await validateOrderPayments(conn, {
+      businessId: orderBusinessId,
       paymentMethod: paymentMethodToValidate,
       rawSplitPayments: rawSplitToValidate,
       payableAmount,
       customerId: targetCustId,
       status: order_status,
+      shouldSettleBalances: isCompletingNow,
+      rawPointsUsed: req.body?.points_used ?? req.body?.points_redeemed ?? req.body?.points,
       channel: 'POS',
     });
     if (!paymentValidation.ok) {
@@ -2640,6 +3043,9 @@ async function updateOrderStatus(req, res) {
     if (paymentValidation.customerCredits != null) {
       finalUpdateCustomerCredits = paymentValidation.customerCredits;
     }
+    let finalUpdateCustomerPoints = paymentValidation.customerPoints;
+    const finalPointsRedeemed = paymentValidation.pointsRedeemed || 0;
+    let finalPointsEarned = 0;
 
     await conn.execute(
       `UPDATE orders
@@ -2726,7 +3132,7 @@ async function updateOrderStatus(req, res) {
     }
 
     // Record or clear itemized payment breakdown in order_payments
-    if (order_status === 'Completed') {
+    if (isCompletingNow) {
       await recordOrderPayments(conn, {
         orderId: orderIdNum,
         orderNumber: orderRow.order_number,
@@ -2736,9 +3142,27 @@ async function updateOrderStatus(req, res) {
         paymentMethod: effectivePaymentMethod,
         splitLines,
         payableAmount,
+        pointsRedeemed: finalPointsRedeemed,
       });
     } else if (order_status === 'Cancelled') {
       await conn.execute('DELETE FROM order_payments WHERE order_id = ?', [orderIdNum]);
+    }
+
+    // Award customer points upon successful order completion transition (if eligible)
+    if (isCompletingNow && targetCustId) {
+      const ptsCompletionRes = await applyOrderPointsOnCompletion(conn, {
+        businessId: orderBusinessId,
+        customerId: targetCustId,
+        orderStatus: order_status,
+        isCompletingNow,
+        qualifyingAmount: payableAmount,
+        paymentMethod: effectivePaymentMethod,
+        splitLines,
+        prelockedCustomerPoints: paymentValidation.customerPoints,
+        pointsConfig: paymentValidation.pointsConfig,
+      });
+      finalPointsEarned = ptsCompletionRes.pointsEarned;
+      finalUpdateCustomerPoints = ptsCompletionRes.customerPoints;
     }
 
     // Restore stock if transitioning to Cancelled
@@ -2905,6 +3329,17 @@ async function updateOrderStatus(req, res) {
               ? (actingTerminal.print_receipt === 1 || actingTerminal.print_receipt === true)
               : printReceipt;
 
+            const resolvedCustPoints =
+              finalUpdateCustomerPoints != null
+                ? finalUpdateCustomerPoints
+                : (ord.customer_points != null ? parseInt(ord.customer_points, 10) : 0);
+            if (!isCompletingNow && order_status === 'Completed') {
+              await attachOrderPointsDetails([ord], db);
+            } else {
+              ord.points_earned = finalPointsEarned;
+              ord.points_redeemed = finalPointsRedeemed;
+            }
+
             const eventPayload = {
               order_id: orderIdNum,
               order_number: ord.order_number,
@@ -2914,7 +3349,9 @@ async function updateOrderStatus(req, res) {
               customer_name: ord.customer_name,
               customer_phone: ord.customer_phone,
               customer_credits: ord.customer_credits != null ? parseFloat(ord.customer_credits) : finalUpdateCustomerCredits,
-              customer_points: ord.customer_points != null ? parseInt(ord.customer_points, 10) : 0,
+              customer_points: resolvedCustPoints,
+              points_earned: ord.points_earned,
+              points_redeemed: ord.points_redeemed,
               payment_method: ord.payment_method,
               split_payments: parseSplitPayments(ord.split_payments),
               order_type: ord.order_type,
@@ -2942,7 +3379,7 @@ async function updateOrderStatus(req, res) {
             if (order_status === 'Completed' || order_status === 'Cancelled') {
               emitToBusiness(bId, 'order.completed', eventPayload);
 
-              // Notify patron's Smart Ordering device â€” table is now free.
+              // Notify patron's Smart Ordering device — table is now free.
               if (ord.table_id) {
                 emitToTable(ord.table_id, 'table_order.completed', {
                   order_id: orderIdNum,
@@ -2957,6 +3394,26 @@ async function updateOrderStatus(req, res) {
           }
         } catch (notifyErr) {
           console.error('Order status notification failed (non-fatal):', notifyErr.message);
+        }
+
+        let responsePointsEarned = finalPointsEarned;
+        let responsePointsRedeemed = finalPointsRedeemed;
+        if (!isCompletingNow && order_status === 'Completed') {
+          const [refetched] = await db.execute(
+            `SELECT o.*, c.points AS customer_points
+               FROM orders o
+               LEFT JOIN customers c ON c.id = o.customer_id
+              WHERE o.id = ? LIMIT 1`,
+            [orderIdNum]
+          );
+          if (refetched.length > 0) {
+            await attachOrderPointsDetails(refetched, db);
+            responsePointsEarned = refetched[0].points_earned;
+            responsePointsRedeemed = refetched[0].points_redeemed;
+            if (finalUpdateCustomerPoints == null && refetched[0].customer_points != null) {
+              finalUpdateCustomerPoints = parseInt(refetched[0].customer_points, 10);
+            }
+          }
         }
 
         return res.status(200).json({
@@ -2984,6 +3441,9 @@ async function updateOrderStatus(req, res) {
           round_off_amount: roundOffAmount,
           payable_amount: payableAmount,
           customer_credits: finalUpdateCustomerCredits,
+          customer_points: finalUpdateCustomerPoints ?? 0,
+          points_earned: responsePointsEarned,
+          points_redeemed: responsePointsRedeemed,
         });
       } catch (error) {
         if (conn) {
@@ -3494,6 +3954,7 @@ async function claimKitchenPrint(req, res) {
         await attachCouponDetails([order]);
         const orderRoSettings = await getBusinessRoundOffSettings(db, businessId);
         attachRefundSummaries([order], orderRoSettings);
+        await attachOrderPointsDetails([order], db);
 
         // Attach refund records if any
         const [refundRows] = await db.execute(
@@ -3577,6 +4038,7 @@ async function claimKitchenPrint(req, res) {
         await attachKitchenSentItems([order]);
         await attachKitchenVoidItems([order]);
         await attachCouponDetails([order]);
+        await attachOrderPointsDetails([order], db);
 
         return res.status(200).json({
           success: true,

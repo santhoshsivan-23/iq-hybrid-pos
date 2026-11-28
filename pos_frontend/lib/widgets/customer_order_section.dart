@@ -206,6 +206,25 @@ class CustomerOrderSection extends StatelessWidget {
                                   ),
                                   const SizedBox(width: 6),
                                 ],
+                                if (customerPoints != null) ...[
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFEFF6FF),
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(color: const Color(0xFFBFDBFE), width: 0.8),
+                                    ),
+                                    child: Text(
+                                      'Pts: $customerPoints',
+                                      style: GoogleFonts.inter(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: const Color(0xFF1D4ED8),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                ],
                                 if (customerPhone?.isNotEmpty == true)
                                   Flexible(
                                     child: Text(

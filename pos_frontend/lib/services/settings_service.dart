@@ -81,6 +81,30 @@ class SettingsService {
   static const String kRoundOffTypeUp = 'Round Up';
   static const String kRoundOffTypeDown = 'Round Down';
 
+  // ── Customer Points Configuration Keys ──────────────────────────
+  static const String prefPointsValueKey = 'configured_points_value';
+  static const String prefPointsMinOrderAmountKey =
+      'configured_points_min_order_amount';
+  static const String prefPointsRedeemAmountKey =
+      'configured_points_redeem_amount';
+  static const String prefSyncedPointsValueKey = 'synced_points_value';
+  static const String prefSyncedPointsMinOrderAmountKey =
+      'synced_points_min_order_amount';
+  static const String prefSyncedPointsRedeemAmountKey =
+      'synced_points_redeem_amount';
+
+  static const int defaultPointsValue = 100;
+  static const double defaultPointsMinOrderAmount = 10.0;
+  static const double defaultPointsRedeemAmount = 1.0;
+  static const int pointsConversionBase = 100;
+
+  int _cachedPointsValue = defaultPointsValue;
+  double _cachedPointsMinOrderAmount = defaultPointsMinOrderAmount;
+  double _cachedPointsRedeemAmount = defaultPointsRedeemAmount;
+  int get cachedPointsValue => _cachedPointsValue;
+  double get cachedPointsMinOrderAmount => _cachedPointsMinOrderAmount;
+  double get cachedPointsRedeemAmount => _cachedPointsRedeemAmount;
+
   // ── SQLite DB for local persistent settings ───────────────────────
   static Database? _sqliteDb;
   static bool _sqliteUnavailable = false;
@@ -452,6 +476,254 @@ class SettingsService {
       debugPrint('SettingsService.setRoundOffSettings backend sync warning: $e');
       syncRevision.value++;
       return {'success': false, 'message': '$e'};
+    }
+  }
+
+  // ── Customer Points Configuration & Math Helpers ────────────────
+
+  static double _round2(double v) =>
+      double.parse((v + 1e-12).toStringAsFixed(2));
+
+  static double _floor2(double v) =>
+      ((v + 1e-9) * 100).floorToDouble() / 100.0;
+
+  static double computePointsValueInCurrency(
+    int points, {
+    double redeemAmount = defaultPointsRedeemAmount,
+  }) {
+    if (points <= 0 || redeemAmount <= 0) return 0.0;
+    return _round2((points / pointsConversionBase) * redeemAmount);
+  }
+
+  static double computeMaxRedeemableCurrency(
+    int availablePoints, {
+    double redeemAmount = defaultPointsRedeemAmount,
+  }) {
+    if (availablePoints <= 0 || redeemAmount <= 0) return 0.0;
+    return _floor2((availablePoints / pointsConversionBase) * redeemAmount);
+  }
+
+  static int computePointsRequiredForCurrency(
+    double currencyAmount, {
+    double redeemAmount = defaultPointsRedeemAmount,
+  }) {
+    final amt = _round2(currencyAmount);
+    if (amt <= 0 || redeemAmount <= 0) return 0;
+    final raw = (amt * pointsConversionBase) / redeemAmount;
+    final pts = (raw - 1e-9).ceil();
+    return pts < 1 ? 1 : pts;
+  }
+
+  static bool isPointsPaymentMethod(String? method) {
+    final norm = (method ?? '').trim().toLowerCase();
+    return norm == 'points' ||
+        norm == 'point' ||
+        norm == 'customer points' ||
+        norm == 'loyalty points';
+  }
+
+  static bool hasPointsPaymentUsed({
+    String? paymentMethod,
+    List<Map<String, dynamic>>? splitPayments,
+  }) {
+    if (isPointsPaymentMethod(paymentMethod)) return true;
+    if (splitPayments == null || splitPayments.isEmpty) return false;
+    for (final line in splitPayments) {
+      final m = (line['payment_method'] ??
+              line['paymentMethod'] ??
+              line['method'] ??
+              '')
+          .toString();
+      if (!isPointsPaymentMethod(m)) continue;
+      final amt = double.tryParse('${line['amount'] ?? 0}') ?? 0.0;
+      final pts = int.tryParse('${line['points_used'] ?? line['points'] ?? 0}') ?? 0;
+      if (amt > 0 || pts > 0) return true;
+    }
+    return false;
+  }
+
+  static int calculateEarnedPoints({
+    required String orderStatus,
+    required int? customerId,
+    required double qualifyingAmount,
+    required String? paymentMethod,
+    List<Map<String, dynamic>>? splitPayments,
+    int pointsValue = defaultPointsValue,
+    double minOrderAmount = defaultPointsMinOrderAmount,
+  }) {
+    if (orderStatus.trim() != 'Completed') return 0;
+    if (customerId == null || customerId <= 0) return 0;
+    if (pointsValue <= 0) return 0;
+    if (hasPointsPaymentUsed(
+      paymentMethod: paymentMethod,
+      splitPayments: splitPayments,
+    )) {
+      return 0;
+    }
+    if (_round2(qualifyingAmount) < _round2(minOrderAmount)) return 0;
+    return pointsValue;
+  }
+
+  /// Retrieves Customer Points settings from local SQLite / SharedPreferences cache.
+  /// Never calls backend Settings API during cart/payment interactions.
+  Future<({int pointsValue, double minOrderAmount, double redeemAmount})>
+      getPointsSettings() async {
+    final sqlitePts = await _getSqliteValue('points_value') ??
+        await _getSqliteValue('synced_points_value');
+    final sqliteMin = await _getSqliteValue('points_min_order_amount') ??
+        await _getSqliteValue('synced_points_min_order_amount');
+    final sqliteRedeem = await _getSqliteValue('points_redeem_amount') ??
+        await _getSqliteValue('synced_points_redeem_amount');
+
+    int? ptsVal = sqlitePts != null ? int.tryParse(sqlitePts.trim()) : null;
+    double? minAmt =
+        sqliteMin != null ? double.tryParse(sqliteMin.trim()) : null;
+    double? redeemAmt =
+        sqliteRedeem != null ? double.tryParse(sqliteRedeem.trim()) : null;
+
+    if (ptsVal == null || minAmt == null || redeemAmt == null) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        ptsVal ??= prefs.getInt(prefPointsValueKey) ??
+            prefs.getInt(prefSyncedPointsValueKey);
+        minAmt ??= prefs.getDouble(prefPointsMinOrderAmountKey) ??
+            prefs.getDouble(prefSyncedPointsMinOrderAmountKey);
+        redeemAmt ??= prefs.getDouble(prefPointsRedeemAmountKey) ??
+            prefs.getDouble(prefSyncedPointsRedeemAmountKey);
+      } catch (_) {}
+    }
+
+    final resolvedPts =
+        (ptsVal != null && ptsVal >= 0) ? ptsVal : defaultPointsValue;
+    final resolvedMin = (minAmt != null && minAmt >= 0)
+        ? _round2(minAmt)
+        : defaultPointsMinOrderAmount;
+    final resolvedRedeem = (redeemAmt != null && redeemAmt > 0)
+        ? _round2(redeemAmt)
+        : defaultPointsRedeemAmount;
+
+    _cachedPointsValue = resolvedPts;
+    _cachedPointsMinOrderAmount = resolvedMin;
+    _cachedPointsRedeemAmount = resolvedRedeem;
+
+    return (
+      pointsValue: resolvedPts,
+      minOrderAmount: resolvedMin,
+      redeemAmount: resolvedRedeem,
+    );
+  }
+
+  Future<void> _persistPointsLocal({
+    required int pointsValue,
+    required double minOrderAmount,
+    required double redeemAmount,
+    SharedPreferences? prefsOverride,
+  }) async {
+    final ptsStr = pointsValue.toString();
+    final minStr = minOrderAmount.toStringAsFixed(2);
+    final redeemStr = redeemAmount.toStringAsFixed(2);
+
+    _cachedPointsValue = pointsValue;
+    _cachedPointsMinOrderAmount = minOrderAmount;
+    _cachedPointsRedeemAmount = redeemAmount;
+
+    await _setSqliteValue('points_value', ptsStr);
+    await _setSqliteValue('synced_points_value', ptsStr);
+    await _setSqliteValue('points_min_order_amount', minStr);
+    await _setSqliteValue('synced_points_min_order_amount', minStr);
+    await _setSqliteValue('points_redeem_amount', redeemStr);
+    await _setSqliteValue('synced_points_redeem_amount', redeemStr);
+
+    try {
+      final prefs = prefsOverride ?? await SharedPreferences.getInstance();
+      await prefs.setInt(prefPointsValueKey, pointsValue);
+      await prefs.setInt(prefSyncedPointsValueKey, pointsValue);
+      await prefs.setDouble(prefPointsMinOrderAmountKey, minOrderAmount);
+      await prefs.setDouble(prefSyncedPointsMinOrderAmountKey, minOrderAmount);
+      await prefs.setDouble(prefPointsRedeemAmountKey, redeemAmount);
+      await prefs.setDouble(prefSyncedPointsRedeemAmountKey, redeemAmount);
+    } catch (_) {}
+  }
+
+  /// Validates and saves Customer Points configuration locally + backend `/api/settings`.
+  Future<Map<String, dynamic>> setPointsSettings({
+    required int pointsValue,
+    required double minOrderAmount,
+    required double redeemAmount,
+  }) async {
+    if (pointsValue < 0) {
+      return {
+        'success': false,
+        'message': 'Points Value must be 0 or greater.',
+      };
+    }
+    if (!minOrderAmount.isFinite || minOrderAmount < 0) {
+      return {
+        'success': false,
+        'message': 'Minimum Order Amount must be 0 or greater.',
+      };
+    }
+    if (!redeemAmount.isFinite || redeemAmount <= 0) {
+      return {
+        'success': false,
+        'message': 'Points Redemption Amount must be greater than 0.',
+      };
+    }
+
+    final normMin = _round2(minOrderAmount);
+    final normRedeem = _round2(redeemAmount);
+
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+      final bId = await _resolveBusinessId();
+      final response = await client
+          .post(
+            uri,
+            headers: await _headers(isJson: true),
+            body: jsonEncode({
+              if (bId.isNotEmpty) 'business_id': bId,
+              'settings': {
+                'points_value': pointsValue.toString(),
+                'points_min_order_amount': normMin.toStringAsFixed(2),
+                'points_redeem_amount': normRedeem.toStringAsFixed(2),
+              }
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (response.statusCode == 200 && body['success'] == true) {
+        await _persistPointsLocal(
+          pointsValue: pointsValue,
+          minOrderAmount: normMin,
+          redeemAmount: normRedeem,
+        );
+        syncRevision.value++;
+        return {
+          'success': true,
+          'message':
+              body['message'] ?? 'Customer Points configuration saved.',
+          'points_value': pointsValue,
+          'points_min_order_amount': normMin,
+          'points_redeem_amount': normRedeem,
+        };
+      }
+      return {
+        'success': false,
+        'message': body['message']?.toString() ?? 'HTTP ${response.statusCode}',
+      };
+    } catch (e) {
+      debugPrint('SettingsService.setPointsSettings backend warning: $e');
+      await _persistPointsLocal(
+        pointsValue: pointsValue,
+        minOrderAmount: normMin,
+        redeemAmount: normRedeem,
+      );
+      syncRevision.value++;
+      return {
+        'success': false,
+        'message': 'Failed to save to server ($e).',
+      };
     }
   }
 
@@ -1411,6 +1683,9 @@ class SettingsService {
     bool? roundOffEnabled;
     String? roundOffType;
     double? roundOffValue;
+    int? pointsValue;
+    double? pointsMinOrderAmount;
+    double? pointsRedeemAmount;
     int? qrOrderType;
     Map<String, dynamic>? settingsObj;
     List<FloorModel>? floors;
@@ -1472,6 +1747,25 @@ class SettingsService {
             roundOffValue = double.tryParse(body['round_off_value'].toString());
           } else if (settingsObj != null && settingsObj['round_off_value'] != null) {
             roundOffValue = double.tryParse(settingsObj['round_off_value'].toString());
+          }
+
+          // Customer Points Configuration from sync endpoint
+          final rawPtsVal = body['points_value'] ?? settingsObj?['points_value'];
+          if (rawPtsVal != null) {
+            final parsed = int.tryParse(rawPtsVal.toString().trim());
+            if (parsed != null && parsed >= 0) pointsValue = parsed;
+          }
+          final rawMinAmt =
+              body['points_min_order_amount'] ?? settingsObj?['points_min_order_amount'];
+          if (rawMinAmt != null) {
+            final parsed = double.tryParse(rawMinAmt.toString().trim());
+            if (parsed != null && parsed >= 0) pointsMinOrderAmount = _round2(parsed);
+          }
+          final rawRedeemAmt =
+              body['points_redeem_amount'] ?? settingsObj?['points_redeem_amount'];
+          if (rawRedeemAmt != null) {
+            final parsed = double.tryParse(rawRedeemAmt.toString().trim());
+            if (parsed != null && parsed > 0) pointsRedeemAmount = _round2(parsed);
           }
 
           if (body['floors'] is List) {
@@ -1571,6 +1865,21 @@ class SettingsService {
                 s['qr_order_type'];
             if (qrOrderType == null && rawOt != null) {
               qrOrderType = normalizeQrOrderType(rawOt);
+            }
+            if (pointsValue == null) {
+              final rawPv = body['points_value'] ?? s['points_value'];
+              final parsed = rawPv != null ? int.tryParse(rawPv.toString().trim()) : null;
+              if (parsed != null && parsed >= 0) pointsValue = parsed;
+            }
+            if (pointsMinOrderAmount == null) {
+              final rawMin = body['points_min_order_amount'] ?? s['points_min_order_amount'];
+              final parsed = rawMin != null ? double.tryParse(rawMin.toString().trim()) : null;
+              if (parsed != null && parsed >= 0) pointsMinOrderAmount = _round2(parsed);
+            }
+            if (pointsRedeemAmount == null) {
+              final rawRed = body['points_redeem_amount'] ?? s['points_redeem_amount'];
+              final parsed = rawRed != null ? double.tryParse(rawRed.toString().trim()) : null;
+              if (parsed != null && parsed > 0) pointsRedeemAmount = _round2(parsed);
             }
           } else {
             errors.add('Settings: ${body['message'] ?? 'unknown error'}');
@@ -1841,6 +2150,19 @@ class SettingsService {
       } catch (_) {}
     }
 
+    final hasSyncedPoints = pointsValue != null ||
+        pointsMinOrderAmount != null ||
+        pointsRedeemAmount != null;
+    if (hasSyncedPoints) {
+      final currentPts = await getPointsSettings();
+      await _persistPointsLocal(
+        pointsValue: pointsValue ?? currentPts.pointsValue,
+        minOrderAmount: pointsMinOrderAmount ?? currentPts.minOrderAmount,
+        redeemAmount: pointsRedeemAmount ?? currentPts.redeemAmount,
+        prefsOverride: prefs,
+      );
+    }
+
     final persistedAny = tax != null ||
         syncedTaxes != null ||
         syncedTaxGroups != null ||
@@ -1853,7 +2175,8 @@ class SettingsService {
         qrOrderType != null ||
         roundOffEnabled != null ||
         roundOffType != null ||
-        roundOffValue != null;
+        roundOffValue != null ||
+        hasSyncedPoints;
     if (persistedAny) {
       await _setSqliteValue('synced_settings_at', nowIso);
       try {
@@ -1901,6 +2224,9 @@ class SettingsService {
       'lanPrinterCount': lanPrinters?.length,
       'order_type': qrOrderType,
       'qrOrderType': qrOrderType,
+      'pointsValue': _cachedPointsValue,
+      'pointsMinOrderAmount': _cachedPointsMinOrderAmount,
+      'pointsRedeemAmount': _cachedPointsRedeemAmount,
     };
   }
 

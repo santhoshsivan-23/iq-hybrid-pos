@@ -333,6 +333,8 @@ class ReceiptOrder {
   final String? terminalName;
   final String? paymentMethod;
   final List<Map<String, dynamic>>? splitPayments;
+  final int pointsEarned;
+  final int pointsRedeemed;
 
   /// Coupon snapshot fields (populated from `sales_coupon_details` or active
   /// order checkout snapshot). Supports both single legacy fields and multi-coupon `coupons`.
@@ -379,6 +381,8 @@ class ReceiptOrder {
     this.terminalName,
     this.paymentMethod,
     this.splitPayments,
+    this.pointsEarned = 0,
+    this.pointsRedeemed = 0,
     this.couponName,
     this.couponCode,
     this.couponType,
@@ -783,6 +787,12 @@ class ReceiptOrder {
       paymentMethod: raw['payment_method'] as String?,
       splitPayments: _parseSplitPayments(raw['split_payments']) ??
           _parseSplitPayments(raw['order_payments']),
+      pointsEarned: raw['points_earned'] != null
+          ? AppConstants.parseInt(raw['points_earned'])
+          : 0,
+      pointsRedeemed: raw['points_redeemed'] != null
+          ? AppConstants.parseInt(raw['points_redeemed'])
+          : 0,
       couponName: cName,
       couponCode: cCode,
       couponType: cType,

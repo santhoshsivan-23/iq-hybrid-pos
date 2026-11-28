@@ -2640,6 +2640,7 @@ class _DineInScreenState extends State<DineInScreen>
       customerId: cartState.customerId,
       customerName: cartState.customerName,
       customerCredits: cartState.customerCredits,
+      customerPoints: cartState.customerPoints,
       preLoadCheck: () async {
         final syncStatus = await ProductService.instance.checkSyncStatus();
         if (syncStatus.syncRequired) {
@@ -2780,6 +2781,33 @@ class _DineInScreenState extends State<DineInScreen>
         final primaryDineCoupon = cartState.appliedCoupons.isNotEmpty
             ? cartState.appliedCoupons.first.coupon
             : null;
+        final pointsCfg = await SettingsService.instance.getPointsSettings();
+        final previewPointsEarned = SettingsService.calculateEarnedPoints(
+          orderStatus: OrderService.statusCompleted,
+          customerId: cartState.customerId,
+          qualifyingAmount: finalPayableAmt,
+          paymentMethod: selectedPaymentMethod,
+          splitPayments: splitPayments,
+          pointsValue: pointsCfg.pointsValue,
+          minOrderAmount: pointsCfg.minOrderAmount,
+        );
+        final previewPointsRedeemed = paymentSelection.pointsUsed ??
+            ((splitPayments ?? const <Map<String, dynamic>>[]).fold<int>(
+              0,
+              (acc, sp) {
+                final pm =
+                    (sp['payment_method'] ?? sp['method'] ?? '').toString();
+                if (!SettingsService.isPointsPaymentMethod(pm)) return acc;
+                final explicitPts = AppConstants.parseInt(sp['points_used']);
+                return acc +
+                    (explicitPts > 0
+                        ? explicitPts
+                        : SettingsService.computePointsRequiredForCurrency(
+                            AppConstants.parseDouble(sp['amount']),
+                            redeemAmount: pointsCfg.redeemAmount,
+                          ));
+              },
+            ));
         final receiptOrder = ReceiptOrder(
           orderNumber: orderNum,
           status: OrderService.statusCompleted,
@@ -2799,6 +2827,8 @@ class _DineInScreenState extends State<DineInScreen>
           pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
           paymentMethod: selectedPaymentMethod,
           splitPayments: splitPayments,
+          pointsEarned: previewPointsEarned,
+          pointsRedeemed: previewPointsRedeemed,
           couponName: receiptCoupons.isNotEmpty
               ? receiptCoupons.map((c) => c.couponName).join(', ')
               : primaryDineCoupon?.couponName,

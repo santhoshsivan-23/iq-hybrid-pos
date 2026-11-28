@@ -88,6 +88,7 @@ class CashShiftModel {
   final double totalCardSales;
   final double totalUpiSales;
   final double totalCreditsSales;
+  final double totalPointsSales;
   final double totalOtherSales;
   final double expectedCash;
   final double? actualCash;
@@ -101,6 +102,7 @@ class CashShiftModel {
   final int liveCashOrderCount;
   final int liveCashRefundCount;
   final int liveCreditsOrderCount;
+  final int livePointsOrderCount;
   final int totalRefundedOrders;
   final List<ShiftPaymentMethodTotal> paymentBreakdown;
   final List<ShiftRefundBreakdownItem> refundBreakdown;
@@ -135,6 +137,7 @@ class CashShiftModel {
     this.totalCardSales = 0.0,
     this.totalUpiSales = 0.0,
     this.totalCreditsSales = 0.0,
+    this.totalPointsSales = 0.0,
     this.totalOtherSales = 0.0,
     required this.expectedCash,
     this.actualCash,
@@ -145,6 +148,7 @@ class CashShiftModel {
     this.liveCashOrderCount = 0,
     this.liveCashRefundCount = 0,
     this.liveCreditsOrderCount = 0,
+    this.livePointsOrderCount = 0,
     this.totalRefundedOrders = 0,
     this.paymentBreakdown = const [],
     this.refundBreakdown = const [],
@@ -322,6 +326,7 @@ class CashShiftModel {
       totalCardSales: parseDouble(json['total_card_sales'] ?? json['live_card_sales']),
       totalUpiSales: parseDouble(json['total_upi_sales'] ?? json['live_upi_sales']),
       totalCreditsSales: parseDouble(json['total_credits_sales'] ?? json['credits_sales'] ?? json['credits']),
+      totalPointsSales: parseDouble(json['total_points_sales'] ?? json['points_sales'] ?? json['points']),
       totalOtherSales: parseDouble(json['total_other_sales'] ?? json['live_other_sales']),
       expectedCash: parseDouble(json['expected_cash']),
       actualCash: json['actual_cash'] != null ? parseDouble(json['actual_cash']) : null,
@@ -332,6 +337,7 @@ class CashShiftModel {
       liveCashOrderCount: parseInt(json['live_cash_order_count']),
       liveCashRefundCount: parseInt(json['live_cash_refund_count']),
       liveCreditsOrderCount: parseInt(json['credits_order_count'] ?? json['live_credits_order_count']),
+      livePointsOrderCount: parseInt(json['points_order_count'] ?? json['live_points_order_count']),
       totalRefundedOrders: parseInt(json['total_refunded_orders'] ?? json['refunded_order_count']),
       paymentBreakdown: (json['payment_breakdown'] is List)
           ? (json['payment_breakdown'] as List)
@@ -379,6 +385,10 @@ class CashShiftModel {
     'credits_sales': totalCreditsSales,
     'credits': totalCreditsSales,
     'credits_order_count': liveCreditsOrderCount,
+    'total_points_sales': totalPointsSales,
+    'points_sales': totalPointsSales,
+    'points': totalPointsSales,
+    'points_order_count': livePointsOrderCount,
     'total_other_sales': totalOtherSales,
     'expected_cash': expectedCash,
     'actual_cash': actualCash,

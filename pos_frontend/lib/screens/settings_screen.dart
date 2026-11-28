@@ -243,6 +243,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _draftRoundOffType != _savedRoundOffType ||
       (_draftRoundOffValue - _savedRoundOffValue).abs() > 0.0001;
 
+  // ── Card 7: Customer Points Configuration ────────────────
+  bool _isLoadingPoints = true;
+  bool _isSavingPoints = false;
+  int _savedPointsValue = SettingsService.defaultPointsValue;
+  double _savedPointsMinOrder = SettingsService.defaultPointsMinOrderAmount;
+  double _savedPointsRedeemAmount = SettingsService.defaultPointsRedeemAmount;
+  final TextEditingController _pointsValueCtrl = TextEditingController(text: '100');
+  final TextEditingController _pointsMinOrderCtrl = TextEditingController(text: '10.00');
+  final TextEditingController _pointsRedeemAmountCtrl = TextEditingController(text: '1.00');
+  _CardFeedback? _pointsFeedback;
+  String? _syncedPointsLabel;
+
+  bool get _isPointsDirty {
+    final pv = int.tryParse(_pointsValueCtrl.text.trim());
+    final minO = double.tryParse(_pointsMinOrderCtrl.text.trim());
+    final redA = double.tryParse(_pointsRedeemAmountCtrl.text.trim());
+    if (pv == null || minO == null || redA == null) return true;
+    return pv != _savedPointsValue ||
+        (minO - _savedPointsMinOrder).abs() > 0.001 ||
+        (redA - _savedPointsRedeemAmount).abs() > 0.001;
+  }
+
   // View Orders Settings
   bool _isLoadingViewOrders = false;
   bool _isSavingViewOrders = false;
@@ -266,12 +288,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadSmartOrderingSettings();
     _loadEmailSettings();
     _loadRoundOffSettings();
+    _loadPointsSettings();
     _loadQrOrderType();
   }
 
   void _onExternalSettingsSync() {
     _loadSyncSettingsStatus();
     _loadRoundOffSettings();
+    _loadPointsSettings();
     _loadViewOrdersSettings();
     _loadQrOrderType();
   }
@@ -291,6 +315,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _smartOrderingUrlCtrl.dispose();
     _reportEmailCtrl.dispose();
     _testCalcAmountCtrl.dispose();
+    _pointsValueCtrl.dispose();
+    _pointsMinOrderCtrl.dispose();
+    _pointsRedeemAmountCtrl.dispose();
     super.dispose();
   }
 
@@ -317,6 +344,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         : const <Map<String, dynamic>>[];
     final lanCount = await svc.getSyncedLanPrinterCount();
     final roundOff = await svc.getRoundOffSettings();
+    final pointsCfg = await svc.getPointsSettings();
     if (!mounted) return;
     setState(() {
       _lastSyncedSettingsAt = lastAt;
@@ -336,6 +364,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ? (roundOff.enabled
               ? '${roundOff.type} ${roundOff.value.toStringAsFixed(2)}'
               : 'Disabled')
+          : null;
+      final rateLabel = pointsCfg.redeemAmount % 1 == 0
+          ? pointsCfg.redeemAmount.toStringAsFixed(0)
+          : pointsCfg.redeemAmount.toStringAsFixed(2);
+      _syncedPointsLabel = lastAt != null
+          ? '${pointsCfg.pointsValue} pts · 100=₹$rateLabel'
           : null;
     });
   }
@@ -364,10 +398,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _syncSettingsFeedback = const _CardFeedback(
           'Settings synced and saved to local storage.',
         );
-        // Refresh the Tax, Floors, Round-Off, and QR Order Type displayed values to match synced data.
+        // Refresh displayed values to match synced data.
+        _loadSyncSettingsStatus();
         _loadTaxSettings();
         _loadFloors();
         _loadRoundOffSettings();
+        _loadPointsSettings();
         _loadQrOrderType();
       } else {
         _syncSettingsFeedback = _CardFeedback(
@@ -1354,6 +1390,97 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   // ══════════════════════════════════════════════════
+  //  CARD 7 — CUSTOMER POINTS CONFIGURATION
+  // ══════════════════════════════════════════════════
+
+  Future<void> _loadPointsSettings() async {
+    setState(() => _isLoadingPoints = true);
+    final cfg = await SettingsService.instance.getPointsSettings();
+    if (!mounted) return;
+    setState(() {
+      _isLoadingPoints = false;
+      _savedPointsValue = cfg.pointsValue;
+      _savedPointsMinOrder = cfg.minOrderAmount;
+      _savedPointsRedeemAmount = cfg.redeemAmount;
+      _pointsValueCtrl.text = cfg.pointsValue.toString();
+      _pointsMinOrderCtrl.text = cfg.minOrderAmount.toStringAsFixed(2);
+      _pointsRedeemAmountCtrl.text = cfg.redeemAmount.toStringAsFixed(2);
+    });
+  }
+
+  Future<void> _savePointsSettings() async {
+    final ptsRaw = _pointsValueCtrl.text.trim();
+    final minRaw = _pointsMinOrderCtrl.text.trim();
+    final redeemRaw = _pointsRedeemAmountCtrl.text.trim();
+
+    final ptsVal = int.tryParse(ptsRaw);
+    final minAmt = double.tryParse(minRaw);
+    final redeemAmt = double.tryParse(redeemRaw);
+
+    if (ptsVal == null || ptsVal < 0) {
+      setState(() {
+        _pointsFeedback = const _CardFeedback(
+          'Points Value must be a non-negative whole number (e.g. 100).',
+          isError: true,
+        );
+      });
+      return;
+    }
+    if (minAmt == null || !minAmt.isFinite || minAmt < 0) {
+      setState(() {
+        _pointsFeedback = const _CardFeedback(
+          'Minimum Order Amount must be 0 or greater (e.g. 10).',
+          isError: true,
+        );
+      });
+      return;
+    }
+    if (redeemAmt == null || !redeemAmt.isFinite || redeemAmt <= 0) {
+      setState(() {
+        _pointsFeedback = const _CardFeedback(
+          'Points Redemption Amount must be greater than 0 (e.g. 1, 1.25, 0.50).',
+          isError: true,
+        );
+      });
+      return;
+    }
+
+    setState(() {
+      _isSavingPoints = true;
+      _pointsFeedback = null;
+    });
+
+    final res = await SettingsService.instance.setPointsSettings(
+      pointsValue: ptsVal,
+      minOrderAmount: minAmt,
+      redeemAmount: redeemAmt,
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _isSavingPoints = false;
+      if (res['success'] == true) {
+        _savedPointsValue = ptsVal;
+        _savedPointsMinOrder = double.parse(minAmt.toStringAsFixed(2));
+        _savedPointsRedeemAmount = double.parse(redeemAmt.toStringAsFixed(2));
+        _pointsValueCtrl.text = _savedPointsValue.toString();
+        _pointsMinOrderCtrl.text = _savedPointsMinOrder.toStringAsFixed(2);
+        _pointsRedeemAmountCtrl.text = _savedPointsRedeemAmount.toStringAsFixed(2);
+        _pointsFeedback = const _CardFeedback(
+          'Customer Points configuration saved and synchronized.',
+        );
+        _loadSyncSettingsStatus();
+      } else {
+        _pointsFeedback = _CardFeedback(
+          res['message']?.toString() ??
+              'Failed to save Customer Points configuration.',
+          isError: true,
+        );
+      }
+    });
+  }
+
+  // ══════════════════════════════════════════════════
   //  BUILD
   // ══════════════════════════════════════════════════
 
@@ -1451,6 +1578,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _buildTaxSettingsCard(),
             const SizedBox(height: 24),
             _buildRoundOffSettingsCard(),
+            const SizedBox(height: 24),
+            _buildPointsSettingsCard(),
           ],
         );
       case SettingsCategory.gridLayout:
@@ -2280,6 +2409,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 label: 'Round-Off',
                 value: _syncedRoundOffLabel ?? '\u2014',
                 synced: _syncedRoundOffLabel != null,
+              ),
+              _syncChip(
+                icon: Icons.stars_rounded,
+                label: 'Points',
+                value: _syncedPointsLabel ?? '\u2014',
+                synced: _syncedPointsLabel != null,
               ),
             ],
           ),
@@ -4533,6 +4668,245 @@ class _SettingsScreenState extends State<SettingsScreen> {
               feedback: _roundOffFeedback,
               label: 'Save Round-Off Configuration',
             ),
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  CARD 7 WIDGETS — CUSTOMER POINTS CONFIGURATION
+  // ══════════════════════════════════════════════════
+
+  Widget _buildPointsSettingsCard() {
+    final parsedRate = double.tryParse(_pointsRedeemAmountCtrl.text.trim()) ??
+        _savedPointsRedeemAmount;
+    final effectiveRate = parsedRate > 0 ? parsedRate : 1.0;
+    final rateDisplay = effectiveRate % 1 == 0
+        ? effectiveRate.toStringAsFixed(0)
+        : effectiveRate.toStringAsFixed(2);
+
+    return _configCard(
+      icon: Icons.stars_rounded,
+      title: 'Customer Points Settings',
+      subtitle:
+          'Configure points earned per qualifying completed order and points redemption conversion.',
+      child: _isLoadingPoints
+          ? _cardLoader()
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Conversion summary pill
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEFF6FF),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFBFDBFE)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.swap_horiz_rounded,
+                        size: 18,
+                        color: Color(0xFF2563EB),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Redemption Rate: 100 Points = ₹$rateDisplay',
+                        style: GoogleFonts.inter(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: const Color(0xFF1D4ED8),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isWide = constraints.maxWidth >= 620;
+                    final fields = [
+                      _buildPointsNumberField(
+                        label: 'Points Value',
+                        helper: 'Points awarded per qualifying order (default: 100)',
+                        controller: _pointsValueCtrl,
+                        isInteger: true,
+                      ),
+                      _buildPointsNumberField(
+                        label: 'Minimum Order Amount',
+                        helper: 'Minimum order amount to earn points (default: ₹10)',
+                        controller: _pointsMinOrderCtrl,
+                        prefixText: '₹ ',
+                      ),
+                      _buildPointsNumberField(
+                        label: 'Points Redemption Amount',
+                        helper: '₹ value per 100 points (e.g. ₹1, ₹1.25, ₹0.50)',
+                        controller: _pointsRedeemAmountCtrl,
+                        prefixText: '₹ ',
+                        suffixText: ' / 100 pts',
+                      ),
+                    ];
+
+                    if (isWide) {
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: fields[0]),
+                          const SizedBox(width: 14),
+                          Expanded(child: fields[1]),
+                          const SizedBox(width: 14),
+                          Expanded(child: fields[2]),
+                        ],
+                      );
+                    }
+                    return Column(
+                      children: [
+                        fields[0],
+                        const SizedBox(height: 14),
+                        fields[1],
+                        const SizedBox(height: 14),
+                        fields[2],
+                      ],
+                    );
+                  },
+                ),
+                const SizedBox(height: 16),
+
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: Wrap(
+                    spacing: 16,
+                    runSpacing: 6,
+                    children: [
+                      Text(
+                        '100 pts = ₹${(1.0 * effectiveRate).toStringAsFixed(2)}',
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppConstants.posTextMedium,
+                        ),
+                      ),
+                      Text(
+                        '200 pts = ₹${(2.0 * effectiveRate).toStringAsFixed(2)}',
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppConstants.posTextMedium,
+                        ),
+                      ),
+                      Text(
+                        '500 pts = ₹${(5.0 * effectiveRate).toStringAsFixed(2)}',
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppConstants.posTextMedium,
+                        ),
+                      ),
+                      Text(
+                        '1,000 pts = ₹${(10.0 * effectiveRate).toStringAsFixed(2)}',
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: AppConstants.posGreenDark,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+      footer: _isLoadingPoints
+          ? null
+          : _cardFooter(
+              isDirty: _isPointsDirty,
+              isSaving: _isSavingPoints,
+              onSave: _savePointsSettings,
+              feedback: _pointsFeedback,
+              label: 'Save Points Configuration',
+            ),
+    );
+  }
+
+  Widget _buildPointsNumberField({
+    required String label,
+    required String helper,
+    required TextEditingController controller,
+    bool isInteger = false,
+    String? prefixText,
+    String? suffixText,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: GoogleFonts.inter(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w700,
+            color: AppConstants.posTextDark,
+          ),
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          controller: controller,
+          keyboardType: isInteger
+              ? TextInputType.number
+              : const TextInputType.numberWithOptions(decimal: true),
+          inputFormatters: [
+            FilteringTextInputFormatter.allow(
+              isInteger ? RegExp(r'^\d*') : RegExp(r'^\d*\.?\d{0,2}'),
+            ),
+          ],
+          onChanged: (_) => setState(() => _pointsFeedback = null),
+          style: GoogleFonts.inter(
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+            color: AppConstants.posTextDark,
+          ),
+          decoration: InputDecoration(
+            prefixText: prefixText,
+            suffixText: suffixText,
+            prefixStyle: GoogleFonts.inter(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w700,
+              color: AppConstants.posTextMedium,
+            ),
+            suffixStyle: GoogleFonts.inter(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: AppConstants.posTextLight,
+            ),
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            filled: true,
+            fillColor: Colors.white,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: Color(0xFFD1D5DB)),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide:
+                  const BorderSide(color: AppConstants.posGreen, width: 1.6),
+            ),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          helper,
+          style: GoogleFonts.inter(
+            fontSize: 11,
+            color: AppConstants.posTextLight,
+          ),
+        ),
+      ],
     );
   }
 
