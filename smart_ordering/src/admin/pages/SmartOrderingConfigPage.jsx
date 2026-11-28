@@ -263,7 +263,7 @@ export default function SmartOrderingConfigPage({ businessId }) {
 
               {/* QR Order Type */}
               <div className="so-field-group" style={{ marginBottom: 0 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10, fontSize: 13.5, fontWeight: 700 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 10, fontSize: 13.5, fontWeight: 700 }}>
                   <span>QR Order Type:</span>
                   <span className="adm-badge adm-badge-green">
                     {orderType === 1 ? 'Static QR (1)' : 'Dynamic QR (0 · Default)'}
@@ -362,7 +362,7 @@ export default function SmartOrderingConfigPage({ businessId }) {
             </div>
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 12, marginTop: 22, paddingTop: 16, borderTop: '1px solid #edf0f5' }}>
+          <div className="so-config-actions">
             <button
               type="button"
               className="adm-btn adm-btn-secondary"
@@ -427,8 +427,8 @@ export default function SmartOrderingConfigPage({ businessId }) {
             No sales recorded in the last 3 days. Top-selling products will appear here automatically.
           </div>
         ) : (
-          <div style={{ border: '1px solid #e2e8f0', borderRadius: 12, overflow: 'hidden' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+          <div className="so-rec-table-wrap">
+            <table style={{ width: '100%', minWidth: 520, borderCollapse: 'collapse', fontSize: 13 }}>
               <thead>
                 <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', fontSize: 11, textTransform: 'uppercase' }}>
                   <th style={{ padding: '12px 14px', textAlign: 'left' }}>Rank</th>
@@ -468,7 +468,7 @@ export default function SmartOrderingConfigPage({ businessId }) {
           </div>
         )}
 
-        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16 }}>
+        <div className="so-rec-submit" style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16 }}>
           <button type="button" className="adm-btn adm-btn-primary" disabled={savingRec} onClick={handleSaveRec}>
             <FiSave /> {savingRec ? 'Saving…' : 'Save Recommended Products Setting'}
           </button>

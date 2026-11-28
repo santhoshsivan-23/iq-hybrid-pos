@@ -591,7 +591,7 @@ export default function CouponsPage() {
               <FiTag /> Coupon Identity &amp; Type
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: 12 }}>
               <div className="adm-field">
                 <label className="adm-label" htmlFor="cpn-name">
                   <FiTag /> Coupon Name *
@@ -614,7 +614,7 @@ export default function CouponsPage() {
                   <input
                     id="cpn-code"
                     className="adm-input"
-                    style={{ fontFamily: 'monospace', fontWeight: 700 }}
+                    style={{ fontFamily: 'monospace', fontWeight: 700, minWidth: 0, flex: 1 }}
                     placeholder="DIWALI-2026"
                     value={form.coupon_code}
                     onChange={(e) =>
@@ -625,14 +625,14 @@ export default function CouponsPage() {
                     }
                     required
                   />
-                  <button type="button" className="adm-btn adm-btn-secondary adm-btn-sm" onClick={generateCode}>
+                  <button type="button" className="adm-btn adm-btn-secondary adm-btn-sm" style={{ flexShrink: 0, height: 38 }} onClick={generateCode}>
                     <FiRefreshCw color="#16a34a" /> Auto
                   </button>
                 </div>
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: 12 }}>
               <div className="adm-field" style={{ marginBottom: 0 }}>
                 <label className="adm-label" htmlFor="cpn-type">
                   <FiLayers /> Coupon Type *
@@ -688,7 +688,7 @@ export default function CouponsPage() {
               <FiPercent /> Discount Value &amp; Order Conditions
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: 12 }}>
               <div className="adm-field">
                 <label className="adm-label" htmlFor="cpn-disc-type">
                   <FiPercent /> Discount Format
@@ -724,7 +724,7 @@ export default function CouponsPage() {
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(140px, 100%), 1fr))', gap: 12 }}>
               <div className="adm-field" style={{ marginBottom: 0 }}>
                 <label className="adm-label" htmlFor="cpn-min-spend">
                   <FiShoppingBag /> Min Purchase (₹)
@@ -776,7 +776,7 @@ export default function CouponsPage() {
             <div className="adm-modal-section-title">
               <FiCalendar /> Validity Schedule
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(140px, 100%), 1fr))', gap: 12 }}>
               <div className="adm-field" style={{ marginBottom: 0 }}>
                 <label className="adm-label" htmlFor="cpn-start-date">
                   <FiCalendar /> Start Date *

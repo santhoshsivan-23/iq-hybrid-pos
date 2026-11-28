@@ -319,20 +319,154 @@
   gap: 10px;
 }
 
+.prd-modifier-row {
+  display: grid;
+  grid-template-columns: 1fr 120px auto;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.prd-status-avail-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
 @media (max-width: 1100px) {
   .prd-stats-grid {
     grid-template-columns: repeat(2, 1fr);
   }
 }
 
-@media (max-width: 720px) {
-  .prd-stats-grid,
+@media (max-width: 768px) {
+  .prd-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  .prd-stat-card {
+    min-height: 70px;
+    padding: 11px 12px;
+    border-radius: 11px;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .prd-stat-card > div:first-child {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .prd-stat-card p {
+    font-size: 10.5px;
+    margin-bottom: 3px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .prd-stat-card h2 {
+    font-size: 19px;
+    line-height: 1.15;
+  }
+
+  .prd-stat-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    font-size: 16px;
+    flex-shrink: 0;
+  }
+
+  .prd-card {
+    border-radius: 11px;
+  }
+
+  .prd-card-header {
+    padding: 12px 14px;
+    min-height: 0;
+    gap: 10px;
+  }
+
+  .prd-card-title {
+    font-size: 15px;
+    gap: 9px;
+  }
+
+  .prd-title-icon {
+    width: 32px;
+    height: 32px;
+    font-size: 15px;
+  }
+
+  .prd-filters {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .prd-cat-select,
+  .prd-search-input {
+    width: 100%;
+    height: 36px;
+    font-size: 12.5px;
+  }
+
+  .prd-table-wrap {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .prd-table th,
+  .prd-table td {
+    padding: 10px 12px;
+    font-size: 12.5px;
+  }
+
   .prd-type-grid,
   .prd-field-grid,
   .prd-bulk-grid {
     grid-template-columns: 1fr;
+    gap: 10px;
   }
-  .prd-search-input {
+
+  .prd-type-btn {
+    padding: 10px 12px;
+    gap: 4px;
+  }
+
+  .prd-bulk-row {
+    padding: 12px;
+  }
+}
+
+@media (max-width: 540px) {
+  .prd-header-actions {
     width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .prd-header-actions .adm-btn {
+    width: 100%;
+    height: 38px;
+    font-size: 12.5px;
+    padding: 0 10px;
+  }
+
+  .prd-modifier-row {
+    grid-template-columns: minmax(0, 1fr) 86px auto;
+    gap: 6px;
+  }
+
+  .prd-modifier-row .adm-input {
+    min-width: 0;
+  }
+
+  .prd-status-avail-grid {
+    grid-template-columns: 1fr;
+    gap: 10px;
   }
 }

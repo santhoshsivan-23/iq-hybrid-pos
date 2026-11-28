@@ -270,8 +270,106 @@
   }
 }
 
-@media (max-width: 650px) {
+@media (max-width: 768px) {
   .cpn-stats-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  .cpn-stat-card {
+    min-height: 70px;
+    padding: 11px 12px;
+    border-radius: 11px;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .cpn-stat-card > div:first-child {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .cpn-stat-card p {
+    font-size: 10.5px;
+    margin-bottom: 3px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cpn-stat-card h2 {
+    font-size: 19px;
+    line-height: 1.15;
+  }
+
+  .cpn-stat-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    font-size: 16px;
+    flex-shrink: 0;
+  }
+
+  .cpn-main-card {
+    border-radius: 11px;
+  }
+
+  .cpn-card-header {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .cpn-card-title {
+    font-size: 15px;
+    gap: 9px;
+  }
+
+  .cpn-card-title-icon {
+    width: 32px;
+    height: 32px;
+    font-size: 15px;
+  }
+
+  .cpn-filters {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .cpn-filter-select {
+    width: 100%;
+    height: 36px;
+    font-size: 12.5px;
+  }
+
+  .cpn-search-wrap {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+
+  .cpn-search-input {
+    width: 100%;
+    height: 36px;
+    font-size: 12.5px;
+  }
+
+  .cpn-table-wrap {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .cpn-table th,
+  .cpn-table td {
+    padding: 10px 12px;
+    font-size: 12.5px;
+  }
+}
+
+@media (max-width: 540px) {
+  .cpn-header > .adm-btn {
+    width: 100%;
+    height: 38px;
+    font-size: 13px;
   }
 }

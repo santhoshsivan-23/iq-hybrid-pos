@@ -738,16 +738,16 @@ export default function BusinessSettingsPage({ businessId }) {
                       </div>
                     </div>
 
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 18 }}>
-                      <button type="submit" className="adm-btn adm-btn-primary" disabled={savingTaxCfg}>
-                        <FiCheckCircle />
-                        <span>{savingTaxCfg ? 'Saving…' : 'Save Tax Configuration'}</span>
-                      </button>
-                    </div>
-                  </>
-                );
+                      <div className="bs-gst-submit-wrap" style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 18 }}>
+                        <button type="submit" className="adm-btn adm-btn-primary" disabled={savingTaxCfg}>
+                          <FiCheckCircle />
+                          <span>{savingTaxCfg ? 'Saving…' : 'Save Tax Configuration'}</span>
+                        </button>
+                      </div>
+                    </>
+                    );
               })()}
-            </form>
+                  </form >
           </section>
 
           {/* Individual Taxes */}
@@ -946,604 +946,604 @@ export default function BusinessSettingsPage({ businessId }) {
       {/* TAB 2: PAYMENT CONFIGURATION */}
       {activeTab === 'payments' && (
         <div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
-            <button type="button" className="adm-btn adm-btn-primary" onClick={() => openPaymentModal(null)}>
-              <FiPlus />
-              <span>Add Payment Type</span>
-            </button>
-          </div>
-
-          <div className="bs-stat-row">
-            <div className="bs-stat">
-              <div className="bs-stat-label">Total Payment Types</div>
-              <div className="bs-stat-val">{paymentMethods.length}</div>
-            </div>
-            <div className="bs-stat">
-              <div className="bs-stat-label">Enabled in POS</div>
-              <div className="bs-stat-val" style={{ color: '#2563eb' }}>{posEnabledCount}</div>
-            </div>
-            <div className="bs-stat">
-              <div className="bs-stat-label">Enabled in Smart Ordering</div>
-              <div className="bs-stat-val" style={{ color: '#7c3aed' }}>{smartEnabledCount}</div>
-            </div>
-            <div className="bs-stat">
-              <div className="bs-stat-label">Disabled</div>
-              <div className="bs-stat-val" style={{ color: '#64748b' }}>{disabledPaymentsCount}</div>
-            </div>
-          </div>
-
-          <section className="bs-card">
-            <div className="bs-card-header">
-              <div className="bs-card-title">
-                <div className="bs-section-icon">
-                  <FiCreditCard />
-                </div>
-                <div>
-                  <h2>Configured Payment Types</h2>
-                  <p>Manage checkout tenders across POS and Smart Ordering.</p>
-                </div>
-              </div>
-            </div>
-
-            <div className="bs-table-wrap">
-              <table className="bs-table">
-                <thead>
-                  <tr>
-                    <th>Order</th>
-                    <th>Payment Type</th>
-                    <th>Identifier Code</th>
-                    <th>Available In</th>
-                    <th>Status</th>
-                    <th>Active Toggle</th>
-                    <th style={{ textAlign: 'right' }}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {paymentsLoading ? (
-                    <tr>
-                      <td colSpan={7} style={{ textAlign: 'center', padding: 32, color: '#64748b' }}>
-                        Loading payment types…
-                      </td>
-                    </tr>
-                  ) : !paymentMethods.length ? (
-                    <tr>
-                      <td colSpan={7} style={{ textAlign: 'center', padding: 32, color: '#64748b' }}>
-                        No payment types configured yet.
-                      </td>
-                    </tr>
-                  ) : (
-                    paymentMethods.map((m) => {
-                      const isEnabled = Number(m.is_enabled) === 1;
-                      const permanent = isPermanentCash(m);
-                      const ch = normalizeAvailableIn(m.available_in);
-                      const chCls =
-                        ch === 'POS' ? 'bs-ch-pos' : ch === 'Smart Ordering' ? 'bs-ch-smart' : 'bs-ch-both';
-
-                      return (
-                        <tr key={m.id}>
-                          <td>
-                            <strong style={{ color: '#64748b' }}>{m.display_order}</strong>
-                          </td>
-                          <td>
-                            <strong>{m.name}</strong>
-                            {permanent ? (
-                              <span className="bs-permanent-badge">
-                                <FiLock size={11} /> Permanent
-                              </span>
-                            ) : null}
-                          </td>
-                          <td>
-                            <span className="bs-code-chip">{m.code}</span>
-                          </td>
-                          <td>
-                            <span className={`bs-channel-badge ${chCls}`}>{ch}</span>
-                          </td>
-                          <td>
-                            <span className={`bs-status ${isEnabled ? 'active' : 'inactive'}`}>
-                              <span className="bs-status-dot" />
-                              {isEnabled ? 'Enabled' : 'Disabled'}
-                            </span>
-                          </td>
-                          <td>
-                            <label className="adm-switch">
-                              <input
-                                type="checkbox"
-                                checked={isEnabled}
-                                onChange={(e) => handleTogglePayment(m, e.target.checked)}
-                              />
-                              <span className="adm-switch-slider" />
-                            </label>
-                          </td>
-                          <td>
-                            <div className="adm-act-group">
-                              <button
-                                type="button"
-                                className="adm-act-btn edit"
-                                onClick={() => openPaymentModal(m)}
-                              >
-                                <FiEdit2 /> Edit
-                              </button>
-                              {permanent ? (
-                                <span
-                                  className="adm-badge adm-badge-gray"
-                                  title="Cash is permanent and cannot be deleted"
-                                >
-                                  <FiLock size={11} /> Protected
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="adm-act-btn delete"
-                                  onClick={() => handleDeletePayment(m)}
-                                >
-                                  <FiTrash2 /> Delete
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </div>
-      )}
-
-      {/* TAB 3: ROUND-OFF CONFIGURATION */}
-      {activeTab === 'roundoff' && (
-        <section className="bs-card" style={{ maxWidth: 840 }}>
-          <div className="bs-card-header">
-            <div className="bs-card-title">
-              <div className="bs-section-icon">
-                <FiDollarSign />
-              </div>
-              <div>
-                <h2>Order Amount Round-Off Configuration</h2>
-                <p>Configure standard cash rounding rules at checkout.</p>
-              </div>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span style={{ fontSize: 13, fontWeight: 700, color: '#475569' }}>
-                {roundoffEnabled ? 'Enabled' : 'Disabled'}
-              </span>
-              <label className="adm-switch">
-                <input
-                  type="checkbox"
-                  checked={roundoffEnabled}
-                  onChange={(e) => setRoundoffEnabled(e.target.checked)}
-                />
-                <span className="adm-switch-slider" />
-              </label>
-            </div>
-          </div>
-
-          <div className="bs-gst-content">
-            <p className="bs-gst-desc">
-              Automatically adjust the final payable amount on checkout according to standard cash rounding rules. The
-              original amount, round-off adjustment, and final payable amount are recorded separately for every
-              completed order.
-            </p>
-
-            <label className="adm-label">Select Round-Off Rule *</label>
-
-            <div className="bs-roundoff-grid">
-              {ROUNDOFF_OPTIONS.map((opt) => {
-                const isSelected = roundoffType === opt.type && roundoffValue === opt.value;
-                const isUp = opt.type === 'Round Up';
-                return (
-                  <div
-                    key={`${opt.type}-${opt.value}`}
-                    role="button"
-                    tabIndex={0}
-                    className={`bs-roundoff-card ${isSelected ? 'selected' : ''}`}
-                    onClick={() => {
-                      setRoundoffType(opt.type);
-                      setRoundoffValue(opt.value);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setRoundoffType(opt.type);
-                        setRoundoffValue(opt.value);
-                      }
-                    }}
-                  >
-                    <input
-                      type="radio"
-                      name="roundoff_option"
-                      checked={isSelected}
-                      readOnly
-                      style={{ position: 'absolute', top: 14, right: 14, accentColor: '#20b64b' }}
-                    />
-                    <span className={`bs-ro-tag ${isUp ? 'up' : 'down'}`}>{opt.type}</span>
-                    <div className="bs-ro-val">{opt.value}</div>
-                    <div className="bs-ro-desc">{opt.desc}</div>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="bs-calc-preview">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                <strong style={{ fontSize: 13, color: '#0f172a' }}>Live Calculation Example</strong>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span style={{ fontSize: 12, color: '#64748b' }}>Test amount: $</span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={previewTestAmount}
-                    onChange={(e) => setPreviewTestAmount(e.target.value)}
-                    className="adm-input"
-                    style={{ width: 85, padding: '4px 8px', fontSize: 12.5 }}
-                  />
-                </div>
-              </div>
-              <div className="bs-calc-row">
-                <span>Original Amount:</span>
-                <span>${roPreview.original.toFixed(2)}</span>
-              </div>
-              <div className="bs-calc-row">
-                <span>Round-Off Adjustment:</span>
-                <span
-                  style={{
-                    fontWeight: 700,
-                    color:
-                      roPreview.adjustment > 0
-                        ? '#047857'
-                        : roPreview.adjustment < 0
-                        ? '#b91c1c'
-                        : '#64748b',
-                  }}
-                >
-                  {roPreview.adjustment > 0
-                    ? `+$${roPreview.adjustment.toFixed(2)}`
-                    : roPreview.adjustment < 0
-                    ? `-$${Math.abs(roPreview.adjustment).toFixed(2)}`
-                    : '$0.00'}
-                </span>
-              </div>
-              <div className="bs-calc-row">
-                <span>Final Payable Amount:</span>
-                <span>${roPreview.payable.toFixed(2)}</span>
-              </div>
-            </div>
-
-            <div style={{ marginTop: 22 }}>
-              <button
-                type="button"
-                className="adm-btn adm-btn-primary"
-                disabled={savingRoundoff}
-                onClick={handleSaveRoundoff}
-              >
-                <FiSave />
-                <span>{savingRoundoff ? 'Saving…' : 'Save Round-Off Configuration'}</span>
+            <div className="bs-pay-top-actions" style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
+              <button type="button" className="adm-btn adm-btn-primary" onClick={() => openPaymentModal(null)}>
+                <FiPlus />
+                <span>Add Payment Type</span>
               </button>
             </div>
+
+            <div className="bs-stat-row">
+              <div className="bs-stat">
+                <div className="bs-stat-label">Total Payment Types</div>
+                <div className="bs-stat-val">{paymentMethods.length}</div>
+              </div>
+              <div className="bs-stat">
+                <div className="bs-stat-label">Enabled in POS</div>
+                <div className="bs-stat-val" style={{ color: '#2563eb' }}>{posEnabledCount}</div>
+              </div>
+              <div className="bs-stat">
+                <div className="bs-stat-label">Enabled in Smart Ordering</div>
+                <div className="bs-stat-val" style={{ color: '#7c3aed' }}>{smartEnabledCount}</div>
+              </div>
+              <div className="bs-stat">
+                <div className="bs-stat-label">Disabled</div>
+                <div className="bs-stat-val" style={{ color: '#64748b' }}>{disabledPaymentsCount}</div>
+              </div>
+            </div>
+
+            <section className="bs-card">
+              <div className="bs-card-header">
+                <div className="bs-card-title">
+                  <div className="bs-section-icon">
+                    <FiCreditCard />
+                  </div>
+                  <div>
+                    <h2>Configured Payment Types</h2>
+                    <p>Manage checkout tenders across POS and Smart Ordering.</p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="bs-table-wrap">
+                <table className="bs-table">
+                  <thead>
+                    <tr>
+                      <th>Order</th>
+                      <th>Payment Type</th>
+                      <th>Identifier Code</th>
+                      <th>Available In</th>
+                      <th>Status</th>
+                      <th>Active Toggle</th>
+                      <th style={{ textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {paymentsLoading ? (
+                      <tr>
+                        <td colSpan={7} style={{ textAlign: 'center', padding: 32, color: '#64748b' }}>
+                          Loading payment types…
+                        </td>
+                      </tr>
+                    ) : !paymentMethods.length ? (
+                      <tr>
+                        <td colSpan={7} style={{ textAlign: 'center', padding: 32, color: '#64748b' }}>
+                          No payment types configured yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      paymentMethods.map((m) => {
+                        const isEnabled = Number(m.is_enabled) === 1;
+                        const permanent = isPermanentCash(m);
+                        const ch = normalizeAvailableIn(m.available_in);
+                        const chCls =
+                          ch === 'POS' ? 'bs-ch-pos' : ch === 'Smart Ordering' ? 'bs-ch-smart' : 'bs-ch-both';
+
+                        return (
+                          <tr key={m.id}>
+                            <td>
+                              <strong style={{ color: '#64748b' }}>{m.display_order}</strong>
+                            </td>
+                            <td>
+                              <strong>{m.name}</strong>
+                              {permanent ? (
+                                <span className="bs-permanent-badge">
+                                  <FiLock size={11} /> Permanent
+                                </span>
+                              ) : null}
+                            </td>
+                            <td>
+                              <span className="bs-code-chip">{m.code}</span>
+                            </td>
+                            <td>
+                              <span className={`bs-channel-badge ${chCls}`}>{ch}</span>
+                            </td>
+                            <td>
+                              <span className={`bs-status ${isEnabled ? 'active' : 'inactive'}`}>
+                                <span className="bs-status-dot" />
+                                {isEnabled ? 'Enabled' : 'Disabled'}
+                              </span>
+                            </td>
+                            <td>
+                              <label className="adm-switch">
+                                <input
+                                  type="checkbox"
+                                  checked={isEnabled}
+                                  onChange={(e) => handleTogglePayment(m, e.target.checked)}
+                                />
+                                <span className="adm-switch-slider" />
+                              </label>
+                            </td>
+                            <td>
+                              <div className="adm-act-group">
+                                <button
+                                  type="button"
+                                  className="adm-act-btn edit"
+                                  onClick={() => openPaymentModal(m)}
+                                >
+                                  <FiEdit2 /> Edit
+                                </button>
+                                {permanent ? (
+                                  <span
+                                    className="adm-badge adm-badge-gray"
+                                    title="Cash is permanent and cannot be deleted"
+                                  >
+                                    <FiLock size={11} /> Protected
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="adm-act-btn delete"
+                                    onClick={() => handleDeletePayment(m)}
+                                  >
+                                    <FiTrash2 /> Delete
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
           </div>
-        </section>
       )}
 
-      {/* MODAL 1: ADD / EDIT INDIVIDUAL TAX */}
-      <AdminModal
-        open={taxModalOpen}
-        onClose={() => setTaxModalOpen(false)}
-        title={taxForm.id ? 'Edit Tax' : 'Add Individual Tax'}
-        subtitle="Define a reusable tax component percentage for POS & Smart Ordering."
-        icon={<FiPercent />}
-        iconColor="green"
-        size="sm"
-        footer={
-          <>
-            <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setTaxModalOpen(false)}>
-              <FiX />
-              <span>Cancel</span>
-            </button>
-            <button type="button" className="adm-btn adm-btn-primary" disabled={savingTaxItem} onClick={handleSaveTaxItem}>
-              <FiSave />
-              <span>{savingTaxItem ? 'Saving…' : 'Save Tax'}</span>
-            </button>
-          </>
-        }
-      >
-        <form onSubmit={handleSaveTaxItem}>
-          {taxFormErr ? <div className="adm-alert-error">{taxFormErr}</div> : null}
-
-          <div className="adm-modal-section" style={{ marginBottom: 0 }}>
-            <div className="adm-modal-section-title">
-              <FiPercent /> Individual Tax Rate Details
-            </div>
-
-            <div className="adm-field">
-              <label className="adm-label" htmlFor="adm-tax-name">
-                <FiTag /> Tax Name *
-              </label>
-              <input
-                id="adm-tax-name"
-                className="adm-input"
-                type="text"
-                placeholder="e.g. CGST, SGST, Service Tax"
-                value={taxForm.name}
-                onChange={(e) => setTaxForm((p) => ({ ...p, name: e.target.value }))}
-                required
-              />
-            </div>
-
-            <div className="adm-field">
-              <label className="adm-label" htmlFor="adm-tax-pct">
-                <FiPercent /> Percentage (%) *
-              </label>
-              <input
-                id="adm-tax-pct"
-                className="adm-input"
-                type="number"
-                step="0.01"
-                min="0"
-                max="100"
-                placeholder="e.g. 2.50"
-                value={taxForm.percentage}
-                onChange={(e) => setTaxForm((p) => ({ ...p, percentage: e.target.value }))}
-                required
-              />
-            </div>
-
-            <div className="adm-field" style={{ marginBottom: 0 }}>
-              <label className="adm-label" htmlFor="adm-tax-status">
-                <FiCheckCircle /> Status
-              </label>
-              <AdminSelect
-                id="adm-tax-status"
-                value={taxForm.status}
-                onChange={(val) => setTaxForm((p) => ({ ...p, status: val }))}
-                options={[
-                  { value: 'Active', label: 'Active' },
-                  { value: 'Inactive', label: 'Inactive' },
-                ]}
-              />
-            </div>
-          </div>
-        </form>
-      </AdminModal>
-
-      {/* MODAL 2: ADD / EDIT TAX GROUP */}
-      <AdminModal
-        open={groupModalOpen}
-        onClose={() => setGroupModalOpen(false)}
-        title={groupForm.id ? 'Edit Tax Group' : 'Create Tax Group'}
-        subtitle="Combine multiple individual taxes into one reusable rule."
-        icon={<FiLayers />}
-        iconColor="green"
-        size="md"
-        footer={
-          <>
-            <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setGroupModalOpen(false)}>
-              <FiX />
-              <span>Cancel</span>
-            </button>
-            <button type="button" className="adm-btn adm-btn-primary" disabled={savingGroup} onClick={handleSaveTaxGroup}>
-              <FiSave />
-              <span>{savingGroup ? 'Saving…' : 'Save Tax Group'}</span>
-            </button>
-          </>
-        }
-      >
-        <form onSubmit={handleSaveTaxGroup}>
-          {groupFormErr ? <div className="adm-alert-error">{groupFormErr}</div> : null}
-
-          <div className="adm-modal-section">
-            <div className="adm-modal-section-title">
-              <FiLayers /> Group Identity
-            </div>
-
-            <div className="adm-field">
-              <label className="adm-label" htmlFor="adm-tg-name">
-                <FiTag /> Tax Group Name *
-              </label>
-              <input
-                id="adm-tg-name"
-                className="adm-input"
-                type="text"
-                placeholder="e.g. Food GST 5%, Beverage Tax 18%"
-                value={groupForm.name}
-                onChange={(e) => setGroupForm((p) => ({ ...p, name: e.target.value }))}
-                required
-              />
-            </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 180px', gap: 12 }}>
-              <div className="adm-field" style={{ marginBottom: 0 }}>
-                <label className="adm-label" htmlFor="adm-tg-desc">
-                  <FiEdit2 /> Description (Optional)
-                </label>
-                <input
-                  id="adm-tg-desc"
-                  className="adm-input"
-                  type="text"
-                  placeholder="Optional notes about where this group applies"
-                  value={groupForm.description}
-                  onChange={(e) => setGroupForm((p) => ({ ...p, description: e.target.value }))}
-                />
-              </div>
-
-              <div className="adm-field" style={{ marginBottom: 0 }}>
-                <label className="adm-label" htmlFor="adm-tg-status">
-                  <FiCheckCircle /> Status
-                </label>
-                <AdminSelect
-                  id="adm-tg-status"
-                  value={groupForm.status}
-                  onChange={(val) => setGroupForm((p) => ({ ...p, status: val }))}
-                  options={[
-                    { value: 'Active', label: 'Active' },
-                    { value: 'Inactive', label: 'Inactive' },
-                  ]}
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="adm-modal-section" style={{ marginBottom: 0 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-              <div className="adm-modal-section-title" style={{ marginBottom: 0 }}>
-                <FiPercent /> Select Taxes to Combine *
-              </div>
-              <span className="adm-badge adm-badge-green">Total: {fmtPct(groupTotalPct)}%</span>
-            </div>
-            <div className="bs-tg-list">
-              {!taxesList.length ? (
-                <div style={{ color: '#6b7280', fontSize: 12.5, padding: 8 }}>
-                  No taxes available yet. Please create Individual Taxes first.
+          {/* TAB 3: ROUND-OFF CONFIGURATION */}
+          {activeTab === 'roundoff' && (
+            <section className="bs-card" style={{ maxWidth: 840 }}>
+              <div className="bs-card-header">
+                <div className="bs-card-title">
+                  <div className="bs-section-icon">
+                    <FiDollarSign />
+                  </div>
+                  <div>
+                    <h2>Order Amount Round-Off Configuration</h2>
+                    <p>Configure standard cash rounding rules at checkout.</p>
+                  </div>
                 </div>
-              ) : (
-                taxesList.map((t) => {
-                  const checked = groupForm.tax_ids.includes(Number(t.id));
-                  return (
-                    <div
-                      key={t.id}
-                      className="bs-tg-item"
-                      style={checked ? { borderColor: '#86efac', background: '#f0fdf4' } : undefined}
-                      onClick={() => toggleGroupTaxId(t.id)}
-                    >
-                      <div onClick={(e) => e.stopPropagation()}>
-                        <AdminCheckbox
-                          checked={checked}
-                          onChange={() => toggleGroupTaxId(t.id)}
-                          label={
-                            <span>
-                              {t.name}
-                              {t.status === 'Inactive' ? (
-                                <span style={{ color: '#b45309', fontSize: 11, marginLeft: 6 }}>(Inactive)</span>
-                              ) : null}
-                            </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <span style={{ fontSize: 13, fontWeight: 700, color: '#475569' }}>
+                    {roundoffEnabled ? 'Enabled' : 'Disabled'}
+                  </span>
+                  <label className="adm-switch">
+                    <input
+                      type="checkbox"
+                      checked={roundoffEnabled}
+                      onChange={(e) => setRoundoffEnabled(e.target.checked)}
+                    />
+                    <span className="adm-switch-slider" />
+                  </label>
+                </div>
+              </div>
+
+              <div className="bs-gst-content">
+                <p className="bs-gst-desc">
+                  Automatically adjust the final payable amount on checkout according to standard cash rounding rules. The
+                  original amount, round-off adjustment, and final payable amount are recorded separately for every
+                  completed order.
+                </p>
+
+                <label className="adm-label">Select Round-Off Rule *</label>
+
+                <div className="bs-roundoff-grid">
+                  {ROUNDOFF_OPTIONS.map((opt) => {
+                    const isSelected = roundoffType === opt.type && roundoffValue === opt.value;
+                    const isUp = opt.type === 'Round Up';
+                    return (
+                      <div
+                        key={`${opt.type}-${opt.value}`}
+                        role="button"
+                        tabIndex={0}
+                        className={`bs-roundoff-card ${isSelected ? 'selected' : ''}`}
+                        onClick={() => {
+                          setRoundoffType(opt.type);
+                          setRoundoffValue(opt.value);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setRoundoffType(opt.type);
+                            setRoundoffValue(opt.value);
                           }
+                        }}
+                      >
+                        <input
+                          type="radio"
+                          name="roundoff_option"
+                          checked={isSelected}
+                          readOnly
+                          style={{ position: 'absolute', top: 14, right: 14, accentColor: '#20b64b' }}
+                        />
+                        <span className={`bs-ro-tag ${isUp ? 'up' : 'down'}`}>{opt.type}</span>
+                        <div className="bs-ro-val">{opt.value}</div>
+                        <div className="bs-ro-desc">{opt.desc}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="bs-calc-preview">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                      <strong style={{ fontSize: 13, color: '#0f172a' }}>Live Calculation Example</strong>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span style={{ fontSize: 12, color: '#64748b' }}>Test amount: $</span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={previewTestAmount}
+                          onChange={(e) => setPreviewTestAmount(e.target.value)}
+                          className="adm-input"
+                          style={{ width: 85, padding: '4px 8px', fontSize: 12.5 }}
                         />
                       </div>
-                      <span style={{ fontSize: 12.5, fontWeight: 700, color: '#16a34a' }}>
-                        {fmtPct(t.percentage)}%
+                    </div>
+                    <div className="bs-calc-row">
+                      <span>Original Amount:</span>
+                      <span>${roPreview.original.toFixed(2)}</span>
+                    </div>
+                    <div className="bs-calc-row">
+                      <span>Round-Off Adjustment:</span>
+                      <span
+                        style={{
+                          fontWeight: 700,
+                          color:
+                            roPreview.adjustment > 0
+                              ? '#047857'
+                              : roPreview.adjustment < 0
+                                ? '#b91c1c'
+                                : '#64748b',
+                        }}
+                      >
+                        {roPreview.adjustment > 0
+                          ? `+$${roPreview.adjustment.toFixed(2)}`
+                          : roPreview.adjustment < 0
+                            ? `-$${Math.abs(roPreview.adjustment).toFixed(2)}`
+                            : '$0.00'}
                       </span>
                     </div>
+                    <div className="bs-calc-row">
+                      <span>Final Payable Amount:</span>
+                      <span>${roPreview.payable.toFixed(2)}</span>
+                    </div>
+                  </div>
+
+                    <div className="bs-ro-submit-wrap" style={{ marginTop: 22 }}>
+                      <button
+                        type="button"
+                        className="adm-btn adm-btn-primary"
+                        disabled={savingRoundoff}
+                        onClick={handleSaveRoundoff}
+                      >
+                        <FiSave />
+                        <span>{savingRoundoff ? 'Saving…' : 'Save Round-Off Configuration'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </section>
+      )}
+
+                {/* MODAL 1: ADD / EDIT INDIVIDUAL TAX */}
+                <AdminModal
+                  open={taxModalOpen}
+                  onClose={() => setTaxModalOpen(false)}
+                  title={taxForm.id ? 'Edit Tax' : 'Add Individual Tax'}
+                  subtitle="Define a reusable tax component percentage for POS & Smart Ordering."
+                  icon={<FiPercent />}
+                  iconColor="green"
+                  size="sm"
+                  footer={
+                    <>
+                      <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setTaxModalOpen(false)}>
+                        <FiX />
+                        <span>Cancel</span>
+                      </button>
+                      <button type="button" className="adm-btn adm-btn-primary" disabled={savingTaxItem} onClick={handleSaveTaxItem}>
+                        <FiSave />
+                        <span>{savingTaxItem ? 'Saving…' : 'Save Tax'}</span>
+                      </button>
+                    </>
+                  }
+                >
+                  <form onSubmit={handleSaveTaxItem}>
+                    {taxFormErr ? <div className="adm-alert-error">{taxFormErr}</div> : null}
+
+                    <div className="adm-modal-section" style={{ marginBottom: 0 }}>
+                      <div className="adm-modal-section-title">
+                        <FiPercent /> Individual Tax Rate Details
+                      </div>
+
+                      <div className="adm-field">
+                        <label className="adm-label" htmlFor="adm-tax-name">
+                          <FiTag /> Tax Name *
+                        </label>
+                        <input
+                          id="adm-tax-name"
+                          className="adm-input"
+                          type="text"
+                          placeholder="e.g. CGST, SGST, Service Tax"
+                          value={taxForm.name}
+                          onChange={(e) => setTaxForm((p) => ({ ...p, name: e.target.value }))}
+                          required
+                        />
+                      </div>
+
+                      <div className="adm-field">
+                        <label className="adm-label" htmlFor="adm-tax-pct">
+                          <FiPercent /> Percentage (%) *
+                        </label>
+                        <input
+                          id="adm-tax-pct"
+                          className="adm-input"
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          max="100"
+                          placeholder="e.g. 2.50"
+                          value={taxForm.percentage}
+                          onChange={(e) => setTaxForm((p) => ({ ...p, percentage: e.target.value }))}
+                          required
+                        />
+                      </div>
+
+                      <div className="adm-field" style={{ marginBottom: 0 }}>
+                        <label className="adm-label" htmlFor="adm-tax-status">
+                          <FiCheckCircle /> Status
+                        </label>
+                        <AdminSelect
+                          id="adm-tax-status"
+                          value={taxForm.status}
+                          onChange={(val) => setTaxForm((p) => ({ ...p, status: val }))}
+                          options={[
+                            { value: 'Active', label: 'Active' },
+                            { value: 'Inactive', label: 'Inactive' },
+                          ]}
+                        />
+                      </div>
+                    </div>
+                  </form>
+                </AdminModal>
+
+                {/* MODAL 2: ADD / EDIT TAX GROUP */}
+                <AdminModal
+                  open={groupModalOpen}
+                  onClose={() => setGroupModalOpen(false)}
+                  title={groupForm.id ? 'Edit Tax Group' : 'Create Tax Group'}
+                  subtitle="Combine multiple individual taxes into one reusable rule."
+                  icon={<FiLayers />}
+                  iconColor="green"
+                  size="md"
+                  footer={
+                    <>
+                      <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setGroupModalOpen(false)}>
+                        <FiX />
+                        <span>Cancel</span>
+                      </button>
+                      <button type="button" className="adm-btn adm-btn-primary" disabled={savingGroup} onClick={handleSaveTaxGroup}>
+                        <FiSave />
+                        <span>{savingGroup ? 'Saving…' : 'Save Tax Group'}</span>
+                      </button>
+                    </>
+                  }
+                >
+                  <form onSubmit={handleSaveTaxGroup}>
+                    {groupFormErr ? <div className="adm-alert-error">{groupFormErr}</div> : null}
+
+                    <div className="adm-modal-section">
+                      <div className="adm-modal-section-title">
+                        <FiLayers /> Group Identity
+                      </div>
+
+                      <div className="adm-field">
+                        <label className="adm-label" htmlFor="adm-tg-name">
+                          <FiTag /> Tax Group Name *
+                        </label>
+                        <input
+                          id="adm-tg-name"
+                          className="adm-input"
+                          type="text"
+                          placeholder="e.g. Food GST 5%, Beverage Tax 18%"
+                          value={groupForm.name}
+                          onChange={(e) => setGroupForm((p) => ({ ...p, name: e.target.value }))}
+                          required
+                        />
+                      </div>
+
+                        <div className="bs-tg-meta-grid">
+                          <div className="adm-field" style={{ marginBottom: 0 }}>
+                            <label className="adm-label" htmlFor="adm-tg-desc">
+                              <FiEdit2 /> Description (Optional)
+                            </label>
+                            <input
+                              id="adm-tg-desc"
+                              className="adm-input"
+                              type="text"
+                              placeholder="Optional notes about where this group applies"
+                              value={groupForm.description}
+                              onChange={(e) => setGroupForm((p) => ({ ...p, description: e.target.value }))}
+                            />
+                          </div>
+
+                          <div className="adm-field" style={{ marginBottom: 0 }}>
+                            <label className="adm-label" htmlFor="adm-tg-status">
+                              <FiCheckCircle /> Status
+                            </label>
+                            <AdminSelect
+                              id="adm-tg-status"
+                              value={groupForm.status}
+                              onChange={(val) => setGroupForm((p) => ({ ...p, status: val }))}
+                              options={[
+                                { value: 'Active', label: 'Active' },
+                                { value: 'Inactive', label: 'Inactive' },
+                              ]}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="adm-modal-section" style={{ marginBottom: 0 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                            <div className="adm-modal-section-title" style={{ marginBottom: 0 }}>
+                              <FiPercent /> Select Taxes to Combine *
+                            </div>
+                            <span className="adm-badge adm-badge-green">Total: {fmtPct(groupTotalPct)}%</span>
+                          </div>
+                          <div className="bs-tg-list">
+                            {!taxesList.length ? (
+                              <div style={{ color: '#6b7280', fontSize: 12.5, padding: 8 }}>
+                                No taxes available yet. Please create Individual Taxes first.
+                              </div>
+                            ) : (
+                              taxesList.map((t) => {
+                                const checked = groupForm.tax_ids.includes(Number(t.id));
+                                return (
+                                  <div
+                                    key={t.id}
+                                    className="bs-tg-item"
+                                    style={checked ? { borderColor: '#86efac', background: '#f0fdf4' } : undefined}
+                                    onClick={() => toggleGroupTaxId(t.id)}
+                                  >
+                                    <div onClick={(e) => e.stopPropagation()}>
+                                      <AdminCheckbox
+                                        checked={checked}
+                                        onChange={() => toggleGroupTaxId(t.id)}
+                                        label={
+                                          <span>
+                                            {t.name}
+                                            {t.status === 'Inactive' ? (
+                                              <span style={{ color: '#b45309', fontSize: 11, marginLeft: 6 }}>(Inactive)</span>
+                                            ) : null}
+                                          </span>
+                                        }
+                                      />
+                                    </div>
+                                    <span style={{ fontSize: 12.5, fontWeight: 700, color: '#16a34a' }}>
+                                      {fmtPct(t.percentage)}%
+                                    </span>
+                                  </div>
+                                );
+                              })
+                            )}
+                          </div>
+                        </div>
+                      </form>
+                    </AdminModal>
+
+                    {/* MODAL 3: ADD / EDIT PAYMENT METHOD */}
+                    <AdminModal
+                      open={paymentModalOpen}
+                      onClose={() => setPaymentModalOpen(false)}
+                      title={paymentForm.id ? 'Edit Payment Type' : 'Add Payment Type'}
+                      subtitle="Configure tender name, system code, and POS / Smart Ordering availability."
+                      icon={<FiCreditCard />}
+                      iconColor="green"
+                      size="md"
+                      footer={
+                        <>
+                          <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setPaymentModalOpen(false)}>
+                            <FiX />
+                            <span>Cancel</span>
+                          </button>
+                          <button type="button" className="adm-btn adm-btn-primary" disabled={savingPayment} onClick={handleSavePayment}>
+                            <FiSave />
+                            <span>{savingPayment ? 'Saving…' : 'Save Payment Type'}</span>
+                          </button>
+                        </>
+                      }
+                    >
+                      <form onSubmit={handleSavePayment}>
+                        {paymentFormErr ? <div className="adm-alert-error">{paymentFormErr}</div> : null}
+
+                        <div className="adm-field">
+                          <label className="adm-label" htmlFor="adm-pay-name">
+                            <FiCreditCard /> Payment Type Name *
+                          </label>
+                          <input
+                            id="adm-pay-name"
+                            className="adm-input"
+                            type="text"
+                            placeholder="e.g. Google Pay / PhonePe UPI"
+                            value={paymentForm.name}
+                            readOnly={paymentForm.permanent}
+                            onChange={(e) => setPaymentForm((p) => ({ ...p, name: e.target.value }))}
+                            style={paymentForm.permanent ? { background: '#f8fafc', color: '#64748b' } : undefined}
+                            required
+                          />
+                          {paymentForm.permanent ? (
+                            <span className="adm-hint" style={{ color: '#b45309' }}>
+                              Cash is a permanent payment type — its name and code cannot be changed or deleted.
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="adm-field">
+                          <label className="adm-label" htmlFor="adm-pay-code">
+                            <FiTag /> System Code / Identifier *
+                          </label>
+                          <input
+                            id="adm-pay-code"
+                            className="adm-input"
+                            type="text"
+                            placeholder="e.g. upi_custom"
+                            value={paymentForm.code}
+                            readOnly={paymentForm.permanent}
+                            onChange={(e) => setPaymentForm((p) => ({ ...p, code: e.target.value }))}
+                            style={paymentForm.permanent ? { background: '#f8fafc', color: '#64748b' } : undefined}
+                            required
+                          />
+                          <span className="adm-hint">Unique alphanumeric code (lowercase, no spaces).</span>
+                        </div>
+
+                        <div className="adm-field">
+                          <label className="adm-label">
+                            <FiLayers /> Display Payment Type In *
+                          </label>
+                          <div className="bs-channel-grid">
+                            {[
+                              { value: 'POS', title: 'POS', sub: 'POS checkout only' },
+                              { value: 'Smart Ordering', title: 'Smart Ordering', sub: 'Customer app only' },
+                              { value: 'Both', title: 'Both', sub: 'POS & Smart Ordering' },
+                            ].map((opt) => {
+                              const selected = paymentForm.available_in === opt.value;
+                              return (
+                                <label
+                                  key={opt.value}
+                                  className={`bs-channel-opt ${selected ? 'selected' : ''}`}
+                                  onClick={() => setPaymentForm((p) => ({ ...p, available_in: opt.value }))}
+                                >
+                                  <span className="bs-channel-opt-title">{opt.title}</span>
+                                  <span className="bs-channel-opt-sub">{opt.sub}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="adm-field">
+                          <label className="adm-label" htmlFor="adm-pay-order">
+                            Display Order (Sort Index)
+                          </label>
+                          <input
+                            id="adm-pay-order"
+                            className="adm-input"
+                            type="number"
+                            min="0"
+                            value={paymentForm.display_order}
+                            onChange={(e) => setPaymentForm((p) => ({ ...p, display_order: e.target.value }))}
+                          />
+                        </div>
+
+                        <AdminCheckbox
+                          checked={paymentForm.is_enabled}
+                          onChange={(checked) => setPaymentForm((p) => ({ ...p, is_enabled: checked }))}
+                          label="Enabled (Active in selected platforms)"
+                        />
+                      </form>
+                    </AdminModal>
+                  </div>
                   );
-                })
-              )}
-            </div>
-          </div>
-        </form>
-      </AdminModal>
-
-      {/* MODAL 3: ADD / EDIT PAYMENT METHOD */}
-      <AdminModal
-        open={paymentModalOpen}
-        onClose={() => setPaymentModalOpen(false)}
-        title={paymentForm.id ? 'Edit Payment Type' : 'Add Payment Type'}
-        subtitle="Configure tender name, system code, and POS / Smart Ordering availability."
-        icon={<FiCreditCard />}
-        iconColor="green"
-        size="md"
-        footer={
-          <>
-            <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setPaymentModalOpen(false)}>
-              <FiX />
-              <span>Cancel</span>
-            </button>
-            <button type="button" className="adm-btn adm-btn-primary" disabled={savingPayment} onClick={handleSavePayment}>
-              <FiSave />
-              <span>{savingPayment ? 'Saving…' : 'Save Payment Type'}</span>
-            </button>
-          </>
-        }
-      >
-        <form onSubmit={handleSavePayment}>
-          {paymentFormErr ? <div className="adm-alert-error">{paymentFormErr}</div> : null}
-
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="adm-pay-name">
-              <FiCreditCard /> Payment Type Name *
-            </label>
-            <input
-              id="adm-pay-name"
-              className="adm-input"
-              type="text"
-              placeholder="e.g. Google Pay / PhonePe UPI"
-              value={paymentForm.name}
-              readOnly={paymentForm.permanent}
-              onChange={(e) => setPaymentForm((p) => ({ ...p, name: e.target.value }))}
-              style={paymentForm.permanent ? { background: '#f8fafc', color: '#64748b' } : undefined}
-              required
-            />
-            {paymentForm.permanent ? (
-              <span className="adm-hint" style={{ color: '#b45309' }}>
-                Cash is a permanent payment type — its name and code cannot be changed or deleted.
-              </span>
-            ) : null}
-          </div>
-
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="adm-pay-code">
-              <FiTag /> System Code / Identifier *
-            </label>
-            <input
-              id="adm-pay-code"
-              className="adm-input"
-              type="text"
-              placeholder="e.g. upi_custom"
-              value={paymentForm.code}
-              readOnly={paymentForm.permanent}
-              onChange={(e) => setPaymentForm((p) => ({ ...p, code: e.target.value }))}
-              style={paymentForm.permanent ? { background: '#f8fafc', color: '#64748b' } : undefined}
-              required
-            />
-            <span className="adm-hint">Unique alphanumeric code (lowercase, no spaces).</span>
-          </div>
-
-          <div className="adm-field">
-            <label className="adm-label">
-              <FiLayers /> Display Payment Type In *
-            </label>
-            <div className="bs-channel-grid">
-              {[
-                { value: 'POS', title: 'POS', sub: 'POS checkout only' },
-                { value: 'Smart Ordering', title: 'Smart Ordering', sub: 'Customer app only' },
-                { value: 'Both', title: 'Both', sub: 'POS & Smart Ordering' },
-              ].map((opt) => {
-                const selected = paymentForm.available_in === opt.value;
-                return (
-                  <label
-                    key={opt.value}
-                    className={`bs-channel-opt ${selected ? 'selected' : ''}`}
-                    onClick={() => setPaymentForm((p) => ({ ...p, available_in: opt.value }))}
-                  >
-                    <span className="bs-channel-opt-title">{opt.title}</span>
-                    <span className="bs-channel-opt-sub">{opt.sub}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="adm-field">
-            <label className="adm-label" htmlFor="adm-pay-order">
-              Display Order (Sort Index)
-            </label>
-            <input
-              id="adm-pay-order"
-              className="adm-input"
-              type="number"
-              min="0"
-              value={paymentForm.display_order}
-              onChange={(e) => setPaymentForm((p) => ({ ...p, display_order: e.target.value }))}
-            />
-          </div>
-
-          <AdminCheckbox
-            checked={paymentForm.is_enabled}
-            onChange={(checked) => setPaymentForm((p) => ({ ...p, is_enabled: checked }))}
-            label="Enabled (Active in selected platforms)"
-          />
-        </form>
-      </AdminModal>
-    </div>
-  );
 }

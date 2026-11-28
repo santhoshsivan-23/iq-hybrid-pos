@@ -333,7 +333,7 @@ export default function TerminalsPage() {
           )}
         </div>
 
-        <div style={{ padding: '14px 22px', borderTop: '1px solid #edf0f5', display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#8491a7' }}>
+        <div style={{ padding: '12px 14px', borderTop: '1px solid #edf0f5', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, fontSize: 12, color: '#8491a7' }}>
           <span>Showing {visible.length} terminals</span>
           <span>Total Terminals: {terminals.length}</span>
         </div>
@@ -402,7 +402,7 @@ export default function TerminalsPage() {
               <FiLayers /> Role &amp; Status
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div className="trm-modal-pair-grid">
               <div className="adm-field" style={{ marginBottom: 0 }}>
                 <label className="adm-label" htmlFor="trm-type"><FiLayers /> Terminal Type</label>
                 <AdminSelect

@@ -105,7 +105,7 @@ export default function SmartOrderingQrPage({ user, businessId }) {
 
           <div className="adm-field" style={{ marginTop: 18, marginBottom: 0 }}>
             <label className="adm-label">Target Customer URL</label>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <div className="so-url-row" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <input
                 type="text"
                 className="adm-input"
@@ -177,7 +177,7 @@ export default function SmartOrderingQrPage({ user, businessId }) {
             <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 2 }}>No app download required</div>
           </div>
 
-          <div style={{ display: 'flex', gap: 10, width: '100%', maxWidth: 350 }}>
+          <div className="so-qr-actions" style={{ display: 'flex', gap: 10, width: '100%', maxWidth: 350 }}>
             <button
               type="button"
               className="adm-btn adm-btn-secondary"

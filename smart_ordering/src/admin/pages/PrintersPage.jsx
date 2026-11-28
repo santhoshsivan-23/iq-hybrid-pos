@@ -532,8 +532,8 @@ export default function PrintersPage({ businessId }) {
               />
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-              <div className="adm-field" style={{ marginBottom: isNetworkConn ? 14 : 0 }}>
+            <div className="prn-modal-grid-2" style={{ marginBottom: isNetworkConn ? 14 : 0 }}>
+              <div className="adm-field" style={{ marginBottom: 0 }}>
                 <label className="adm-label" htmlFor="prn-conn"><FiWifi /> Connection Type *</label>
                 <AdminSelect
                   id="prn-conn"
@@ -548,7 +548,7 @@ export default function PrintersPage({ businessId }) {
                 />
               </div>
 
-              <div className="adm-field" style={{ marginBottom: isNetworkConn ? 14 : 0 }}>
+              <div className="adm-field" style={{ marginBottom: 0 }}>
                 <label className="adm-label" htmlFor="prn-paper"><FiFileText /> Paper Width *</label>
                 <AdminSelect
                   id="prn-paper"
@@ -563,7 +563,7 @@ export default function PrintersPage({ businessId }) {
             </div>
 
             {isNetworkConn && (
-              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 12 }}>
+              <div className="prn-modal-grid-ip">
                 <div className="adm-field" style={{ marginBottom: 0 }}>
                   <label className="adm-label" htmlFor="prn-ip"><FiGlobe /> IP Address *</label>
                   <input
@@ -657,8 +657,8 @@ export default function PrintersPage({ businessId }) {
               <FiFileText /> Receipt Header Customization (Optional)
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-              <div className="adm-field">
+            <div className="prn-modal-grid-2" style={{ marginBottom: 14 }}>
+              <div className="adm-field" style={{ marginBottom: 0 }}>
                 <label className="adm-label"><FiPrinter /> Receipt Business Name</label>
                 <input
                   className="adm-input"
@@ -668,7 +668,7 @@ export default function PrintersPage({ businessId }) {
                 />
               </div>
 
-              <div className="adm-field">
+              <div className="adm-field" style={{ marginBottom: 0 }}>
                 <label className="adm-label"><FiPhone /> Receipt Contact Phone</label>
                 <input
                   className="adm-input"
@@ -689,8 +689,8 @@ export default function PrintersPage({ businessId }) {
               />
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-              <div className="adm-field">
+            <div className="prn-modal-grid-2" style={{ marginBottom: 14 }}>
+              <div className="adm-field" style={{ marginBottom: 0 }}>
                 <label className="adm-label"><FiMapPin /> Address Line 2</label>
                 <input
                   className="adm-input"
@@ -699,7 +699,7 @@ export default function PrintersPage({ businessId }) {
                   onChange={(e) => setForm((p) => ({ ...p, addr_line2: e.target.value }))}
                 />
               </div>
-              <div className="adm-field">
+              <div className="adm-field" style={{ marginBottom: 0 }}>
                 <label className="adm-label"><FiMapPin /> Address Line 3 / City</label>
                 <input
                   className="adm-input"
@@ -710,7 +710,7 @@ export default function PrintersPage({ businessId }) {
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div className="prn-modal-grid-2">
               <div className="adm-field" style={{ marginBottom: 0 }}>
                 <label className="adm-label"><FiHash /> Address Line 4 / Postal Code</label>
                 <input

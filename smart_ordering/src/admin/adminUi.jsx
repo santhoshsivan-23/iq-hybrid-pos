@@ -53,12 +53,22 @@ export function AdminSelect({
     const menuEst = Math.min(items.length * 38 + 14, 240);
     const spaceBelow = window.innerHeight - rect.bottom;
     const openUp = spaceBelow < menuEst + 12 && rect.top > menuEst + 12;
-    setCoords({
-      top: openUp ? rect.top - 6 : rect.bottom + 6,
-      left: rect.left,
-      width: Math.max(rect.width, 130),
-      openUp,
-    });
+    const nextTop = openUp ? rect.top - 6 : rect.bottom + 6;
+    const nextLeft = rect.left;
+    const nextWidth = Math.max(rect.width, 130);
+    setCoords((prev) =>
+      prev.top === nextTop &&
+      prev.left === nextLeft &&
+      prev.width === nextWidth &&
+      prev.openUp === openUp
+        ? prev
+        : {
+            top: nextTop,
+            left: nextLeft,
+            width: nextWidth,
+            openUp,
+          }
+    );
   }, [items.length]);
 
   useEffect(() => {
@@ -255,6 +265,21 @@ function toYmdLocal(d) {
   return `${y}-${m}-${day}`;
 }
 
+const DP_POPPER_PROPS = { strategy: 'fixed' };
+
+function dateDepKey(val) {
+  return val instanceof Date ? val.getTime() : val ?? '';
+}
+
+function parseDateDepKey(key) {
+  if (key === '' || key === null || key === undefined) return null;
+  if (typeof key === 'number') {
+    const d = new Date(key);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return parseYmdLocal(key);
+}
+
 export function AdminDatePicker({
   value,
   onChange,
@@ -272,11 +297,24 @@ export function AdminDatePicker({
   name,
   required = false,
 }) {
-  const selectedDate = parseYmdLocal(value);
-  const parsedMin = parseYmdLocal(minDate);
-  const parsedMax = parseYmdLocal(maxDate);
-  const parsedStart = parseYmdLocal(startDate);
-  const parsedEnd = parseYmdLocal(endDate);
+  const valueKey = dateDepKey(value);
+  const minKey = dateDepKey(minDate);
+  const maxKey = dateDepKey(maxDate);
+  const startKey = dateDepKey(startDate);
+  const endKey = dateDepKey(endDate);
+
+  const selectedDate = useMemo(() => parseDateDepKey(valueKey), [valueKey]);
+  const parsedMin = useMemo(() => parseDateDepKey(minKey), [minKey]);
+  const parsedMax = useMemo(() => parseDateDepKey(maxKey), [maxKey]);
+  const parsedStart = useMemo(() => parseDateDepKey(startKey), [startKey]);
+  const parsedEnd = useMemo(() => parseDateDepKey(endKey), [endKey]);
+
+  const handleDateChange = useCallback(
+    (date) => {
+      if (onChange) onChange(date ? toYmdLocal(date) : '');
+    },
+    [onChange]
+  );
 
   return (
     <div className={`adm-dp-wrap ${size === 'sm' ? 'sm' : ''}`}>
@@ -287,7 +325,7 @@ export function AdminDatePicker({
         id={id}
         name={name}
         selected={selectedDate}
-        onChange={(date) => onChange(date ? toYmdLocal(date) : '')}
+        onChange={handleDateChange}
         dateFormat="dd MMM yyyy"
         placeholderText={placeholder}
         minDate={parsedMin || undefined}
@@ -301,6 +339,8 @@ export function AdminDatePicker({
         className="adm-dp-input"
         calendarClassName="adm-dp-calendar"
         popperPlacement="bottom-start"
+        popperProps={DP_POPPER_PROPS}
+        portalId="adm-dp-portal"
         showPopperArrow={false}
         autoComplete="off"
         showMonthDropdown
@@ -348,12 +388,14 @@ export function AdminFeedbackProvider({ children }) {
     });
   }, []);
 
-  const settleConfirm = (result) => {
-    if (confirmState?.resolve) {
-      confirmState.resolve(result);
-    }
-    setConfirmState(null);
-  };
+  const settleConfirm = useCallback((result) => {
+    setConfirmState((prev) => {
+      if (prev?.resolve) {
+        prev.resolve(result);
+      }
+      return null;
+    });
+  }, []);
 
   useEffect(() => {
     if (!confirmState) return;
@@ -362,10 +404,12 @@ export function AdminFeedbackProvider({ children }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [confirmState]);
+  }, [confirmState, settleConfirm]);
+
+  const feedbackValue = useMemo(() => ({ toast, confirm }), [toast, confirm]);
 
   return (
-    <AdminFeedbackContext.Provider value={{ toast, confirm }}>
+    <AdminFeedbackContext.Provider value={feedbackValue}>
       {children}
 
       {/* Toast Stack */}

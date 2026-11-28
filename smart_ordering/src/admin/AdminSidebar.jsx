@@ -234,10 +234,10 @@ export default function AdminSidebar({
         item.children &&
         (item.key === activeKey || item.children.some((c) => c.key === activeKey))
     );
-    if (parent && !openMenus[parent.key]) {
-      setOpenMenus((prev) => ({ ...prev, [parent.key]: true }));
-    }
-  }, [activeKey]);
+      if (parent) {
+        setOpenMenus((prev) => (prev[parent.key] ? prev : { ...prev, [parent.key]: true }));
+      }
+    }, [activeKey]);
 
   const toggleGroup = (groupKey) => {
     setOpenMenus((prev) => {
@@ -271,9 +271,8 @@ export default function AdminSidebar({
       />
 
       <aside
-        className={`admin-sidebar ${collapsed ? 'collapsed' : ''} ${
-          mobileOpen ? 'mobile-open' : ''
-        }`}
+        className={`admin-sidebar ${collapsed ? 'collapsed' : ''} ${mobileOpen ? 'mobile-open' : ''
+          }`}
       >
         {/* BRAND */}
         <div className="brand-header">

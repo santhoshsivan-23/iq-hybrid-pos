@@ -392,7 +392,7 @@ export default function PrinterGroupsPage() {
           )}
         </div>
 
-        <div style={{ padding: '14px 22px', borderTop: '1px solid #edf0f5', display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#64748b' }}>
+        <div style={{ padding: '12px 14px', borderTop: '1px solid #edf0f5', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, fontSize: 12, color: '#64748b' }}>
           <span>Showing {filteredGroups.length} printer groups</span>
           <span>Total Groups: {groups.length}</span>
         </div>
@@ -428,7 +428,7 @@ export default function PrinterGroupsPage() {
               <FiLayers /> Group Details &amp; Routing Type
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: 12 }}>
               <div className="adm-field">
                 <label className="adm-label" htmlFor="pg-name"><FiLayers /> Printer Group Name *</label>
                 <input

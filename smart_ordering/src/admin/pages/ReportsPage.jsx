@@ -490,38 +490,40 @@ function TodayReportView({ res, bizName, rangeLabel }) {
           {pBreakdown.length === 0 ? (
             <div className="rep-empty-state">No payment records for this period.</div>
           ) : (
-            <table className="rep-table">
-              <thead>
-                <tr>
-                  <th>Method</th>
-                  <th className="text-center">Orders</th>
-                  <th className="text-right">Total Amount</th>
-                  <th className="text-right">% Share</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pBreakdown.map((pm, idx) => {
-                  const amt = parseFloat(pm.total_amount) || 0;
-                  const pct = grossSales > 0 ? ((amt / grossSales) * 100).toFixed(1) : '0.0';
-                  return (
-                    <tr key={idx}>
-                      <td>
-                        <strong>{pm.payment_method}</strong>
-                      </td>
-                      <td className="text-center">{formatInt(pm.order_count)}</td>
-                      <td className="text-right">{formatMoneyIN(amt)}</td>
-                      <td className="text-right rep-amount-green">{pct}%</td>
-                    </tr>
-                  );
-                })}
-                <tr className="rep-total-row">
-                  <td>Total</td>
-                  <td className="text-center">{formatInt(totalOrders)}</td>
-                  <td className="text-right">{formatMoneyIN(grossSales)}</td>
-                  <td className="text-right">100%</td>
-                </tr>
-              </tbody>
-            </table>
+            <div className="rep-table-wrap">
+              <table className="rep-table">
+                <thead>
+                  <tr>
+                    <th>Method</th>
+                    <th className="text-center">Orders</th>
+                    <th className="text-right">Total Amount</th>
+                    <th className="text-right">% Share</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pBreakdown.map((pm, idx) => {
+                    const amt = parseFloat(pm.total_amount) || 0;
+                    const pct = grossSales > 0 ? ((amt / grossSales) * 100).toFixed(1) : '0.0';
+                    return (
+                      <tr key={idx}>
+                        <td>
+                          <strong>{pm.payment_method}</strong>
+                        </td>
+                        <td className="text-center">{formatInt(pm.order_count)}</td>
+                        <td className="text-right">{formatMoneyIN(amt)}</td>
+                        <td className="text-right rep-amount-green">{pct}%</td>
+                      </tr>
+                    );
+                  })}
+                  <tr className="rep-total-row">
+                    <td>Total</td>
+                    <td className="text-center">{formatInt(totalOrders)}</td>
+                    <td className="text-right">{formatMoneyIN(grossSales)}</td>
+                    <td className="text-right">100%</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
 
@@ -538,34 +540,36 @@ function TodayReportView({ res, bizName, rangeLabel }) {
           {rBreakdown.length === 0 ? (
             <div className="rep-empty-state">No refunds recorded for this period.</div>
           ) : (
-            <table className="rep-table">
-              <thead>
-                <tr>
-                  <th>Method</th>
-                  <th className="text-center">Orders</th>
-                  <th className="text-center">Count</th>
-                  <th className="text-right">Amount</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rBreakdown.map((rm, idx) => (
-                  <tr key={idx}>
-                    <td>
-                      <strong style={{ color: '#e11d48' }}>{rm.payment_method}</strong>
-                    </td>
-                    <td className="text-center">{formatInt(rm.refunded_order_count || 1)}</td>
-                    <td className="text-center">{formatInt(rm.refund_count || 1)}</td>
-                    <td className="text-right rep-amount-red">{formatMoneyIN(rm.total_amount)}</td>
+            <div className="rep-table-wrap">
+              <table className="rep-table">
+                <thead>
+                  <tr>
+                    <th>Method</th>
+                    <th className="text-center">Orders</th>
+                    <th className="text-center">Count</th>
+                    <th className="text-right">Amount</th>
                   </tr>
-                ))}
-                <tr className="rep-total-row">
-                  <td>Total Refunds</td>
-                  <td className="text-center">{formatInt(sum.total_refunded_orders || 0)}</td>
-                  <td className="text-center">{formatInt(sum.total_refund_count || 0)}</td>
-                  <td className="text-right rep-amount-red">{formatMoneyIN(totalRefunds)}</td>
-                </tr>
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {rBreakdown.map((rm, idx) => (
+                    <tr key={idx}>
+                      <td>
+                        <strong style={{ color: '#e11d48' }}>{rm.payment_method}</strong>
+                      </td>
+                      <td className="text-center">{formatInt(rm.refunded_order_count || 1)}</td>
+                      <td className="text-center">{formatInt(rm.refund_count || 1)}</td>
+                      <td className="text-right rep-amount-red">{formatMoneyIN(rm.total_amount)}</td>
+                    </tr>
+                  ))}
+                  <tr className="rep-total-row">
+                    <td>Total Refunds</td>
+                    <td className="text-center">{formatInt(sum.total_refunded_orders || 0)}</td>
+                    <td className="text-center">{formatInt(sum.total_refund_count || 0)}</td>
+                    <td className="text-right rep-amount-red">{formatMoneyIN(totalRefunds)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
       </section>
@@ -581,55 +585,57 @@ function TodayReportView({ res, bizName, rangeLabel }) {
             </div>
             <span className="rep-count-badge">Z-Report</span>
           </div>
-          <table className="rep-table">
-            <tbody>
-              <tr>
-                <td>Gross Sales (Items Total)</td>
-                <td className="text-right">{formatMoneyIN(zGross)}</td>
-              </tr>
-              <tr>
-                <td>Discounts (Item &amp; Cart)</td>
-                <td className="text-right rep-amount-red">- {formatMoneyIN(zDiscount)}</td>
-              </tr>
-              <tr>
-                <td>Coupons &amp; Vouchers</td>
-                <td className="text-right rep-amount-red">- {formatMoneyIN(zCoupons)}</td>
-              </tr>
-              <tr>
-                <td>Tax / GST Collection</td>
-                <td className="text-right rep-amount-green">+ {formatMoneyIN(zGst)}</td>
-              </tr>
-              {hasDetailedTaxes &&
-                zTaxBk.map((t, i) => {
-                  const tAmt = parseFloat(t.tax_amount) || 0;
-                  if (tAmt <= 0) return null;
-                  const tPct = parseFloat(t.percentage);
-                  return (
-                    <tr key={i}>
-                      <td style={{ paddingLeft: 26, color: '#64748b' }}>
-                        ↳ {t.name || 'Tax'}
-                        {Number.isFinite(tPct) && tPct > 0 ? ` (${parseFloat(tPct.toFixed(4))}%)` : ''}
-                      </td>
-                      <td className="text-right" style={{ color: '#0284c7' }}>
-                        + {formatMoneyIN(tAmt)}
-                      </td>
-                    </tr>
-                  );
-                })}
-              <tr>
-                <td>Round Off Adjustment</td>
-                <td className="text-right">{formatMoneyIN(zRoundOff)}</td>
-              </tr>
-              <tr className="rep-total-row">
-                <td>Net Sales (Excl. GST)</td>
-                <td className="text-right">{formatMoneyIN(zNetSales)}</td>
-              </tr>
-              <tr className="rep-net-row">
-                <td>Total Net Collection</td>
-                <td className="text-right">{formatMoneyIN(zTotalCollection)}</td>
-              </tr>
-            </tbody>
-          </table>
+          <div className="rep-table-wrap">
+            <table className="rep-table">
+              <tbody>
+                <tr>
+                  <td>Gross Sales (Items Total)</td>
+                  <td className="text-right">{formatMoneyIN(zGross)}</td>
+                </tr>
+                <tr>
+                  <td>Discounts (Item &amp; Cart)</td>
+                  <td className="text-right rep-amount-red">- {formatMoneyIN(zDiscount)}</td>
+                </tr>
+                <tr>
+                  <td>Coupons &amp; Vouchers</td>
+                  <td className="text-right rep-amount-red">- {formatMoneyIN(zCoupons)}</td>
+                </tr>
+                <tr>
+                  <td>Tax / GST Collection</td>
+                  <td className="text-right rep-amount-green">+ {formatMoneyIN(zGst)}</td>
+                </tr>
+                {hasDetailedTaxes &&
+                  zTaxBk.map((t, i) => {
+                    const tAmt = parseFloat(t.tax_amount) || 0;
+                    if (tAmt <= 0) return null;
+                    const tPct = parseFloat(t.percentage);
+                    return (
+                      <tr key={i}>
+                        <td style={{ paddingLeft: 26, color: '#64748b' }}>
+                          ↳ {t.name || 'Tax'}
+                          {Number.isFinite(tPct) && tPct > 0 ? ` (${parseFloat(tPct.toFixed(4))}%)` : ''}
+                        </td>
+                        <td className="text-right" style={{ color: '#0284c7' }}>
+                          + {formatMoneyIN(tAmt)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                <tr>
+                  <td>Round Off Adjustment</td>
+                  <td className="text-right">{formatMoneyIN(zRoundOff)}</td>
+                </tr>
+                <tr className="rep-total-row">
+                  <td>Net Sales (Excl. GST)</td>
+                  <td className="text-right">{formatMoneyIN(zNetSales)}</td>
+                </tr>
+                <tr className="rep-net-row">
+                  <td>Total Net Collection</td>
+                  <td className="text-right">{formatMoneyIN(zTotalCollection)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
 
         <div className="rep-card rep-breakdown-card">
@@ -642,44 +648,46 @@ function TodayReportView({ res, bizName, rangeLabel }) {
             </div>
             <span className="rep-count-badge">Drawer Float</span>
           </div>
-          <table className="rep-table">
-            <tbody>
-              <tr>
-                <td>Opening Float</td>
-                <td className="text-right">{formatMoneyIN(sum.opening_float)}</td>
-              </tr>
-              <tr>
-                <td>Cash In (Additions)</td>
-                <td className="text-right rep-amount-green">+ {formatMoneyIN(sum.cash_in)}</td>
-              </tr>
-              <tr>
-                <td>Cash Out (Payouts &amp; Drops)</td>
-                <td className="text-right rep-amount-red">- {formatMoneyIN(sum.cash_out)}</td>
-              </tr>
-              <tr>
-                <td>Cash Sales ({formatInt(sum.cash_order_count || 0)} orders)</td>
-                <td className="text-right rep-amount-green">+ {formatMoneyIN(sum.cash_sales)}</td>
-              </tr>
-              <tr>
-                <td>Cash Refunds ({formatInt(sum.cash_refund_count || 0)} refunds)</td>
-                <td className="text-right rep-amount-red">- {formatMoneyIN(sum.cash_refunds)}</td>
-              </tr>
-              <tr className="rep-total-row">
-                <td>Expected Cash in Drawer</td>
-                <td className="text-right">{formatMoneyIN(expectedCash)}</td>
-              </tr>
-              <tr>
-                <td>Actual Counted Cash</td>
-                <td className="text-right" style={{ color: actualCash == null ? '#94a3b8' : undefined }}>
-                  {actualCash != null ? formatMoneyIN(actualCash) : 'Shift Active (Uncounted)'}
-                </td>
-              </tr>
-              <tr className="rep-net-row">
-                <td>Variance / Discrepancy</td>
-                <td className="text-right">{discrepancy != null ? formatMoneyIN(discrepancy) : '—'}</td>
-              </tr>
-            </tbody>
-          </table>
+          <div className="rep-table-wrap">
+            <table className="rep-table">
+              <tbody>
+                <tr>
+                  <td>Opening Float</td>
+                  <td className="text-right">{formatMoneyIN(sum.opening_float)}</td>
+                </tr>
+                <tr>
+                  <td>Cash In (Additions)</td>
+                  <td className="text-right rep-amount-green">+ {formatMoneyIN(sum.cash_in)}</td>
+                </tr>
+                <tr>
+                  <td>Cash Out (Payouts &amp; Drops)</td>
+                  <td className="text-right rep-amount-red">- {formatMoneyIN(sum.cash_out)}</td>
+                </tr>
+                <tr>
+                  <td>Cash Sales ({formatInt(sum.cash_order_count || 0)} orders)</td>
+                  <td className="text-right rep-amount-green">+ {formatMoneyIN(sum.cash_sales)}</td>
+                </tr>
+                <tr>
+                  <td>Cash Refunds ({formatInt(sum.cash_refund_count || 0)} refunds)</td>
+                  <td className="text-right rep-amount-red">- {formatMoneyIN(sum.cash_refunds)}</td>
+                </tr>
+                <tr className="rep-total-row">
+                  <td>Expected Cash in Drawer</td>
+                  <td className="text-right">{formatMoneyIN(expectedCash)}</td>
+                </tr>
+                <tr>
+                  <td>Actual Counted Cash</td>
+                  <td className="text-right" style={{ color: actualCash == null ? '#94a3b8' : undefined }}>
+                    {actualCash != null ? formatMoneyIN(actualCash) : 'Shift Active (Uncounted)'}
+                  </td>
+                </tr>
+                <tr className="rep-net-row">
+                  <td>Variance / Discrepancy</td>
+                  <td className="text-right">{discrepancy != null ? formatMoneyIN(discrepancy) : '—'}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </section>
     </>
@@ -771,36 +779,38 @@ function ProductReportView({ res, bizName, rangeLabel }) {
                 <span className="rep-count-badge">{cat.percentage_share}% share</span>
               </div>
             </div>
-            <table className="rep-table">
-              <thead>
-                <tr>
-                  <th>Product Name</th>
-                  <th className="text-center">Qty Sold</th>
-                  <th className="text-center">Refund Qty</th>
-                  <th className="text-center">Net Qty</th>
-                  <th className="text-right">Net Sales</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(cat.products || []).map((p, i) => (
-                  <tr key={i}>
-                    <td>
-                      <strong>{p.product_name}</strong>
-                    </td>
-                    <td className="text-center">{formatInt(p.qty_sold)}</td>
-                    <td className={`text-center ${p.refund_qty > 0 ? 'rep-amount-red' : ''}`}>
-                      {formatInt(p.refund_qty)}
-                    </td>
-                    <td className="text-center">
-                      <strong>{formatInt(p.net_qty)}</strong>
-                    </td>
-                    <td className="text-right">
-                      <strong>{formatMoneyIN(p.net_amount)}</strong>
-                    </td>
+            <div className="rep-table-wrap">
+              <table className="rep-table">
+                <thead>
+                  <tr>
+                    <th>Product Name</th>
+                    <th className="text-center">Qty Sold</th>
+                    <th className="text-center">Refund Qty</th>
+                    <th className="text-center">Net Qty</th>
+                    <th className="text-right">Net Sales</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {(cat.products || []).map((p, i) => (
+                    <tr key={i}>
+                      <td>
+                        <strong>{p.product_name}</strong>
+                      </td>
+                      <td className="text-center">{formatInt(p.qty_sold)}</td>
+                      <td className={`text-center ${p.refund_qty > 0 ? 'rep-amount-red' : ''}`}>
+                        {formatInt(p.refund_qty)}
+                      </td>
+                      <td className="text-center">
+                        <strong>{formatInt(p.net_qty)}</strong>
+                      </td>
+                      <td className="text-right">
+                        <strong>{formatMoneyIN(p.net_amount)}</strong>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         ))
       )}
@@ -843,60 +853,62 @@ function CategoryReportView({ res, bizName, rangeLabel }) {
         {cats.length === 0 ? (
           <div className="rep-empty-state">No category sales recorded for this date range.</div>
         ) : (
-          <table className="rep-table">
-            <thead>
-              <tr>
-                <th>Category</th>
-                <th className="text-center">Products</th>
-                <th className="text-center">Sold Qty</th>
-                <th className="text-center">Refund Qty</th>
-                <th className="text-center">Net Qty</th>
-                <th className="text-right">Net Sales</th>
-                <th className="text-right">% Share</th>
-              </tr>
-            </thead>
-            <tbody>
-              {cats.map((c, idx) => {
-                const share = parseFloat(c.percentage_share) || 0;
-                return (
-                  <tr key={idx}>
-                    <td>
-                      <strong>{c.category_name}</strong>
-                    </td>
-                    <td className="text-center">{formatInt(c.product_count)}</td>
-                    <td className="text-center">{formatInt(c.total_qty)}</td>
-                    <td className="text-center">{formatInt(c.total_refund_qty)}</td>
-                    <td className="text-center">
-                      <strong>{formatInt(c.total_net_qty)}</strong>
-                    </td>
-                    <td className="text-right">
-                      <strong>{formatMoneyIN(c.total_amount)}</strong>
-                    </td>
-                    <td className="text-right">
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                        <div className="rep-progress-track">
-                          <div
-                            className="rep-progress-fill"
-                            style={{ width: `${Math.min(100, share)}%` }}
-                          />
+          <div className="rep-table-wrap">
+            <table className="rep-table">
+              <thead>
+                <tr>
+                  <th>Category</th>
+                  <th className="text-center">Products</th>
+                  <th className="text-center">Sold Qty</th>
+                  <th className="text-center">Refund Qty</th>
+                  <th className="text-center">Net Qty</th>
+                  <th className="text-right">Net Sales</th>
+                  <th className="text-right">% Share</th>
+                </tr>
+              </thead>
+              <tbody>
+                {cats.map((c, idx) => {
+                  const share = parseFloat(c.percentage_share) || 0;
+                  return (
+                    <tr key={idx}>
+                      <td>
+                        <strong>{c.category_name}</strong>
+                      </td>
+                      <td className="text-center">{formatInt(c.product_count)}</td>
+                      <td className="text-center">{formatInt(c.total_qty)}</td>
+                      <td className="text-center">{formatInt(c.total_refund_qty)}</td>
+                      <td className="text-center">
+                        <strong>{formatInt(c.total_net_qty)}</strong>
+                      </td>
+                      <td className="text-right">
+                        <strong>{formatMoneyIN(c.total_amount)}</strong>
+                      </td>
+                      <td className="text-right">
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                          <div className="rep-progress-track">
+                            <div
+                              className="rep-progress-fill"
+                              style={{ width: `${Math.min(100, share)}%` }}
+                            />
+                          </div>
+                          <strong>{share}%</strong>
                         </div>
-                        <strong>{share}%</strong>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-              <tr className="rep-total-row">
-                <td>Total</td>
-                <td className="text-center">{formatInt(sum.total_products)}</td>
-                <td className="text-center">{formatInt(sum.total_qty)}</td>
-                <td className="text-center">{formatInt(sum.total_refund_qty)}</td>
-                <td className="text-center">{formatInt(sum.total_net_qty)}</td>
-                <td className="text-right rep-amount-green">{formatMoneyIN(totalSales)}</td>
-                <td className="text-right">100%</td>
-              </tr>
-            </tbody>
-          </table>
+                      </td>
+                    </tr>
+                  );
+                })}
+                <tr className="rep-total-row">
+                  <td>Total</td>
+                  <td className="text-center">{formatInt(sum.total_products)}</td>
+                  <td className="text-center">{formatInt(sum.total_qty)}</td>
+                  <td className="text-center">{formatInt(sum.total_refund_qty)}</td>
+                  <td className="text-center">{formatInt(sum.total_net_qty)}</td>
+                  <td className="text-right rep-amount-green">{formatMoneyIN(totalSales)}</td>
+                  <td className="text-right">100%</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </>
@@ -950,56 +962,58 @@ function HourlyReportView({ res, bizName, rangeLabel }) {
         {hours.length === 0 ? (
           <div className="rep-empty-state">No hourly sales recorded for this date range.</div>
         ) : (
-          <table className="rep-table">
-            <thead>
-              <tr>
-                <th>Time Window</th>
-                <th className="text-center">Orders</th>
-                <th className="text-right">Gross Sales</th>
-                <th className="text-right">GST / Tax</th>
-                <th className="text-right">Discount</th>
-                <th className="text-right">Coupon</th>
-                <th className="text-right">Credits</th>
-                <th className="text-right">Net Sales</th>
-              </tr>
-            </thead>
-            <tbody>
-              {hours.map((h, i) => {
-                const isPeak = peakHour && peakHour.hour === h.hour;
-                return (
-                  <tr key={i} style={isPeak ? { background: '#fefce8' } : undefined}>
-                    <td>
-                      <strong>{h.label}</strong>
-                      {isPeak && <span className="rep-peak-badge">Peak</span>}
-                    </td>
-                    <td className="text-center">{formatInt(h.order_count)}</td>
-                    <td className="text-right">{formatMoneyIN(h.gross_sales)}</td>
-                    <td className="text-right">{formatMoneyIN(h.gst)}</td>
-                    <td className="text-right rep-amount-red">
-                      {parseFloat(h.discount) > 0 ? `- ${formatMoneyIN(h.discount)}` : '₹0.00'}
-                    </td>
-                    <td className="text-right rep-amount-red">
-                      {parseFloat(h.coupon) > 0 ? `- ${formatMoneyIN(h.coupon)}` : '₹0.00'}
-                    </td>
-                    <td className="text-right">{formatMoneyIN(h.credits)}</td>
-                    <td className="text-right">
-                      <strong>{formatMoneyIN(h.net_sales)}</strong>
-                    </td>
-                  </tr>
-                );
-              })}
-              <tr className="rep-total-row">
-                <td>Total ({hours.length} Hours)</td>
-                <td className="text-center">{formatInt(sum.total_orders)}</td>
-                <td className="text-right">{formatMoneyIN(sum.gross_sales)}</td>
-                <td className="text-right">{formatMoneyIN(sum.gst)}</td>
-                <td className="text-right rep-amount-red">- {formatMoneyIN(sum.discount)}</td>
-                <td className="text-right rep-amount-red">- {formatMoneyIN(sum.coupon)}</td>
-                <td className="text-right">{formatMoneyIN(sum.credits)}</td>
-                <td className="text-right rep-amount-green">{formatMoneyIN(sum.net_sales)}</td>
-              </tr>
-            </tbody>
-          </table>
+          <div className="rep-table-wrap">
+            <table className="rep-table">
+              <thead>
+                <tr>
+                  <th>Time Window</th>
+                  <th className="text-center">Orders</th>
+                  <th className="text-right">Gross Sales</th>
+                  <th className="text-right">GST / Tax</th>
+                  <th className="text-right">Discount</th>
+                  <th className="text-right">Coupon</th>
+                  <th className="text-right">Credits</th>
+                  <th className="text-right">Net Sales</th>
+                </tr>
+              </thead>
+              <tbody>
+                {hours.map((h, i) => {
+                  const isPeak = peakHour && peakHour.hour === h.hour;
+                  return (
+                    <tr key={i} style={isPeak ? { background: '#fefce8' } : undefined}>
+                      <td>
+                        <strong>{h.label}</strong>
+                        {isPeak && <span className="rep-peak-badge">Peak</span>}
+                      </td>
+                      <td className="text-center">{formatInt(h.order_count)}</td>
+                      <td className="text-right">{formatMoneyIN(h.gross_sales)}</td>
+                      <td className="text-right">{formatMoneyIN(h.gst)}</td>
+                      <td className="text-right rep-amount-red">
+                        {parseFloat(h.discount) > 0 ? `- ${formatMoneyIN(h.discount)}` : '₹0.00'}
+                      </td>
+                      <td className="text-right rep-amount-red">
+                        {parseFloat(h.coupon) > 0 ? `- ${formatMoneyIN(h.coupon)}` : '₹0.00'}
+                      </td>
+                      <td className="text-right">{formatMoneyIN(h.credits)}</td>
+                      <td className="text-right">
+                        <strong>{formatMoneyIN(h.net_sales)}</strong>
+                      </td>
+                    </tr>
+                  );
+                })}
+                <tr className="rep-total-row">
+                  <td>Total ({hours.length} Hours)</td>
+                  <td className="text-center">{formatInt(sum.total_orders)}</td>
+                  <td className="text-right">{formatMoneyIN(sum.gross_sales)}</td>
+                  <td className="text-right">{formatMoneyIN(sum.gst)}</td>
+                  <td className="text-right rep-amount-red">- {formatMoneyIN(sum.discount)}</td>
+                  <td className="text-right rep-amount-red">- {formatMoneyIN(sum.coupon)}</td>
+                  <td className="text-right">{formatMoneyIN(sum.credits)}</td>
+                  <td className="text-right rep-amount-green">{formatMoneyIN(sum.net_sales)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </>

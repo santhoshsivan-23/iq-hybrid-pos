@@ -855,7 +855,7 @@ export default function SalesPage() {
                 <FiCreditCard /> Reason, Return Method &amp; Inventory
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: 12 }}>
                 <div className="adm-field">
                   <label className="adm-label" htmlFor="refund-reason-select">
                     <FiTag /> Refund Reason *
@@ -1227,6 +1227,8 @@ function SaleDrawerContent({ order }) {
                 style={{
                   display: 'flex',
                   justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 6,
                   fontSize: 11.5,
                   color: '#64748b',
                 }}

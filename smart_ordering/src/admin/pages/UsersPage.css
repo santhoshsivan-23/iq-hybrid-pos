@@ -222,11 +222,64 @@
 .usr-av-1 { background: #e0f1ff; color: #1675c7; }
 .usr-av-2 { background: #ffe2ee; color: #c33c78; }
 
-@media (max-width: 700px) {
+@media (max-width: 768px) {
   .usr-stats-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 14px;
   }
+
+  .usr-stat-card {
+    min-height: 66px;
+    padding: 10px 11px;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .usr-stat-card > div:last-child {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .usr-stat-card p {
+    font-size: 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .usr-stat-card h2 {
+    font-size: 18px;
+  }
+
+  .usr-stat-icon {
+    width: 34px;
+    height: 34px;
+    font-size: 16px;
+  }
+
+  .usr-card-header {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .usr-search-wrap {
+    width: 100%;
+  }
+
   .usr-search-input {
     width: 100%;
+  }
+
+  .usr-table-wrap {
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+@media (max-width: 540px) {
+  .usr-header > .adm-btn {
+    width: 100%;
+    height: 38px;
+    font-size: 13px;
   }
 }

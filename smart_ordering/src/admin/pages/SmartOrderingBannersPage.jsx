@@ -322,7 +322,7 @@ export default function SmartOrderingBannersPage({ businessId }) {
                 </div>
               )}
 
-              <div style={{ marginTop: 14, display: 'flex', justifyContent: 'flex-end' }}>
+              <div className="so-upload-submit" style={{ marginTop: 14, display: 'flex', justifyContent: 'flex-end' }}>
                 <button
                   type="submit"
                   className="adm-btn adm-btn-primary"
@@ -392,14 +392,14 @@ export default function SmartOrderingBannersPage({ businessId }) {
                       loading="lazy"
                     />
                   </div>
-                  <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div className="so-img-card-body" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
                     <div>
-                      <div style={{ fontWeight: 700, fontSize: 14, color: '#0f172a' }}>
+                      <div style={{ fontWeight: 700, fontSize: 14, color: '#0f172a', wordBreak: 'break-word' }}>
                         {img.title || 'Untitled Asset'}
                       </div>
                       <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>{formatDate(img.created_at)}</div>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <div className="so-img-card-actions" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                       <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                         <span className="adm-switch">
                           <input

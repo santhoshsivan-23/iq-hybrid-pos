@@ -834,7 +834,7 @@ export default function ProductsPage() {
                 />
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="prd-status-avail-grid">
                 <div className="adm-field" style={{ marginBottom: 0 }}>
                   <label className="adm-label"><FiCheckCircle /> Status</label>
                   <AdminSelect
@@ -870,6 +870,7 @@ export default function ProductsPage() {
               <input
                 type="file"
                 accept="image/*"
+                style={{ maxWidth: '100%' }}
                 onChange={(e) => handleSingleImagePick(e.target.files?.[0])}
               />
               {activePreviewImg ? (
@@ -889,7 +890,7 @@ export default function ProductsPage() {
                 <FiSliders /> Modifiers *
               </div>
               {draft.modifiers.map((m, idx) => (
-                <div key={idx} style={{ display: 'grid', gridTemplateColumns: '1fr 120px auto', gap: 8, marginBottom: 8 }}>
+                <div key={idx} className="prd-modifier-row">
                   <input
                     className="adm-input"
                     placeholder="Extra cheese"
@@ -1142,7 +1143,7 @@ export default function ProductsPage() {
         <div style={{ maxHeight: '55vh', overflowY: 'auto' }}>
           {bulkRows.map((row, idx) => (
             <div key={idx} className="prd-bulk-row">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
                 <strong style={{ fontSize: 13 }}>Row #{idx + 1}</strong>
                 <div style={{ display: 'flex', gap: 8 }}>
                   <button

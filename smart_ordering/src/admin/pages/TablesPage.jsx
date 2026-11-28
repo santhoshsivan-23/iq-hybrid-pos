@@ -729,7 +729,7 @@ export default function TablesPage({ businessId }) {
             <div className="adm-modal-section-title">
               <FiUsers /> Seating, Shape &amp; Status
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div className="tbl-modal-pair-grid">
               <div className="adm-field">
                 <label className="adm-label" htmlFor="tbl-pax">
                   <FiUsers /> Pax Count
@@ -865,7 +865,7 @@ export default function TablesPage({ businessId }) {
                   <FiLayout />
                 </div>
                 <strong style={{ fontSize: 16.5, color: '#111827' }}>Floor Plan Editor</strong>
-                <div style={{ width: 190 }}>
+                <div className="tbl-fp-head-select" style={{ width: 190 }}>
                   <AdminSelect
                     size="sm"
                     value={fpFloorId}

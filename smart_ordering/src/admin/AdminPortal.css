@@ -293,11 +293,66 @@
     margin-left: 0;
   }
 
+  .admin-topbar {
+    height: 48px;
+    padding: 0 14px;
+    gap: 10px;
+  }
+
+  .admin-topbar-left {
+    min-width: 0;
+    flex: 1;
+    gap: 10px;
+  }
+
   .admin-sidebar-toggle {
     display: inline-flex;
+    flex-shrink: 0;
+  }
+
+  .admin-topbar-title {
+    font-size: 15px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .admin-topbar-right {
+    flex-shrink: 0;
+    gap: 8px;
+  }
+
+  .admin-biz-pill {
+    display: none;
+  }
+
+  .admin-user-pill {
+    padding: 2px;
+    border-radius: 50%;
+    gap: 0;
+  }
+
+  .admin-user-avatar {
+    width: 28px;
+    height: 28px;
+  }
+
+  .admin-user-name {
+    display: none;
   }
 
   .admin-content {
-    padding: 18px 16px;
+    padding: 16px 14px;
+  }
+}
+
+@media (max-width: 480px) {
+  .admin-topbar {
+    padding: 0 12px;
+  }
+
+  .admin-content {
+    padding: 14px 12px;
   }
 }

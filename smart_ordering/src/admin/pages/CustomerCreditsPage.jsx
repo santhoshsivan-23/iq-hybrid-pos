@@ -82,7 +82,7 @@ export default function CustomerCreditsPage({ onNavigate }) {
             <p>Track all wallet top-up deposits and customer credit balance adjustments.</p>
           </div>
         </div>
-        <div style={{ display: 'flex', gap: 10 }}>
+        <div className="cus-credits-actions" style={{ display: 'flex', gap: 10 }}>
           <button type="button" className="adm-btn adm-btn-secondary" onClick={() => onNavigate('customers')}>
             <FiArrowLeft /> Back to Customers
           </button>
