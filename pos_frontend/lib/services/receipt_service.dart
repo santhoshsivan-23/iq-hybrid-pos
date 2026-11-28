@@ -334,6 +334,30 @@ class ReceiptService {
   static Future<PrintResult?> printKitchenTicket({
     required Map<String, dynamic> order,
     String? businessName,
+  }) =>
+      _dispatchKitchenTicket(
+        order: order,
+        businessName: businessName,
+        requireServerClaim: true,
+      );
+
+  /// Reprints a kitchen ticket directly (for Sales History manual reprints),
+  /// bypassing the one-shot [OrderService.claimKitchenPrint] gate while still
+  /// honoring [PrintGate] and kitchen printer/group routing.
+  static Future<PrintResult?> reprintKitchenTicket({
+    required Map<String, dynamic> order,
+    String? businessName,
+  }) =>
+      _dispatchKitchenTicket(
+        order: order,
+        businessName: businessName,
+        requireServerClaim: false,
+      );
+
+  static Future<PrintResult?> _dispatchKitchenTicket({
+    required Map<String, dynamic> order,
+    String? businessName,
+    required bool requireServerClaim,
   }) async {
     if (!PrintGate.allowed) return null;
 
@@ -342,7 +366,7 @@ class ReceiptService {
     }
 
     final orderId = AppConstants.parseInt(order['id']);
-    if (orderId <= 0) return null;
+    if (requireServerClaim && orderId <= 0) return null;
 
     // Checked before claiming: a site with no printer taking kitchen tickets
     // must not consume the claim, or the first terminal to see the order would
@@ -350,7 +374,10 @@ class ReceiptService {
     // switches a printer back on — would produce nothing.
     if (!await PrinterService.instance.hasKitchenPrinter()) return null;
 
-    if (!await OrderService.instance.claimKitchenPrint(orderId)) return null;
+    if (requireServerClaim &&
+        !await OrderService.instance.claimKitchenPrint(orderId)) {
+      return null;
+    }
 
     final full = await fetchFullOrder(order);
     final resolvedName = businessName ?? await resolveBusinessName();

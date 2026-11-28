@@ -10,6 +10,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 import '../constants/app_constants.dart';
 import '../models/floor_table_model.dart';
 import '../state/floor_plan_state.dart';
+import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
 import 'business_module_service.dart';
 import 'printer_service.dart';
@@ -98,12 +99,26 @@ class SettingsService {
   static const double defaultPointsRedeemAmount = 1.0;
   static const int pointsConversionBase = 100;
 
+  // ── Customer Feature Toggle Keys (Credits & Points visibility) ───
+  static const String prefCustomerCreditsEnabledKey =
+      'configured_customer_credits_enabled';
+  static const String prefSyncedCustomerCreditsEnabledKey =
+      'synced_customer_credits_enabled';
+  static const String prefCustomerPointsEnabledKey =
+      'configured_customer_points_enabled';
+  static const String prefSyncedCustomerPointsEnabledKey =
+      'synced_customer_points_enabled';
+
   int _cachedPointsValue = defaultPointsValue;
   double _cachedPointsMinOrderAmount = defaultPointsMinOrderAmount;
   double _cachedPointsRedeemAmount = defaultPointsRedeemAmount;
+  bool _cachedCustomerCreditsEnabled = true;
+  bool _cachedCustomerPointsEnabled = true;
   int get cachedPointsValue => _cachedPointsValue;
   double get cachedPointsMinOrderAmount => _cachedPointsMinOrderAmount;
   double get cachedPointsRedeemAmount => _cachedPointsRedeemAmount;
+  bool get cachedCustomerCreditsEnabled => _cachedCustomerCreditsEnabled;
+  bool get cachedCustomerPointsEnabled => _cachedCustomerPointsEnabled;
 
   // ── SQLite DB for local persistent settings ───────────────────────
   static Database? _sqliteDb;
@@ -118,6 +133,10 @@ class SettingsService {
   static Future<Database?> _getSqliteDb() async {
     if (_sqliteDb != null && _sqliteDb!.isOpen) return _sqliteDb;
     if (_sqliteUnavailable) return null;
+    if (Platform.environment.containsKey('FLUTTER_TEST')) {
+      _sqliteUnavailable = true;
+      return null;
+    }
     try {
       if (kIsWeb) {
         _sqliteUnavailable = true;
@@ -354,26 +373,23 @@ class SettingsService {
 
     // 3. Sync with backend API
     try {
+      final bId = await _resolveBusinessId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
       final response = await client
           .post(
             uri,
             headers: await _headers(isJson: true),
             body: jsonEncode({
-              if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
+              if (bId.isNotEmpty) 'business_id': bId,
               'setting_key': 'tax_percentage',
               'setting_value': taxPct.toString(),
             }),
           )
           .timeout(const Duration(seconds: 10));
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Saved locally in SQLite, but failed to sync with backend: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -450,13 +466,14 @@ class SettingsService {
 
     // 3. Sync to backend API (/api/settings)
     try {
+      final bId = await _resolveBusinessId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
       final response = await client
           .post(
             uri,
             headers: await _headers(isJson: true),
             body: jsonEncode({
-              if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
+              if (bId.isNotEmpty) 'business_id': bId,
               'settings': {
                 'round_off_enabled': enabledStr,
                 'round_off_type': type,
@@ -466,16 +483,16 @@ class SettingsService {
           )
           .timeout(const Duration(seconds: 10));
 
-      if (response.statusCode == 200) {
-        final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final res = ApiErrorHelper.fromHttpResponse(response);
+      if (response.statusCode == 200 && res['success'] == true) {
         syncRevision.value++;
-        return {'success': true, 'message': body['message'] ?? 'Settings saved'};
+        return {'success': true, 'message': res['message'] ?? 'Settings saved'};
       }
-      return {'success': false, 'message': 'HTTP ${response.statusCode}'};
+      return res;
     } catch (e) {
       debugPrint('SettingsService.setRoundOffSettings backend sync warning: $e');
       syncRevision.value++;
-      return {'success': false, 'message': '$e'};
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -691,8 +708,8 @@ class SettingsService {
           )
           .timeout(const Duration(seconds: 10));
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (response.statusCode == 200 && body['success'] == true) {
+      final parsed = ApiErrorHelper.fromHttpResponse(response);
+      if (response.statusCode == 200 && parsed['success'] == true) {
         await _persistPointsLocal(
           pointsValue: pointsValue,
           minOrderAmount: normMin,
@@ -702,16 +719,13 @@ class SettingsService {
         return {
           'success': true,
           'message':
-              body['message'] ?? 'Customer Points configuration saved.',
+              parsed['message'] ?? 'Customer Points configuration saved.',
           'points_value': pointsValue,
           'points_min_order_amount': normMin,
           'points_redeem_amount': normRedeem,
         };
       }
-      return {
-        'success': false,
-        'message': body['message']?.toString() ?? 'HTTP ${response.statusCode}',
-      };
+      return parsed;
     } catch (e) {
       debugPrint('SettingsService.setPointsSettings backend warning: $e');
       await _persistPointsLocal(
@@ -720,10 +734,7 @@ class SettingsService {
         redeemAmount: normRedeem,
       );
       syncRevision.value++;
-      return {
-        'success': false,
-        'message': 'Failed to save to server ($e).',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -1083,6 +1094,30 @@ class SettingsService {
     return false;
   }
 
+  Future<Map<String, dynamic>> _postSettingKeyWithStatus(
+    String settingKey,
+    String settingValue,
+  ) async {
+    try {
+      final bId = await _resolveBusinessId();
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+      final response = await client
+          .post(
+            uri,
+            headers: await _headers(isJson: true),
+            body: jsonEncode({
+              if (bId.isNotEmpty) 'business_id': bId,
+              'setting_key': settingKey,
+              'setting_value': settingValue,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+      return ApiErrorHelper.fromHttpResponse(response);
+    } catch (e) {
+      return ApiErrorHelper.fromException(e);
+    }
+  }
+
   /// Save register with password setting
   Future<bool> setRegisterWithPassword(bool enabled) async {
     final valStr = enabled ? 'true' : 'false';
@@ -1092,22 +1127,8 @@ class SettingsService {
       await prefs.setBool('register_with_password', enabled);
     } catch (_) {}
 
-    try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      final response = await client.post(
-        uri,
-        headers: AppConstants.jsonHeaders,
-        body: jsonEncode({
-          'setting_key': 'register_with_password',
-          'setting_value': valStr,
-        }),
-      ).timeout(const Duration(seconds: 10));
-
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body['success'] == true;
-    } catch (_) {
-      return false;
-    }
+    final res = await _postSettingKeyWithStatus('register_with_password', valStr);
+    return res['success'] == true;
   }
 
   /// Get Smart Ordering base web URL from local data (SQLite/SharedPreferences)
@@ -1143,6 +1164,116 @@ class SettingsService {
     );
   }
 
+  static bool _parseBoolSetting(dynamic raw, {bool fallback = true}) {
+    if (raw == null) return fallback;
+    if (raw is bool) return raw;
+    if (raw is num) return raw != 0;
+    final s = raw.toString().trim().toLowerCase();
+    if (s.isEmpty) return fallback;
+    if (s == 'true' || s == '1' || s == 'yes' || s == 'on' || s == 'enabled') {
+      return true;
+    }
+    if (s == 'false' || s == '0' || s == 'no' || s == 'off' || s == 'disabled') {
+      return false;
+    }
+    return fallback;
+  }
+
+  Future<bool> _getSyncedBoolFeature({
+    required String sqliteKey,
+    required String syncedSqliteKey,
+    required String prefKey,
+    required String syncedPrefKey,
+    required String settingsMapKey,
+    bool fallback = true,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.containsKey(syncedPrefKey)) {
+        return prefs.getBool(syncedPrefKey) ?? fallback;
+      }
+      if (prefs.containsKey(prefKey)) {
+        return prefs.getBool(prefKey) ?? fallback;
+      }
+    } catch (_) {}
+
+    final sqliteVal = await _getSqliteValue(syncedSqliteKey) ??
+        await _getSqliteValue(sqliteKey);
+    if (sqliteVal != null && sqliteVal.trim().isNotEmpty) {
+      return _parseBoolSetting(sqliteVal, fallback: fallback);
+    }
+
+    final settingsMap = await getLocalSettingsMap();
+    if (settingsMap.containsKey(settingsMapKey)) {
+      return _parseBoolSetting(settingsMap[settingsMapKey], fallback: fallback);
+    }
+
+    return fallback;
+  }
+
+  Future<void> _persistCustomerFeatureTogglesLocal({
+    bool? creditsEnabled,
+    bool? pointsEnabled,
+    SharedPreferences? prefsOverride,
+  }) async {
+    SharedPreferences? prefs = prefsOverride;
+    if (prefs == null) {
+      try {
+        prefs = await SharedPreferences.getInstance();
+      } catch (_) {}
+    }
+
+    if (creditsEnabled != null) {
+      _cachedCustomerCreditsEnabled = creditsEnabled;
+      final strVal = creditsEnabled ? 'true' : 'false';
+      await _setSqliteValue('customer_credits_enabled', strVal);
+      await _setSqliteValue('synced_customer_credits_enabled', strVal);
+      try {
+        await prefs?.setBool(prefCustomerCreditsEnabledKey, creditsEnabled);
+        await prefs?.setBool(prefSyncedCustomerCreditsEnabledKey, creditsEnabled);
+      } catch (_) {}
+    }
+
+    if (pointsEnabled != null) {
+      _cachedCustomerPointsEnabled = pointsEnabled;
+      final strVal = pointsEnabled ? 'true' : 'false';
+      await _setSqliteValue('customer_points_enabled', strVal);
+      await _setSqliteValue('synced_customer_points_enabled', strVal);
+      try {
+        await prefs?.setBool(prefCustomerPointsEnabledKey, pointsEnabled);
+        await prefs?.setBool(prefSyncedCustomerPointsEnabledKey, pointsEnabled);
+      } catch (_) {}
+    }
+  }
+
+  /// Reads whether Customer Credits payment option is enabled in POS (default true).
+  Future<bool> getCustomerCreditsEnabled() async {
+    final val = await _getSyncedBoolFeature(
+      sqliteKey: 'customer_credits_enabled',
+      syncedSqliteKey: 'synced_customer_credits_enabled',
+      prefKey: prefCustomerCreditsEnabledKey,
+      syncedPrefKey: prefSyncedCustomerCreditsEnabledKey,
+      settingsMapKey: 'customer_credits_enabled',
+      fallback: true,
+    );
+    _cachedCustomerCreditsEnabled = val;
+    return val;
+  }
+
+  /// Reads whether Customer Points payment option is enabled in POS (default true).
+  Future<bool> getCustomerPointsEnabled() async {
+    final val = await _getSyncedBoolFeature(
+      sqliteKey: 'customer_points_enabled',
+      syncedSqliteKey: 'synced_customer_points_enabled',
+      prefKey: prefCustomerPointsEnabledKey,
+      syncedPrefKey: prefSyncedCustomerPointsEnabledKey,
+      settingsMapKey: 'customer_points_enabled',
+      fallback: true,
+    );
+    _cachedCustomerPointsEnabled = val;
+    return val;
+  }
+
   /// Get show print QR icon in cart setting (defaults to true) from local data (SQLite/SharedPreferences)
   Future<bool> getShowPrintQrInCart() async {
     // 1. Try SQLite first
@@ -1167,21 +1298,14 @@ class SettingsService {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(prefShowPrintQrCartKey, enabled);
+      await _setSqliteValue('show_print_qr_cart', enabled ? 'true' : 'false');
 
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      final response = await client.post(
-        uri,
-        headers: await _headers(isJson: true),
-        body: jsonEncode({
-          if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
-          'setting_key': 'show_print_qr_cart',
-          'setting_value': enabled ? 'true' : 'false',
-        }),
-      ).timeout(const Duration(seconds: 10));
-
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final res = await _postSettingKeyWithStatus(
+        'show_print_qr_cart',
+        enabled ? 'true' : 'false',
+      );
       syncRevision.value++;
-      return body['success'] == true;
+      return res['success'] == true;
     } catch (_) {
       syncRevision.value++;
       return true; // Local preference succeeded
@@ -1190,24 +1314,51 @@ class SettingsService {
 
   /// Save Smart Ordering base web URL
   Future<bool> setSmartOrderingBaseUrl(String url) async {
-    try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      final response = await client.post(
-        uri,
-        headers: await _headers(isJson: true),
-        body: jsonEncode({
-          if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
-          'setting_key': 'smart_ordering_base_url',
-          'setting_value': url.trim(),
-        }),
-      ).timeout(const Duration(seconds: 10));
-
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+    final res = await _postSettingKeyWithStatus('smart_ordering_base_url', url.trim());
+    if (res['success'] == true) {
+      await _setSqliteValue('smart_ordering_base_url', url.trim());
       syncRevision.value++;
-      return body['success'] == true;
-    } catch (_) {
-      return false;
+      return true;
     }
+    return false;
+  }
+
+  /// Saves all Smart Ordering & Customer Settings keys with explicit error classification.
+  Future<Map<String, dynamic>> saveSmartOrderingSettings({
+    required bool registerWithPassword,
+    required String smartOrderingUrl,
+    required bool showPrintQrInCart,
+  }) async {
+    final regStr = registerWithPassword ? 'true' : 'false';
+    await _setSqliteValue('register_with_password', regStr);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('register_with_password', registerWithPassword);
+      await prefs.setBool(prefShowPrintQrCartKey, showPrintQrInCart);
+    } catch (_) {}
+
+    final resPass = await _postSettingKeyWithStatus('register_with_password', regStr);
+    if (resPass['success'] != true) return resPass;
+
+    final resUrl = await _postSettingKeyWithStatus(
+      'smart_ordering_base_url',
+      smartOrderingUrl.trim(),
+    );
+    if (resUrl['success'] != true) return resUrl;
+    await _setSqliteValue('smart_ordering_base_url', smartOrderingUrl.trim());
+
+    final resQr = await _postSettingKeyWithStatus(
+      'show_print_qr_cart',
+      showPrintQrInCart ? 'true' : 'false',
+    );
+    if (resQr['success'] != true) return resQr;
+    await _setSqliteValue('show_print_qr_cart', showPrintQrInCart ? 'true' : 'false');
+
+    syncRevision.value++;
+    return {
+      'success': true,
+      'message': 'Smart Ordering settings saved successfully.',
+    };
   }
 
   /// Normalizes a raw QR Order Type value (`0` = Dynamic QR, `1` = Static QR).
@@ -1339,17 +1490,10 @@ class SettingsService {
           .post(uri, headers: headers, body: jsonEncode(payload))
           .timeout(const Duration(seconds: 10));
 
-      final decoded = jsonDecode(response.body);
-      if (decoded is Map<String, dynamic>) {
-        return decoded;
-      }
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Failed to generate Dynamic QR: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
-    return null;
   }
 
   /// Fetch Smart Ordering QR details (Takeaway or Sign Up) from backend with dynamic business_id
@@ -1597,14 +1741,15 @@ class SettingsService {
       return {
         'success': false,
         'payment_methods': <Map<String, dynamic>>[],
-        'message': 'Server returned HTTP ${response.statusCode}.',
+        'offline': false,
+        'errorType': 'api_error',
+        'message': ApiErrorHelper.somethingWentWrongMessage,
       };
     } catch (e) {
-      return {
-        'success': false,
-        'payment_methods': <Map<String, dynamic>>[],
-        'message': 'Connection error: $e',
-      };
+      return ApiErrorHelper.fromException(
+        e,
+        extra: {'payment_methods': <Map<String, dynamic>>[]},
+      );
     }
   }
 
@@ -1686,6 +1831,8 @@ class SettingsService {
     int? pointsValue;
     double? pointsMinOrderAmount;
     double? pointsRedeemAmount;
+    bool? customerCreditsEnabled;
+    bool? customerPointsEnabled;
     int? qrOrderType;
     Map<String, dynamic>? settingsObj;
     List<FloorModel>? floors;
@@ -1699,7 +1846,23 @@ class SettingsService {
     bool hasActiveTaxGroupField = false;
     String? syncedAtRaw;
     final errors = <String>[];
+    var hasOfflineError = false;
     var useLegacyFallback = false;
+
+    void recordFailureResponse(http.Response response) {
+      final parsed = ApiErrorHelper.fromHttpResponse(response);
+      final msg = parsed['message']?.toString().trim() ?? '';
+      errors.add(msg.isNotEmpty ? msg : ApiErrorHelper.somethingWentWrongMessage);
+    }
+
+    void recordException(Object error) {
+      if (ApiErrorHelper.isOfflineException(error)) {
+        hasOfflineError = true;
+        errors.add(ApiErrorHelper.internetUnavailableMessage);
+      } else {
+        errors.add(ApiErrorHelper.somethingWentWrongMessage);
+      }
+    }
 
     // ── 1. Unified Sync Endpoint ───────────────────────────────────
     try {
@@ -1768,6 +1931,21 @@ class SettingsService {
             if (parsed != null && parsed > 0) pointsRedeemAmount = _round2(parsed);
           }
 
+          if (body.containsKey('customer_credits_enabled') ||
+              (settingsObj != null && settingsObj.containsKey('customer_credits_enabled'))) {
+            customerCreditsEnabled = _parseBoolSetting(
+              body['customer_credits_enabled'] ?? settingsObj?['customer_credits_enabled'],
+              fallback: true,
+            );
+          }
+          if (body.containsKey('customer_points_enabled') ||
+              (settingsObj != null && settingsObj.containsKey('customer_points_enabled'))) {
+            customerPointsEnabled = _parseBoolSetting(
+              body['customer_points_enabled'] ?? settingsObj?['customer_points_enabled'],
+              fallback: true,
+            );
+          }
+
           if (body['floors'] is List) {
             floors = (body['floors'] as List<dynamic>)
                 .map((item) => FloorModel.fromJson(Map<String, dynamic>.from(item as Map)))
@@ -1829,15 +2007,18 @@ class SettingsService {
             qrOrderType = normalizeQrOrderType(rawOrderType);
           }
         } else {
-          errors.add('Sync: ${body['message'] ?? 'unknown error'}');
+          final msg = body['message']?.toString().trim() ?? '';
+          errors.add((msg.isNotEmpty && !ApiErrorHelper.isTechnicalErrorMessage(msg))
+              ? msg
+              : ApiErrorHelper.somethingWentWrongMessage);
         }
       } else if (response.statusCode == 404) {
         useLegacyFallback = true;
       } else {
-        errors.add('Sync: HTTP ${response.statusCode}');
+        recordFailureResponse(response);
       }
     } catch (e) {
-      errors.add('Sync: $e');
+      recordException(e);
       debugPrint('SyncSettings: unified sync fetch failed: $e');
     }
 
@@ -1881,14 +2062,33 @@ class SettingsService {
               final parsed = rawRed != null ? double.tryParse(rawRed.toString().trim()) : null;
               if (parsed != null && parsed > 0) pointsRedeemAmount = _round2(parsed);
             }
+            if (customerCreditsEnabled == null &&
+                (body.containsKey('customer_credits_enabled') ||
+                    s.containsKey('customer_credits_enabled'))) {
+              customerCreditsEnabled = _parseBoolSetting(
+                body['customer_credits_enabled'] ?? s['customer_credits_enabled'],
+                fallback: true,
+              );
+            }
+            if (customerPointsEnabled == null &&
+                (body.containsKey('customer_points_enabled') ||
+                    s.containsKey('customer_points_enabled'))) {
+              customerPointsEnabled = _parseBoolSetting(
+                body['customer_points_enabled'] ?? s['customer_points_enabled'],
+                fallback: true,
+              );
+            }
           } else {
-            errors.add('Settings: ${body['message'] ?? 'unknown error'}');
+            final msg = body['message']?.toString().trim() ?? '';
+            errors.add((msg.isNotEmpty && !ApiErrorHelper.isTechnicalErrorMessage(msg))
+                ? msg
+                : ApiErrorHelper.somethingWentWrongMessage);
           }
         } else {
-          errors.add('Settings: HTTP ${response.statusCode}');
+          recordFailureResponse(response);
         }
       } catch (e) {
-        errors.add('Settings: $e');
+        recordException(e);
         debugPrint('SyncSettings: tax fetch failed: $e');
       }
     }
@@ -1910,13 +2110,16 @@ class SettingsService {
                 .map((item) => FloorModel.fromJson(Map<String, dynamic>.from(item as Map)))
                 .toList();
           } else {
-            errors.add('Floors: ${body['message'] ?? 'unknown error'}');
+            final msg = body['message']?.toString().trim() ?? '';
+            errors.add((msg.isNotEmpty && !ApiErrorHelper.isTechnicalErrorMessage(msg))
+                ? msg
+                : ApiErrorHelper.somethingWentWrongMessage);
           }
         } else {
-          errors.add('Floors: HTTP ${response.statusCode}');
+          recordFailureResponse(response);
         }
       } catch (e) {
-        errors.add('Floors: $e');
+        recordException(e);
         debugPrint('SyncSettings: floors fetch failed: $e');
       }
     }
@@ -1938,13 +2141,16 @@ class SettingsService {
                 .map((item) => TableModel.fromJson(Map<String, dynamic>.from(item as Map)))
                 .toList();
           } else {
-            errors.add('Tables: ${body['message'] ?? 'unknown error'}');
+            final msg = body['message']?.toString().trim() ?? '';
+            errors.add((msg.isNotEmpty && !ApiErrorHelper.isTechnicalErrorMessage(msg))
+                ? msg
+                : ApiErrorHelper.somethingWentWrongMessage);
           }
         } else {
-          errors.add('Tables: HTTP ${response.statusCode}');
+          recordFailureResponse(response);
         }
       } catch (e) {
-        errors.add('Tables: $e');
+        recordException(e);
         debugPrint('SyncSettings: tables fetch failed: $e');
       }
     }
@@ -1966,13 +2172,16 @@ class SettingsService {
                 .map((item) => Map<String, dynamic>.from(item as Map))
                 .toList();
           } else {
-            errors.add('Payment Types: ${body['message'] ?? 'unknown error'}');
+            final msg = body['message']?.toString().trim() ?? '';
+            errors.add((msg.isNotEmpty && !ApiErrorHelper.isTechnicalErrorMessage(msg))
+                ? msg
+                : ApiErrorHelper.somethingWentWrongMessage);
           }
         } else {
-          errors.add('Payment Types: HTTP ${response.statusCode}');
+          recordFailureResponse(response);
         }
       } catch (e) {
-        errors.add('Payment Types: $e');
+        recordException(e);
         debugPrint('SyncSettings: payment methods fetch failed: $e');
       }
     }
@@ -2163,6 +2372,22 @@ class SettingsService {
       );
     }
 
+    final hasSyncedCustomerToggles =
+        customerCreditsEnabled != null || customerPointsEnabled != null;
+    if (hasSyncedCustomerToggles) {
+      await _persistCustomerFeatureTogglesLocal(
+        creditsEnabled: customerCreditsEnabled,
+        pointsEnabled: customerPointsEnabled,
+        prefsOverride: prefs,
+      );
+    }
+    if (customerCreditsEnabled == null) {
+      _cachedCustomerCreditsEnabled = await getCustomerCreditsEnabled();
+    }
+    if (customerPointsEnabled == null) {
+      _cachedCustomerPointsEnabled = await getCustomerPointsEnabled();
+    }
+
     final persistedAny = tax != null ||
         syncedTaxes != null ||
         syncedTaxGroups != null ||
@@ -2176,7 +2401,8 @@ class SettingsService {
         roundOffEnabled != null ||
         roundOffType != null ||
         roundOffValue != null ||
-        hasSyncedPoints;
+        hasSyncedPoints ||
+        hasSyncedCustomerToggles;
     if (persistedAny) {
       await _setSqliteValue('synced_settings_at', nowIso);
       try {
@@ -2212,7 +2438,9 @@ class SettingsService {
     final success = errors.isEmpty;
     return {
       'success': success,
-      'message': success ? null : errors.join('; '),
+      'offline': hasOfflineError,
+      if (!success) 'errorType': hasOfflineError ? 'offline' : 'api_error',
+      'message': success ? null : errors.toSet().join('; '),
       'tax': tax,
       'taxCount': syncedTaxes?.length ?? _cachedTaxes.length,
       'taxGroupCount': syncedTaxGroups?.length ?? _cachedTaxGroups.length,
@@ -2227,6 +2455,8 @@ class SettingsService {
       'pointsValue': _cachedPointsValue,
       'pointsMinOrderAmount': _cachedPointsMinOrderAmount,
       'pointsRedeemAmount': _cachedPointsRedeemAmount,
+      'customerCreditsEnabled': _cachedCustomerCreditsEnabled,
+      'customerPointsEnabled': _cachedCustomerPointsEnabled,
     };
   }
 

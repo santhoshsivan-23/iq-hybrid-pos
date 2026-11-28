@@ -12,6 +12,7 @@ import '../services/image_sync_service.dart';
 import '../services/product_lookup_service.dart';
 import '../services/product_service.dart';
 import '../services/terminal_service.dart';
+import '../utils/serving_schedule_helper.dart';
 
 // ══════════════════════════════════════════════════════
 //  PRODUCT CATALOGUE  —  the shared product state
@@ -80,6 +81,10 @@ class ProductCatalog extends ChangeNotifier {
     }
   };
 
+  /// Clock source for evaluating time-based serving schedule windows.
+  @visibleForTesting
+  DateTime Function() clock = () => DateTime.now();
+
   // ── State ───────────────────────────────────────────────────
 
   /// The business whose catalogue is currently loaded.
@@ -90,10 +95,16 @@ class ProductCatalog extends ChangeNotifier {
   List<CategoryModel> _categories = const [];
   Map<String, int> _categoryCounts = const {};
   Map<int, ProductModel> _byId = const {};
+  bool _hasScheduledProducts = false;
 
   /// Lowercased search text per entry of [_menu], in the same order. See
   /// [productSearchText].
   List<String> _haystacks = const [];
+
+  String? _menuEvalKey;
+  List<ProductModel> _evaluatedMenu = const [];
+  List<String> _evaluatedHaystacks = const [];
+  Map<String, int> _evaluatedCounts = const {};
 
   ProductCatalogStatus _status = ProductCatalogStatus.idle;
   bool _isRefreshing = false;
@@ -117,22 +128,19 @@ class ProductCatalog extends ChangeNotifier {
   /// Everything cached, Inactive products included.
   List<ProductModel> get products => _products;
 
-  /// What the ordering screens sell from — Active products only.
+  /// What the ordering screens sell from — Active products filtered by their
+  /// configured serving schedule and ordered by `serving_sequence`.
   ///
   /// Inactive ones are off the menu entirely: they are discontinued, not
-  /// temporarily unavailable. Out-of-stock products stay in here and are greyed
-  /// out by the grid, so staff can still see the dish exists and tell a
-  /// customer it has sold out.
-  List<ProductModel> get menuProducts => _menu;
+  /// temporarily unavailable. Out-of-stock products stay in here when within
+  /// their schedule and are greyed out by the grid.
+  List<ProductModel> get menuProducts => _resolveAvailableMenu().menu;
 
   List<CategoryModel> get categories => _categories;
 
-  /// Menu-product count per category name, plus `'All'`.
-  ///
-  /// Precomputed because the screens read it from `build`, and recounting 5,000
-  /// products against 20 categories on every frame is 100,000 comparisons for a
-  /// number that only changes when the catalogue does.
-  Map<String, int> get categoryCounts => _categoryCounts;
+  /// Menu-product count per category name, plus `'All'`, reflecting items
+  /// eligible under the current serving schedule.
+  Map<String, int> get categoryCounts => _resolveAvailableMenu().counts;
 
   ProductCatalogStatus get status => _status;
 
@@ -733,6 +741,11 @@ class ProductCatalog extends ChangeNotifier {
     _initialLoad = null;
     _filterKey = null;
     _filterResult = const [];
+    _menuEvalKey = null;
+    _evaluatedMenu = const [];
+    _evaluatedHaystacks = const [];
+    _evaluatedCounts = const {};
+    _hasScheduledProducts = false;
   }
 
   void _publish({
@@ -744,11 +757,29 @@ class ProductCatalog extends ChangeNotifier {
     _categories = List.unmodifiable(categories);
     _lastSyncedAt = syncedAt ?? _lastSyncedAt;
 
-    final menu = products.where((p) => p.isActive).toList(growable: false);
+    final menu = ServingScheduleHelper.sortByServingSequence(
+      products.where((p) => p.isActive),
+    );
     _menu = List.unmodifiable(menu);
     _haystacks = List.unmodifiable(menu.map(productSearchText));
+    _hasScheduledProducts = menu.any((p) => p.hasServingSchedule);
     _byId = Map.unmodifiable({for (final p in products) p.id: p});
 
+    _categoryCounts = Map.unmodifiable(_buildCategoryCounts(menu, categories));
+
+    // Anything memoised was computed against the catalogue this just replaced.
+    _menuEvalKey = null;
+    _evaluatedMenu = const [];
+    _evaluatedHaystacks = const [];
+    _evaluatedCounts = const {};
+    _filterKey = null;
+    _filterResult = const [];
+  }
+
+  Map<String, int> _buildCategoryCounts(
+    List<ProductModel> menu,
+    List<CategoryModel> categories,
+  ) {
     final counts = <String, int>{kAllCategories: menu.length};
     for (final category in categories) {
       counts[category.name] = 0;
@@ -758,11 +789,63 @@ class ProductCatalog extends ChangeNotifier {
       if (name == null) continue;
       counts[name] = (counts[name] ?? 0) + 1;
     }
-    _categoryCounts = Map.unmodifiable(counts);
+    return counts;
+  }
 
-    // Anything memoised was computed against the catalogue this just replaced.
-    _filterKey = null;
-    _filterResult = const [];
+  static String _minuteKey(DateTime dt) =>
+      '${dt.year}-${dt.month}-${dt.day}T${dt.hour}:${dt.minute}';
+
+  ({
+    String key,
+    List<ProductModel> menu,
+    List<String> haystacks,
+    Map<String, int> counts,
+  }) _resolveAvailableMenu([DateTime? moment]) {
+    if (!_hasScheduledProducts) {
+      return (
+        key: 'all',
+        menu: _menu,
+        haystacks: _haystacks,
+        counts: _categoryCounts,
+      );
+    }
+
+    final now = moment ?? clock();
+    final timeKey = moment != null
+        ? '${now.year}-${now.month}-${now.day}T${now.hour}:${now.minute}:${now.second}'
+        : _minuteKey(now);
+
+    if (_menuEvalKey == timeKey) {
+      return (
+        key: timeKey,
+        menu: _evaluatedMenu,
+        haystacks: _evaluatedHaystacks,
+        counts: _evaluatedCounts,
+      );
+    }
+
+    final availMenu = <ProductModel>[];
+    final availHaystacks = <String>[];
+    for (var i = 0; i < _menu.length; i++) {
+      final p = _menu[i];
+      if (!ServingScheduleHelper.isProductAvailableAt(p, now)) continue;
+      availMenu.add(p);
+      availHaystacks.add(_haystacks[i]);
+    }
+
+    _menuEvalKey = timeKey;
+    _evaluatedMenu = List.unmodifiable(availMenu);
+    _evaluatedHaystacks = List.unmodifiable(availHaystacks);
+    _evaluatedCounts = Map.unmodifiable(
+      _buildCategoryCounts(_evaluatedMenu, _categories),
+    );
+
+    return (
+      key: timeKey,
+      menu: _evaluatedMenu,
+      haystacks: _evaluatedHaystacks,
+      counts: _evaluatedCounts,
+    );
   }
 
   // ── Search and filtering ────────────────────────────────────
@@ -770,29 +853,27 @@ class ProductCatalog extends ChangeNotifier {
   String? _filterKey;
   List<ProductModel> _filterResult = const [];
 
-  /// The menu products matching a category and a search box, as the grid should
-  /// show them.
-  ///
-  /// Local, never a request — a shop with 5,000 products would otherwise put a
-  /// round trip behind every character typed. The last answer is kept, because
-  /// both screens call this straight from `build`, and a rebuild caused by
-  /// something else entirely (a cart line, the clock) must not re-scan the
-  /// catalogue to produce a list it already has.
+  /// The menu products matching a category, search box, and active serving
+  /// schedule, ordered by `serving_sequence`.
   List<ProductModel> filter({
     String categoryName = kAllCategories,
     String query = '',
+    DateTime? now,
   }) {
+    final resolved = _resolveAvailableMenu(now);
     final trimmed = query.trim().toLowerCase();
-    final key = '$categoryName\u0000$trimmed';
+    final key = '${resolved.key}\u0000$categoryName\u0000$trimmed';
     if (_filterKey == key) return _filterResult;
 
     final all = categoryName == kAllCategories;
+    final menu = resolved.menu;
+    final haystacks = resolved.haystacks;
     final result = <ProductModel>[];
 
-    for (var i = 0; i < _menu.length; i++) {
-      final product = _menu[i];
+    for (var i = 0; i < menu.length; i++) {
+      final product = menu[i];
       if (!all && product.categoryName != categoryName) continue;
-      if (trimmed.isNotEmpty && !_haystacks[i].contains(trimmed)) continue;
+      if (trimmed.isNotEmpty && !haystacks[i].contains(trimmed)) continue;
       result.add(product);
     }
 
@@ -812,6 +893,7 @@ class ProductCatalog extends ChangeNotifier {
   /// on it, would hang rather than fetch.
   @visibleForTesting
   Future<void> resetForTests() async {
+    clock = () => DateTime.now();
     await clear();
     await _pendingWipe;
     _pendingWipe = null;

@@ -472,5 +472,109 @@ void main() {
       expect(find.text('  PhonePe Refund'), findsOneWidget);
       expect(find.text('  Total Refunded'), findsOneWidget);
     });
+
+    testWidgets(
+      'Order receipt renders Payment & Points above Refunded Amount and Refund Details at bottom',
+      (tester) async {
+        final rawOrder = {
+          'id': 801,
+          'order_number': 'ORD-801',
+          'order_status': 'Completed',
+          'subtotal': 200.0,
+          'tax_amount': 0.0,
+          'grand_total': 200.0,
+          'payable_amount': 200.0,
+          'total_refunded_amount': 50.0,
+          'refunded_subtotal': 50.0,
+          'refund_status': 'Partially Refunded',
+          'payment_method': 'Split',
+          'points_redeemed': 10,
+          'points_earned': 15,
+          'split_payments': [
+            {'payment_method': 'Credits', 'amount': 50.0},
+            {'payment_method': 'Google Pay', 'amount': 150.0},
+          ],
+          'refund_destination_totals': [
+            {'refund_method': 'Credits', 'amount': 12.5},
+            {'refund_method': 'Google Pay', 'amount': 37.5},
+          ],
+          'items': [
+            {
+              'id': 1,
+              'product_name': 'Paneer Bowl',
+              'quantity': 2,
+              'price': 100.0,
+              'total': 200.0,
+            },
+          ],
+        };
+        final receiptOrder = ReceiptOrder.fromOrderMap(rawOrder);
+        final receiptItems = const [
+          ReceiptItem(
+            cartItemId: 1,
+            name: 'Paneer Bowl',
+            quantity: 2,
+            lineTotal: 200.0,
+          ),
+        ];
+
+        final bytes = await buildReceiptBuffer(
+          ReceiptData(
+            businessName: 'Demo Cafe',
+            order: receiptOrder,
+            items: receiptItems,
+          ),
+        );
+        final text = String.fromCharCodes(bytes);
+        final idxPayment = text.indexOf('Payment');
+        final idxGooglePay = text.indexOf('  Google Pay');
+        final idxPointsEarned = text.indexOf('Points Earned');
+        final idxRefundedAmount = text.indexOf('Refunded Amount');
+        final idxNetAmount = text.indexOf('Net Amount');
+        final idxRemaining = text.indexOf('Remaining After Refund:');
+        final idxRefundDetails = text.indexOf('Refund Details:');
+        final idxThankYou = text.indexOf('Thank You!');
+
+        expect(idxPayment, greaterThan(0));
+        expect(idxGooglePay, greaterThan(idxPayment));
+        expect(idxPointsEarned, greaterThan(idxGooglePay));
+        expect(idxRefundedAmount, greaterThan(idxPointsEarned));
+        expect(idxNetAmount, greaterThan(idxRefundedAmount));
+        expect(idxRemaining, greaterThan(idxNetAmount));
+        expect(idxRefundDetails, greaterThan(idxRemaining));
+        expect(idxThankYou, greaterThan(idxRefundDetails));
+        expect(text.indexOf('Google Pay Refund', idxRefundDetails), greaterThan(idxRefundDetails));
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ReceiptPreviewDialog(
+                businessName: 'Demo Cafe',
+                order: receiptOrder,
+                items: receiptItems,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final yPayment = tester.getTopLeft(find.text('Payment')).dy;
+        final yGooglePay = tester.getTopLeft(find.text('  Google Pay')).dy;
+        final yPointsEarned = tester.getTopLeft(find.text('Points Earned')).dy;
+        final yRefundedAmount = tester.getTopLeft(find.text('Refunded Amount')).dy;
+        final yNetAmount = tester.getTopLeft(find.text('Net Amount')).dy;
+        final yRemaining = tester.getTopLeft(find.text('Remaining After Refund')).dy;
+        final yRefundDetails = tester.getTopLeft(find.text('Refund Details')).dy;
+        final yThankYou = tester.getTopLeft(find.text('Thank You!')).dy;
+
+        expect(yPayment, lessThan(yGooglePay));
+        expect(yGooglePay, lessThan(yPointsEarned));
+        expect(yPointsEarned, lessThan(yRefundedAmount));
+        expect(yRefundedAmount, lessThan(yNetAmount));
+        expect(yNetAmount, lessThan(yRemaining));
+        expect(yRemaining, lessThan(yRefundDetails));
+        expect(yRefundDetails, lessThan(yThankYou));
+      },
+    );
   });
 }

@@ -22,6 +22,8 @@
   var state = {
     printers: [],
     printerGroups: [],
+    selectedGroupIds: new Set(),
+    groupSearch: '',
     search: '',
     connFilter: '',
     statusFilter: '',
@@ -42,7 +44,12 @@
   var form = document.getElementById('printer-form');
   var submitBtn = document.getElementById('modal-submit');
 
-  var groupSelect = document.getElementById('printer_group_id');
+  var groupSearchInput = document.getElementById('printer-group-search');
+  var groupListEl = document.getElementById('printer-group-list');
+  var groupTagsEl = document.getElementById('printer-group-selected-tags');
+  var groupCountEl = document.getElementById('printer-group-count');
+  var groupSelectAllBtn = document.getElementById('printer-group-select-all');
+  var groupClearBtn = document.getElementById('printer-group-clear-all');
   var connSelect = document.getElementById('connection_type');
   var networkFields = document.getElementById('network-fields');
 
@@ -145,14 +152,63 @@
     return '<div class="roles-chips">' + chips.join('') + '</div>';
   }
 
+  function getPrinterGroupIds(printer) {
+    var seen = new Set();
+    var out = [];
+    if (Array.isArray(printer.printer_group_ids) && printer.printer_group_ids.length > 0) {
+      printer.printer_group_ids.forEach(function (gid) {
+        var n = parseInt(gid, 10);
+        if (!isNaN(n) && n > 0 && !seen.has(n)) {
+          seen.add(n);
+          out.push(n);
+        }
+      });
+    }
+    if (out.length === 0 && printer.printer_group_id != null) {
+      var single = parseInt(printer.printer_group_id, 10);
+      if (!isNaN(single) && single > 0) {
+        out.push(single);
+      }
+    }
+    return out;
+  }
+
+  function getPrinterGroupsList(printer) {
+    if (Array.isArray(printer.printer_groups) && printer.printer_groups.length > 0) {
+      return printer.printer_groups;
+    }
+    var gMap = new Map();
+    state.printerGroups.forEach(function (g) { gMap.set(g.id, g); });
+    var ids = getPrinterGroupIds(printer);
+    var resolved = [];
+    ids.forEach(function (id) {
+      var found = gMap.get(id);
+      if (found) {
+        resolved.push(found);
+      } else if (id === printer.printer_group_id && printer.printer_group_name) {
+        resolved.push({
+          id: id,
+          name: printer.printer_group_name,
+          assignment_type: printer.assignment_type,
+        });
+      } else {
+        resolved.push({ id: id, name: 'Group #' + id });
+      }
+    });
+    return resolved;
+  }
+
   function formatGroup(printer) {
-    if (printer.printer_group_id && printer.printer_group_name) {
-      var typeTag = printer.assignment_type
-        ? '<span class="type-tag">' + escapeHtml(printer.assignment_type) + '</span>'
-        : '';
-      return '<span class="group-chip assigned" title="Assigned to ' + escapeHtml(printer.printer_group_name) + '">' +
-        '<span>📁 ' + escapeHtml(printer.printer_group_name) + '</span>' + typeTag +
-        '</span>';
+    var assigned = getPrinterGroupsList(printer);
+    if (assigned.length > 0) {
+      return '<div class="group-chips-wrap">' + assigned.map(function (g) {
+        var typeTag = g.assignment_type
+          ? '<span class="type-tag">' + escapeHtml(g.assignment_type) + '</span>'
+          : '';
+        return '<span class="group-chip assigned" title="Assigned to ' + escapeHtml(g.name) + '">' +
+          '<span>📁 ' + escapeHtml(g.name) + '</span>' + typeTag +
+          '</span>';
+      }).join('') + '</div>';
     }
     return '<span class="group-chip" title="Prints all products (no group filtering)">' +
       '<span style="opacity:0.75;">🌐 All Items (Default)</span>' +
@@ -212,10 +268,14 @@
   function renderTable() {
     var query = state.search.trim().toLowerCase();
     var filtered = state.printers.filter(function (p) {
+      var groupMatch = getPrinterGroupsList(p).some(function (g) {
+        return g.name && g.name.toLowerCase().indexOf(query) !== -1;
+      });
       var matchesSearch = !query ||
         (p.printer_name && p.printer_name.toLowerCase().indexOf(query) !== -1) ||
         (p.ip_address && p.ip_address.toLowerCase().indexOf(query) !== -1) ||
         (p.printer_group_name && p.printer_group_name.toLowerCase().indexOf(query) !== -1) ||
+        groupMatch ||
         (p.business_name && p.business_name.toLowerCase().indexOf(query) !== -1);
 
       var matchesConn = !state.connFilter ||
@@ -269,23 +329,72 @@
       '</div>';
   }
 
-  // ── Dropdown Population ───────────────────────────────────
+  // ── Multi-Group Checkbox Picker ───────────────────────────
 
-  function populateGroupDropdown() {
-    if (!groupSelect) return;
-    var currentVal = groupSelect.value;
+  function renderGroupTags() {
+    if (!groupCountEl || !groupTagsEl) return;
+    var count = state.selectedGroupIds.size;
+    groupCountEl.textContent = count + ' selected';
 
-    var options = ['<option value="">None (Prints All Items / Default)</option>'];
-    state.printerGroups.forEach(function (g) {
-      var tag = g.assignment_type ? ' (' + g.assignment_type + ' Based)' : '';
-      options.push(
-        '<option value="' + g.id + '">' +
-          escapeHtml(g.name) + escapeHtml(tag) +
-        '</option>'
+    if (count === 0) {
+      groupTagsEl.innerHTML = '<span style="font-size:11.5px; color:var(--text-light);">None selected (Prints All Items / Default)</span>';
+      return;
+    }
+
+    var gMap = new Map();
+    state.printerGroups.forEach(function (g) { gMap.set(g.id, g.name); });
+
+    var pills = [];
+    state.selectedGroupIds.forEach(function (gid) {
+      var name = gMap.get(gid) || ('Group #' + gid);
+      pills.push(
+        '<span class="group-selected-pill">' +
+          '<span>' + escapeHtml(name) + '</span>' +
+          '<span class="remove-tag" data-remove-group="' + gid + '" title="Remove">&times;</span>' +
+        '</span>'
       );
     });
-    groupSelect.innerHTML = options.join('');
-    if (currentVal) groupSelect.value = currentVal;
+    groupTagsEl.innerHTML = pills.join('');
+  }
+
+  function renderGroupPicker() {
+    if (!groupListEl) return;
+    var q = state.groupSearch.trim().toLowerCase();
+    var filteredGroups = state.printerGroups.filter(function (g) {
+      return !q ||
+        (g.name && g.name.toLowerCase().indexOf(q) !== -1) ||
+        (g.assignment_type && g.assignment_type.toLowerCase().indexOf(q) !== -1);
+    });
+
+    if (state.printerGroups.length === 0) {
+      groupListEl.innerHTML = '<div style="padding:12px; text-align:center; font-size:12.5px; color:var(--text-light);">No printer groups configured. Prints all items by default.</div>';
+      renderGroupTags();
+      return;
+    }
+
+    if (filteredGroups.length === 0) {
+      groupListEl.innerHTML = '<div style="padding:12px; text-align:center; font-size:12.5px; color:var(--text-light);">No printer groups match search.</div>';
+      renderGroupTags();
+      return;
+    }
+
+    groupListEl.innerHTML = filteredGroups.map(function (g) {
+      var isChecked = state.selectedGroupIds.has(g.id);
+      var meta = g.assignment_type === 'Product'
+        ? 'Product · ' + (g.product_ids ? g.product_ids.length : 0) + ' items'
+        : 'Category · ' + (g.category_ids ? g.category_ids.length : 0) + ' items';
+      return (
+        '<div class="group-picker-item' + (isChecked ? ' checked' : '') + '" data-group-id="' + g.id + '">' +
+          '<input type="checkbox" ' + (isChecked ? 'checked' : '') + ' data-group-id="' + g.id + '" />' +
+          '<div style="flex:1; display:flex; justify-content:space-between; align-items:center; gap:8px;">' +
+            '<span style="font-weight:600; color:var(--text);">' + escapeHtml(g.name) + '</span>' +
+            '<span style="font-size:11.5px; color:var(--text-light);">' + escapeHtml(meta) + '</span>' +
+          '</div>' +
+        '</div>'
+      );
+    }).join('');
+
+    renderGroupTags();
   }
 
   // ── Data Fetching ─────────────────────────────────────────
@@ -299,7 +408,7 @@
       .then(function (results) {
         state.printers = results[0].printers || [];
         state.printerGroups = results[1].printer_groups || results[1].groups || [];
-        populateGroupDropdown();
+        renderGroupPicker();
         renderStats();
         renderTable();
       })
@@ -337,7 +446,10 @@
     document.getElementById('paper_size').value = 'mm80';
     document.getElementById('port').value = '9100';
     document.getElementById('ip_address').value = '';
-    document.getElementById('printer_group_id').value = '';
+    state.selectedGroupIds = new Set();
+    state.groupSearch = '';
+    if (groupSearchInput) groupSearchInput.value = '';
+    renderGroupPicker();
     document.getElementById('is_enabled').checked = true;
     document.getElementById('is_default').checked = false;
     document.getElementById('order_receipt_enabled').checked = true;
@@ -370,7 +482,10 @@
     document.getElementById('paper_size').value = printer.paper_size || 'mm80';
     document.getElementById('ip_address').value = printer.ip_address || '';
     document.getElementById('port').value = printer.port || 9100;
-    document.getElementById('printer_group_id').value = printer.printer_group_id != null ? String(printer.printer_group_id) : '';
+    state.selectedGroupIds = new Set(getPrinterGroupIds(printer));
+    state.groupSearch = '';
+    if (groupSearchInput) groupSearchInput.value = '';
+    renderGroupPicker();
 
     document.getElementById('is_enabled').checked = Boolean(printer.is_enabled);
     document.getElementById('is_default').checked = Boolean(printer.is_default);
@@ -406,8 +521,8 @@
     var paperSize = document.getElementById('paper_size').value;
     var ipAddress = document.getElementById('ip_address').value.trim();
     var portVal = parseInt(document.getElementById('port').value, 10) || 9100;
-    var rawGroupId = document.getElementById('printer_group_id').value;
-    var cleanGroupId = rawGroupId && !isNaN(parseInt(rawGroupId, 10)) ? parseInt(rawGroupId, 10) : null;
+    var cleanGroupIds = Array.from(state.selectedGroupIds);
+    var cleanGroupId = cleanGroupIds.length > 0 ? cleanGroupIds[0] : null;
 
     if (!printerName) {
       showAlert('Printer name is required.');
@@ -427,6 +542,7 @@
       ip_address: ipAddress || (connType !== 'lan' ? connType.toUpperCase() : ''),
       port: portVal,
       printer_group_id: cleanGroupId,
+      printer_group_ids: cleanGroupIds,
       is_enabled: document.getElementById('is_enabled').checked ? 1 : 0,
       is_default: document.getElementById('is_default').checked ? 1 : 0,
       order_receipt_enabled: document.getElementById('order_receipt_enabled').checked ? 1 : 0,
@@ -472,6 +588,7 @@
 
     var newStatus = printer.is_enabled ? 0 : 1;
     var actionText = newStatus ? 'enabled' : 'disabled';
+    var preservedGroupIds = getPrinterGroupIds(printer);
 
     Api.put('/api/printers/' + id, {
       business_id: user.business_id,
@@ -485,7 +602,8 @@
       order_receipt_enabled: printer.order_receipt_enabled ? 1 : 0,
       kitchen_receipt_enabled: printer.kitchen_receipt_enabled ? 1 : 0,
       print_reports: printer.print_reports ? 1 : 0,
-      printer_group_id: printer.printer_group_id,
+      printer_group_id: preservedGroupIds.length > 0 ? preservedGroupIds[0] : null,
+      printer_group_ids: preservedGroupIds,
       business_name: printer.business_name,
       phone_number: printer.phone_number,
       addr_line1: printer.addr_line1,
@@ -535,6 +653,60 @@
   bindModalDismiss('printer-modal');
 
   if (form) form.addEventListener('submit', handleSubmit);
+
+  if (groupSearchInput) {
+    groupSearchInput.addEventListener('input', function (e) {
+      state.groupSearch = e.target.value;
+      renderGroupPicker();
+    });
+  }
+
+  if (groupListEl) {
+    groupListEl.addEventListener('click', function (e) {
+      var item = e.target.closest('[data-group-id]');
+      if (!item) return;
+      var gid = parseInt(item.getAttribute('data-group-id'), 10);
+      if (isNaN(gid)) return;
+      if (state.selectedGroupIds.has(gid)) {
+        state.selectedGroupIds.delete(gid);
+      } else {
+        state.selectedGroupIds.add(gid);
+      }
+      renderGroupPicker();
+    });
+  }
+
+  if (groupSelectAllBtn) {
+    groupSelectAllBtn.addEventListener('click', function () {
+      var q = state.groupSearch.trim().toLowerCase();
+      state.printerGroups.forEach(function (g) {
+        if (!q ||
+          (g.name && g.name.toLowerCase().indexOf(q) !== -1) ||
+          (g.assignment_type && g.assignment_type.toLowerCase().indexOf(q) !== -1)) {
+          state.selectedGroupIds.add(g.id);
+        }
+      });
+      renderGroupPicker();
+    });
+  }
+
+  if (groupClearBtn) {
+    groupClearBtn.addEventListener('click', function () {
+      state.selectedGroupIds.clear();
+      renderGroupPicker();
+    });
+  }
+
+  if (groupTagsEl) {
+    groupTagsEl.addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-remove-group]');
+      if (!btn) return;
+      var gid = parseInt(btn.getAttribute('data-remove-group'), 10);
+      if (isNaN(gid)) return;
+      state.selectedGroupIds.delete(gid);
+      renderGroupPicker();
+    });
+  }
 
   if (searchInput) {
     searchInput.addEventListener('input', function (e) {

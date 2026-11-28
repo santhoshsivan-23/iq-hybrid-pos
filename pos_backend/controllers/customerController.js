@@ -6,39 +6,32 @@ const {
   resolveBusinessIdFromReq,
   validateBusinessId,
 } = require('../utils/businessValidator');
+const {
+  REGISTER_WITH_PASSWORD_KEY,
+  getSettingValue,
+  getBusinessCustomerSettings,
+} = require('../utils/customerSettingsHelper');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'iq_pos_smart_ordering_jwt_secret_key_2026';
 
-/** Helper to retrieve a setting value with a fallback */
-async function getSettingValue(key, defaultValue = '') {
-  try {
-    const [rows] = await db.execute('SELECT setting_value FROM settings WHERE setting_key = ? LIMIT 1', [key]);
-    if (rows.length > 0) {
-      return rows[0].setting_value;
-    }
-    return defaultValue;
-  } catch (err) {
-    return defaultValue;
-  }
-}
-
 /**
  * GET /api/customer/settings
- * Public endpoint returning customer authentication configuration.
+ * Public endpoint returning customer authentication & customer feature configuration.
  */
 async function getCustomerSettings(req, res) {
   try {
     const rawBiz = resolveBusinessIdFromReq(req);
-    const registerWithPasswordVal = await getSettingValue('register_with_password', 'false');
-    const smartOrderingBaseUrl = await getSettingValue('smart_ordering_base_url', 'http://localhost:5173');
-    const enableDeliveryModuleVal = await getSettingValue('enable_delivery_module', 'false');
+    const cfg = await getBusinessCustomerSettings(db, rawBiz || null);
 
     return res.status(200).json({
       success: true,
       business_id: rawBiz || null,
-      register_with_password: registerWithPasswordVal === 'true' || registerWithPasswordVal === '1',
-      smart_ordering_base_url: smartOrderingBaseUrl,
-      enable_delivery_module: enableDeliveryModuleVal === 'true' || enableDeliveryModuleVal === '1',
+      register_with_password: cfg.register_with_password,
+      phone_only: cfg.phone_only,
+      smart_ordering_base_url: cfg.smart_ordering_base_url,
+      enable_delivery_module: cfg.enable_delivery_module,
+      customer_credits_enabled: cfg.customer_credits_enabled,
+      customer_points_enabled: cfg.customer_points_enabled,
     });
   } catch (error) {
     console.error('getCustomerSettings error:', error);
@@ -92,7 +85,7 @@ async function registerCustomer(req, res) {
     }
 
     // Check setting for password requirement
-    const registerWithPasswordVal = await getSettingValue('register_with_password', 'false');
+    const registerWithPasswordVal = await getSettingValue(db, REGISTER_WITH_PASSWORD_KEY, 'false', businessId);
     const isPasswordRequired = registerWithPasswordVal === 'true' || registerWithPasswordVal === '1';
 
     let passwordHash = null;
@@ -189,7 +182,7 @@ async function loginCustomer(req, res) {
       });
     }
 
-    const registerWithPasswordVal = await getSettingValue('register_with_password', 'false');
+    const registerWithPasswordVal = await getSettingValue(db, REGISTER_WITH_PASSWORD_KEY, 'false', businessId);
     const isPasswordRequired = registerWithPasswordVal === 'true' || registerWithPasswordVal === '1';
 
     let selectSql = 'SELECT id, name, phone, password_hash, credits, points, status, business_id FROM customers WHERE phone = ?';

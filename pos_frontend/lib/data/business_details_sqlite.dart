@@ -8,6 +8,31 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 
 import '../models/business_module_config.dart';
 
+/// Daily state for the License Expiration Reminder popup stored in SQLite.
+///
+/// Strictly maintains a single record (`id = 1`) with [reminderDate]
+/// (`YYYY-MM-DD`) and [popupCount] (`0` or `1`). Does not duplicate the license
+/// expiration date; reads it from `business_details` instead.
+class LicenseReminderRecord {
+  final int id;
+  final String reminderDate;
+  final int popupCount;
+
+  const LicenseReminderRecord({
+    required this.id,
+    required this.reminderDate,
+    required this.popupCount,
+  });
+
+  factory LicenseReminderRecord.fromMap(Map<String, dynamic> map) {
+    return LicenseReminderRecord(
+      id: (map['id'] as num?)?.toInt() ?? 1,
+      reminderDate: (map['reminder_date'] ?? '').toString(),
+      popupCount: (map['popup_count'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 /// SQLite storage for business details and effective POS module configurations.
 ///
 /// Persists the business details locally so that when a POS user logs in or operates offline,
@@ -20,7 +45,8 @@ class BusinessDetailsSqlite {
   bool _opened = false;
 
   static const String _fileName = 'pos_business_details.db';
-  static const int _schemaVersion = 2;
+  static const int _schemaVersion = 3;
+  static const String _reminderTable = 'license_expiration_reminder';
 
   /// Temporary directory override for unit and integration testing.
   @visibleForTesting
@@ -32,6 +58,7 @@ class BusinessDetailsSqlite {
 
   /// In-memory cache used as a fallback if the database cannot be opened or on Web.
   final Map<String, BusinessModuleConfig> _memoryFallback = {};
+  LicenseReminderRecord? _reminderFallback;
 
   bool get isPersistent => _db != null;
 
@@ -104,10 +131,22 @@ class BusinessDetailsSqlite {
         updated_at TEXT NOT NULL
       )
     ''');
+    await _createReminderTable(db);
+  }
+
+  static Future<void> _createReminderTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $_reminderTable (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        reminder_date TEXT NOT NULL,
+        popup_count INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
   }
 
   static Future<void> _ensureColumns(Database db) async {
     try {
+      await _createReminderTable(db);
       final info = await db.rawQuery('PRAGMA table_info(business_details)');
       final columns = info.map((r) => r['name']?.toString()).toSet();
       final needed = [
@@ -236,6 +275,95 @@ class BusinessDetailsSqlite {
     }
   }
 
+  /// Retrieves the single daily license expiration reminder row (`id = 1`).
+  Future<LicenseReminderRecord?> getLicenseReminder() async {
+    await open();
+    if (_db != null) {
+      try {
+        final rows = await _db!.query(
+          _reminderTable,
+          where: 'id = ?',
+          whereArgs: [1],
+          limit: 1,
+        );
+        if (rows.isEmpty) return null;
+        final record = LicenseReminderRecord.fromMap(rows.first);
+        _reminderFallback = record;
+        return record;
+      } catch (e) {
+        debugPrint('Error reading $_reminderTable from SQLite: $e');
+      }
+    }
+    return _reminderFallback;
+  }
+
+  /// Inserts or updates the single license expiration reminder row (`id = 1`).
+  Future<LicenseReminderRecord> upsertLicenseReminder({
+    required String reminderDate,
+    required int popupCount,
+  }) async {
+    final normalizedCount = popupCount == 1 ? 1 : 0;
+    final record = LicenseReminderRecord(
+      id: 1,
+      reminderDate: reminderDate,
+      popupCount: normalizedCount,
+    );
+    await open();
+    _reminderFallback = record;
+    if (_db != null) {
+      try {
+        await _db!.insert(
+          _reminderTable,
+          {
+            'id': 1,
+            'reminder_date': reminderDate,
+            'popup_count': normalizedCount,
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      } catch (e) {
+        debugPrint('Error writing $_reminderTable to SQLite: $e');
+      }
+    }
+    return record;
+  }
+
+  /// Clears the reminder table row (for unit/widget testing).
+  @visibleForTesting
+  Future<void> clearLicenseReminderForTesting() async {
+    await open();
+    _reminderFallback = null;
+    if (_db != null) {
+      await _db!.delete(_reminderTable);
+    }
+  }
+
+  /// Returns column names of `license_expiration_reminder` (for schema tests).
+  @visibleForTesting
+  Future<List<String>> getLicenseReminderColumnsForTesting() async {
+    await open();
+    if (_db == null) return const ['id', 'reminder_date', 'popup_count'];
+    final info = await _db!.rawQuery('PRAGMA table_info($_reminderTable)');
+    return info.map((r) => (r['name'] ?? '').toString()).toList();
+  }
+
+  /// Returns all raw rows of `license_expiration_reminder` (for single-row tests).
+  @visibleForTesting
+  Future<List<Map<String, Object?>>> getRawLicenseReminderRowsForTesting() async {
+    await open();
+    if (_db == null) {
+      if (_reminderFallback == null) return const [];
+      return [
+        {
+          'id': _reminderFallback!.id,
+          'reminder_date': _reminderFallback!.reminderDate,
+          'popup_count': _reminderFallback!.popupCount,
+        },
+      ];
+    }
+    return _db!.query(_reminderTable);
+  }
+
   /// Closes database handle (useful in tests before directory cleanup).
   @visibleForTesting
   Future<void> closeForTesting() async {
@@ -245,5 +373,6 @@ class BusinessDetailsSqlite {
       _opened = false;
     }
     _memoryFallback.clear();
+    _reminderFallback = null;
   }
 }

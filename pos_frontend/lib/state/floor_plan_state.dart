@@ -9,6 +9,7 @@ import '../models/floor_table_model.dart';
 import '../services/auth_service.dart';
 import '../services/settings_service.dart';
 import '../services/socket_service.dart';
+import '../utils/api_error_helper.dart';
 
 // ══════════════════════════════════════════════════════
 //  FLOOR PLAN STATE  —  the shared floor/table state
@@ -76,6 +77,7 @@ class FloorPlanState extends ChangeNotifier {
   FloorPlanStatus _status = FloorPlanStatus.idle;
   bool _isRefreshing = false;
   String? _lastError;
+  bool _lastErrorOffline = false;
   DateTime? _lastSyncedAt;
 
   // ── Public getters ───────────────────────────────────
@@ -89,6 +91,13 @@ class FloorPlanState extends ChangeNotifier {
   bool get isRefreshing => _isRefreshing;
   bool get isReady => _status == FloorPlanStatus.ready;
   String? get lastError => _lastError;
+  bool get lastErrorOffline => _lastErrorOffline;
+  Map<String, dynamic> get lastErrorResult => {
+        'success': false,
+        'offline': _lastErrorOffline,
+        'errorType': _lastErrorOffline ? 'offline' : 'api_error',
+        'message': _lastError ?? ApiErrorHelper.somethingWentWrongMessage,
+      };
   DateTime? get lastSyncedAt => _lastSyncedAt;
   String get currentBusinessId => _businessId;
 
@@ -241,6 +250,7 @@ class FloorPlanState extends ChangeNotifier {
 
     _isRefreshing = true;
     _lastError = null;
+    _lastErrorOffline = false;
     notifyListeners();
 
     final businessId = await resolveBusinessId();
@@ -252,6 +262,7 @@ class FloorPlanState extends ChangeNotifier {
       _businessId = businessId;
       _applyFromSync(result);
       _lastError = null;
+      _lastErrorOffline = false;
       notifyListeners();
       try {
         final settings = SettingsService.instance;
@@ -261,6 +272,7 @@ class FloorPlanState extends ChangeNotifier {
       return true;
     } else {
       _lastError = result.message;
+      _lastErrorOffline = result.offline;
       notifyListeners();
       return false;
     }
@@ -450,6 +462,7 @@ class FloorPlanState extends ChangeNotifier {
     _status = FloorPlanStatus.idle;
     _isRefreshing = false;
     _lastError = null;
+    _lastErrorOffline = false;
     _lastSyncedAt = null;
     notifyListeners();
   }

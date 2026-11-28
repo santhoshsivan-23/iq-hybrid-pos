@@ -552,6 +552,31 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
       _boldOff,
     ]);
   }
+  if (order.paymentMethod != null && order.paymentMethod!.trim().isNotEmpty) {
+    if (order.isSplitPayment &&
+        order.splitPayments != null &&
+        order.splitPayments!.isNotEmpty) {
+      parts.add(_bytes('${padLine('Payment', 'Split', width)}\n'));
+      for (final split in order.splitPayments!) {
+        final mName = split['payment_method']?.toString().trim() ??
+            split['method']?.toString().trim() ??
+            'Other';
+        final amt = double.tryParse(split['amount']?.toString() ?? '') ?? 0.0;
+        parts.add(_bytes('${padLine('  $mName', formatMoney(amt), width)}\n'));
+      }
+    } else {
+      parts.add(
+          _bytes('${padLine('Payment', order.paymentMethod!.trim(), width)}\n'));
+    }
+  }
+  if (order.pointsRedeemed > 0) {
+    parts.add(_bytes(
+        '${padLine('Points Redeemed', '${order.pointsRedeemed} pts', width)}\n'));
+  }
+  if (order.pointsEarned > 0) {
+    parts.add(_bytes(
+        '${padLine('Points Earned', '+${order.pointsEarned} pts', width)}\n'));
+  }
   if (order.totalRefundedAmount > 0) {
     parts.add(_bytes(
         '${padLine('Refunded Amount', '- ${formatMoney(order.totalRefundedAmount)}', width)}\n'));
@@ -560,18 +585,6 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
       _bytes('${padLine('Net Amount', formatMoney(order.netAmount), width)}\n'),
       _boldOff,
     ]);
-    if (order.refundDestinationTotals.isNotEmpty) {
-      parts.add(_bytes('Refund Details:\n'));
-      for (final d in order.refundDestinationTotals) {
-        final m = d['refund_method']?.toString().trim() ?? 'Cash';
-        final amt = double.tryParse(d['amount']?.toString() ?? '') ?? 0.0;
-        if (amt > 0) {
-          parts.add(_bytes('${padLine('  $m Refund', formatMoney(amt), width)}\n'));
-        }
-      }
-      parts.add(_bytes(
-          '${padLine('  Total Refunded', formatMoney(order.totalRefundedAmount), width)}\n'));
-    }
     if (order.hasProportionalRefundDetails) {
       final rem = order.remainingSummary;
       parts.add(sep);
@@ -630,25 +643,10 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
       }
     }
   }
-  if (order.paymentMethod != null && order.paymentMethod!.trim().isNotEmpty) {
-    if (order.isSplitPayment &&
-        order.splitPayments != null &&
-        order.splitPayments!.isNotEmpty) {
-      parts.add(_bytes('${padLine('Payment', 'Split', width)}\n'));
-      for (final split in order.splitPayments!) {
-        final mName = split['payment_method']?.toString().trim() ??
-            split['method']?.toString().trim() ??
-            'Other';
-        final amt = double.tryParse(split['amount']?.toString() ?? '') ?? 0.0;
-        parts.add(_bytes('${padLine('  $mName', formatMoney(amt), width)}\n'));
-      }
-    } else {
-      parts.add(
-          _bytes('${padLine('Payment', order.paymentMethod!.trim(), width)}\n'));
+  if (order.refundDestinationTotals.isNotEmpty) {
+    if (order.totalRefundedAmount > 0 && order.hasProportionalRefundDetails) {
+      parts.add(sep);
     }
-  }
-  if (order.totalRefundedAmount <= 0 &&
-      order.refundDestinationTotals.isNotEmpty) {
     parts.add(_bytes('Refund Details:\n'));
     for (final d in order.refundDestinationTotals) {
       final m = d['refund_method']?.toString().trim() ?? 'Cash';
@@ -657,18 +655,12 @@ Future<Uint8List> buildReceiptBuffer(ReceiptData receipt) async {
         parts.add(_bytes('${padLine('  $m Refund', formatMoney(amt), width)}\n'));
       }
     }
-    if (order.total != null) {
+    final refundSummaryTotal =
+        order.totalRefundedAmount > 0 ? order.totalRefundedAmount : order.total;
+    if (refundSummaryTotal != null) {
       parts.add(_bytes(
-          '${padLine('  Total Refunded', formatMoney(order.total!), width)}\n'));
+          '${padLine('  Total Refunded', formatMoney(refundSummaryTotal), width)}\n'));
     }
-  }
-  if (order.pointsRedeemed > 0) {
-    parts.add(_bytes(
-        '${padLine('Points Redeemed', '${order.pointsRedeemed} pts', width)}\n'));
-  }
-  if (order.pointsEarned > 0) {
-    parts.add(_bytes(
-        '${padLine('Points Earned', '+${order.pointsEarned} pts', width)}\n'));
   }
   parts.addAll([
     sep,
@@ -721,12 +713,18 @@ Future<Uint8List> buildKitchenTicketBuffer(ReceiptData receipt) async {
     _setLeftMarginZero,
   ];
 
+  final groupHeader = receipt.printerGroupName?.trim();
   parts.addAll([
     // ── Title ──
     _alignCenter,
     _sizeDouble,
     _boldOn,
     _bytes('KITCHEN\n'),
+  ]);
+  if (groupHeader != null && groupHeader.isNotEmpty) {
+    parts.add(_bytes('$groupHeader\n'));
+  }
+  parts.addAll([
     _boldOff,
     _sizeNormal,
     sep,
@@ -1380,14 +1378,17 @@ List<ThermalReceiptLine> buildShiftZReportLines({
       final pm = item['payment_method']?.toString() ?? 'Cash';
       final cnt = parseCount(item['refunded_order_count'] ?? item['order_count'] ?? item['refund_count']);
       final amt = parseNum(item['total_amount'] ?? item['refund_amount']);
-      lines.add(ThermalReceiptLine(padLine('$pm ($cnt orders):', formatRs(amt), width)));
+      final label = isToday ? '$pm:' : '$pm ($cnt orders):';
+      lines.add(ThermalReceiptLine(padLine(label, formatRs(amt), width)));
     }
   } else if (totalRefunds > 0) {
     if (cashRefunds > 0) {
-      lines.add(ThermalReceiptLine(padLine('Cash ($cashRefundCnt orders):', formatRs(cashRefunds), width)));
+      final label = isToday ? 'Cash:' : 'Cash ($cashRefundCnt orders):';
+      lines.add(ThermalReceiptLine(padLine(label, formatRs(cashRefunds), width)));
     }
     if (nonCashRefunds > 0) {
-      lines.add(ThermalReceiptLine(padLine('Non-Cash ($nonCashRefundCnt orders):', formatRs(nonCashRefunds), width)));
+      final label = isToday ? 'Non-Cash:' : 'Non-Cash ($nonCashRefundCnt orders):';
+      lines.add(ThermalReceiptLine(padLine(label, formatRs(nonCashRefunds), width)));
     }
   } else {
     lines.add(const ThermalReceiptLine('No refunds recorded'));

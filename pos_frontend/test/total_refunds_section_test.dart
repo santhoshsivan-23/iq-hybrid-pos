@@ -197,5 +197,74 @@ void main() {
       final noRefundsLine = textLines.any((t) => t.contains('No refunds recorded'));
       expect(noRefundsLine, isTrue);
     });
+
+    test("buildShiftZReportLines for Today's Report omits payment order count in TOTAL REFUNDS while keeping Total Refunded Orders", () {
+      final summary = {
+        'shift_number': 'TODAY-2026-11-28',
+        'is_todays_report': true,
+        'terminal_name': 'All Terminals',
+        'status': 'Closed',
+        'cash_sales': 1200.0,
+        'cash_order_count': 10,
+        'cash_refunds': 100.0,
+        'cash_refund_count': 1,
+        'non_cash_refunds': 150.0,
+        'non_cash_refund_count': 2,
+        'total_refunds': 250.0,
+        'total_refunded_orders': 3,
+        'refund_breakdown': [
+          {
+            'payment_method': 'Cash',
+            'refunded_order_count': 1,
+            'refund_count': 1,
+            'total_amount': 100.0,
+          },
+          {
+            'payment_method': 'Google Pay',
+            'refunded_order_count': 2,
+            'refund_count': 2,
+            'total_amount': 150.0,
+          },
+        ],
+      };
+
+      final lines = buildShiftZReportLines(
+        businessName: 'IQ Restaurant POS',
+        summary: summary,
+        includeDetailedRevenue: true,
+        isTodaysReport: true,
+      );
+      final textLines = lines.map((l) => l.text).toList();
+      final totalRefundsIndex = textLines.indexWhere((t) => t.contains('--- TOTAL REFUNDS ---'));
+      expect(totalRefundsIndex, isNot(-1));
+
+      final refundSectionText = textLines.sublist(totalRefundsIndex).join('\n');
+      expect(refundSectionText, contains('Total Refunded Orders:'));
+      expect(refundSectionText, contains('3'));
+      expect(refundSectionText, contains('Cash:'));
+      expect(refundSectionText, contains('Rs 100.00'));
+      expect(refundSectionText, contains('Google Pay:'));
+      expect(refundSectionText, contains('Rs 150.00'));
+      expect(refundSectionText, contains('Total Refund Amount:'));
+      expect(refundSectionText, contains('Rs 250.00'));
+      expect(refundSectionText, isNot(contains('(1 orders)')));
+      expect(refundSectionText, isNot(contains('(2 orders)')));
+
+      // Fallback branch when refund_breakdown is omitted
+      final fallbackSummary = Map<String, dynamic>.from(summary)
+        ..remove('refund_breakdown');
+      final fallbackLines = buildShiftZReportLines(
+        businessName: 'IQ Restaurant POS',
+        summary: fallbackSummary,
+        includeDetailedRevenue: true,
+        isTodaysReport: true,
+      ).map((l) => l.text).toList();
+      final fbIdx = fallbackLines.indexWhere((t) => t.contains('--- TOTAL REFUNDS ---'));
+      final fbSection = fallbackLines.sublist(fbIdx).join('\n');
+      expect(fbSection, contains('Cash:'));
+      expect(fbSection, contains('Non-Cash:'));
+      expect(fbSection, isNot(contains('(1 orders)')));
+      expect(fbSection, isNot(contains('(2 orders)')));
+    });
   });
 }

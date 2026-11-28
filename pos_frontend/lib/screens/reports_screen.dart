@@ -469,53 +469,57 @@ class _ReportsScreenState extends State<ReportsScreen> {
     if (!_hasReportData || _isPrinting) return;
 
     setState(() => _isPrinting = true);
-    final res = switch (_selectedOption) {
-      _ReportOption.todaysReport =>
-        await ReceiptService.printShiftZReportResult(
-          summary: _todaysSummary!,
-          includeDetailedRevenue: true,
-          isTodaysReport: true,
-        ),
-      _ReportOption.productReport =>
-        await ReceiptService.printProductReportResult(
-          targetDate: _productDate,
-          categories: _productCategories,
-          summary: _productSummary,
-          printedAt: _printedAtStamp,
-        ),
-      _ReportOption.categoryReport =>
-        await ReceiptService.printCategoryReportResult(
-          targetDate: _categoryDate,
-          categories: _categoryCategories,
-          summary: _categorySummary,
-          printedAt: _printedAtStamp,
-        ),
-      _ReportOption.hourlyReport =>
-        await ReceiptService.printHourlyReportResult(
-          targetDate: _hourlyDate,
-          hours: _hourlyRows,
-          summary: _hourlySummary,
-          printedAt: _printedAtStamp,
-        ),
-    };
+    try {
+      final res = switch (_selectedOption) {
+        _ReportOption.todaysReport =>
+          await ReceiptService.printShiftZReportResult(
+            summary: _todaysSummary!,
+            includeDetailedRevenue: true,
+            isTodaysReport: true,
+          ),
+        _ReportOption.productReport =>
+          await ReceiptService.printProductReportResult(
+            targetDate: _productDate,
+            categories: _productCategories,
+            summary: _productSummary,
+            printedAt: _printedAtStamp,
+          ),
+        _ReportOption.categoryReport =>
+          await ReceiptService.printCategoryReportResult(
+            targetDate: _categoryDate,
+            categories: _categoryCategories,
+            summary: _categorySummary,
+            printedAt: _printedAtStamp,
+          ),
+        _ReportOption.hourlyReport =>
+          await ReceiptService.printHourlyReportResult(
+            targetDate: _hourlyDate,
+            hours: _hourlyRows,
+            summary: _hourlySummary,
+            printedAt: _printedAtStamp,
+          ),
+      };
 
-    if (!mounted) return;
-    setState(() => _isPrinting = false);
-
-    final meta = _kReportOptions.firstWhere((e) => e.option == _selectedOption);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          res.success
-              ? '${meta.title} sent to ${res.printerName ?? 'printer'}.'
-              : (res.error ??
-                  'Could not print ${meta.title}. Verify printer connectivity.'),
+      if (!mounted) return;
+      final meta = _kReportOptions.firstWhere((e) => e.option == _selectedOption);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res.success
+                ? '${meta.title} sent to ${res.printerName ?? 'printer'}.'
+                : (res.error ??
+                    'Could not print ${meta.title}. Verify printer connectivity.'),
+          ),
+          backgroundColor:
+              res.success ? AppConstants.posGreen : AppConstants.posRed,
+          behavior: SnackBarBehavior.floating,
         ),
-        backgroundColor:
-            res.success ? AppConstants.posGreen : AppConstants.posRed,
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isPrinting = false);
+      }
+    }
   }
 
   // ══════════════════════════════════════════════════════
@@ -1000,6 +1004,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppConstants.posGreen,
                       foregroundColor: Colors.white,
+                      disabledBackgroundColor: _isPrinting
+                          ? AppConstants.posGreen.withValues(alpha: 0.85)
+                          : const Color(0xFFE5E7EB),
+                      disabledForegroundColor: _isPrinting
+                          ? Colors.white
+                          : const Color(0xFF9CA3AF),
                       elevation: 0,
                       padding: const EdgeInsets.symmetric(horizontal: 14),
                       shape: RoundedRectangleBorder(

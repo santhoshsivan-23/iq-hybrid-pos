@@ -9,7 +9,6 @@ import '../models/coupon_model.dart';
 import '../models/floor_table_model.dart';
 import '../models/product_model.dart';
 import '../models/tax_model.dart';
-import '../services/auth_service.dart';
 import '../services/barcode_cart_mixin.dart';
 import '../services/floor_table_service.dart';
 import '../state/floor_plan_state.dart';
@@ -29,6 +28,7 @@ import '../services/socket_service.dart';
 import '../utils/cart_signature.dart';
 import '../utils/kitchen_delta.dart';
 import '../utils/order_pricing.dart';
+import '../utils/order_void_helper.dart';
 
 import '../widgets/cart_line_total.dart';
 import '../widgets/discount_dialog.dart';
@@ -308,6 +308,15 @@ class _DineInScreenState extends State<DineInScreen>
 
   StreamSubscription<OrderEvent>? _orderSub;
   StreamSubscription<Map<String, dynamic>>? _tableSub;
+  Timer? _servingScheduleTimer;
+  int? _lastScheduleMinuteKey;
+
+  int _minuteKey(DateTime dt) =>
+      dt.year * 100000000 +
+      dt.month * 1000000 +
+      dt.day * 10000 +
+      dt.hour * 100 +
+      dt.minute;
 
   @override
   void initState() {
@@ -343,11 +352,24 @@ class _DineInScreenState extends State<DineInScreen>
     _orderSub = SocketService.instance.onOrderChanged.listen(_onLiveOrder);
     _tableSub = SocketService.instance.onTableUpdated.listen(_onLiveTableUpdated);
 
+    _lastScheduleMinuteKey = _minuteKey(DateTime.now());
+    _servingScheduleTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (!mounted) return;
+      final minuteKey = _minuteKey(DateTime.now());
+      if (minuteKey != _lastScheduleMinuteKey) {
+        _lastScheduleMinuteKey = minuteKey;
+        if (_catalog.products.any((p) => p.hasServingSchedule)) {
+          setState(() {});
+        }
+      }
+    });
+
     startBarcodeScanning();
   }
 
   @override
   void dispose() {
+    _servingScheduleTimer?.cancel();
     _catalog.removeListener(_onCatalogChanged);
     FloorPlanState.instance.removeListener(_onFloorPlanChanged);
     SettingsService.instance.syncRevision.removeListener(_onSettingsSynced);
@@ -1195,242 +1217,42 @@ class _DineInScreenState extends State<DineInScreen>
 
   Future<void> _voidDineInOrder(TableModel table, _TableCartState cartState) async {
     final orderNumber = cartState.activeOrderNumber ?? 'ORD-${table.tableName.replaceAll(' ', '')}';
+    final voidSummaries = cartState.voidedItems
+        .map(
+          (i) => VoidItemSummary(
+            productName: i.productName,
+            quantity: i.quantity,
+            comboItemNames: i.comboItemNames,
+            modifierNames: i.modifierNames,
+          ),
+        )
+        .toList(growable: false);
 
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-        contentPadding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
-        actionsPadding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: AppConstants.posRed.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Icon(Icons.remove_shopping_cart_rounded, color: AppConstants.posRed, size: 22),
-            ),
-            const SizedBox(width: 12),
-            Text(
-              'Void Order',
-              style: GoogleFonts.inter(
-                fontSize: 17,
-                fontWeight: FontWeight.w700,
-                color: AppConstants.posTextDark,
-              ),
-            ),
-          ],
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Are you sure you want to void this order for ${table.tableName}?',
-                style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFEF2F2),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFFFECACA)),
-                ),
-                child: Row(
-                  children: [
-                    Text(
-                      'Order Number: ',
-                      style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
-                    ),
-                    Text(
-                      orderNumber,
-                      style: GoogleFonts.inter(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: AppConstants.posRed,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (cartState.voidedItems.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFEF2F2),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: const Color(0xFFFECACA)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Icon(Icons.remove_shopping_cart_rounded, size: 14, color: AppConstants.posRed),
-                          const SizedBox(width: 6),
-                          Text(
-                            'Void',
-                            style: GoogleFonts.inter(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              color: AppConstants.posRed,
-                            ),
-                          ),
-                          const Spacer(),
-                          Text(
-                            '${cartState.voidedItems.fold<int>(0, (s, i) => s + i.quantity)} voided',
-                            style: GoogleFonts.inter(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: AppConstants.posRed,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      const Divider(height: 1, color: Color(0xFFFECACA)),
-                      const SizedBox(height: 6),
-                      for (final item in cartState.voidedItems)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 3),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      item.productName,
-                                      style: GoogleFonts.inter(
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: const Color(0xFF991B1B),
-                                      ),
-                                    ),
-                                    for (final c in item.comboItemNames)
-                                      Text('> $c', style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFFD97706))),
-                                    for (final m in item.modifierNames)
-                                      Text('• $m', style: GoogleFonts.inter(fontSize: 11, color: AppConstants.posTextMedium)),
-                                  ],
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: Colors.white,
-                                  borderRadius: BorderRadius.circular(4),
-                                  border: Border.all(color: const Color(0xFFFCA5A5)),
-                                ),
-                                child: Text(
-                                  'Qty: ${item.quantity}',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: AppConstants.posRed,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-              const SizedBox(height: 10),
-              Text(
-                'All items in this order will be cleared and the table will be released. This cannot be undone.',
-                style: GoogleFonts.inter(fontSize: 12.5, color: AppConstants.posTextMedium),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          OutlinedButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            style: OutlinedButton.styleFrom(
-              side: const BorderSide(color: AppConstants.posBorderMedium),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            ),
-            child: Text(
-              'Cancel',
-              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
-            ),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppConstants.posRed,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-              elevation: 0,
-            ),
-            child: Text(
-              'Void Order',
-              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white),
-            ),
-          ),
-        ],
-      ),
+    final confirmed = await OrderVoidHelper.showVoidOrderConfirmDialog(
+      context,
+      orderNumber: orderNumber,
+      tableName: table.tableName,
+      voidedItems: voidSummaries,
     );
-
-    if (confirmed != true) return;
-
-    // Resolve exact business ID
-    final exactBusinessId = (cartState.businessId != null && cartState.businessId!.trim().isNotEmpty)
-        ? cartState.businessId!.trim()
-        : (table.businessId != null && table.businessId!.trim().isNotEmpty)
-            ? table.businessId!.trim()
-            : await SettingsService.resolveCurrentBusinessId();
-    final effectiveBizId = exactBusinessId.isNotEmpty
-        ? exactBusinessId
-        : (await AuthService.instance.getBusinessId() ?? '');
+    if (!confirmed) return;
 
     final orderId = cartState.activeOrderId ?? table.activeOrderId;
-    if (orderId != null && orderId > 0) {
-      // 1. Send void information for products from the latest Kitchen In to kitchen printers
-      try {
-        final fullOrder = await ReceiptService.fetchFullOrder({
-          'id': orderId,
-          'order_number': orderNumber,
-          'order_type': 'DineIn',
-          'table_id': table.id,
-          'table_name': table.tableName,
-          'pax': cartState.pax ?? (table.pax > 0 ? table.pax : 1),
-          'business_id': effectiveBizId,
-        });
-
-        final voidItemsToPrint = <ReceiptItem>[];
-
-        // Identify products from latest Kitchen In:
-        // Priority 1: order.kitchen_sent_items (from order_kitchen_items on the server)
-        final sentRaw = fullOrder['kitchen_sent_items'];
-        if (sentRaw is List && sentRaw.isNotEmpty) {
-          for (var i = 0; i < sentRaw.length; i++) {
-            final entry = sentRaw[i];
-            if (entry is Map) {
-              final qty = AppConstants.parseInt(entry['quantity'], 0);
-              if (qty > 0) {
-                voidItemsToPrint.add(
-                  ReceiptItem.fromOrderItem(Map<String, dynamic>.from(entry), i),
-                );
-              }
-            }
-          }
-        }
+    await OrderVoidHelper.voidKitchenInOrder(
+      order: {
+        if (orderId != null && orderId > 0) 'id': orderId,
+        'order_number': orderNumber,
+        'order_type': 'DineIn',
+        'table_id': table.id,
+        'table_name': table.tableName,
+        'pax': cartState.pax ?? (table.pax > 0 ? table.pax : 1),
+      },
+      primaryBusinessId: cartState.businessId,
+      secondaryBusinessId: table.businessId,
+      localFallbackItemsBuilder: (_) {
+        final fallback = <ReceiptItem>[];
 
         // Priority 2: cartState.kitchenSent (frontend's record of confirmed kitchen sent items)
-        if (voidItemsToPrint.isEmpty && cartState.kitchenSent.isNotEmpty) {
+        if (cartState.kitchenSent.isNotEmpty) {
           var idx = 0;
           for (final entry in cartState.kitchenSent.entries) {
             if (entry.value <= 0) continue;
@@ -1439,7 +1261,7 @@ class _DineInScreenState extends State<DineInScreen>
                   orElse: () => null,
                 );
             if (matching != null) {
-              voidItemsToPrint.add(
+              fallback.add(
                 ReceiptItem(
                   cartItemId: idx++,
                   productId: matching.product.id,
@@ -1455,7 +1277,7 @@ class _DineInScreenState extends State<DineInScreen>
               final pName = parts.length > 1 ? parts[1] : 'Item';
               final pPrice = parts.length > 2 ? double.tryParse(parts[2]) ?? 0.0 : 0.0;
               final catId = pId != null ? ProductCatalog.instance.productById(pId)?.categoryId : null;
-              voidItemsToPrint.add(
+              fallback.add(
                 ReceiptItem(
                   cartItemId: idx++,
                   productId: pId,
@@ -1470,11 +1292,11 @@ class _DineInScreenState extends State<DineInScreen>
         }
 
         // Priority 3: fallback to cartState.items if order had items
-        if (voidItemsToPrint.isEmpty && cartState.items.isNotEmpty) {
+        if (fallback.isEmpty && cartState.items.isNotEmpty) {
           for (var i = 0; i < cartState.items.length; i++) {
             final item = cartState.items[i];
             if (item.quantity > 0) {
-              voidItemsToPrint.add(
+              fallback.add(
                 ReceiptItem(
                   cartItemId: i,
                   productId: item.product.id,
@@ -1488,35 +1310,9 @@ class _DineInScreenState extends State<DineInScreen>
           }
         }
 
-        // Print void information to respective kitchen printers based on configured Printer Groups
-        if (voidItemsToPrint.isNotEmpty) {
-          await ReceiptService.printKitchenVoidTicket(
-            order: fullOrder,
-            voidedItems: voidItemsToPrint,
-          );
-        }
-      } catch (e) {
-        debugPrint('DineIn: Error printing void to kitchen printers: $e');
-      }
-
-      // 2. Delete order in backend if existing (deletes kitchen ticket, batches, and order without printing)
-      try {
-        final res = await OrderService.instance.deleteOrder(orderId, businessId: effectiveBizId);
-        if (res['success'] != true) {
-          debugPrint('DineIn: Failed to delete order #$orderId on void: ${res['message']}');
-        }
-      } catch (e) {
-        debugPrint('DineIn: Error deleting order #$orderId on void: $e');
-      }
-    }
-
-    // 2. Release table in backend and local state
-    try {
-      await FloorTableService.instance.updateTableStatus(table.id, 'Available');
-      await FloorPlanState.instance.onTableReleased(tableId: table.id);
-    } catch (e) {
-      debugPrint('DineIn: Failed to release table: $e');
-    }
+        return fallback;
+      },
+    );
 
     // 3. Clear temporary cart state
     _closeCart();

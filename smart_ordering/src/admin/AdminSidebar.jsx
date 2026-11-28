@@ -168,7 +168,17 @@ const SIDEBAR_ITEMS = [
   { key: 'reports', label: 'Reports', icon: 'reports', color: 'icon-purple' },
   { key: 'analytics', label: 'Analytics Dashboard', icon: 'analytics', color: 'icon-blue' },
   { key: 'business-details', label: 'Business Details', icon: 'building', color: 'icon-blue' },
-  { key: 'business-settings', label: 'Business Settings', icon: 'settings', color: 'icon-purple' },
+  {
+    key: 'business-settings',
+    label: 'Business Settings',
+    icon: 'settings',
+    color: 'icon-purple',
+    defaultOpen: true,
+    navigableParent: true,
+    children: [
+      { key: 'customer-settings', label: 'Customer Settings', icon: 'customers' },
+    ],
+  },
   { key: 'tables', label: 'Tables & QR Codes', icon: 'table', color: 'icon-green' },
   {
     key: 'smart-ordering',
@@ -215,8 +225,10 @@ export default function AdminSidebar({
   onLogout,
 }) {
   const [openMenus, setOpenMenus] = useState(() => {
-    const initial = { 'smart-ordering': true, customers: true };
+    const initial = { 'business-settings': true, 'smart-ordering': true, customers: true };
     try {
+      const savedBiz = sessionStorage.getItem('nav_expanded_business-settings');
+      if (savedBiz !== null) initial['business-settings'] = savedBiz === '1';
       const savedSmart = sessionStorage.getItem('nav_expanded_smart-ordering');
       if (savedSmart !== null) initial['smart-ordering'] = savedSmart === '1';
       const savedCust = sessionStorage.getItem('nav_expanded_customers');

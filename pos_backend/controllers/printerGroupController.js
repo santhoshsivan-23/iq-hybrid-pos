@@ -363,6 +363,30 @@ async function deletePrinterGroup(req, res) {
       });
     }
 
+    // Remove the deleted group reference from any printers configured with it.
+    try {
+      const deletedId = parseInt(id, 10);
+      const [printers] = await db.execute(
+        `SELECT id, printer_group_id, printer_group_ids FROM printers WHERE business_id = ?`,
+        [businessId]
+      );
+      for (const p of printers) {
+        let gIds = parseIdArray(p.printer_group_ids);
+        if (gIds.length === 0 && p.printer_group_id != null) {
+          gIds = parseIdArray([p.printer_group_id]);
+        }
+        if (gIds.includes(deletedId)) {
+          const nextIds = gIds.filter((gid) => gid !== deletedId);
+          await db.execute(
+            `UPDATE printers SET printer_group_id = ?, printer_group_ids = ? WHERE id = ? AND business_id = ?`,
+            [nextIds[0] || null, nextIds.length > 0 ? JSON.stringify(nextIds) : null, p.id, businessId]
+          );
+        }
+      }
+    } catch (_) {
+      // Non-fatal if column isn't present in older mocks.
+    }
+
     return res.status(200).json({
       success: true,
       message: 'Printer group deleted successfully.',

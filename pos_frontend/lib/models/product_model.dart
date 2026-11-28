@@ -1,4 +1,5 @@
 import '../constants/app_constants.dart';
+import '../utils/serving_schedule_helper.dart';
 import 'product_modifier_model.dart';
 
 class ProductModel {
@@ -54,6 +55,12 @@ class ProductModel {
   final List<ProductModel> comboItems;
   final String? createdAt;
   final String? updatedAt;
+  final String? servingStartDate;
+  final String? servingEndDate;
+  final String? servingStartTime;
+  final String? servingEndTime;
+  final String? servingDays;
+  final int? servingSequence;
 
   ProductModel({
     required this.id,
@@ -76,6 +83,12 @@ class ProductModel {
     this.comboItems = const [],
     this.createdAt,
     this.updatedAt,
+    this.servingStartDate,
+    this.servingEndDate,
+    this.servingStartTime,
+    this.servingEndTime,
+    this.servingDays,
+    this.servingSequence,
   });
 
   factory ProductModel.fromJson(Map<String, dynamic> json) {
@@ -128,6 +141,12 @@ class ProductModel {
           : [],
       createdAt: json['created_at'] as String?,
       updatedAt: json['updated_at'] as String?,
+      servingStartDate: ServingScheduleHelper.normalizeDateYmd(json['serving_start_date']),
+      servingEndDate: ServingScheduleHelper.normalizeDateYmd(json['serving_end_date']),
+      servingStartTime: ServingScheduleHelper.normalizeTimeHms(json['serving_start_time']),
+      servingEndTime: ServingScheduleHelper.normalizeTimeHms(json['serving_end_time']),
+      servingDays: ServingScheduleHelper.normalizeDaysCsv(json['serving_days']),
+      servingSequence: ServingScheduleHelper.normalizeSequence(json['serving_sequence']),
     );
   }
 
@@ -153,6 +172,12 @@ class ProductModel {
       'combo_items': comboItems.map((c) => c.toJson()).toList(),
       'created_at': createdAt,
       'updated_at': updatedAt,
+      'serving_start_date': servingStartDate,
+      'serving_end_date': servingEndDate,
+      'serving_start_time': servingStartTime,
+      'serving_end_time': servingEndTime,
+      'serving_days': servingDays,
+      'serving_sequence': servingSequence,
     };
   }
 
@@ -177,6 +202,13 @@ class ProductModel {
     List<ProductModel>? comboItems,
     String? createdAt,
     String? updatedAt,
+    String? servingStartDate,
+    String? servingEndDate,
+    String? servingStartTime,
+    String? servingEndTime,
+    String? servingDays,
+    int? servingSequence,
+    bool clearServingSchedule = false,
   }) {
     return ProductModel(
       id: id ?? this.id,
@@ -199,6 +231,12 @@ class ProductModel {
       comboItems: comboItems ?? this.comboItems,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      servingStartDate: clearServingSchedule ? null : (servingStartDate ?? this.servingStartDate),
+      servingEndDate: clearServingSchedule ? null : (servingEndDate ?? this.servingEndDate),
+      servingStartTime: clearServingSchedule ? null : (servingStartTime ?? this.servingStartTime),
+      servingEndTime: clearServingSchedule ? null : (servingEndTime ?? this.servingEndTime),
+      servingDays: clearServingSchedule ? null : (servingDays ?? this.servingDays),
+      servingSequence: clearServingSchedule ? null : (servingSequence ?? this.servingSequence),
     );
   }
 
@@ -239,6 +277,17 @@ class ProductModel {
   bool get isNormal => productType == 'normal';
   bool get isModifier => productType == 'modifier';
   bool get isCombo => productType == 'combo';
+
+  bool get hasServingSchedule =>
+      servingStartDate != null ||
+      servingEndDate != null ||
+      servingStartTime != null ||
+      servingEndTime != null ||
+      servingDays != null ||
+      servingSequence != null;
+
+  bool isAvailableByServingSchedule([DateTime? now]) =>
+      ServingScheduleHelper.isProductAvailableAt(this, now);
 }
 
 class InventoryStats {

@@ -7,15 +7,27 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:flutter_frontend/data/printer_sqlite.dart';
 import 'package:flutter_frontend/models/printer_group_model.dart';
 import 'package:flutter_frontend/models/printer_settings_model.dart';
 import 'package:flutter_frontend/models/receipt_model.dart';
 import 'package:flutter_frontend/models/receipt_routing_model.dart';
+import 'package:flutter_frontend/printing/esc_pos.dart';
 import 'package:flutter_frontend/screens/printers_screen.dart';
 import 'package:flutter_frontend/services/printer_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() async {
+    PrinterSqlite.useInMemoryOnlyForTests = true;
+    await PrinterSqlite.instance.resetForTests();
+  });
+
+  tearDown(() async {
+    await PrinterSqlite.instance.resetForTests();
+    PrinterSqlite.useInMemoryOnlyForTests = false;
+  });
 
   group('PrinterGroupModel Tests', () {
     test('parses Category-based PrinterGroup from JSON correctly', () {
@@ -696,15 +708,12 @@ void main() {
       await tester.tap(find.text('Add printer').first);
       await tester.pumpAndSettle();
 
-      // Open Printer Group dropdown and pick "Grill Station"
-      final dropdown = find.byType(DropdownButtonFormField<int?>);
-      expect(dropdown, findsOneWidget);
-      await tester.ensureVisible(dropdown);
-      await tester.tap(dropdown);
-      await tester.pumpAndSettle();
-
-      expect(find.textContaining('Grill Station'), findsWidgets);
-      await tester.tap(find.textContaining('Grill Station').last);
+      // Verify Admin Panel Printer Group is rendered with a checkbox, select it, and verify details
+      final grillText = find.text('Grill Station');
+      expect(grillText, findsOneWidget);
+      expect(find.byType(Checkbox), findsOneWidget);
+      await tester.ensureVisible(grillText);
+      await tester.tap(grillText);
       await tester.pumpAndSettle();
 
       // Verify full group details are shown (assignment type, category tags, description)
@@ -864,6 +873,282 @@ void main() {
       final narrowLeftRect = tester.getRect(find.byKey(const Key('printer_form_left_section')));
       final narrowRightRect = tester.getRect(find.byKey(const Key('printer_form_right_section')));
       expect(narrowRightRect.top, greaterThanOrEqualTo(narrowLeftRect.bottom));
+    });
+
+    test('PrinterSettings supports multiple printerGroups & preserves backwards compatibility', () {
+      const group1 = PrinterGroupModel(
+        id: 1,
+        name: 'Hot Kitchen',
+        assignmentType: 'Category',
+        categoryIds: [10],
+        categoryNames: ['Mains'],
+      );
+      const group2 = PrinterGroupModel(
+        id: 2,
+        name: 'Bar Station',
+        assignmentType: 'Product',
+        productIds: [201],
+        productNames: ['Cola'],
+      );
+      const group3 = PrinterGroupModel(
+        id: 3,
+        name: 'Dessert Pass',
+        assignmentType: 'Category',
+        categoryIds: [30],
+        categoryNames: ['Desserts'],
+      );
+
+      final multiPrinter = const PrinterSettings(
+        id: 7,
+        printerName: 'Unified Pass Printer',
+        connectionType: 'lan',
+        ipAddress: '192.168.1.77',
+        port: 9100,
+        printerGroups: [group1, group2, group3],
+        printerGroupId: 1,
+        printerGroupName: 'Hot Kitchen',
+        assignmentType: 'Category',
+        categoryIds: [10],
+      );
+
+      expect(multiPrinter.effectivePrinterGroupIds, [1, 2, 3]);
+      expect(multiPrinter.hasItemFilter, isTrue);
+
+      final restored = PrinterSettings.fromJson(multiPrinter.toJson());
+      expect(restored.effectivePrinterGroups.length, 3);
+      expect(
+        restored.effectivePrinterGroups.map((g) => g.name).toList(),
+        ['Hot Kitchen', 'Bar Station', 'Dessert Pass'],
+      );
+      expect(restored.printerGroupId, 1);
+
+      // Legacy single-group payload still deserializes seamlessly
+      final legacyRestored = PrinterSettings.fromJson({
+        'id': 8,
+        'printer_name': 'Legacy Kitchen',
+        'connection_type': 'usb',
+        'printer_group_id': 1,
+        'printer_group_name': 'Hot Kitchen',
+        'assignment_type': 'Category',
+        'category_ids': [10],
+      });
+      expect(legacyRestored.effectivePrinterGroups.length, 1);
+      expect(legacyRestored.effectivePrinterGroups.single.name, 'Hot Kitchen');
+      expect(legacyRestored.hasItemFilter, isTrue);
+    });
+
+    test('Multi-group kitchen printing dispatches separate kitchen receipts per selected group with group name at top without affecting Order Receipt', () async {
+      SharedPreferences.setMockInitialValues({
+        'printer_receipt_flags_migrated': true,
+      });
+
+      PrinterService.instance.client = MockClient((req) async {
+        return http.Response('{"success": true, "printer_groups": []}', 200);
+      });
+
+      const groupHot = PrinterGroupModel(
+        id: 1,
+        name: 'Printer Group 1',
+        assignmentType: 'Category',
+        categoryIds: [10],
+        categoryNames: ['Mains'],
+      );
+      const groupBar = PrinterGroupModel(
+        id: 2,
+        name: 'Printer Group 2',
+        assignmentType: 'Product',
+        productIds: [201],
+        productNames: ['Coca Cola'],
+      );
+      const groupDessert = PrinterGroupModel(
+        id: 3,
+        name: 'Printer Group 3',
+        assignmentType: 'Category',
+        categoryIds: [30],
+        categoryNames: ['Desserts'],
+      );
+
+      final createRes = await PrinterService.instance.create(
+        printerName: 'Shared Kitchen Printer',
+        connectionType: 'usb',
+        usbDeviceKey: 'Shared Kitchen Printer',
+        printerGroups: const [groupHot, groupBar, groupDessert],
+      );
+      expect(createRes.success, isTrue);
+
+      final dispatched = <ReceiptData>[];
+      PrinterService.instance.sendReceiptOverride = (printer, payload) async {
+        dispatched.add(payload);
+      };
+
+      final fullOrderReceipt = ReceiptData(
+        businessName: 'Test Bistro',
+        order: const ReceiptOrder(
+          orderNumber: 'ORD-300',
+          orderType: 'DineIn',
+          tableName: 'Table 4',
+          total: 32.5,
+        ),
+        items: const [
+          ReceiptItem(cartItemId: 1, productId: 101, categoryId: 10, name: 'Classic Burger', quantity: 1, lineTotal: 10.0),
+          ReceiptItem(cartItemId: 2, productId: 102, categoryId: 10, name: 'Margherita Pizza', quantity: 1, lineTotal: 12.0),
+          ReceiptItem(cartItemId: 3, productId: 201, categoryId: 20, name: 'Coca Cola', quantity: 2, lineTotal: 6.0),
+          ReceiptItem(cartItemId: 4, productId: 301, categoryId: 30, name: 'Vanilla Ice Cream', quantity: 1, lineTotal: 4.5),
+        ],
+      );
+
+      // 1. Kitchen Receipt -> 3 separate kitchen tickets from the SAME printer
+      final kRes = await PrinterService.instance.printKitchenReceipt(fullOrderReceipt);
+      expect(kRes.success, isTrue);
+      expect(dispatched.length, 3);
+
+      expect(dispatched[0].printerGroupName, 'Printer Group 1');
+      expect(dispatched[0].items.map((i) => i.name).toList(), ['Classic Burger', 'Margherita Pizza']);
+      final esc0 = String.fromCharCodes(await buildKitchenTicketBuffer(dispatched[0]));
+      expect(esc0, contains('KITCHEN'));
+      expect(esc0, contains('Printer Group 1'));
+      expect(esc0.indexOf('Printer Group 1'), lessThan(esc0.indexOf('ORD-300')));
+
+      expect(dispatched[1].printerGroupName, 'Printer Group 2');
+      expect(dispatched[1].items.map((i) => i.name).toList(), ['Coca Cola']);
+      final esc1 = String.fromCharCodes(await buildKitchenTicketBuffer(dispatched[1]));
+      expect(esc1, contains('Printer Group 2'));
+      expect(esc1.indexOf('Printer Group 2'), lessThan(esc1.indexOf('ORD-300')));
+
+      expect(dispatched[2].printerGroupName, 'Printer Group 3');
+      expect(dispatched[2].items.map((i) => i.name).toList(), ['Vanilla Ice Cream']);
+      final esc2 = String.fromCharCodes(await buildKitchenTicketBuffer(dispatched[2]));
+      expect(esc2, contains('Printer Group 3'));
+      expect(esc2.indexOf('Printer Group 3'), lessThan(esc2.indexOf('ORD-300')));
+
+      // 2. Partial match order (only Mains & Desserts) -> skips empty Printer Group 2
+      dispatched.clear();
+      final partialOrder = ReceiptData(
+        businessName: 'Test Bistro',
+        order: const ReceiptOrder(orderNumber: 'ORD-301', total: 26.5),
+        items: const [
+          ReceiptItem(cartItemId: 1, productId: 101, categoryId: 10, name: 'Classic Burger', quantity: 1, lineTotal: 10.0),
+          ReceiptItem(cartItemId: 4, productId: 301, categoryId: 30, name: 'Vanilla Ice Cream', quantity: 1, lineTotal: 4.5),
+        ],
+      );
+      await PrinterService.instance.printKitchenReceipt(partialOrder);
+      expect(dispatched.length, 2);
+      expect(dispatched.map((d) => d.printerGroupName).toList(), ['Printer Group 1', 'Printer Group 3']);
+
+      // 3. Order Receipt ignores multi-group splitting & group headers; prints 1 full copy
+      dispatched.clear();
+      final oRes = await PrinterService.instance.printOrderReceipt(fullOrderReceipt);
+      expect(oRes.success, isTrue);
+      expect(dispatched.length, 1);
+      expect(dispatched.single.printerGroupName, isNull);
+      expect(dispatched.single.items.length, 4);
+      final orderEsc = String.fromCharCodes(await buildReceiptBuffer(dispatched.single));
+      expect(orderEsc, isNot(contains('Printer Group 1')));
+    });
+
+    testWidgets('POS Printer Settings -> Edit Printer Group allows checkbox multi-select, saves, and maintains selections', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      SharedPreferences.setMockInitialValues({
+        'printer_settings': jsonEncode([
+          {
+            'id': 1,
+            'printer_name': 'Pass Thermal USB',
+            'connection_type': 'usb',
+            'usb_device_key': 'Pass Thermal USB',
+            'printer_group_id': 1,
+            'printer_group_ids': [1],
+          },
+        ]),
+        'printer_settings_next_id': 2,
+        'printer_receipt_flags_migrated': true,
+      });
+
+      PrinterService.instance.client = MockClient((req) async {
+        if (req.url.path.endsWith('/api/printer-groups')) {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'printer_groups': [
+                {
+                  'id': 1,
+                  'business_id': '100',
+                  'name': 'Hot Kitchen',
+                  'assignment_type': 'Category',
+                  'category_ids': [10],
+                  'category_names': ['Mains'],
+                  'product_ids': [],
+                  'product_names': [],
+                },
+                {
+                  'id': 2,
+                  'business_id': '100',
+                  'name': 'Bar Station',
+                  'assignment_type': 'Product',
+                  'category_ids': [],
+                  'category_names': [],
+                  'product_ids': [201],
+                  'product_names': ['Cola'],
+                },
+                {
+                  'id': 3,
+                  'business_id': '100',
+                  'name': 'Dessert Counter',
+                  'assignment_type': 'Category',
+                  'category_ids': [30],
+                  'category_names': ['Desserts'],
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response('{"success": true}', 200);
+      });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(body: PrintersScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Edit Printer Group'), findsOneWidget);
+      await tester.tap(find.text('Edit Printer Group'));
+      await tester.pumpAndSettle();
+
+      // All 3 groups rendered with checkboxes; Hot Kitchen initially checked
+      expect(find.byType(Checkbox), findsNWidgets(3));
+      expect(find.text('Hot Kitchen'), findsWidgets);
+      expect(find.text('Bar Station'), findsOneWidget);
+      expect(find.text('Dessert Counter'), findsOneWidget);
+
+      // Select Bar Station & Dessert Counter cleanly alongside Hot Kitchen
+      await tester.tap(find.text('Bar Station'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Dessert Counter'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('3 Printer Groups selected'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+      await tester.pumpAndSettle();
+
+      // Verify all 3 groups appear on printer row and persist cleanly
+      expect(find.textContaining('GROUP: HOT KITCHEN'), findsOneWidget);
+      expect(find.textContaining('GROUP: BAR STATION'), findsOneWidget);
+      expect(find.textContaining('GROUP: DESSERT COUNTER'), findsOneWidget);
+
+      final savedPrinters = await PrinterService.instance.list();
+      expect(savedPrinters.single.effectivePrinterGroupIds, [1, 2, 3]);
+
+      // Reopen Edit Printer Group and verify all 3 checkboxes stay checked
+      await tester.tap(find.text('Edit Printer Group'));
+      await tester.pumpAndSettle();
+      final checkboxes = tester.widgetList<Checkbox>(find.byType(Checkbox)).toList();
+      expect(checkboxes.length, 3);
+      expect(checkboxes.every((c) => c.value == true), isTrue);
     });
   });
 }

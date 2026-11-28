@@ -67,7 +67,8 @@ class SqliteProductCache implements ProductCache {
   /// images, so no migration is needed.
   ///
   /// Bumped to 4 when `stock` and `track_stock` columns were added.
-  static const int _schemaVersion = 5;
+  /// Bumped to 6 when the six serving schedule columns were added.
+  static const int _schemaVersion = 6;
 
   /// Rows per batch commit.
   ///
@@ -112,9 +113,12 @@ class SqliteProductCache implements ProductCache {
           version: _schemaVersion,
           onCreate: (db, version) => _createSchema(db),
           onUpgrade: (db, oldVersion, newVersion) async {
+            if (oldVersion >= 5 && newVersion == 6) {
+              await _migrateToV6(db);
+              return;
+            }
             // The catalogue is a copy of the server's, never the original, so
-            // a schema change throws it away and re-syncs rather than carrying
-            // migration code for data that can always be fetched again.
+            // earlier schema changes throw it away and re-sync.
             await _dropSchema(db);
             await _createSchema(db);
           },
@@ -163,9 +167,15 @@ class SqliteProductCache implements ProductCache {
         image_url     TEXT,
         local_image_path TEXT,
         product_type  TEXT    NOT NULL DEFAULT 'normal',
-        updated_at    TEXT,
-        search_text   TEXT    NOT NULL DEFAULT '',
-        payload       TEXT    NOT NULL,
+        updated_at         TEXT,
+        serving_start_date TEXT,
+        serving_end_date   TEXT,
+        serving_start_time TEXT,
+        serving_end_time   TEXT,
+        serving_days       TEXT,
+        serving_sequence   INTEGER,
+        search_text        TEXT    NOT NULL DEFAULT '',
+        payload            TEXT    NOT NULL,
         PRIMARY KEY (business_id, id)
       )
     ''');
@@ -212,6 +222,24 @@ class SqliteProductCache implements ProductCache {
     ''');
   }
 
+  static Future<void> _migrateToV6(Database db) async {
+    const columns = <String, String>{
+      'serving_start_date': 'TEXT',
+      'serving_end_date': 'TEXT',
+      'serving_start_time': 'TEXT',
+      'serving_end_time': 'TEXT',
+      'serving_days': 'TEXT',
+      'serving_sequence': 'INTEGER',
+    };
+    final info = await db.rawQuery('PRAGMA table_info(products)');
+    final existing = info.map((r) => r['name']?.toString()).whereType<String>().toSet();
+    for (final entry in columns.entries) {
+      if (!existing.contains(entry.key)) {
+        await db.execute('ALTER TABLE products ADD COLUMN ${entry.key} ${entry.value}');
+      }
+    }
+  }
+
   static Future<void> _dropSchema(Database db) async {
     await db.execute('DROP TABLE IF EXISTS products');
     await db.execute('DROP TABLE IF EXISTS categories');
@@ -224,6 +252,17 @@ class SqliteProductCache implements ProductCache {
 
   // ── Read ────────────────────────────────────────────────────
 
+  static const List<String> _productSelectCols = [
+    'payload',
+    'local_image_path',
+    'serving_start_date',
+    'serving_end_date',
+    'serving_start_time',
+    'serving_end_time',
+    'serving_days',
+    'serving_sequence',
+  ];
+
   @override
   Future<CachedCatalog> read(String businessId) async {
     await open();
@@ -235,7 +274,7 @@ class SqliteProductCache implements ProductCache {
       // finer belongs to the screens, which sort and filter what they are given.
       final productRows = await db.query(
         'products',
-        columns: const ['payload', 'local_image_path'],
+        columns: _productSelectCols,
         where: 'business_id = ?',
         whereArgs: [businessId],
         orderBy: 'id ASC',
@@ -251,12 +290,7 @@ class SqliteProductCache implements ProductCache {
 
       return CachedCatalog(
         products: productRows
-            .map(
-              (row) => _decodeProduct(
-                row['payload'],
-                localImagePath: row['local_image_path'] as String?,
-              ),
-            )
+            .map(_decodeProductRow)
             .whereType<ProductModel>()
             .toList(growable: false),
         categories: categoryRows
@@ -295,7 +329,7 @@ class SqliteProductCache implements ProductCache {
       // Raw rather than `query` because the tie-breaker is a bound value inside
       // ORDER BY, which `whereArgs` cannot reach.
       final rows = await db.rawQuery(
-        'SELECT payload, local_image_path FROM products '
+        'SELECT payload, local_image_path, serving_start_date, serving_end_date, serving_start_time, serving_end_time, serving_days, serving_sequence FROM products '
         ' WHERE business_id = ? '
         '   AND (sku = ? COLLATE NOCASE OR barcode = ? COLLATE NOCASE) '
         ' ORDER BY (sku = ? COLLATE NOCASE) DESC, id ASC '
@@ -303,10 +337,7 @@ class SqliteProductCache implements ProductCache {
         [businessId, wanted, wanted, wanted],
       );
       if (rows.isEmpty) return null;
-      return _decodeProduct(
-        rows.first['payload'],
-        localImagePath: rows.first['local_image_path'] as String?,
-      );
+      return _decodeProductRow(rows.first);
     } catch (error) {
       debugPrint('Product cache scan lookup failed: $error');
       return null;
@@ -339,7 +370,7 @@ class SqliteProductCache implements ProductCache {
           : [likePattern, likePattern, likePattern, likePattern, wanted, wanted, wanted, limit];
 
       final rows = await db.rawQuery(
-        'SELECT payload, local_image_path FROM products '
+        'SELECT payload, local_image_path, serving_start_date, serving_end_date, serving_start_time, serving_end_time, serving_days, serving_sequence FROM products '
         ' WHERE $whereClause '
         ' ORDER BY '
         '   (sku = ? COLLATE NOCASE) DESC, '
@@ -351,10 +382,7 @@ class SqliteProductCache implements ProductCache {
       );
 
       return rows
-          .map((row) => _decodeProduct(
-                row['payload'],
-                localImagePath: row['local_image_path'] as String?,
-              ))
+          .map(_decodeProductRow)
           .whereType<ProductModel>()
           .toList(growable: false);
     } catch (error) {
@@ -404,17 +432,34 @@ class SqliteProductCache implements ProductCache {
     }
   }
 
-  static ProductModel? _decodeProduct(
-    Object? payload, {
-    String? localImagePath,
-  }) {
+  static ProductModel? _decodeProductRow(Map<String, Object?> row) {
+    final payload = row['payload'];
     if (payload is! String) return null;
     try {
       final decoded = jsonDecode(payload);
       if (decoded is! Map) return null;
       final map = Map<String, dynamic>.from(decoded);
+      final localImagePath = row['local_image_path'] as String?;
       if (localImagePath != null) {
         map['local_image_path'] = localImagePath;
+      }
+      if (row.containsKey('serving_start_date')) {
+        map['serving_start_date'] = row['serving_start_date'];
+      }
+      if (row.containsKey('serving_end_date')) {
+        map['serving_end_date'] = row['serving_end_date'];
+      }
+      if (row.containsKey('serving_start_time')) {
+        map['serving_start_time'] = row['serving_start_time'];
+      }
+      if (row.containsKey('serving_end_time')) {
+        map['serving_end_time'] = row['serving_end_time'];
+      }
+      if (row.containsKey('serving_days')) {
+        map['serving_days'] = row['serving_days'];
+      }
+      if (row.containsKey('serving_sequence')) {
+        map['serving_sequence'] = row['serving_sequence'];
       }
       return ProductModel.fromJson(map);
     } catch (_) {
@@ -753,6 +798,12 @@ class SqliteProductCache implements ProductCache {
       'local_image_path': product.localImagePath,
       'product_type': product.productType,
       'updated_at': product.updatedAt,
+      'serving_start_date': product.servingStartDate,
+      'serving_end_date': product.servingEndDate,
+      'serving_start_time': product.servingStartTime,
+      'serving_end_time': product.servingEndTime,
+      'serving_days': product.servingDays,
+      'serving_sequence': product.servingSequence,
       'search_text': productSearchText(product),
       'payload': jsonEncode(product.toJson()),
     };

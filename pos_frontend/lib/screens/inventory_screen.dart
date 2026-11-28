@@ -9,10 +9,23 @@ import '../services/product_lookup_service.dart';
 import '../services/product_service.dart';
 import '../services/terminal_service.dart';
 import '../state/product_catalog.dart';
+import '../utils/api_error_helper.dart';
+import '../widgets/api_error_dialog.dart';
 import '../widgets/app_dropdown.dart';
 import '../widgets/custom_on_screen_keyboard.dart';
 import '../widgets/image_upload_field.dart';
 import '../widgets/product_image.dart';
+import '../utils/serving_schedule_helper.dart';
+import '../widgets/serving_schedule_pickers.dart';
+
+enum _ScheduleSelectorMode {
+  none,
+  startDate,
+  endDate,
+  startTime,
+  endTime,
+  days,
+}
 
 class InventoryScreen extends StatefulWidget {
   const InventoryScreen({super.key});
@@ -45,11 +58,12 @@ class _InventoryScreenState extends State<InventoryScreen>
   bool _isDrawerOpen = false;
   ProductModel? _editingProduct;
 
-  // Left-Side Custom Keyboard State
+  // Left-Side Custom Keyboard & Serving Schedule Selector State
   bool _isKeyboardOpen = false;
   TextEditingController? _activeInputCtrl;
   String _activeInputLabel = '';
   bool _isNumericKeyboard = false;
+  _ScheduleSelectorMode _activeScheduleSelector = _ScheduleSelectorMode.none;
 
   // Product Type State ('normal' | 'modifier' | 'combo')
   String _currentProductType = 'normal';
@@ -67,6 +81,12 @@ class _InventoryScreenState extends State<InventoryScreen>
   final _priceCtrl = TextEditingController();
   final _stockCtrl = TextEditingController();
   bool _trackStock = false;
+  final _servingSequenceCtrl = TextEditingController();
+  String? _servingStartDate;
+  String? _servingEndDate;
+  String? _servingStartTime;
+  String? _servingEndTime;
+  String? _servingDays;
 
   /// URL of the uploaded product image, set by [ImageUploadField]. Images only
   /// ever arrive by uploading a file from the device — never by pasting a link.
@@ -115,6 +135,7 @@ class _InventoryScreenState extends State<InventoryScreen>
     _brandCtrl.dispose();
     _priceCtrl.dispose();
     _stockCtrl.dispose();
+    _servingSequenceCtrl.dispose();
     _comboSearchCtrl.dispose();
     _clearModifierControllers();
     super.dispose();
@@ -155,11 +176,132 @@ class _InventoryScreenState extends State<InventoryScreen>
     bool isNumeric = false,
   }) {
     setState(() {
+      _activeScheduleSelector = _ScheduleSelectorMode.none;
       _activeInputCtrl = controller;
       _activeInputLabel = label;
       _isNumericKeyboard = isNumeric;
       _isKeyboardOpen = true;
     });
+  }
+
+  void _activateScheduleSelector(
+    _ScheduleSelectorMode mode, {
+    required double screenWidth,
+  }) {
+    if (screenWidth >= 600) {
+      setState(() {
+        _isKeyboardOpen = false;
+        _activeInputCtrl = null;
+        _activeInputLabel = '';
+        _isNumericKeyboard = false;
+        _activeScheduleSelector = mode;
+      });
+      return;
+    }
+
+    showDialog<void>(
+      context: context,
+      builder: (dlgCtx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(16),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: StatefulBuilder(
+            builder: (ctx, setDialogState) => _buildSchedulePopupWidget(
+              mode,
+              onClose: () => Navigator.of(dlgCtx).pop(),
+              onUpdated: () => setDialogState(() {}),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _clearServingSchedule() {
+    setState(() {
+      _servingStartDate = null;
+      _servingEndDate = null;
+      _servingStartTime = null;
+      _servingEndTime = null;
+      _servingDays = null;
+      _servingSequenceCtrl.clear();
+      if (_activeInputCtrl == _servingSequenceCtrl) {
+        _isKeyboardOpen = false;
+        _activeInputCtrl = null;
+        _activeInputLabel = '';
+      }
+      _activeScheduleSelector = _ScheduleSelectorMode.none;
+    });
+  }
+
+  Widget _buildSchedulePopupWidget(
+    _ScheduleSelectorMode mode, {
+    required VoidCallback onClose,
+    VoidCallback? onUpdated,
+  }) {
+    switch (mode) {
+      case _ScheduleSelectorMode.startDate:
+        return ServingCalendarPopup(
+          key: const ValueKey('serving_start_date_popup'),
+          title: 'Select Serving Start Date',
+          selectedYmd: _servingStartDate,
+          rangeStartYmd: _servingStartDate,
+          rangeEndYmd: _servingEndDate,
+          onDateChanged: (ymd) {
+            setState(() => _servingStartDate = ymd);
+            onUpdated?.call();
+          },
+          onClose: onClose,
+        );
+      case _ScheduleSelectorMode.endDate:
+        return ServingCalendarPopup(
+          key: const ValueKey('serving_end_date_popup'),
+          title: 'Select Serving End Date',
+          selectedYmd: _servingEndDate,
+          rangeStartYmd: _servingStartDate,
+          rangeEndYmd: _servingEndDate,
+          onDateChanged: (ymd) {
+            setState(() => _servingEndDate = ymd);
+            onUpdated?.call();
+          },
+          onClose: onClose,
+        );
+      case _ScheduleSelectorMode.startTime:
+        return ServingClockPopup(
+          key: const ValueKey('serving_start_time_popup'),
+          title: 'Select Serving Start Time',
+          selectedTimeHms: _servingStartTime,
+          onTimeChanged: (hms) {
+            setState(() => _servingStartTime = hms);
+            onUpdated?.call();
+          },
+          onClose: onClose,
+        );
+      case _ScheduleSelectorMode.endTime:
+        return ServingClockPopup(
+          key: const ValueKey('serving_end_time_popup'),
+          title: 'Select Serving End Time',
+          selectedTimeHms: _servingEndTime,
+          onTimeChanged: (hms) {
+            setState(() => _servingEndTime = hms);
+            onUpdated?.call();
+          },
+          onClose: onClose,
+        );
+      case _ScheduleSelectorMode.days:
+        return ServingDaysPopup(
+          key: const ValueKey('serving_days_popup'),
+          selectedDaysCsv: _servingDays,
+          onDaysChanged: (csv) {
+            setState(() => _servingDays = csv);
+            onUpdated?.call();
+          },
+          onClose: onClose,
+        );
+      case _ScheduleSelectorMode.none:
+        return const SizedBox.shrink();
+    }
   }
 
   List<_FormFieldItem> _getFormFieldsList() {
@@ -172,6 +314,8 @@ class _InventoryScreenState extends State<InventoryScreen>
     if (_trackStock) {
       list.add(_FormFieldItem(controller: _stockCtrl, label: 'Stock Quantity', isNumeric: true));
     }
+
+    list.add(_FormFieldItem(controller: _servingSequenceCtrl, label: 'Serving Sequence', isNumeric: true));
 
     if (_currentProductType == 'modifier') {
       for (int i = 0; i < _modNameCtrls.length; i++) {
@@ -472,6 +616,19 @@ class _InventoryScreenState extends State<InventoryScreen>
       _stockCtrl.text = product?.trackStock == true && product?.stock != null
           ? product!.stock.toString()
           : '';
+      _servingStartDate =
+          ServingScheduleHelper.normalizeDateYmd(product?.servingStartDate);
+      _servingEndDate =
+          ServingScheduleHelper.normalizeDateYmd(product?.servingEndDate);
+      _servingStartTime =
+          ServingScheduleHelper.normalizeTimeHms(product?.servingStartTime);
+      _servingEndTime =
+          ServingScheduleHelper.normalizeTimeHms(product?.servingEndTime);
+      _servingDays =
+          ServingScheduleHelper.normalizeDaysCsv(product?.servingDays);
+      _servingSequenceCtrl.text = product?.servingSequence != null
+          ? product!.servingSequence.toString()
+          : '';
       _productImageUrl = product?.imageUrl;
       _selectedCategoryId = product?.categoryId;
       _productStatus = product?.status ?? 'Active';
@@ -501,6 +658,7 @@ class _InventoryScreenState extends State<InventoryScreen>
 
       _isDrawerOpen = true;
       _isKeyboardOpen = false;
+      _activeScheduleSelector = _ScheduleSelectorMode.none;
       _activeInputCtrl = null;
       _activeInputLabel = '';
       _isNumericKeyboard = false;
@@ -514,9 +672,16 @@ class _InventoryScreenState extends State<InventoryScreen>
         setState(() {
           _isDrawerOpen = false;
           _isKeyboardOpen = false;
+          _activeScheduleSelector = _ScheduleSelectorMode.none;
           _activeInputCtrl = null;
           _activeInputLabel = '';
           _editingProduct = null;
+          _servingStartDate = null;
+          _servingEndDate = null;
+          _servingStartTime = null;
+          _servingEndTime = null;
+          _servingDays = null;
+          _servingSequenceCtrl.clear();
           _comboSearchCtrl.clear();
           _clearModifierControllers();
           _selectedComboItemIds.clear();
@@ -558,6 +723,33 @@ class _InventoryScreenState extends State<InventoryScreen>
       return;
     }
 
+    final normStartDate = ServingScheduleHelper.normalizeDateYmd(_servingStartDate);
+    final normEndDate = ServingScheduleHelper.normalizeDateYmd(_servingEndDate);
+    if (normStartDate != null &&
+        normEndDate != null &&
+        normStartDate.compareTo(normEndDate) > 0) {
+      _showSnackBar(
+        'Serving Start Date cannot be after Serving End Date.',
+        isError: true,
+      );
+      return;
+    }
+    final seqRaw = _servingSequenceCtrl.text.trim();
+    int? parsedSequence;
+    if (seqRaw.isNotEmpty) {
+      parsedSequence = int.tryParse(seqRaw);
+      if (parsedSequence == null || parsedSequence < 0) {
+        _showSnackBar(
+          'Serving Sequence must be a valid non-negative integer.',
+          isError: true,
+        );
+        return;
+      }
+    }
+    final normStartTime = ServingScheduleHelper.normalizeTimeHms(_servingStartTime);
+    final normEndTime = ServingScheduleHelper.normalizeTimeHms(_servingEndTime);
+    final normDays = ServingScheduleHelper.normalizeDaysCsv(_servingDays);
+
     setState(() => _isSavingProduct = true);
 
     final double price = double.tryParse(_priceCtrl.text.trim()) ?? 0.0;
@@ -566,46 +758,64 @@ class _InventoryScreenState extends State<InventoryScreen>
         ? _productImageUrl
         : null;
 
-    final Map<String, dynamic> res;
+    late final Map<String, dynamic> res;
     final int? parsedStock = _trackStock ? int.tryParse(_stockCtrl.text.trim()) : null;
 
-    if (_editingProduct != null) {
-      res = await ProductService.instance.updateProduct(
-        id: _editingProduct!.id,
-        name: _nameCtrl.text.trim(),
-        subtitle: _subtitleCtrl.text.trim(),
-        categoryId: _selectedCategoryId,
-        sku: _skuCtrl.text.trim(),
-        brand: _brandCtrl.text.trim(),
-        price: price,
-        trackStock: _trackStock,
-        stock: parsedStock,
-        status: _productStatus,
-        imageUrl: imgUrl,
-        productType: _currentProductType,
-        modifiers: modifiersPayload,
-        comboItemIds: _currentProductType == 'combo'
-            ? _selectedComboItemIds
-            : null,
-      );
-    } else {
-      res = await ProductService.instance.addProduct(
-        name: _nameCtrl.text.trim(),
-        subtitle: _subtitleCtrl.text.trim(),
-        categoryId: _selectedCategoryId,
-        sku: _skuCtrl.text.trim(),
-        brand: _brandCtrl.text.trim(),
-        price: price,
-        trackStock: _trackStock,
-        stock: parsedStock,
-        status: _productStatus,
-        imageUrl: imgUrl,
-        productType: _currentProductType,
-        modifiers: modifiersPayload,
-        comboItemIds: _currentProductType == 'combo'
-            ? _selectedComboItemIds
-            : null,
-      );
+    try {
+      if (_editingProduct != null) {
+        res = await ProductService.instance.updateProduct(
+          id: _editingProduct!.id,
+          name: _nameCtrl.text.trim(),
+          subtitle: _subtitleCtrl.text.trim(),
+          categoryId: _selectedCategoryId,
+          sku: _skuCtrl.text.trim(),
+          brand: _brandCtrl.text.trim(),
+          price: price,
+          trackStock: _trackStock,
+          stock: parsedStock,
+          status: _productStatus,
+          imageUrl: imgUrl,
+          productType: _currentProductType,
+          modifiers: modifiersPayload,
+          comboItemIds: _currentProductType == 'combo'
+              ? _selectedComboItemIds
+              : null,
+          servingStartDate: normStartDate,
+          servingEndDate: normEndDate,
+          servingStartTime: normStartTime,
+          servingEndTime: normEndTime,
+          servingDays: normDays,
+          servingSequence: parsedSequence,
+          includeServingSchedule: true,
+        );
+      } else {
+        res = await ProductService.instance.addProduct(
+          name: _nameCtrl.text.trim(),
+          subtitle: _subtitleCtrl.text.trim(),
+          categoryId: _selectedCategoryId,
+          sku: _skuCtrl.text.trim(),
+          brand: _brandCtrl.text.trim(),
+          price: price,
+          trackStock: _trackStock,
+          stock: parsedStock,
+          status: _productStatus,
+          imageUrl: imgUrl,
+          productType: _currentProductType,
+          modifiers: modifiersPayload,
+          comboItemIds: _currentProductType == 'combo'
+              ? _selectedComboItemIds
+              : null,
+          servingStartDate: normStartDate,
+          servingEndDate: normEndDate,
+          servingStartTime: normStartTime,
+          servingEndTime: normEndTime,
+          servingDays: normDays,
+          servingSequence: parsedSequence,
+          includeServingSchedule: true,
+        );
+      }
+    } catch (e) {
+      res = ApiErrorHelper.fromException(e);
     }
 
     if (!mounted) return;
@@ -630,15 +840,18 @@ class _InventoryScreenState extends State<InventoryScreen>
         unawaited(ProductCatalog.instance.refresh());
       }
 
+      final wasEditing = _editingProduct != null;
       _closeProductDrawer();
       _showSnackBar(
-        res['message'] ??
-            (_editingProduct != null
-                ? 'Product updated successfully!'
-                : 'Product added successfully!'),
+        ApiErrorHelper.sanitizeSuccessMessage(
+          res['message'],
+          wasEditing
+              ? 'Product updated successfully!'
+              : 'Product added successfully!',
+        ),
       );
     } else {
-      _showSnackBar(res['message'] ?? 'Failed to save product', isError: true);
+      await showApiErrorPopupFromResult(context, res);
     }
   }
 
@@ -655,10 +868,15 @@ class _InventoryScreenState extends State<InventoryScreen>
 
     setState(() => _togglingStockIds.add(product.id));
 
-    final res = await ProductService.instance.updateStockStatus(
-      id: product.id,
-      outOfStock: product.isInStock,
-    );
+    late final Map<String, dynamic> res;
+    try {
+      res = await ProductService.instance.updateStockStatus(
+        id: product.id,
+        outOfStock: product.isInStock,
+      );
+    } catch (e) {
+      res = ApiErrorHelper.fromException(e);
+    }
 
     if (!mounted) return;
 
@@ -690,10 +908,7 @@ class _InventoryScreenState extends State<InventoryScreen>
       );
     } else {
       setState(() => _togglingStockIds.remove(product.id));
-      _showSnackBar(
-        res['message'] as String? ?? 'Could not update availability',
-        isError: true,
-      );
+      await showApiErrorPopupFromResult(context, res);
     }
   }
 
@@ -861,9 +1076,15 @@ class _InventoryScreenState extends State<InventoryScreen>
               Navigator.pop(ctx);
               setState(() => _isLoading = true);
 
-              final res = await ProductService.instance.deleteProduct(
-                product.id,
-              );
+              late final Map<String, dynamic> res;
+              try {
+                res = await ProductService.instance.deleteProduct(
+                  product.id,
+                );
+              } catch (e) {
+                res = ApiErrorHelper.fromException(e);
+              }
+              if (!mounted) return;
               if (res['success'] == true) {
                 // Otherwise a scan would keep resolving to the product that
                 // has just been removed from the catalogue — and the ordering
@@ -875,10 +1096,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                 _showSnackBar('Product deleted successfully');
               } else {
                 setState(() => _isLoading = false);
-                _showSnackBar(
-                  res['message'] ?? 'Failed to delete product',
-                  isError: true,
-                );
+                await showApiErrorPopupFromResult(context, res);
               }
             },
             style: ElevatedButton.styleFrom(
@@ -955,7 +1173,7 @@ class _InventoryScreenState extends State<InventoryScreen>
 
                   return Row(
                     children: [
-                      // LEFT SIDE: Custom On-Screen Keyboard (Remaining space on wide screens)
+                      // LEFT SIDE: Custom On-Screen Keyboard or Serving Schedule Selector
                       if (screenWidth >= 600)
                         Expanded(
                           child: _isKeyboardOpen && _activeInputCtrl != null
@@ -979,6 +1197,32 @@ class _InventoryScreenState extends State<InventoryScreen>
                                           onNext: _goToNextField,
                                           onPrev: _goToPrevField,
                                           onClose: () => setState(() => _isKeyboardOpen = false),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              : _activeScheduleSelector !=
+                                    _ScheduleSelectorMode.none
+                              ? GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: () {},
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(20),
+                                    child: Align(
+                                      alignment: Alignment.center,
+                                      child: SingleChildScrollView(
+                                        child: ConstrainedBox(
+                                          constraints: const BoxConstraints(
+                                            maxWidth: 540,
+                                          ),
+                                          child: _buildSchedulePopupWidget(
+                                            _activeScheduleSelector,
+                                            onClose: () => setState(
+                                              () => _activeScheduleSelector =
+                                                  _ScheduleSelectorMode.none,
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -3048,6 +3292,10 @@ class _InventoryScreenState extends State<InventoryScreen>
                     ),
                     const SizedBox(height: 18),
 
+                    // ── SERVING SCHEDULE (Displayed by default below Track Stock) ──
+                    _buildServingScheduleSection(),
+                    const SizedBox(height: 18),
+
                     // ── PRODUCT TYPE SPECIFIC SECTIONS ──
 
                     // IF PRODUCT WITH MODIFIERS
@@ -3890,6 +4138,325 @@ class _InventoryScreenState extends State<InventoryScreen>
               }).toList(),
             ),
           ),
+      ],
+    );
+  }
+
+  Widget _buildServingScheduleSection() {
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final hasSchedule =
+        _servingStartDate != null ||
+        _servingEndDate != null ||
+        _servingStartTime != null ||
+        _servingEndTime != null ||
+        _servingDays != null ||
+        _servingSequenceCtrl.text.trim().isNotEmpty;
+    final selectedDays = ServingScheduleHelper.normalizeDaysList(_servingDays);
+    final daysSummary = selectedDays.isEmpty
+        ? null
+        : (selectedDays.length == 7
+              ? 'All Days'
+              : selectedDays.join(', '));
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: hasSchedule ? const Color(0xFFF0FDF4) : const Color(0xFFF9FAFB),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: hasSchedule
+              ? AppConstants.posGreen
+              : const Color(0xFFE5E7EB),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.schedule_rounded,
+                size: 20,
+                color: hasSchedule
+                    ? AppConstants.posGreenDark
+                    : const Color(0xFF6B7280),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Serving Schedule',
+                      style: GoogleFonts.inter(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFF1F2937),
+                      ),
+                    ),
+                    Text(
+                      'Optional date, time, weekday window & menu order',
+                      style: GoogleFonts.inter(
+                        fontSize: 11.5,
+                        color: const Color(0xFF6B7280),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                key: const ValueKey('serving_schedule_remove_btn'),
+                onPressed: _clearServingSchedule,
+                icon: const Icon(Icons.delete_outline_rounded, size: 15),
+                label: const Text('Remove'),
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: Colors.white,
+                  foregroundColor: AppConstants.posRed,
+                  side: const BorderSide(color: Color(0xFFFCA5A5)),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // Row 1: Start Date & End Date
+          Row(
+            children: [
+              Expanded(
+                child: _buildSchedulePickerField(
+                  fieldKey: const ValueKey('serving_start_date_field'),
+                  label: 'Start Date',
+                  valueText: _servingStartDate != null
+                      ? ServingScheduleHelper.formatDisplayDate(_servingStartDate)
+                      : null,
+                  hintText: 'Select date',
+                  icon: Icons.calendar_today_rounded,
+                  isActive:
+                      _activeScheduleSelector == _ScheduleSelectorMode.startDate,
+                  onTap: () => _activateScheduleSelector(
+                    _ScheduleSelectorMode.startDate,
+                    screenWidth: screenWidth,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _buildSchedulePickerField(
+                  fieldKey: const ValueKey('serving_end_date_field'),
+                  label: 'End Date',
+                  valueText: _servingEndDate != null
+                      ? ServingScheduleHelper.formatDisplayDate(_servingEndDate)
+                      : null,
+                  hintText: 'Select date',
+                  icon: Icons.event_rounded,
+                  isActive:
+                      _activeScheduleSelector == _ScheduleSelectorMode.endDate,
+                  onTap: () => _activateScheduleSelector(
+                    _ScheduleSelectorMode.endDate,
+                    screenWidth: screenWidth,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // Row 2: Start Time & End Time
+          Row(
+            children: [
+              Expanded(
+                child: _buildSchedulePickerField(
+                  fieldKey: const ValueKey('serving_start_time_field'),
+                  label: 'Start Time',
+                  valueText: _servingStartTime != null
+                      ? ServingScheduleHelper.formatDisplayTime(_servingStartTime)
+                      : null,
+                  hintText: 'Select time',
+                  icon: Icons.access_time_rounded,
+                  isActive:
+                      _activeScheduleSelector == _ScheduleSelectorMode.startTime,
+                  onTap: () => _activateScheduleSelector(
+                    _ScheduleSelectorMode.startTime,
+                    screenWidth: screenWidth,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _buildSchedulePickerField(
+                  fieldKey: const ValueKey('serving_end_time_field'),
+                  label: 'End Time',
+                  valueText: _servingEndTime != null
+                      ? ServingScheduleHelper.formatDisplayTime(_servingEndTime)
+                      : null,
+                  hintText: 'Select time',
+                  icon: Icons.av_timer_rounded,
+                  isActive:
+                      _activeScheduleSelector == _ScheduleSelectorMode.endTime,
+                  onTap: () => _activateScheduleSelector(
+                    _ScheduleSelectorMode.endTime,
+                    screenWidth: screenWidth,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // Row 3: Serving Days & Sequence
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 3,
+                child: _buildSchedulePickerField(
+                  fieldKey: const ValueKey('serving_days_field'),
+                  label: 'Serving Days',
+                  valueText: daysSummary,
+                  hintText: 'Select days',
+                  icon: Icons.date_range_rounded,
+                  isActive:
+                      _activeScheduleSelector == _ScheduleSelectorMode.days,
+                  onTap: () => _activateScheduleSelector(
+                    _ScheduleSelectorMode.days,
+                    screenWidth: screenWidth,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _drawerLabel('Sequence'),
+                    TextFormField(
+                      key: const ValueKey('serving_sequence_field'),
+                      controller: _servingSequenceCtrl,
+                      keyboardType: TextInputType.none,
+                      showCursor: true,
+                      onTap: () => _activateKeyboard(
+                        controller: _servingSequenceCtrl,
+                        label: 'Serving Sequence',
+                        isNumeric: true,
+                      ),
+                      style: GoogleFonts.inter(
+                        fontSize: 13.5,
+                        color: const Color(0xFF111827),
+                        fontWeight: FontWeight.w600,
+                      ),
+                      decoration: _drawerInputDeco(
+                        'e.g. 1',
+                        isActive:
+                            _activeInputCtrl == _servingSequenceCtrl &&
+                            _isKeyboardOpen,
+                      ).copyWith(
+                        fillColor:
+                            (_activeInputCtrl == _servingSequenceCtrl &&
+                                _isKeyboardOpen)
+                            ? const Color(0xFFF0FDF4)
+                            : Colors.white,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 12,
+                        ),
+                      ),
+                      validator: (v) {
+                        if (v == null || v.trim().isEmpty) return null;
+                        final parsed = int.tryParse(v.trim());
+                        if (parsed == null || parsed < 0) {
+                          return 'Enter 0 or positive number';
+                        }
+                        return null;
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSchedulePickerField({
+    required Key fieldKey,
+    required String label,
+    required String? valueText,
+    required String hintText,
+    required IconData icon,
+    required bool isActive,
+    required VoidCallback onTap,
+  }) {
+    final hasValue = valueText != null && valueText.isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _drawerLabel(label),
+        Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: fieldKey,
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(10),
+            child: Container(
+              height: 46,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                color: isActive ? const Color(0xFFF0FDF4) : Colors.white,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: isActive
+                      ? AppConstants.posGreen
+                      : const Color(0xFFD1D5DB),
+                  width: isActive ? 1.8 : 1.0,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    icon,
+                    size: 16,
+                    color: isActive || hasValue
+                        ? AppConstants.posGreenDark
+                        : const Color(0xFF6B7280),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      hasValue ? valueText : hintText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight:
+                            hasValue ? FontWeight.w600 : FontWeight.w400,
+                        color: hasValue
+                            ? const Color(0xFF111827)
+                            : const Color(0xFF9CA3AF),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ],
     );
   }

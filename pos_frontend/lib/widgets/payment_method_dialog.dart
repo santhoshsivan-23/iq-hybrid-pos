@@ -182,6 +182,8 @@ class _PaymentMethodSelectionDialogState
 
   // Locally synchronized points redemption conversion (100 Points = ₹X)
   double _pointsRedeemAmount = SettingsService.defaultPointsRedeemAmount;
+  bool _customerCreditsEnabled = SettingsService.instance.cachedCustomerCreditsEnabled;
+  bool _customerPointsEnabled = SettingsService.instance.cachedCustomerPointsEnabled;
 
   @override
   void initState() {
@@ -275,39 +277,46 @@ class _PaymentMethodSelectionDialogState
 
   void _applyMethods(List<Map<String, dynamic>> list) {
     final processed = List<Map<String, dynamic>>.from(list);
+    if (widget.customerId == null || !_customerCreditsEnabled) {
+      processed.removeWhere(_isCreditsMethod);
+    }
+    if (widget.customerId == null || !_customerPointsEnabled) {
+      processed.removeWhere(_isPointsMethod);
+    }
+
     if (widget.customerId != null) {
-      var creditsIdx = processed.indexWhere(_isCreditsMethod);
-      if (creditsIdx == -1) {
-        processed.insert(0, {
-          'id': -999,
-          'name': 'Credits',
-          'code': 'credits',
-          'channel': 'POS',
-        });
-        creditsIdx = 0;
+      if (_customerCreditsEnabled) {
+        final creditsIdx = processed.indexWhere(_isCreditsMethod);
+        if (creditsIdx == -1) {
+          processed.insert(0, {
+            'id': -999,
+            'name': 'Credits',
+            'code': 'credits',
+            'channel': 'POS',
+          });
+        }
       }
 
-      // Always place Points directly below Credits when a customer is attached
-      final existingPtsIdx = processed.indexWhere(_isPointsMethod);
-      Map<String, dynamic> pointsEntry;
-      if (existingPtsIdx != -1) {
-        pointsEntry = processed.removeAt(existingPtsIdx);
-        creditsIdx = processed.indexWhere(_isCreditsMethod);
-      } else {
-        pointsEntry = {
-          'id': -998,
-          'name': 'Points',
-          'code': 'points',
-          'channel': 'POS',
-        };
+      if (_customerPointsEnabled) {
+        // Place Points directly below Credits when Credits is enabled, or at top otherwise
+        final existingPtsIdx = processed.indexWhere(_isPointsMethod);
+        final Map<String, dynamic> pointsEntry = existingPtsIdx != -1
+            ? processed.removeAt(existingPtsIdx)
+            : {
+                'id': -998,
+                'name': 'Points',
+                'code': 'points',
+                'channel': 'POS',
+              };
+        final creditsIdx = _customerCreditsEnabled
+            ? processed.indexWhere(_isCreditsMethod)
+            : -1;
+        processed.insert(creditsIdx >= 0 ? creditsIdx + 1 : 0, pointsEntry);
       }
-      processed.insert(creditsIdx + 1, pointsEntry);
-    } else {
-      processed.removeWhere((m) => _isCreditsMethod(m) || _isPointsMethod(m));
     }
 
     String? defaultSelection = _selectedName;
-    if (widget.customerId != null) {
+    if (widget.customerId != null && _customerCreditsEnabled) {
       final creditsItem = processed.firstWhere(
         _isCreditsMethod,
         orElse: () => const {},
@@ -375,6 +384,19 @@ class _PaymentMethodSelectionDialogState
         });
         return;
       }
+    }
+
+    if (widget.customerId != null) {
+      final flags = await Future.wait<bool>([
+        SettingsService.instance.getCustomerCreditsEnabled(),
+        SettingsService.instance.getCustomerPointsEnabled(),
+      ]);
+      if (!mounted) return;
+      _customerCreditsEnabled = flags[0];
+      _customerPointsEnabled = flags[1];
+    } else {
+      _customerCreditsEnabled = false;
+      _customerPointsEnabled = false;
     }
 
     if (!forceRefresh &&

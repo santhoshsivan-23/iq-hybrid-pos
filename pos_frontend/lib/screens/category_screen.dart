@@ -6,6 +6,8 @@ import '../constants/app_constants.dart';
 import '../models/category_model.dart';
 import '../services/category_service.dart';
 import '../state/product_catalog.dart';
+import '../utils/api_error_helper.dart';
+import '../widgets/api_error_dialog.dart';
 import '../widgets/category_dialog.dart';
 
 class CategoryScreen extends StatefulWidget {
@@ -117,15 +119,26 @@ class _CategoryScreenState extends State<CategoryScreen> {
               Navigator.pop(ctx);
               setState(() => _isLoading = true);
 
-              final res = await CategoryService.instance.deleteCategory(category.id);
+              late final Map<String, dynamic> res;
+              try {
+                res = await CategoryService.instance.deleteCategory(category.id);
+              } catch (e) {
+                res = ApiErrorHelper.fromException(e);
+              }
+              if (!mounted) return;
               if (res['success'] == true) {
                 // Remove locally from SQLite & in-memory state and trigger refresh
                 ProductCatalog.instance.removeCategory(category.id);
                 unawaited(ProductCatalog.instance.refresh());
-                _showSnackBar('Category deleted successfully');
+                _showSnackBar(
+                  ApiErrorHelper.sanitizeSuccessMessage(
+                    res['message'],
+                    'Category deleted successfully',
+                  ),
+                );
               } else {
                 setState(() => _isLoading = false);
-                _showSnackBar(res['message'] ?? 'Failed to delete category', isError: true);
+                await showApiErrorPopupFromResult(context, res);
               }
             },
             style: ElevatedButton.styleFrom(

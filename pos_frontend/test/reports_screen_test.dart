@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -911,5 +912,145 @@ void main() {
       expect(find.byKey(const Key('reports_right_header')), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets("Today's Report omits payment order count in Total Refunds while keeping Total Refunded Orders count", (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1280, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      _installMockClients(recordedRequests: []);
+      final customPayload = _sampleTodaysPayload();
+      final sum = Map<String, dynamic>.from(customPayload['summary'] as Map);
+      sum['total_refunded_orders'] = 3;
+      sum['total_refunds'] = 250.0;
+      sum['refund_breakdown'] = [
+        {
+          'payment_method': 'Cash',
+          'refunded_order_count': 1,
+          'refund_count': 1,
+          'total_amount': 100.0,
+        },
+        {
+          'payment_method': 'Google Pay',
+          'refunded_order_count': 2,
+          'refund_count': 2,
+          'total_amount': 150.0,
+        },
+      ];
+      customPayload['summary'] = sum;
+
+      ReportService.instance.client = MockClient((req) async {
+        if (req.url.path == '/api/reports/today') {
+          return http.Response(jsonEncode(customPayload), 200);
+        }
+        return http.Response('{"success":false,"message":"Not found"}', 404);
+      });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(body: ReportsScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Total Refunded Orders:'), findsOneWidget);
+      final refundedOrdersWidget = find.byWidgetPredicate(
+        (w) => w is Text && (w.data?.contains('Total Refunded Orders:') ?? false) && (w.data?.contains('3') ?? false),
+      );
+      expect(refundedOrdersWidget, findsOneWidget);
+
+      expect(find.textContaining('Cash:'), findsOneWidget);
+      expect(find.textContaining('Google Pay:'), findsOneWidget);
+      expect(find.textContaining('Rs 100.00'), findsWidgets);
+      expect(find.textContaining('Rs 150.00'), findsWidgets);
+      expect(find.textContaining('Total Refund Amount:'), findsOneWidget);
+      expect(find.textContaining('Rs 250.00'), findsWidgets);
+      expect(find.textContaining('Cash (1 orders):'), findsNothing);
+      expect(find.textContaining('Google Pay (2 orders):'), findsNothing);
+    });
+
+    testWidgets(
+      'Print Report button stays visible with loader across all four report sections while printing',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(() {
+          PrinterService.reportPrintDispatcherOverride = null;
+        });
+
+        _installMockClients(recordedRequests: []);
+        await PrinterService.instance.create(
+          printerName: 'Report Printer',
+          connectionType: 'usb',
+          usbDeviceKey: 'Report Printer',
+          printReports: true,
+        );
+
+        var gate = Completer<void>();
+        PrinterService.reportPrintDispatcherOverride = (printer, buffer) async {
+          await gate.future;
+        };
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.dark(useMaterial3: true),
+            home: const Scaffold(body: ReportsScreen()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        const sections = [
+          "Today's Report",
+          'Product Report',
+          'Category Report',
+          'Hourly Report',
+        ];
+
+        for (final section in sections) {
+          if (section != "Today's Report") {
+            await tester.tap(find.text(section));
+            await tester.pumpAndSettle();
+          }
+
+          gate = Completer<void>();
+          final printBtn = find.widgetWithText(ElevatedButton, 'Print Report');
+          expect(printBtn, findsOneWidget, reason: 'Print button missing on $section');
+
+          await tester.tap(printBtn);
+          await tester.pump();
+          await tester.pump();
+
+          final printingBtn = find.widgetWithText(ElevatedButton, 'Printing...');
+          expect(printingBtn, findsOneWidget, reason: 'Printing state missing on $section');
+          expect(
+            find.descendant(
+              of: printingBtn,
+              matching: find.byType(CircularProgressIndicator),
+            ),
+            findsOneWidget,
+            reason: 'Loader missing inside Print button on $section',
+          );
+
+          final buttonWidget = tester.widget<ElevatedButton>(printingBtn);
+          expect(
+            buttonWidget.style?.backgroundColor?.resolve({WidgetState.disabled}),
+            AppConstants.posGreen.withValues(alpha: 0.85),
+            reason: 'Disabled print button background invisible in dark theme on $section',
+          );
+          expect(
+            buttonWidget.style?.foregroundColor?.resolve({WidgetState.disabled}),
+            Colors.white,
+            reason: 'Disabled print button foreground invisible in dark theme on $section',
+          );
+
+          gate.complete();
+          await tester.pumpAndSettle();
+          expect(find.widgetWithText(ElevatedButton, 'Print Report'), findsOneWidget);
+        }
+      },
+    );
   });
 }

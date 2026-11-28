@@ -1,17 +1,24 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:flutter_frontend/data/order_sqlite.dart';
+import 'package:flutter_frontend/models/receipt_model.dart';
 import 'package:flutter_frontend/models/terminal_model.dart';
+import 'package:flutter_frontend/printing/esc_pos.dart';
 import 'package:flutter_frontend/services/kitchen_auto_print.dart';
 import 'package:flutter_frontend/services/order_service.dart';
 import 'package:flutter_frontend/services/print_gate.dart';
 import 'package:flutter_frontend/services/printer_service.dart';
 import 'package:flutter_frontend/services/receipt_auto_print.dart';
-import 'package:flutter_frontend/services/receipt_service.dart';
+import 'package:flutter_frontend/services/settings_service.dart';
 import 'package:flutter_frontend/services/socket_service.dart';
 import 'package:flutter_frontend/services/terminal_service.dart';
+import 'package:flutter_frontend/widgets/receipt_preview_dialog.dart';
 
 void main() {
   const primaryTerminal = TerminalModel(
@@ -68,8 +75,8 @@ void main() {
       );
 
       // Verify that after marking as printed, it will not process again
-      ReceiptAutoPrint.instance.markAsPrinted(101);
-      expect(ReceiptAutoPrint.instance.isAlreadyPrinted(101), isTrue);
+      ReceiptAutoPrint.instance.markAsPrinted(incomingOrder.orderId);
+      expect(ReceiptAutoPrint.instance.isAlreadyPrinted(incomingOrder.orderId), isTrue);
     });
 
     test('ReceiptAutoPrint skips orders completed locally on Primary POS', () async {
@@ -260,6 +267,340 @@ void main() {
       expect(quickSaleEvent.isCompleted, isTrue);
       expect(quickSaleEvent.isDineIn, isFalse);
       // ReceiptAutoPrint handles completed quick sale event, prints kitchen ticket if not printed, then order receipt
+    });
+  });
+
+  group('Quick Sale Single Receipt & Split Label Regression Guards', () {
+    testWidgets(
+      'Primary Quick Sale Completed prints 1 Cash receipt even when order.created beats HTTP POST',
+      (tester) async {
+        OrderSqlite.instance.skipDbOpenForTest = true;
+        SettingsService.setMockSqliteDb(null);
+        SocketService.instance.skipConnectionForTest = true;
+        PrinterService.instance.resetMigrationCache();
+        PrinterService.instance.resetPrinterGroupsCache();
+
+        final dispatched = <ReceiptData>[];
+        PrinterService.instance.sendReceiptOverride = (printer, payload) async {
+          dispatched.add(payload);
+        };
+
+        final postGate = Completer<http.Response>();
+        final socketEmitted = Completer<void>();
+
+        OrderService.instance.client = MockClient((req) async {
+          final path = req.url.path;
+          if (req.method == 'POST' && path.endsWith('/api/orders')) {
+            SocketService.instance.emitOrderChangedForTest(
+              OrderEvent(
+                orderId: 505,
+                orderNumber: 'ORD-QS-505',
+                terminalId: primaryTerminal.id,
+                terminalName: primaryTerminal.terminalName,
+                terminalType: 'Primary',
+                orderType: 'QuickSale',
+                orderStatus: 'Completed',
+                printReceipt: true,
+                tableId: null,
+                tableName: null,
+                customerName: 'Walk-in',
+                username: 'cashier',
+                itemCount: 1,
+                grandTotal: 120.0,
+                receivedAt: DateTime.now(),
+              ),
+            );
+            if (!socketEmitted.isCompleted) socketEmitted.complete();
+            return await postGate.future;
+          }
+          if (req.method == 'GET' && path.endsWith('/api/orders/505')) {
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'order': {
+                  'id': 505,
+                  'order_number': 'ORD-QS-505',
+                  'order_type': 'QuickSale',
+                  'order_status': 'Completed',
+                  'payment_method': 'Cash',
+                  'split_payments': null,
+                  'order_payments': [
+                    {'payment_method': 'Cash', 'amount': 120.0},
+                  ],
+                  'subtotal': 120.0,
+                  'tax_amount': 0.0,
+                  'discount_amount': 0.0,
+                  'grand_total': 120.0,
+                  'items': [
+                    {
+                      'id': 1,
+                      'product_name': 'Masala Chai',
+                      'quantity': 1,
+                      'price': 120.0,
+                      'total': 120.0,
+                    },
+                  ],
+                },
+              }),
+              200,
+            );
+          }
+          return http.Response(jsonEncode({'success': true}), 200);
+        });
+
+        addTearDown(() async {
+          if (!postGate.isCompleted) {
+            postGate.complete(http.Response(jsonEncode({'success': false}), 500));
+          }
+          PrinterService.instance.sendReceiptOverride = null;
+          PrinterService.instance.resetMigrationCache();
+          OrderService.instance.client = http.Client();
+          OrderSqlite.instance.skipDbOpenForTest = false;
+          SocketService.instance.skipConnectionForTest = false;
+          await SocketService.instance.disconnect();
+        });
+
+        await TerminalService.instance.selectTerminal(primaryTerminal);
+        await PrinterService.instance.create(
+          printerName: 'Counter Receipt Printer',
+          connectionType: 'usb',
+          usbDeviceKey: 'Counter Receipt Printer',
+        );
+        await SocketService.instance.connect();
+        ReceiptAutoPrint.instance.start();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ReceiptPreviewDialog(
+                loadReceipt: () async {
+                  final res = await OrderService.instance.placeOrder(
+                    items: const [
+                      {
+                        'product_id': 1,
+                        'product_name': 'Masala Chai',
+                        'quantity': 1,
+                        'price': 120.0,
+                      },
+                    ],
+                    subtotal: 120.0,
+                    discountType: 'none',
+                    discountValue: 0.0,
+                    discountAmount: 0.0,
+                    taxPercentage: 0.0,
+                    taxAmount: 0.0,
+                    grandTotal: 120.0,
+                    orderStatus: OrderService.statusCompleted,
+                    orderType: OrderService.typeQuickSale,
+                    paymentMethod: 'Cash',
+                  );
+                  return ReceiptLoadPayload(
+                    businessName: 'Demo Cafe',
+                    order: ReceiptOrder(
+                      orderNumber: res['order_number']?.toString() ?? 'ORD-QS-505',
+                      status: OrderService.statusCompleted,
+                      subtotal: 120.0,
+                      total: 120.0,
+                      orderType: OrderService.typeQuickSale,
+                      paymentMethod: 'Cash',
+                    ),
+                    items: const [
+                      ReceiptItem(
+                        cartItemId: 1,
+                        name: 'Masala Chai',
+                        quantity: 1,
+                        lineTotal: 120.0,
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+
+        await socketEmitted.future;
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Socket order.created already arrived, but ReceiptAutoPrint waits cleanly
+        // until placeOrder completes and marks 505 printed -> zero auto-prints yet.
+        expect(dispatched, isEmpty);
+
+        postGate.complete(
+          http.Response(
+            jsonEncode({
+              'success': true,
+              'order_id': 505,
+              'order_number': 'ORD-QS-505',
+              'payment_method': 'Cash',
+              'grand_total': 120.0,
+            }),
+            200,
+          ),
+        );
+
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final receiptJobs = dispatched
+            .where((r) => r.document == PrintDocument.receipt)
+            .toList();
+        expect(receiptJobs.length, 1);
+        expect(receiptJobs.single.order.paymentMethod, 'Cash');
+        expect(receiptJobs.single.order.isSplitPayment, isFalse);
+
+        final escText = String.fromCharCodes(await buildReceiptBuffer(receiptJobs.single));
+        expect(escText, contains('Payment'));
+        expect(escText, contains('Cash'));
+        expect(escText, isNot(contains('Split')));
+      },
+    );
+
+    test('External Sub-Terminal Quick Sale Cash order auto-prints 1 Cash receipt without Split title', () async {
+      SettingsService.setMockSqliteDb(null);
+      SocketService.instance.skipConnectionForTest = true;
+      PrinterService.instance.resetMigrationCache();
+      PrinterService.instance.resetPrinterGroupsCache();
+
+      final dispatched = <ReceiptData>[];
+      final printedCompleter = Completer<void>();
+      PrinterService.instance.sendReceiptOverride = (printer, payload) async {
+        dispatched.add(payload);
+        if (!printedCompleter.isCompleted) printedCompleter.complete();
+      };
+
+      OrderService.instance.client = MockClient((req) async {
+        if (req.method == 'GET' && req.url.path.endsWith('/api/orders/606')) {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'order': {
+                'id': 606,
+                'order_number': 'ORD-QS-606',
+                'order_type': 'QuickSale',
+                'order_status': 'Completed',
+                'payment_method': 'Cash',
+                'split_payments': null,
+                'order_payments': [
+                  {'payment_method': 'Cash', 'amount': 85.0},
+                ],
+                'subtotal': 85.0,
+                'tax_amount': 0.0,
+                'discount_amount': 0.0,
+                'grand_total': 85.0,
+                'items': [
+                  {
+                    'id': 2,
+                    'product_name': 'Cold Coffee',
+                    'quantity': 1,
+                    'price': 85.0,
+                    'total': 85.0,
+                  },
+                ],
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response(jsonEncode({'success': true}), 200);
+      });
+
+      addTearDown(() async {
+        PrinterService.instance.sendReceiptOverride = null;
+        PrinterService.instance.resetMigrationCache();
+        OrderService.instance.client = http.Client();
+        SocketService.instance.skipConnectionForTest = false;
+        await SocketService.instance.disconnect();
+      });
+
+      await TerminalService.instance.selectTerminal(primaryTerminal);
+      await PrinterService.instance.create(
+        printerName: 'Counter Receipt Printer',
+        connectionType: 'usb',
+        usbDeviceKey: 'Counter Receipt Printer',
+      );
+      await SocketService.instance.connect();
+      ReceiptAutoPrint.instance.start();
+
+      SocketService.instance.emitOrderChangedForTest(
+        OrderEvent(
+          orderId: 606,
+          orderNumber: 'ORD-QS-606',
+          terminalId: subTerminal.id,
+          terminalName: subTerminal.terminalName,
+          terminalType: 'Sub',
+          orderType: 'QuickSale',
+          orderStatus: 'Completed',
+          printReceipt: true,
+          tableId: null,
+          tableName: null,
+          customerName: 'Walk-in',
+          username: 'waiter',
+          itemCount: 1,
+          grandTotal: 85.0,
+          receivedAt: DateTime.now(),
+        ),
+      );
+
+      await printedCompleter.future.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(dispatched.length, 1);
+      final order = dispatched.single.order;
+      expect(order.paymentMethod, 'Cash');
+      expect(order.isSplitPayment, isFalse);
+      expect(order.splitPayments, isNull);
+
+      final escText = String.fromCharCodes(await buildReceiptBuffer(dispatched.single));
+      expect(escText, contains('Payment'));
+      expect(escText, contains('Cash'));
+      expect(escText, isNot(contains('Split')));
+    });
+
+    test('ReceiptOrder.fromOrderMap distinguishes single order_payments row from genuine Split payments', () async {
+      final singleCashFromBackend = ReceiptOrder.fromOrderMap({
+        'order_number': 'ORD-SINGLE-1',
+        'order_status': 'Completed',
+        'subtotal': 100.0,
+        'grand_total': 100.0,
+        'payment_method': 'Cash',
+        'split_payments': null,
+        'order_payments': [
+          {'payment_method': 'Cash', 'amount': 100.0},
+        ],
+      });
+      expect(singleCashFromBackend.isSplitPayment, isFalse);
+      expect(singleCashFromBackend.splitPayments, isNull);
+
+      final genuineSplitFromOrderPayments = ReceiptOrder.fromOrderMap({
+        'order_number': 'ORD-SPLIT-2',
+        'order_status': 'Completed',
+        'subtotal': 100.0,
+        'grand_total': 100.0,
+        'payment_method': 'Split',
+        'split_payments': null,
+        'order_payments': [
+          {'payment_method': 'Credits', 'amount': 40.0},
+          {'payment_method': 'Cash', 'amount': 60.0},
+        ],
+      });
+      expect(genuineSplitFromOrderPayments.isSplitPayment, isTrue);
+      expect(genuineSplitFromOrderPayments.splitPayments?.length, 2);
+
+      final splitBytes = await buildReceiptBuffer(
+        ReceiptData(
+          businessName: 'Demo Cafe',
+          order: genuineSplitFromOrderPayments,
+          items: const [
+            ReceiptItem(cartItemId: 1, name: 'Meal', quantity: 1, lineTotal: 100.0),
+          ],
+        ),
+      );
+      final splitText = String.fromCharCodes(splitBytes);
+      expect(splitText, contains('Split'));
+      expect(splitText, contains('Credits'));
+      expect(splitText, contains('Cash'));
     });
   });
 }

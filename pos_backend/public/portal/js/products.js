@@ -128,6 +128,72 @@
     }
   }
 
+  function servingScheduleHtml(draft, compact) {
+    var selectedDays = Form.normalizeDaysList(draft.serving_days);
+    var daysHtml = Form.WEEKDAYS.map(function (day) {
+      var checked = selectedDays.indexOf(day) >= 0;
+      return (
+        '<label class="weekday-chip' + (checked ? ' checked' : '') + '">' +
+          '<input type="checkbox" data-schedule-day="' + day + '"' + (checked ? ' checked' : '') + ' />' +
+          '<span>' + day + '</span>' +
+        '</label>'
+      );
+    }).join('');
+
+    return (
+      '<div class="schedule-panel' + (compact ? ' compact' : '') + '">' +
+        '<div class="schedule-head">' +
+          '<div>' +
+            '<div class="schedule-title">Serving Schedule (Optional)</div>' +
+            (!compact ? '<div class="schedule-sub">Restrict Dine-In &amp; Quick Sale visibility by date, time, weekday, and display sequence.</div>' : '') +
+          '</div>' +
+          '<button type="button" class="btn-link danger" data-act="clear-schedule">Remove</button>' +
+        '</div>' +
+        '<div class="schedule-grid">' +
+          '<div class="field"><label>Start Date</label><input type="date" data-field="serving_start_date" value="' + escapeHtml(draft.serving_start_date || '') + '" /></div>' +
+          '<div class="field"><label>End Date</label><input type="date" data-field="serving_end_date" value="' + escapeHtml(draft.serving_end_date || '') + '" /></div>' +
+          '<div class="field"><label>Start Time</label><input type="time" data-field="serving_start_time" value="' + escapeHtml(draft.serving_start_time || '') + '" /></div>' +
+          '<div class="field"><label>End Time</label><input type="time" data-field="serving_end_time" value="' + escapeHtml(draft.serving_end_time || '') + '" /></div>' +
+          '<div class="field"><label>Sequence</label><input type="number" min="0" step="1" placeholder="e.g. 1" data-field="serving_sequence" value="' + escapeHtml(draft.serving_sequence === null || draft.serving_sequence === undefined ? '' : draft.serving_sequence) + '" /></div>' +
+        '</div>' +
+        '<div class="field" style="margin-bottom:0;">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">' +
+            '<label style="margin:0;">Serving Days</label>' +
+            '<span class="schedule-day-actions">' +
+              '<button type="button" class="btn-link" data-act="days-all">All Days</button>' +
+              '<button type="button" class="btn-link" data-act="days-weekdays">Weekdays</button>' +
+            '</span>' +
+          '</div>' +
+          '<div class="weekday-chips">' + daysHtml + '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function clearScheduleOn(target) {
+    target.serving_start_date = '';
+    target.serving_end_date = '';
+    target.serving_start_time = '';
+    target.serving_end_time = '';
+    target.serving_days = '';
+    target.serving_sequence = '';
+  }
+
+  function applyScheduleDayToggle(container, target) {
+    var checks = container.querySelectorAll('input[data-schedule-day]');
+    var picked = [];
+    for (var i = 0; i < checks.length; i++) {
+      var chip = checks[i].closest('.weekday-chip');
+      if (checks[i].checked) {
+        picked.push(checks[i].getAttribute('data-schedule-day'));
+        if (chip) chip.classList.add('checked');
+      } else if (chip) {
+        chip.classList.remove('checked');
+      }
+    }
+    target.serving_days = Form.normalizeDaysList(picked).join(',');
+  }
+
   function renderFields(container, draft) {
     var html = '';
     for (var i = 0; i < Form.FIELDS.length; i += 2) {
@@ -136,6 +202,7 @@
       html += '<div class="field-row">' + fieldBlock(a, draft) +
         (b ? fieldBlock(b, draft) : '') + '</div>';
     }
+    html += servingScheduleHtml(draft, false);
     container.innerHTML = html;
     injectCategoryOptions(container, draft);
     updateStockFieldState(container, draft.track_stock === 'true' || draft.track_stock === true);
@@ -662,6 +729,10 @@
       handleImagePick(event.target, draft);
       return;
     }
+    if (event.target.hasAttribute('data-schedule-day')) {
+      applyScheduleDayToggle(fieldsHost, draft);
+      return;
+    }
     applyChange(event.target, draft);
     if (event.target.getAttribute('data-field') === 'track_stock') {
       updateStockFieldState(fieldsHost, draft.track_stock === 'true' || draft.track_stock === true);
@@ -669,7 +740,21 @@
   });
   fieldsHost.addEventListener('input', function (event) {
     if (event.target.getAttribute('data-role') === 'image-file') return;
+    if (event.target.hasAttribute('data-schedule-day')) return;
     applyChange(event.target, draft);
+  });
+  fieldsHost.addEventListener('click', function (event) {
+    var act = event.target.getAttribute('data-act');
+    if (act === 'clear-schedule') {
+      clearScheduleOn(draft);
+      renderFields(fieldsHost, draft);
+    } else if (act === 'days-all') {
+      draft.serving_days = Form.WEEKDAYS.join(',');
+      renderFields(fieldsHost, draft);
+    } else if (act === 'days-weekdays') {
+      draft.serving_days = 'Mon,Tue,Wed,Thu,Fri';
+      renderFields(fieldsHost, draft);
+    }
   });
 
   extrasHost.addEventListener('click', function (event) {
@@ -889,6 +974,7 @@
           '</div>' +
         '</div>' +
         '<div class="bulk-grid">' + cells + '</div>' +
+        servingScheduleHtml(row, true) +
         (extras ? '<div class="bulk-extras">' + extras + '</div>' : '') +
         '<div class="bulk-row-status" data-role="row-status"></div>' +
       '</div>'
@@ -993,6 +1079,7 @@
     }
 
     if (event.target.getAttribute('data-role') === 'image-file') return;
+    if (event.target.hasAttribute('data-schedule-day')) return;
     applyChange(event.target, row);
   });
 
@@ -1003,6 +1090,10 @@
 
     if (event.target.getAttribute('data-role') === 'image-file') {
       // Handled by explicit listeners added in renderBulkRows()
+      return;
+    }
+    if (event.target.hasAttribute('data-schedule-day')) {
+      applyScheduleDayToggle(found.node, row);
       return;
     }
 
@@ -1044,6 +1135,15 @@
       renderBulkRows();
     } else if (act === 'duplicate-row') {
       bulkRows.splice(found.index + 1, 0, cloneRow(row));
+      renderBulkRows();
+    } else if (act === 'clear-schedule') {
+      clearScheduleOn(row);
+      renderBulkRows();
+    } else if (act === 'days-all') {
+      row.serving_days = Form.WEEKDAYS.join(',');
+      renderBulkRows();
+    } else if (act === 'days-weekdays') {
+      row.serving_days = 'Mon,Tue,Wed,Thu,Fri';
       renderBulkRows();
     } else if (act === 'add-mod') {
       row.modifiers.push({ name: '', price: '' });

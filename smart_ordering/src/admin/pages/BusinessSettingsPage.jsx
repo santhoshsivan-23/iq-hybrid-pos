@@ -1,10 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import {
+  FiAlertCircle,
+  FiAward,
   FiCheck,
   FiCheckCircle,
   FiCreditCard,
   FiDollarSign,
   FiEdit2,
+  FiHash,
+  FiInfo,
   FiLayers,
   FiLock,
   FiPercent,
@@ -13,9 +17,13 @@ import {
   FiRefreshCw,
   FiSave,
   FiSettings,
+  FiShoppingBag,
   FiTag,
   FiTrash2,
+  FiTrendingUp,
+  FiUsers,
   FiX,
+  FiZap,
 } from 'react-icons/fi';
 import { AdminApi } from '../adminApi';
 import { AdminCheckbox, AdminModal, AdminSelect, useAdminFeedback } from '../adminUi';
@@ -75,13 +83,13 @@ const ROUNDOFF_OPTIONS = [
   { type: 'Round Down', value: '1.00', desc: 'Nearest whole -$1.00' },
 ];
 
-export default function BusinessSettingsPage({ businessId }) {
+export default function BusinessSettingsPage({ businessId, onNavigate }) {
   const { toast, confirm } = useAdminFeedback();
 
   const [activeTab, setActiveTab] = useState(() => {
     try {
       const p = new URLSearchParams(window.location.search).get('tab');
-      if (p === 'tax' || p === 'payments' || p === 'roundoff') return p;
+      if (p === 'tax' || p === 'payments' || p === 'roundoff' || p === 'points') return p;
     } catch {
       // ignore
     }
@@ -136,7 +144,46 @@ export default function BusinessSettingsPage({ businessId }) {
   const [previewTestAmount, setPreviewTestAmount] = useState('10.23');
   const [savingRoundoff, setSavingRoundoff] = useState(false);
 
+  // Customer Points state
+  const [pointsValue, setPointsValue] = useState('100');
+  const [pointsMinOrder, setPointsMinOrder] = useState('10.00');
+  const [pointsRedeemAmount, setPointsRedeemAmount] = useState('1.00');
+  const [pointsFormErr, setPointsFormErr] = useState('');
+  const [savingPoints, setSavingPoints] = useState(false);
+
   const bizQuery = businessId ? `?business_id=${encodeURIComponent(businessId)}` : '';
+
+  const applyPointsConfig = (settingsObj, fullData) => {
+    const src = settingsObj || {};
+    const root = fullData || {};
+    const rawPtsVal =
+      src.points_value !== undefined
+        ? src.points_value
+        : root.points_value !== undefined
+          ? root.points_value
+          : '100';
+    const rawMinAmt =
+      src.points_min_order_amount !== undefined
+        ? src.points_min_order_amount
+        : root.points_min_order_amount !== undefined
+          ? root.points_min_order_amount
+          : '10.00';
+    const rawRedeemAmt =
+      src.points_redeem_amount !== undefined
+        ? src.points_redeem_amount
+        : root.points_redeem_amount !== undefined
+          ? root.points_redeem_amount
+          : '1.00';
+
+    const parsedPts = parseInt(rawPtsVal, 10);
+    setPointsValue(String(Number.isFinite(parsedPts) && parsedPts >= 0 ? parsedPts : 100));
+
+    const parsedMin = parseFloat(rawMinAmt);
+    setPointsMinOrder((Number.isFinite(parsedMin) && parsedMin >= 0 ? parsedMin : 10).toFixed(2));
+
+    const parsedRedeem = parseFloat(rawRedeemAmt);
+    setPointsRedeemAmount((Number.isFinite(parsedRedeem) && parsedRedeem > 0 ? parsedRedeem : 1).toFixed(2));
+  };
 
   const applyTaxValue = (data) => {
     let raw = null;
@@ -197,6 +244,7 @@ export default function BusinessSettingsPage({ businessId }) {
         setRoundoffEnabled(enabled);
         setRoundoffType(s.round_off_type || 'Round Up');
         setRoundoffValue(s.round_off_value || '0.05');
+        applyPointsConfig(data.settings, data);
       }
     } catch {
       try {
@@ -549,6 +597,54 @@ export default function BusinessSettingsPage({ businessId }) {
     }
   };
 
+  // Save Customer Points Settings
+  const handleSavePoints = async (e) => {
+    e?.preventDefault();
+    setPointsFormErr('');
+    const ptsRaw = String(pointsValue ?? '').trim();
+    const minRaw = String(pointsMinOrder ?? '').trim();
+    const redeemRaw = String(pointsRedeemAmount ?? '').trim();
+
+    const ptsVal = Number(ptsRaw);
+    const minAmt = Number(minRaw);
+    const redeemAmt = Number(redeemRaw);
+
+    if (ptsRaw === '' || !Number.isFinite(ptsVal) || Math.floor(ptsVal) !== ptsVal || ptsVal < 0) {
+      setPointsFormErr('Points Value must be a non-negative whole number (e.g. 100).');
+      return;
+    }
+    if (minRaw === '' || !Number.isFinite(minAmt) || minAmt < 0) {
+      setPointsFormErr('Minimum Order Amount must be 0 or greater (e.g. 10).');
+      return;
+    }
+    if (redeemRaw === '' || !Number.isFinite(redeemAmt) || redeemAmt <= 0) {
+      setPointsFormErr('Points Redemption Amount must be greater than 0 (e.g. 1, 1.25, 0.50).');
+      return;
+    }
+
+    setSavingPoints(true);
+    try {
+      const data = await AdminApi.post(`/api/settings${bizQuery}`, {
+        business_id: businessId,
+        settings: {
+          points_value: String(ptsVal),
+          points_min_order_amount: minAmt.toFixed(2),
+          points_redeem_amount: redeemAmt.toFixed(2),
+        },
+      });
+      if (data?.success) {
+        applyPointsConfig(data.settings, data);
+        toast('Customer Points settings saved successfully.', 'success');
+      } else {
+        setPointsFormErr(data?.message || 'Failed to save Customer Points settings.');
+      }
+    } catch (err) {
+      setPointsFormErr(err.message || 'Failed to save Customer Points settings.');
+    } finally {
+      setSavingPoints(false);
+    }
+  };
+
   const enabledPayments = paymentMethods.filter((m) => Number(m.is_enabled) === 1);
   const posEnabledCount = enabledPayments.filter((m) => {
     const ch = normalizeAvailableIn(m.available_in);
@@ -561,20 +657,38 @@ export default function BusinessSettingsPage({ businessId }) {
   const disabledPaymentsCount = paymentMethods.length - enabledPayments.length;
 
   const roPreview = computeRoundOff(previewTestAmount, roundoffEnabled, roundoffType, roundoffValue);
+  const parsedPtsVal = parseInt(pointsValue, 10);
+  const validPtsValue = Number.isFinite(parsedPtsVal) && parsedPtsVal >= 0 ? parsedPtsVal : 100;
+  const parsedMinAmt = parseFloat(pointsMinOrder);
+  const validMinOrder = Number.isFinite(parsedMinAmt) && parsedMinAmt >= 0 ? parsedMinAmt : 10;
+  const parsedRedeemRate = parseFloat(pointsRedeemAmount);
+  const validRedeemRate = Number.isFinite(parsedRedeemRate) && parsedRedeemRate > 0 ? parsedRedeemRate : 1;
+  const redeemRateFormulaText = validRedeemRate % 1 === 0 ? validRedeemRate.toFixed(0) : validRedeemRate.toFixed(2);
+
   const taxToneClasses = ['bs-tax-purple', 'bs-tax-blue', 'bs-tax-orange'];
 
   return (
     <div className="bs-page">
-      <header className="bs-header">
+      <header className="bs-header" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
         <div className="bs-header-left">
           <div className="bs-header-icon">
             <FiSettings />
           </div>
           <div>
             <h1>Business Settings</h1>
-            <p>Configure tax, payment methods, and Round-Off settings for your business.</p>
+            <p>Configure tax, payment methods, round-off, and customer points rules for your business.</p>
           </div>
         </div>
+        {onNavigate ? (
+          <button
+            type="button"
+            className="adm-btn adm-btn-secondary"
+            onClick={() => onNavigate('customer-settings')}
+          >
+            <FiUsers />
+            <span>Customer Settings</span>
+          </button>
+        ) : null}
       </header>
 
       <nav className="bs-tabs">
@@ -601,6 +715,14 @@ export default function BusinessSettingsPage({ businessId }) {
         >
           <FiPower />
           <span>Round-Off Configuration</span>
+        </button>
+        <button
+          type="button"
+          className={`bs-tab ${activeTab === 'points' ? 'active' : ''}`}
+          onClick={() => handleSwitchTab('points')}
+        >
+          <FiAward />
+          <span>Customer Points</span>
         </button>
       </nav>
 
@@ -1225,6 +1347,235 @@ export default function BusinessSettingsPage({ businessId }) {
                     </div>
                   </div>
                 </section>
+      )}
+
+      {/* TAB 4: CUSTOMER POINTS SETTINGS */}
+      {activeTab === 'points' && (
+        <section className="bs-card">
+          <div className="bs-card-header">
+            <div className="bs-card-title">
+              <div className="bs-section-icon">
+                <FiAward />
+              </div>
+              <div>
+                <h2>Customer Points Settings</h2>
+                <p>Configure loyalty points awarded on qualifying completed orders and points-to-currency redemption conversion.</p>
+              </div>
+            </div>
+            <span className="adm-badge adm-badge-green">
+              <FiRefreshCw />
+              <span>100 Points = ₹{validRedeemRate.toFixed(2)}</span>
+            </span>
+          </div>
+
+          <form className="bs-gst-content" onSubmit={handleSavePoints}>
+            {pointsFormErr ? (
+              <div className="adm-alert-error" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <FiAlertCircle style={{ flexShrink: 0, fontSize: 16 }} />
+                <span>{pointsFormErr}</span>
+              </div>
+            ) : null}
+
+            <div className="bs-pts-banner">
+              <div className="bs-pts-banner-left">
+                <div className="bs-gst-status-icon">
+                  <FiZap />
+                </div>
+                <div style={{ minWidth: 0 }}>
+                  <div className="bs-gst-status-heading">
+                    Award {validPtsValue} pts per order (min order ₹{validMinOrder.toFixed(2)}) · 100 pts = ₹{validRedeemRate.toFixed(2)}
+                  </div>
+                  <div className="bs-gst-status-sub">
+                    Loyalty points are credited once per qualifying completed order and can be redeemed across POS checkout.
+                  </div>
+                </div>
+              </div>
+              <div className="bs-pts-banner-pills">
+                <span className="bs-pts-summary-pill">
+                  <FiAward />
+                  <span>{validPtsValue} pts / order</span>
+                </span>
+                <span className="bs-pts-summary-pill">
+                  <FiShoppingBag />
+                  <span>Min ₹{validMinOrder.toFixed(2)}</span>
+                </span>
+                <span className="bs-pts-summary-pill">
+                  <FiRefreshCw />
+                  <span>₹{validRedeemRate.toFixed(2)} / 100 pts</span>
+                </span>
+              </div>
+            </div>
+
+            <div className="bs-pts-fields-grid">
+              {/* 1. Points Value */}
+              <div className="bs-pts-panel">
+                <div className="bs-pts-panel-head">
+                  <label className="bs-pts-panel-label" htmlFor="bs-points-value">
+                    <span className="bs-pts-mini-icon green">
+                      <FiAward />
+                    </span>
+                    <span>Points Value *</span>
+                  </label>
+                  <span className="bs-pts-unit-pill">
+                    <FiHash /> pts
+                  </span>
+                </div>
+                <div className="bs-pts-input-wrap">
+                  <span className="bs-pts-input-icon">
+                    <FiAward />
+                  </span>
+                  <input
+                    id="bs-points-value"
+                    type="number"
+                    inputMode="numeric"
+                    min="0"
+                    step="1"
+                    className="adm-input bs-pts-input"
+                    value={pointsValue}
+                    onChange={(e) => {
+                      setPointsFormErr('');
+                      setPointsValue(e.target.value);
+                    }}
+                    required
+                  />
+                  <span className="bs-pts-input-suffix">pts</span>
+                </div>
+                <p className="bs-pts-hint">
+                  <FiInfo />
+                  <span>Points awarded once per qualifying completed order (default: 100).</span>
+                </p>
+              </div>
+
+              {/* 2. Minimum Order Amount */}
+              <div className="bs-pts-panel">
+                <div className="bs-pts-panel-head">
+                  <label className="bs-pts-panel-label" htmlFor="bs-points-min-order">
+                    <span className="bs-pts-mini-icon blue">
+                      <FiShoppingBag />
+                    </span>
+                    <span>Minimum Order Amount (₹) *</span>
+                  </label>
+                  <span className="bs-pts-unit-pill">
+                    <FiTag /> INR
+                  </span>
+                </div>
+                <div className="bs-pts-input-wrap">
+                  <span className="bs-pts-input-icon">
+                    <FiShoppingBag />
+                  </span>
+                  <input
+                    id="bs-points-min-order"
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="0.01"
+                    className="adm-input bs-pts-input"
+                    value={pointsMinOrder}
+                    onChange={(e) => {
+                      setPointsFormErr('');
+                      setPointsMinOrder(e.target.value);
+                    }}
+                    required
+                  />
+                  <span className="bs-pts-input-suffix">₹</span>
+                </div>
+                <p className="bs-pts-hint">
+                  <FiInfo />
+                  <span>Minimum completed order amount required to earn points (default: ₹10).</span>
+                </p>
+              </div>
+
+              {/* 3. Points Redemption Amount */}
+              <div className="bs-pts-panel">
+                <div className="bs-pts-panel-head">
+                  <label className="bs-pts-panel-label" htmlFor="bs-points-redeem-amount">
+                    <span className="bs-pts-mini-icon amber">
+                      <FiRefreshCw />
+                    </span>
+                    <span>Redemption Amount (₹ / 100 Pts) *</span>
+                  </label>
+                  <span className="bs-pts-unit-pill">
+                    <FiTrendingUp /> rate
+                  </span>
+                </div>
+                <div className="bs-pts-input-wrap">
+                  <span className="bs-pts-input-icon">
+                    <FiRefreshCw />
+                  </span>
+                  <input
+                    id="bs-points-redeem-amount"
+                    type="number"
+                    inputMode="decimal"
+                    min="0.01"
+                    step="0.01"
+                    className="adm-input bs-pts-input"
+                    value={pointsRedeemAmount}
+                    onChange={(e) => {
+                      setPointsFormErr('');
+                      setPointsRedeemAmount(e.target.value);
+                    }}
+                    required
+                  />
+                  <span className="bs-pts-input-suffix">₹ / 100 pts</span>
+                </div>
+                <p className="bs-pts-hint">
+                  <FiInfo />
+                  <span>Currency value equal to 100 Points (e.g. ₹1, ₹1.25, ₹0.50).</span>
+                </p>
+              </div>
+            </div>
+
+            <div className="bs-pts-preview-card">
+              <div className="bs-pts-preview-head">
+                <div className="bs-pts-preview-title">
+                  <FiTrendingUp />
+                  <span>Redemption Conversion Preview</span>
+                </div>
+                <span className="bs-pts-summary-pill">
+                  <FiRefreshCw />
+                  <span>100 Points = ₹{redeemRateFormulaText}</span>
+                </span>
+              </div>
+
+              <div className="bs-pts-preview-grid">
+                {[100, 200, 500, 1000].map((pts) => {
+                  const isHighlight = pts === 1000;
+                  const val = ((pts / 100) * validRedeemRate).toFixed(2);
+                  return (
+                    <div
+                      key={pts}
+                      className={`bs-pts-tier-card ${isHighlight ? 'highlight' : ''}`}
+                    >
+                      <div className="bs-pts-tier-pts">
+                        <FiAward />
+                        <span>{pts.toLocaleString()} Points Value</span>
+                      </div>
+                      <div className="bs-pts-tier-val">
+                        <FiCheckCircle size={15} />
+                        <span>₹{val}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="bs-pts-footer">
+              <div className="bs-pts-footer-note">
+                <FiCheckCircle />
+                <span>Saved rates sync directly across POS checkout &amp; loyalty balances.</span>
+              </div>
+              <button
+                type="submit"
+                className="adm-btn adm-btn-primary"
+                disabled={savingPoints}
+              >
+                <FiSave />
+                <span>{savingPoints ? 'Saving…' : 'Save Points Settings'}</span>
+              </button>
+            </div>
+          </form>
+        </section>
       )}
 
                 {/* MODAL 1: ADD / EDIT INDIVIDUAL TAX */}

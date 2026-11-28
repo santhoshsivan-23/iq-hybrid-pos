@@ -23,6 +23,7 @@ import ReportsPage from './pages/ReportsPage';
 import AnalyticsPage from './pages/AnalyticsPage';
 import BusinessDetailsPage from './pages/BusinessDetailsPage';
 import BusinessSettingsPage from './pages/BusinessSettingsPage';
+import CustomerSettingsPage from './pages/CustomerSettingsPage';
 import TablesPage from './pages/TablesPage';
 import SmartOrderingQrPage from './pages/SmartOrderingQrPage';
 import SmartOrderingBannersPage from './pages/SmartOrderingBannersPage';
@@ -190,7 +191,15 @@ export default function AdminPortalApp() {
         return <BusinessDetailsPage user={user} businessId={effectiveBizId} />;
       case 'business-settings':
       case 'payments':
-        return <BusinessSettingsPage user={user} businessId={effectiveBizId} />;
+        return <BusinessSettingsPage user={user} businessId={effectiveBizId} onNavigate={navigateAdmin} />;
+      case 'customer-settings':
+        return (
+          <CustomerSettingsPage
+            user={user}
+            businessId={effectiveBizId}
+            onNavigate={navigateAdmin}
+          />
+        );
       case 'tables':
         return <TablesPage user={user} businessId={effectiveBizId} />;
       case 'smart-ordering-qr':

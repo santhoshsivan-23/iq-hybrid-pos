@@ -19,6 +19,7 @@ export default function LoginView({
   logoUrl = '',
   isTakeaway = false,
   tableNameDisplay = '',
+  registerWithPassword = false,
   initialPhone = '',
   initialPassword = '',
   registrationNotice = '',
@@ -46,6 +47,10 @@ export default function LoginView({
       setErrorMessage('Please enter your phone number.');
       return;
     }
+    if (registerWithPassword && !password.trim()) {
+      setErrorMessage('Please enter your password.');
+      return;
+    }
 
     setIsLoading(true);
 
@@ -56,7 +61,7 @@ export default function LoginView({
 
       const payload = {
         phone: phone.trim(),
-        password: password ? password.trim() : undefined,
+        ...(registerWithPassword && password ? { password: password.trim() } : {}),
         ...(storedBiz ? { business_id: storedBiz } : {}),
       };
 
@@ -325,7 +330,8 @@ export default function LoginView({
             />
           </div>
 
-          {/* Password */}
+          {/* Password (only when Register with Password is enabled) */}
+          {registerWithPassword && (
           <div className="form-group" style={{ marginBottom: '18px' }}>
             <label htmlFor="login-password" style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
               <HiOutlineLockClosed size={15} style={{ color: '#64748b' }} />
@@ -374,6 +380,7 @@ export default function LoginView({
               </button>
             </div>
           </div>
+          )}
 
           {/* Submit Button */}
           <button

@@ -474,3 +474,99 @@
     gap: 10px;
   }
 }
+
+/* SERVING SCHEDULE CONTROLS */
+.prd-schedule-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.prd-weekday-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.prd-weekday-pill {
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid #d1d5db;
+  background: #ffffff;
+  transition: all 0.15s ease;
+}
+
+.prd-weekday-pill.checked {
+  border-color: #16a34a;
+  background: #f0fdf4;
+}
+
+.prd-bulk-schedule-bar {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed #e2e8f0;
+}
+
+.prd-bulk-schedule-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #334155;
+}
+
+.prd-bulk-schedule-head span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.prd-bulk-schedule-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.prd-mini-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  margin-bottom: 3px;
+}
+
+.prd-bulk-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.prd-bulk-day-chip {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid #d1d5db;
+  background: #ffffff;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.prd-bulk-day-chip.checked {
+  border-color: #16a34a;
+  background: #dcfce7;
+  color: #15803d;
+}
+
+@media (max-width: 900px) {
+  .prd-schedule-grid,
+  .prd-bulk-schedule-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}

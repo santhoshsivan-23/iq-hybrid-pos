@@ -13,6 +13,7 @@ import 'services/auth_service.dart';
 import 'services/business_module_service.dart';
 import 'services/cash_float_service.dart';
 import 'services/kitchen_auto_print.dart';
+import 'services/license_reminder_service.dart';
 import 'services/notification_center.dart';
 import 'services/receipt_auto_print.dart';
 import 'services/image_sync_service.dart';
@@ -165,7 +166,7 @@ class _RestartWidgetState extends State<RestartWidget> {
   }
 }
 
-class POSApp extends StatelessWidget {
+class POSApp extends StatefulWidget {
   static GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
   /// Resets the navigator key so that subsequent application rebuilds create a
@@ -179,13 +180,42 @@ class POSApp extends StatelessWidget {
   const POSApp({super.key, required this.initialRoute});
 
   @override
+  State<POSApp> createState() => _POSAppState();
+}
+
+class _POSAppState extends State<POSApp> {
+  Timer? _licenseReminderTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _licenseReminderTimer = Timer(
+      LicenseReminderService.instance.startupDelay,
+      () {
+        if (!mounted) return;
+        LicenseReminderService.instance.checkAndShowIfNeeded(
+          () => POSApp.navigatorKey.currentState?.overlay?.context ??
+              POSApp.navigatorKey.currentContext,
+        );
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _licenseReminderTimer?.cancel();
+    _licenseReminderTimer = null;
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      navigatorKey: navigatorKey,
+      navigatorKey: POSApp.navigatorKey,
       title: 'IQ Pos',
       debugShowCheckedModeBanner: false,
       theme: _buildTheme(),
-      initialRoute: initialRoute,
+      initialRoute: widget.initialRoute,
       routes: {
         '/login': (_) => const LoginScreen(),
         '/register': (_) => const RegisterScreen(),

@@ -71,14 +71,10 @@ class _ViewOrdersScreenState extends State<ViewOrdersScreen> {
   }
 
   void _openKdsMode() {
-    final initialTab = _selectedTab == ViewOrdersTab.kitchenIn
-        ? KitchenModeTab.dineIn
-        : KitchenModeTab.quickSale;
-
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => KitchenModeScreen(
-          initialTab: initialTab,
+        builder: (_) => const KitchenModeScreen(
+          initialTab: KitchenModeTab.both,
         ),
       ),
     ).then((_) => _refreshCurrentTab());

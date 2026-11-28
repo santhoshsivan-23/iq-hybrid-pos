@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/floor_table_model.dart';
 import '../services/floor_table_service.dart';
+import '../utils/api_error_helper.dart';
 import 'floor_table_cache.dart';
 import 'floor_table_cache_unsupported.dart'
     if (dart.library.io) 'floor_table_cache_sqlite.dart';
@@ -29,6 +30,7 @@ import 'floor_table_cache_unsupported.dart'
 /// What a sync attempt produced.
 class FloorPlanSyncResult {
   final bool success;
+  final bool offline;
   final String? message;
   final List<FloorModel> floors;
   final List<TableModel> tables;
@@ -36,6 +38,7 @@ class FloorPlanSyncResult {
 
   const FloorPlanSyncResult._({
     required this.success,
+    this.offline = false,
     this.message,
     this.floors = const [],
     this.tables = const [],
@@ -53,8 +56,8 @@ class FloorPlanSyncResult {
           syncedAt: syncedAt,
         );
 
-  const FloorPlanSyncResult.failure(String message)
-      : this._(success: false, message: message);
+  const FloorPlanSyncResult.failure(String message, {bool offline = false})
+      : this._(success: false, offline: offline, message: message);
 }
 
 class FloorTableRepository {
@@ -120,14 +123,26 @@ class FloorTableRepository {
       final tablesResult = results[1];
 
       if (floorsResult['success'] != true) {
+        final offline =
+            ApiErrorHelper.classifyResult(floorsResult) == ApiErrorKind.offline;
         return FloorPlanSyncResult.failure(
-          floorsResult['message'] as String? ?? 'Failed to fetch floors',
+          floorsResult['message'] as String? ??
+              (offline
+                  ? ApiErrorHelper.internetUnavailableMessage
+                  : ApiErrorHelper.somethingWentWrongMessage),
+          offline: offline,
         );
       }
 
       if (tablesResult['success'] != true) {
+        final offline =
+            ApiErrorHelper.classifyResult(tablesResult) == ApiErrorKind.offline;
         return FloorPlanSyncResult.failure(
-          tablesResult['message'] as String? ?? 'Failed to fetch tables',
+          tablesResult['message'] as String? ??
+              (offline
+                  ? ApiErrorHelper.internetUnavailableMessage
+                  : ApiErrorHelper.somethingWentWrongMessage),
+          offline: offline,
         );
       }
 
@@ -153,7 +168,11 @@ class FloorTableRepository {
         syncedAt: syncedAt,
       );
     } catch (e) {
-      return FloorPlanSyncResult.failure('Error syncing floor plan: $e');
+      final err = ApiErrorHelper.fromException(e);
+      return FloorPlanSyncResult.failure(
+        err['message'] as String,
+        offline: err['offline'] == true,
+      );
     }
   }
 

@@ -118,6 +118,14 @@ class OrderService {
     List<AppliedCouponEntry>? coupons,
     int? shiftId,
   }) async {
+    final isLocalQuickSaleCompletion =
+        orderType == typeQuickSale &&
+        orderStatus == statusCompleted &&
+        (TerminalService.instance.current?.isPrimary ?? false);
+    final quickSalePrintToken = isLocalQuickSaleCompletion
+        ? ReceiptAutoPrint.instance.beginLocalQuickSaleCheckout()
+        : null;
+
     try {
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders');
       // Only the id is sent; the backend looks the name and type up in the
@@ -183,6 +191,11 @@ class OrderService {
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       if (body['success'] == true) {
         final savedOrderId = AppConstants.parseInt(body['order_id'] ?? body['id']);
+        // Mark printed before SQLite save and before releasing quickSalePrintToken
+        // so socket order.created events never trigger a duplicate auto-print.
+        if (isLocalQuickSaleCompletion && savedOrderId > 0) {
+          ReceiptAutoPrint.instance.markAsPrinted(savedOrderId);
+        }
         if (savedOrderId > 0) {
           final serverOrder = body['order'] is Map
               ? Map<String, dynamic>.from(body['order'] as Map)
@@ -240,6 +253,10 @@ class OrderService {
         'success': false,
         'message': 'Error connecting to server: $e',
       };
+    } finally {
+      if (quickSalePrintToken != null) {
+        ReceiptAutoPrint.instance.endLocalQuickSaleCheckout(quickSalePrintToken);
+      }
     }
   }
 

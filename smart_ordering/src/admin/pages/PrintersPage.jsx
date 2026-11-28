@@ -27,13 +27,56 @@ import { AdminApi } from '../adminApi';
 import { AdminCheckbox, AdminModal, AdminSelect, AdminSwitch, useAdminFeedback } from '../adminUi';
 import './PrintersPage.css';
 
+function normalizePrinterGroupIds(rawIds, fallbackSingleId) {
+  const seen = new Set();
+  const out = [];
+  const push = (val) => {
+    const n = parseInt(val, 10);
+    if (!Number.isNaN(n) && n > 0 && !seen.has(n)) {
+      seen.add(n);
+      out.push(n);
+    }
+  };
+  if (Array.isArray(rawIds) && rawIds.length > 0) {
+    rawIds.forEach(push);
+  }
+  if (out.length === 0 && fallbackSingleId != null && fallbackSingleId !== '') {
+    push(fallbackSingleId);
+  }
+  return out;
+}
+
+function resolvePrinterGroups(printer, allGroups = []) {
+  if (Array.isArray(printer.printer_groups) && printer.printer_groups.length > 0) {
+    return printer.printer_groups;
+  }
+  const groupMap = new Map(allGroups.map((g) => [g.id, g]));
+  const ids = normalizePrinterGroupIds(printer.printer_group_ids, printer.printer_group_id);
+  const resolved = [];
+  ids.forEach((id) => {
+    const found = groupMap.get(id);
+    if (found) {
+      resolved.push(found);
+    } else if (id === printer.printer_group_id && printer.printer_group_name) {
+      resolved.push({
+        id,
+        name: printer.printer_group_name,
+        assignment_type: printer.assignment_type,
+      });
+    } else {
+      resolved.push({ id, name: `Group #${id}` });
+    }
+  });
+  return resolved;
+}
+
 const EMPTY_FORM = {
   printer_name: '',
   connection_type: 'lan',
   paper_size: 'mm80',
   ip_address: '',
   port: '9100',
-  printer_group_id: '',
+  printer_group_ids: [],
   is_enabled: true,
   is_default: false,
   order_receipt_enabled: true,
@@ -53,6 +96,7 @@ export default function PrintersPage({ businessId }) {
 
   const [printers, setPrinters] = useState([]);
   const [groups, setGroups] = useState([]);
+  const [groupSearch, setGroupSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [connFilter, setConnFilter] = useState('');
@@ -103,11 +147,16 @@ export default function PrintersPage({ businessId }) {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return printers.filter((p) => {
+      const assignedGroups = resolvePrinterGroups(p, groups);
+      const groupMatches = assignedGroups.some(
+        (g) => g.name && g.name.toLowerCase().includes(q),
+      );
       const matchesSearch =
         !q ||
         (p.printer_name && p.printer_name.toLowerCase().includes(q)) ||
         (p.ip_address && p.ip_address.toLowerCase().includes(q)) ||
         (p.printer_group_name && p.printer_group_name.toLowerCase().includes(q)) ||
+        groupMatches ||
         (p.business_name && p.business_name.toLowerCase().includes(q));
       const matchesConn = !connFilter || (p.connection_type || 'lan').toLowerCase() === connFilter.toLowerCase();
       const matchesStatus =
@@ -116,11 +165,12 @@ export default function PrintersPage({ businessId }) {
         (statusFilter === 'disabled' && !p.is_enabled);
       return matchesSearch && matchesConn && matchesStatus;
     });
-  }, [printers, search, connFilter, statusFilter]);
+  }, [printers, groups, search, connFilter, statusFilter]);
 
   const openCreate = () => {
     setEditingId(null);
     setFormErr('');
+    setGroupSearch('');
     setForm(EMPTY_FORM);
     setModalOpen(true);
   };
@@ -128,13 +178,14 @@ export default function PrintersPage({ businessId }) {
   const openEdit = (p) => {
     setEditingId(p.id);
     setFormErr('');
+    setGroupSearch('');
     setForm({
       printer_name: p.printer_name || '',
       connection_type: p.connection_type || 'lan',
       paper_size: p.paper_size || 'mm80',
       ip_address: p.ip_address || '',
       port: p.port ? String(p.port) : '9100',
-      printer_group_id: p.printer_group_id != null ? String(p.printer_group_id) : '',
+      printer_group_ids: normalizePrinterGroupIds(p.printer_group_ids, p.printer_group_id),
       is_enabled: Boolean(p.is_enabled),
       is_default: Boolean(p.is_default),
       order_receipt_enabled: Boolean(p.order_receipt_enabled),
@@ -162,10 +213,8 @@ export default function PrintersPage({ businessId }) {
       return setFormErr('IP address is required for LAN/Wi-Fi printers.');
     }
 
-    const cleanGroupId =
-      form.printer_group_id && !Number.isNaN(parseInt(form.printer_group_id, 10))
-        ? parseInt(form.printer_group_id, 10)
-        : null;
+    const cleanGroupIds = normalizePrinterGroupIds(form.printer_group_ids, null);
+    const cleanGroupId = cleanGroupIds[0] || null;
 
     const payload = {
       business_id: businessId,
@@ -175,6 +224,7 @@ export default function PrintersPage({ businessId }) {
       ip_address: ip || (conn !== 'lan' ? conn.toUpperCase() : ''),
       port: parseInt(form.port, 10) || 9100,
       printer_group_id: cleanGroupId,
+      printer_group_ids: cleanGroupIds,
       is_enabled: form.is_enabled ? 1 : 0,
       is_default: form.is_default ? 1 : 0,
       order_receipt_enabled: form.order_receipt_enabled ? 1 : 0,
@@ -209,6 +259,7 @@ export default function PrintersPage({ businessId }) {
 
   const handleToggle = async (p) => {
     const nextStatus = p.is_enabled ? 0 : 1;
+    const preservedGroupIds = normalizePrinterGroupIds(p.printer_group_ids, p.printer_group_id);
     try {
       await AdminApi.put(`/api/printers/${p.id}`, {
         business_id: businessId,
@@ -222,7 +273,8 @@ export default function PrintersPage({ businessId }) {
         order_receipt_enabled: p.order_receipt_enabled ? 1 : 0,
         kitchen_receipt_enabled: p.kitchen_receipt_enabled ? 1 : 0,
         print_reports: p.print_reports ? 1 : 0,
-        printer_group_id: p.printer_group_id,
+        printer_group_id: preservedGroupIds[0] || null,
+        printer_group_ids: preservedGroupIds,
         business_name: p.business_name,
         phone_number: p.phone_number,
         addr_line1: p.addr_line1,
@@ -439,15 +491,25 @@ export default function PrintersPage({ businessId }) {
                       </td>
 
                       <td>
-                        {p.printer_group_id && p.printer_group_name ? (
-                          <span className="adm-badge adm-badge-green">
-                            <FiFolder size={12} /> {p.printer_group_name}
-                          </span>
-                        ) : (
-                          <span className="adm-badge adm-badge-gray">
-                            <FiGlobe size={12} /> All Items (Default)
-                          </span>
-                        )}
+                        {(() => {
+                          const assigned = resolvePrinterGroups(p, groups);
+                          if (assigned.length === 0) {
+                            return (
+                              <span className="adm-badge adm-badge-gray">
+                                <FiGlobe size={12} /> All Items (Default)
+                              </span>
+                            );
+                          }
+                          return (
+                            <div className="prn-groups-wrap">
+                              {assigned.map((g) => (
+                                <span key={g.id} className="adm-badge adm-badge-green">
+                                  <FiFolder size={12} /> {g.name}
+                                </span>
+                              ))}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       <td>
@@ -596,21 +658,134 @@ export default function PrintersPage({ businessId }) {
               <FiLayers /> Printer Group Selection
             </div>
 
-            <div className="adm-field" style={{ marginBottom: 0 }}>
-              <label className="adm-label" htmlFor="prn-group"><FiFolder /> Assigned Printer Group</label>
-              <AdminSelect
-                id="prn-group"
-                value={form.printer_group_id ? String(form.printer_group_id) : ''}
-                onChange={(val) => setForm((p) => ({ ...p, printer_group_id: val }))}
-                options={[
-                  { value: '', label: 'None (Prints All Items / Default)' },
-                  ...groups.map((g) => ({
-                    value: String(g.id),
-                    label: `${g.name}${g.assignment_type ? ` (${g.assignment_type} Based)` : ''}`,
-                  })),
-                ]}
-              />
-            </div>
+            {(() => {
+              const q = groupSearch.trim().toLowerCase();
+              const visibleGroups = groups.filter(
+                (g) =>
+                  !q ||
+                  (g.name && g.name.toLowerCase().includes(q)) ||
+                  (g.assignment_type && g.assignment_type.toLowerCase().includes(q)),
+              );
+              const toggleGroup = (gid) => {
+                setForm((prev) => {
+                  const curr = Array.isArray(prev.printer_group_ids) ? prev.printer_group_ids : [];
+                  const next = curr.includes(gid) ? curr.filter((x) => x !== gid) : [...curr, gid];
+                  return { ...prev, printer_group_ids: next };
+                });
+              };
+              const selectedIds = Array.isArray(form.printer_group_ids) ? form.printer_group_ids : [];
+
+              return (
+                <div className="adm-field" style={{ marginBottom: 0 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <label className="adm-label" style={{ marginBottom: 0 }}>
+                      <FiFolder /> Assigned Printer Groups
+                    </label>
+                    <span className="adm-badge adm-badge-green">
+                      {selectedIds.length} selected
+                    </span>
+                  </div>
+
+                  <div className="prn-group-picker-box">
+                    <div className="prn-group-picker-toolbar">
+                      <input
+                        className="adm-input"
+                        style={{ flex: 1, height: 32, fontSize: 12.5, padding: '4px 10px' }}
+                        placeholder="Search printer groups…"
+                        value={groupSearch}
+                        onChange={(e) => setGroupSearch(e.target.value)}
+                      />
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="adm-btn adm-btn-secondary adm-btn-sm"
+                          onClick={() =>
+                            setForm((prev) => ({
+                              ...prev,
+                              printer_group_ids: Array.from(
+                                new Set([
+                                  ...(Array.isArray(prev.printer_group_ids) ? prev.printer_group_ids : []),
+                                  ...visibleGroups.map((g) => g.id),
+                                ]),
+                              ),
+                            }))
+                          }
+                        >
+                          Select All
+                        </button>
+                        <button
+                          type="button"
+                          className="adm-btn adm-btn-secondary adm-btn-sm"
+                          onClick={() => setForm((prev) => ({ ...prev, printer_group_ids: [] }))}
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="prn-group-picker-list">
+                      {!groups.length ? (
+                        <div style={{ padding: 12, textAlign: 'center', fontSize: 12.5, color: '#64748b' }}>
+                          No printer groups configured. Prints all items by default.
+                        </div>
+                      ) : !visibleGroups.length ? (
+                        <div style={{ padding: 12, textAlign: 'center', fontSize: 12.5, color: '#64748b' }}>
+                          No printer groups match search.
+                        </div>
+                      ) : (
+                        visibleGroups.map((g) => {
+                          const checked = selectedIds.includes(g.id);
+                          const count =
+                            g.assignment_type === 'Product'
+                              ? (g.product_ids || []).length
+                              : (g.category_ids || []).length;
+                          return (
+                            <div
+                              key={g.id}
+                              className={`prn-group-picker-item ${checked ? 'checked' : ''}`}
+                              onClick={() => toggleGroup(g.id)}
+                            >
+                              <div onClick={(e) => e.stopPropagation()} style={{ flex: 1 }}>
+                                <AdminCheckbox
+                                  checked={checked}
+                                  onChange={() => toggleGroup(g.id)}
+                                  label={g.name}
+                                />
+                              </div>
+                              <span className="adm-badge adm-badge-gray">
+                                {g.assignment_type || 'Category'} · {count}
+                              </span>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+
+                  {selectedIds.length > 0 ? (
+                    <div className="prn-group-tags">
+                      {selectedIds.map((gid) => {
+                        const grpName = groups.find((g) => g.id === gid)?.name || `Group #${gid}`;
+                        return (
+                          <span key={gid} className="prn-group-pill">
+                            <span>{grpName}</span>
+                            <FiX
+                              size={13}
+                              style={{ cursor: 'pointer' }}
+                              onClick={() => toggleGroup(gid)}
+                            />
+                          </span>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div style={{ marginTop: 6, fontSize: 11.5, color: '#64748b' }}>
+                      None selected — prints all items by default. Select one or more groups to print separate kitchen receipts per group.
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           <div className="adm-modal-section">

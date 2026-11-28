@@ -18,6 +18,7 @@ export default function SignUpView({
   onRegisterSuccess,
   onGoToLogin,
   businessId = null,
+  registerWithPassword = false,
 }) {
   const [formData, setFormData] = useState({ name: '', phone: '', password: '' });
   const [showPassword, setShowPassword] = useState(false);
@@ -42,7 +43,7 @@ export default function SignUpView({
       setErrorMessage('Please enter your phone number.');
       return;
     }
-    if (!formData.password.trim() || formData.password.trim().length < 4) {
+    if (registerWithPassword && (!formData.password.trim() || formData.password.trim().length < 4)) {
       setErrorMessage('Please choose a password with at least 4 characters.');
       return;
     }
@@ -57,7 +58,7 @@ export default function SignUpView({
       const payload = {
         name: formData.name.trim(),
         phone: formData.phone.trim(),
-        password: formData.password.trim(),
+        ...(registerWithPassword && formData.password ? { password: formData.password.trim() } : {}),
         ...(storedBiz ? { business_id: storedBiz } : {}),
       };
 
@@ -206,7 +207,8 @@ export default function SignUpView({
             />
           </div>
 
-          {/* Password */}
+          {/* Password (only when Register with Password is enabled) */}
+          {registerWithPassword && (
           <div className="form-group">
             <label htmlFor="signup-password" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <HiOutlineLockClosed size={15} style={{ color: 'var(--text-muted)' }} />
@@ -235,6 +237,7 @@ export default function SignUpView({
               </button>
             </div>
           </div>
+          )}
 
           {/* Submit Button */}
           <button

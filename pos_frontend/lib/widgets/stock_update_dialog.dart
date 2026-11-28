@@ -5,7 +5,9 @@ import '../constants/app_constants.dart';
 import '../models/product_model.dart';
 import '../services/product_service.dart';
 import '../state/product_catalog.dart';
+import '../utils/api_error_helper.dart';
 import '../utils/currency.dart';
+import 'api_error_dialog.dart';
 import 'product_image.dart';
 
 /// Modal dialog allowing staff to view and modify inventory stock quantity
@@ -135,16 +137,16 @@ class _StockUpdateDialogState extends State<StockUpdateDialog> {
         }
       } else {
         setState(() {
-          _errorMessage = res['message']?.toString() ?? 'Failed to update stock.';
           _isSaving = false;
         });
+        await showApiErrorPopupFromResult(context, res);
       }
     } catch (e) {
       if (mounted) {
         setState(() {
-          _errorMessage = 'Network error: $e';
           _isSaving = false;
         });
+        await showApiErrorPopupFromResult(context, ApiErrorHelper.fromException(e));
       }
     }
   }

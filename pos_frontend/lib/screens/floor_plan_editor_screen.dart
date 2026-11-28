@@ -6,6 +6,8 @@ import '../constants/app_constants.dart';
 import '../models/floor_table_model.dart';
 import '../services/floor_table_service.dart';
 import '../state/floor_plan_state.dart';
+import '../utils/api_error_helper.dart';
+import '../widgets/api_error_dialog.dart';
 
 /// Full-screen visual Floor Plan Editor for POS Frontend.
 ///
@@ -480,13 +482,13 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
         // Pop back to Settings → Floor Plan Management Screen Section
         Navigator.of(context).pop(true);
       } else {
-        _showToast(res['message']?.toString() ?? 'Failed to save floor plan.', isError: true);
         setState(() => _isSaving = false);
+        await showApiErrorPopupFromResult(context, res);
       }
     } catch (e) {
       if (mounted) {
-        _showToast('Error saving floor plan: $e', isError: true);
         setState(() => _isSaving = false);
+        await showApiErrorPopupFromResult(context, ApiErrorHelper.fromException(e));
       }
     }
   }

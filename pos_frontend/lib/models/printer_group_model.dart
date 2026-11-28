@@ -27,6 +27,12 @@ class PrinterGroupModel {
   bool get isCategoryBased => assignmentType == 'Category';
   bool get isProductBased => assignmentType == 'Product';
 
+  bool get hasItemFilter {
+    final type = assignmentType.trim().toLowerCase();
+    return (type == 'category' && categoryIds.isNotEmpty) ||
+        (type == 'product' && productIds.isNotEmpty);
+  }
+
   int get itemCount => isCategoryBased ? categoryIds.length : productIds.length;
 
   String get summaryLabel {

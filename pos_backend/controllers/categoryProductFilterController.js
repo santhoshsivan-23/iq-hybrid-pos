@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { formatProductServingSchedule } = require('../utils/servingScheduleHelper');
 
 // ─────────────────────────────────────────
 // HELPER FUNCTIONS FOR MODIFIERS & COMBOS
@@ -34,7 +35,7 @@ async function getComboItemsForProduct(comboId) {
 
     const formattedItems = [];
     for (let item of rows) {
-      const formatted = { ...item };
+      const formatted = { ...item, ...formatProductServingSchedule(item) };
       formatted.price = parseFloat(formatted.price) || 0.0;
       formatted.product_type = formatted.product_type || 'normal';
       if (formatted.product_type === 'modifier') {
@@ -70,7 +71,7 @@ function normalizeImageUrl(value) {
 
 async function formatProduct(p) {
   if (!p) return null;
-  const product = { ...p };
+  const product = { ...p, ...formatProductServingSchedule(p) };
   product.price = parseFloat(product.price) || 0.0;
   product.product_type = product.product_type || 'normal';
   product.stock_status = normalizeStockStatus(product.stock_status);

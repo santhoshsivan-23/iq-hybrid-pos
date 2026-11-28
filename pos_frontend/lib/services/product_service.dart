@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../models/category_model.dart';
 import '../models/product_model.dart';
+import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
 import 'cash_float_service.dart';
 import 'terminal_service.dart';
@@ -192,7 +193,7 @@ class ProductService {
       final response = await client
           .get(uri, headers: await _buildHeaders(terminalId: tid, businessId: effectiveBizId))
           .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
 
       if (body['success'] == true) {
         final rawList = body['products'] as List<dynamic>? ?? [];
@@ -210,19 +211,19 @@ class ProductService {
         };
       } else {
         return {
-          'success': false,
-          'message': body['message'] ?? 'Failed to load products',
+          ...body,
           'products': <ProductModel>[],
           'stats': InventoryStats(),
         };
       }
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-        'products': <ProductModel>[],
-        'stats': InventoryStats(),
-      };
+      return ApiErrorHelper.fromException(
+        e,
+        extra: {
+          'products': <ProductModel>[],
+          'stats': InventoryStats(),
+        },
+      );
     }
   }
 
@@ -300,12 +301,7 @@ class ProductService {
       );
     } catch (e) {
       debugPrint('Product sync status check error: $e');
-      final isOffline = e.toString().toLowerCase().contains('socketexception') ||
-          e.toString().toLowerCase().contains('failed host lookup') ||
-          e.toString().toLowerCase().contains('connection refused') ||
-          e.toString().toLowerCase().contains('network is unreachable') ||
-          e.toString().toLowerCase().contains('timeout') ||
-          e.toString().toLowerCase().contains('clientexception');
+      final isOffline = ApiErrorHelper.isOfflineException(e);
       return ProductSyncStatus.notRequired(
         reachable: false,
         failureReason: isOffline ? 'offline' : 'server_error',
@@ -407,7 +403,12 @@ class ProductService {
         categories: categories,
       );
     } catch (e) {
-      return ProductSyncDelta.failed('Error connecting to server: $e');
+      final isOffline = ApiErrorHelper.isOfflineException(e);
+      return ProductSyncDelta.failed(
+        isOffline
+            ? ApiErrorHelper.internetUnavailableMessage
+            : ApiErrorHelper.somethingWentWrongMessage,
+      );
     }
   }
 
@@ -476,7 +477,7 @@ class ProductService {
       final response = await client
           .get(uri, headers: await _buildHeaders(businessId: effectiveBizId))
           .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
 
       if (body['success'] == true) {
         final rawList = body['products'] as List<dynamic>? ?? [];
@@ -496,19 +497,19 @@ class ProductService {
         };
       } else {
         return {
-          'success': false,
-          'message': body['message'] ?? 'Failed to load category products',
+          ...body,
           'products': <ProductModel>[],
           'stats': InventoryStats(),
         };
       }
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-        'products': <ProductModel>[],
-        'stats': InventoryStats(),
-      };
+      return ApiErrorHelper.fromException(
+        e,
+        extra: {
+          'products': <ProductModel>[],
+          'stats': InventoryStats(),
+        },
+      );
     }
   }
 
@@ -528,11 +529,25 @@ class ProductService {
     String? businessId,
     List<Map<String, dynamic>>? modifiers,
     List<int>? comboItemIds,
+    String? servingStartDate,
+    String? servingEndDate,
+    String? servingStartTime,
+    String? servingEndTime,
+    String? servingDays,
+    int? servingSequence,
+    bool includeServingSchedule = false,
   }) async {
     try {
       final tid = TerminalService.instance.current?.id;
       final effectiveBizId = await _resolveBusinessId(businessId);
       final uri = Uri.parse('${AppConstants.baseUrl}/api/products');
+      final hasScheduleField = includeServingSchedule ||
+          servingStartDate != null ||
+          servingEndDate != null ||
+          servingStartTime != null ||
+          servingEndTime != null ||
+          servingDays != null ||
+          servingSequence != null;
       final response = await client
           .post(
             uri,
@@ -553,17 +568,21 @@ class ProductService {
               if (tid != null && tid > 0) 'terminal_id': tid,
               'modifiers': ?modifiers,
               'combo_item_ids': ?comboItemIds,
+              if (hasScheduleField) ...{
+                'serving_start_date': servingStartDate,
+                'serving_end_date': servingEndDate,
+                'serving_start_time': servingStartTime,
+                'serving_end_time': servingEndTime,
+                'serving_days': servingDays,
+                'serving_sequence': servingSequence,
+              },
             }),
           )
           .timeout(const Duration(seconds: 15));
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -584,11 +603,25 @@ class ProductService {
     String? businessId,
     List<Map<String, dynamic>>? modifiers,
     List<int>? comboItemIds,
+    String? servingStartDate,
+    String? servingEndDate,
+    String? servingStartTime,
+    String? servingEndTime,
+    String? servingDays,
+    int? servingSequence,
+    bool includeServingSchedule = false,
   }) async {
     try {
       final tid = TerminalService.instance.current?.id;
       final effectiveBizId = await _resolveBusinessId(businessId);
       final uri = Uri.parse('${AppConstants.baseUrl}/api/products/$id');
+      final hasScheduleField = includeServingSchedule ||
+          servingStartDate != null ||
+          servingEndDate != null ||
+          servingStartTime != null ||
+          servingEndTime != null ||
+          servingDays != null ||
+          servingSequence != null;
       final response = await client
           .put(
             uri,
@@ -609,17 +642,21 @@ class ProductService {
               if (tid != null && tid > 0) 'terminal_id': tid,
               'modifiers': ?modifiers,
               'combo_item_ids': ?comboItemIds,
+              if (hasScheduleField) ...{
+                'serving_start_date': servingStartDate,
+                'serving_end_date': servingEndDate,
+                'serving_start_time': servingStartTime,
+                'serving_end_time': servingEndTime,
+                'serving_days': servingDays,
+                'serving_sequence': servingSequence,
+              },
             }),
           )
           .timeout(const Duration(seconds: 15));
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -651,12 +688,9 @@ class ProductService {
           )
           .timeout(const Duration(seconds: 15));
 
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Could not reach the server to update availability.',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -689,12 +723,9 @@ class ProductService {
           )
           .timeout(const Duration(seconds: 15));
 
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Could not reach the server to adjust stock: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -710,13 +741,9 @@ class ProductService {
       final response = await client
           .delete(uri, headers: await _buildHeaders(terminalId: tid, businessId: effectiveBizId))
           .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 }

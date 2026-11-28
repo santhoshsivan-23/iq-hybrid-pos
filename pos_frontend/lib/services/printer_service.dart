@@ -121,6 +121,37 @@ class PrinterService {
     return _cachedPrinterGroups;
   }
 
+  List<PrinterGroupModel> _hydrateGroupsList(
+    PrinterSettings printer,
+    Map<int, PrinterGroupModel> groupMap,
+  ) {
+    final existing = printer.effectivePrinterGroups;
+    if (existing.isEmpty) return const [];
+    final out = <PrinterGroupModel>[];
+    final seen = <int>{};
+    for (final g in existing) {
+      if (g.id <= 0 || !seen.add(g.id)) continue;
+      out.add(groupMap[g.id] ?? g);
+    }
+    return out;
+  }
+
+  bool _groupsListsEqual(List<PrinterGroupModel> a, List<PrinterGroupModel> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].id != b[i].id ||
+          a[i].name != b[i].name ||
+          a[i].assignmentType != b[i].assignmentType ||
+          !listEquals(a[i].categoryIds, b[i].categoryIds) ||
+          !listEquals(a[i].productIds, b[i].productIds) ||
+          !listEquals(a[i].categoryNames, b[i].categoryNames) ||
+          !listEquals(a[i].productNames, b[i].productNames)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /// Keeps locally stored USB & LAN printers in SharedPreferences synchronized
   /// with any updated Printer Group definitions fetched from the Admin Panel.
   Future<void> _refreshLocalPrintersFromGroups(List<PrinterGroupModel> groups) async {
@@ -133,24 +164,12 @@ class PrinterService {
       var changed = false;
       for (var i = 0; i < printers.length; i++) {
         final p = printers[i];
-        if (p.printerGroupId == null) continue;
-        final g = groupMap[p.printerGroupId!];
-        if (g == null) continue;
-        final updated = p.copyWith(
-          printerGroupName: g.name,
-          assignmentType: g.assignmentType,
-          categoryIds: g.categoryIds,
-          productIds: g.productIds,
-          categoryNames: g.categoryNames,
-          productNames: g.productNames,
-        );
-        if (updated.printerGroupName != p.printerGroupName ||
-            updated.assignmentType != p.assignmentType ||
-            !listEquals(updated.categoryIds, p.categoryIds) ||
-            !listEquals(updated.productIds, p.productIds) ||
-            !listEquals(updated.categoryNames, p.categoryNames) ||
-            !listEquals(updated.productNames, p.productNames)) {
-          printers[i] = updated;
+        final current = p.effectivePrinterGroups;
+        if (current.isEmpty) continue;
+        final updatedGroups = _hydrateGroupsList(p, groupMap);
+        if (!_groupsListsEqual(current, updatedGroups) ||
+            (p.printerGroups.isEmpty && updatedGroups.isNotEmpty)) {
+          printers[i] = p.copyWith(printerGroups: updatedGroups);
           changed = true;
         }
       }
@@ -165,22 +184,14 @@ class PrinterService {
   /// Ensures a printer has the latest group routing rules before printing
   /// (works consistently for both USB and LAN printers).
   PrinterSettings _resolvePrinterWithGroup(PrinterSettings printer) {
-    if (printer.printerGroupId == null || _cachedPrinterGroups.isEmpty) {
+    final current = printer.effectivePrinterGroups;
+    if (current.isEmpty || _cachedPrinterGroups.isEmpty) {
       return printer;
     }
-    for (final g in _cachedPrinterGroups) {
-      if (g.id == printer.printerGroupId) {
-        return printer.copyWith(
-          printerGroupName: g.name,
-          assignmentType: g.assignmentType,
-          categoryIds: g.categoryIds,
-          productIds: g.productIds,
-          categoryNames: g.categoryNames,
-          productNames: g.productNames,
-        );
-      }
-    }
-    return printer;
+    final groupMap = <int, PrinterGroupModel>{
+      for (final g in _cachedPrinterGroups) g.id: g,
+    };
+    return printer.copyWith(printerGroups: _hydrateGroupsList(printer, groupMap));
   }
 
   // ── STORE LOGO FILE HELPERS ───────────────────────────────────
@@ -595,83 +606,19 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         if (id > maxId) maxId = id;
       }
 
-      final printerGroupId = map['printer_group_id'] != null
-          ? AppConstants.parseInt(map['printer_group_id'])
-          : null;
-      final printerGroupName = map['printer_group_name'] as String?;
-      final assignmentType = map['assignment_type'] as String?;
-      final catIds = <int>[];
-      if (map['category_ids'] is List) {
-        for (final item in (map['category_ids'] as List)) {
-          catIds.add(AppConstants.parseInt(item));
-        }
-      }
-      final prodIds = <int>[];
-      if (map['product_ids'] is List) {
-        for (final item in (map['product_ids'] as List)) {
-          prodIds.add(AppConstants.parseInt(item));
-        }
-      }
-
-      final catNames = <String>[];
-      if (map['category_names'] is List) {
-        for (final item in (map['category_names'] as List)) {
-          final s = item.toString().trim();
-          if (s.isNotEmpty) catNames.add(s);
-        }
-      }
-      final prodNames = <String>[];
-      if (map['product_names'] is List) {
-        for (final item in (map['product_names'] as List)) {
-          final s = item.toString().trim();
-          if (s.isNotEmpty) prodNames.add(s);
-        }
-      }
-
-      newLanPrinters.add(_resolvePrinterWithGroup(PrinterSettings(
-        id: id,
-        businessName: map['business_name'] as String? ?? '',
-        printerName: (map['printer_name'] as String? ?? '').trim(),
-        connectionType: 'lan',
-        ipAddress: (map['ip_address'] as String? ?? '').trim(),
-        port: map['port'] != null ? AppConstants.parseInt(map['port']) : 9100,
-        paperSize: map['paper_size'] as String? ?? 'mm80',
-        storeLogoPath: map['store_logo_path'] as String?,
-        addrLine1: map['addr_line1'] as String?,
-        addrLine2: map['addr_line2'] as String?,
-        addrLine3: map['addr_line3'] as String?,
-        addrLine4: map['addr_line4'] as String?,
-        phoneNumber: map['phone_number'] as String?,
-        isDefault: map['is_default'] == 1 ||
-            map['is_default'] == true ||
-            map['is_default'] == '1',
-        isEnabled: map['is_enabled'] == null
-            ? true
-            : (map['is_enabled'] == 1 ||
-                map['is_enabled'] == true ||
-                map['is_enabled'] == '1'),
-        orderReceiptEnabled: map['order_receipt_enabled'] == null
-            ? true
-            : (map['order_receipt_enabled'] == 1 ||
-                map['order_receipt_enabled'] == true ||
-                map['order_receipt_enabled'] == '1'),
-        kitchenReceiptEnabled: map['kitchen_receipt_enabled'] == null
-            ? true
-            : (map['kitchen_receipt_enabled'] == 1 ||
-                map['kitchen_receipt_enabled'] == true ||
-                map['kitchen_receipt_enabled'] == '1'),
-        printReports: (await PrinterSqlite.instance.getLanPrintReports(id)) == 1 ||
+      final parsed = PrinterSettings.fromJson({
+        ...map,
+        'id': id,
+        'printer_name': (map['printer_name'] as String? ?? '').trim(),
+        'connection_type': 'lan',
+        'ip_address': (map['ip_address'] as String? ?? '').trim(),
+        'port': map['port'] != null ? AppConstants.parseInt(map['port']) : 9100,
+        'print_reports': (await PrinterSqlite.instance.getLanPrintReports(id)) == 1 ||
             (map['print_reports'] == 1 ||
                 map['print_reports'] == true ||
                 map['print_reports'] == '1'),
-        printerGroupId: printerGroupId != null && printerGroupId > 0 ? printerGroupId : null,
-        printerGroupName: printerGroupName,
-        assignmentType: assignmentType,
-        categoryIds: catIds,
-        productIds: prodIds,
-        categoryNames: catNames,
-        productNames: prodNames,
-      )));
+      });
+      newLanPrinters.add(_resolvePrinterWithGroup(parsed));
     }
 
     final combined = [...usbPrinters, ...newLanPrinters];
@@ -779,6 +726,42 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     return byName.first;
   }
 
+  List<PrinterGroupModel> _normalizeAssignedGroups({
+    List<PrinterGroupModel>? printerGroups,
+    int? printerGroupId,
+    String? printerGroupName,
+    String? assignmentType,
+    List<int>? categoryIds,
+    List<int>? productIds,
+    List<String>? categoryNames,
+    List<String>? productNames,
+  }) {
+    if (printerGroups != null) {
+      final seen = <int>{};
+      final unique = <PrinterGroupModel>[];
+      for (final g in printerGroups) {
+        if (g.id > 0 && seen.add(g.id)) {
+          unique.add(g);
+        }
+      }
+      return unique;
+    }
+    if (printerGroupId != null && printerGroupId > 0) {
+      return [
+        PrinterGroupModel(
+          id: printerGroupId,
+          name: printerGroupName ?? '',
+          assignmentType: assignmentType ?? 'Category',
+          categoryIds: categoryIds ?? const [],
+          productIds: productIds ?? const [],
+          categoryNames: categoryNames ?? const [],
+          productNames: productNames ?? const [],
+        ),
+      ];
+    }
+    return const [];
+  }
+
   /// `printers:create`
   Future<PrintResult> create({
     String? businessName,
@@ -795,6 +778,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     String? addrLine4,
     String? phoneNumber,
     bool? printReports,
+    List<PrinterGroupModel>? printerGroups,
     int? printerGroupId,
     String? printerGroupName,
     String? assignmentType,
@@ -819,6 +803,18 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     try {
       // Bring the logo into the app data dir and store only the filename.
       final logoFilename = await _resolveLogoForSave(storeLogo);
+      final assignedGroups = _normalizeAssignedGroups(
+        printerGroups: printerGroups,
+        printerGroupId: printerGroupId,
+        printerGroupName: printerGroupName,
+        assignmentType: assignmentType,
+        categoryIds: categoryIds,
+        productIds: productIds,
+        categoryNames: categoryNames,
+        productNames: productNames,
+      );
+      final primaryGroup =
+          assignedGroups.isNotEmpty ? assignedGroups.first : null;
 
       final newPrinter = PrinterSettings(
         id: await _nextId(),
@@ -838,13 +834,14 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         isDefault: false,
         isEnabled: true,
         printReports: printReports ?? false,
-        printerGroupId: printerGroupId,
-        printerGroupName: printerGroupName,
-        assignmentType: assignmentType,
-        categoryIds: categoryIds ?? const [],
-        productIds: productIds ?? const [],
-        categoryNames: categoryNames ?? const [],
-        productNames: productNames ?? const [],
+        printerGroups: assignedGroups,
+        printerGroupId: primaryGroup?.id,
+        printerGroupName: primaryGroup?.name,
+        assignmentType: primaryGroup?.assignmentType,
+        categoryIds: primaryGroup?.categoryIds ?? const [],
+        productIds: primaryGroup?.productIds ?? const [],
+        categoryNames: primaryGroup?.categoryNames ?? const [],
+        productNames: primaryGroup?.productNames ?? const [],
       );
       final printers = await _readAll();
       printers.add(newPrinter);
@@ -875,6 +872,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     String? addrLine4,
     String? phoneNumber,
     bool? printReports,
+    List<PrinterGroupModel>? printerGroups,
     int? printerGroupId,
     String? printerGroupName,
     String? assignmentType,
@@ -913,6 +911,19 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       return const PrintResult(success: false, error: 'Printer not found.');
     }
 
+    final assignedGroups = _normalizeAssignedGroups(
+      printerGroups: printerGroups,
+      printerGroupId: printerGroupId,
+      printerGroupName: printerGroupName,
+      assignmentType: assignmentType,
+      categoryIds: categoryIds,
+      productIds: productIds,
+      categoryNames: categoryNames,
+      productNames: productNames,
+    );
+    final primaryGroup =
+        assignedGroups.isNotEmpty ? assignedGroups.first : null;
+
     // Rebuilt rather than copied: every nullable column must be able to go
     // back to null (switching LAN → USB, removing a logo, clearing an
     // address line), which `copyWith`'s null-coalescing cannot express.
@@ -938,17 +949,41 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       orderReceiptEnabled: printers[idx].orderReceiptEnabled,
       kitchenReceiptEnabled: printers[idx].kitchenReceiptEnabled,
       printReports: printReports ?? printers[idx].printReports,
-      printerGroupId: printerGroupId,
-      printerGroupName: printerGroupName,
-      assignmentType: assignmentType,
-      categoryIds: categoryIds ?? const [],
-      productIds: productIds ?? const [],
-      categoryNames: categoryNames ?? const [],
-      productNames: productNames ?? const [],
+      printerGroups: assignedGroups,
+      printerGroupId: primaryGroup?.id,
+      printerGroupName: primaryGroup?.name,
+      assignmentType: primaryGroup?.assignmentType,
+      categoryIds: primaryGroup?.categoryIds ?? const [],
+      productIds: primaryGroup?.productIds ?? const [],
+      categoryNames: primaryGroup?.categoryNames ?? const [],
+      productNames: primaryGroup?.productNames ?? const [],
     );
     printers[idx] = updatedPrinter;
     await _writeAll(printers);
     if (connectionType == 'lan') {
+      _updateLanPrinterOnServer(updatedPrinter);
+    }
+    return const PrintResult(success: true);
+  }
+
+  /// Updates only the assigned Printer Group(s) on an existing printer.
+  Future<PrintResult> updatePrinterGroups(
+    int id,
+    List<PrinterGroupModel> groups,
+  ) async {
+    final printers = await _readAll();
+    final idx = printers.indexWhere((p) => p.id == id);
+    if (idx < 0) {
+      return const PrintResult(success: false, error: 'Printer not found.');
+    }
+
+    final normalized = _normalizeAssignedGroups(printerGroups: groups);
+    final updatedPrinter = normalized.isEmpty
+        ? printers[idx].copyWith(clearPrinterGroup: true)
+        : printers[idx].copyWith(printerGroups: normalized);
+    printers[idx] = updatedPrinter;
+    await _writeAll(printers);
+    if (updatedPrinter.connectionType == 'lan') {
       _updateLanPrinterOnServer(updatedPrinter);
     }
     return const PrintResult(success: true);
@@ -1314,15 +1349,44 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     );
   }
 
-  /// Filters receipt items for a specific printer based on its assigned Printer Group.
+  /// Filters [items] against a single [PrinterGroupModel] rule.
+  List<ReceiptItem> filterItemsForPrinterGroup(
+    PrinterGroupModel group,
+    List<ReceiptItem> items,
+  ) {
+    if (items.isEmpty || !group.hasItemFilter) {
+      return items;
+    }
+
+    final type = group.assignmentType.trim().toLowerCase();
+    if (type == 'category') {
+      if (group.categoryIds.isEmpty) return items;
+      final allowed = group.categoryIds.toSet();
+      return items.where((item) {
+        final catId = item.categoryId ??
+            (item.productId != null
+                ? ProductCatalog.instance.productById(item.productId!)?.categoryId
+                : null);
+        return catId != null && allowed.contains(catId);
+      }).toList();
+    } else if (type == 'product') {
+      if (group.productIds.isEmpty) return items;
+      final allowed = group.productIds.toSet();
+      return items.where((item) {
+        return item.productId != null && allowed.contains(item.productId!);
+      }).toList();
+    }
+
+    return items;
+  }
+
+  /// Filters receipt items for a specific printer based on its assigned Printer Group(s).
   ///
   /// Printer Group filtering applies ONLY to Kitchen Receipts
   /// (`role == ReceiptRole.kitchenReceipt`). Order Receipts always ignore
   /// Printer Group configurations and print all products in the order.
   ///
-  /// If no Printer Group is assigned (or assignmentType is empty), all items are returned.
-  /// If Category-based, only items matching categoryIds are returned.
-  /// If Product-based, only items matching productIds are returned.
+  /// If no Printer Group is assigned (or none filters items), all items are returned.
   List<ReceiptItem> filterItemsForPrinter(
     PrinterSettings printer,
     List<ReceiptItem> items, {
@@ -1332,26 +1396,47 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       return items;
     }
 
-    final type = printer.assignmentType?.trim().toLowerCase();
-    if (type == 'category') {
-      if (printer.categoryIds.isEmpty) return items;
-      final allowed = printer.categoryIds.toSet();
-      return items.where((item) {
-        final catId = item.categoryId ??
-            (item.productId != null
-                ? ProductCatalog.instance.productById(item.productId!)?.categoryId
-                : null);
-        return catId != null && allowed.contains(catId);
-      }).toList();
-    } else if (type == 'product') {
-      if (printer.productIds.isEmpty) return items;
-      final allowed = printer.productIds.toSet();
-      return items.where((item) {
-        return item.productId != null && allowed.contains(item.productId!);
-      }).toList();
+    final groups = printer.effectivePrinterGroups;
+    if (groups.isEmpty) return items;
+    if (groups.length == 1) {
+      return filterItemsForPrinterGroup(groups.first, items);
     }
 
-    return items;
+    final matched = <ReceiptItem>{};
+    for (final g in groups) {
+      if (!g.hasItemFilter) return items;
+      matched.addAll(filterItemsForPrinterGroup(g, items));
+    }
+    return items.where(matched.contains).toList();
+  }
+
+  ReceiptData _buildPrinterPayload(
+    PrinterSettings printer,
+    ReceiptData base, {
+    required Uint8List? logoBytes,
+    required List<ReceiptItem> items,
+    required List<ReceiptItem> voidedItems,
+    String? printerGroupName,
+  }) {
+    // Built explicitly (not via copyWith) because the printer's own
+    // branding must replace these fields even when it defines none — the
+    // same unconditional override the JS spread performs.
+    return ReceiptData(
+      businessName: base.businessName,
+      logoBytes: logoBytes,
+      addrLine1: printer.addrLine1,
+      addrLine2: printer.addrLine2,
+      addrLine3: printer.addrLine3,
+      addrLine4: printer.addrLine4,
+      phoneNumber: printer.phoneNumber,
+      order: base.order,
+      items: items,
+      paperSize: base.paperSize,
+      document: base.document,
+      voidedItems: voidedItems,
+      kitchenAmendment: base.kitchenAmendment,
+      printerGroupName: printerGroupName,
+    );
   }
 
   /// A VOID ticket, to every printer set to take Kitchen Receipts and Order Receipts.
@@ -1397,7 +1482,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       try {
         // Printer Group filtering applies only to Kitchen Receipts. Printers
         // enabled for Order Receipts print all items; kitchen-only printers
-        // filter voided items to their assigned Printer Group.
+        // filter voided items to their assigned Printer Group(s).
         final applyGroupFilter =
             printer.kitchenReceiptEnabled && !printer.orderReceiptEnabled;
         final filteredItems = applyGroupFilter
@@ -1425,18 +1510,11 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         }
 
         final logoBytes = await readLogoBytes(printer.storeLogoPath);
-        final printerPayload = ReceiptData(
-          businessName: payload.businessName,
+        final printerPayload = _buildPrinterPayload(
+          printer,
+          payload,
           logoBytes: logoBytes,
-          addrLine1: printer.addrLine1,
-          addrLine2: printer.addrLine2,
-          addrLine3: printer.addrLine3,
-          addrLine4: printer.addrLine4,
-          phoneNumber: printer.phoneNumber,
-          order: payload.order,
           items: filteredItems,
-          paperSize: printer.paperSize,
-          document: PrintDocument.voidTicket,
           voidedItems: filteredVoided,
         );
         await sendReceiptToPrinter(printer, printerPayload);
@@ -1500,47 +1578,73 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       final printer =
           applyPrinterGroup ? _resolvePrinterWithGroup(rawPrinter) : rawPrinter;
       try {
-        // Printer Group configuration applies ONLY to Kitchen Receipts.
-        // Order Receipts ignore Printer Group filtering and always print every
-        // product in the order across both USB and LAN printers.
-        final filteredItems = applyPrinterGroup
-            ? filterItemsForPrinter(printer, receiptData.items, role: role)
-            : receiptData.items;
-        final filteredVoided = applyPrinterGroup
-            ? filterItemsForPrinter(printer, receiptData.voidedItems, role: role)
-            : receiptData.voidedItems;
+        final logoBytes = await readLogoBytes(printer.storeLogoPath);
 
-        // If this is a Kitchen Receipt and the printer has a Printer Group
-        // configured with no matching items, skip to avoid printing empty tickets.
-        if (applyPrinterGroup &&
-            printer.hasItemFilter &&
-            filteredItems.isEmpty &&
-            filteredVoided.isEmpty) {
+        if (!applyPrinterGroup) {
+          // Order Receipts ignore Printer Group filtering and always print
+          // every product in the order across both USB and LAN printers.
+          final payload = _buildPrinterPayload(
+            printer,
+            receiptData,
+            logoBytes: logoBytes,
+            items: receiptData.items,
+            voidedItems: receiptData.voidedItems,
+          );
+          await sendReceiptToPrinter(printer, payload);
+          if (!printed.contains(printer.printerName)) {
+            printed.add(printer.printerName);
+          }
           continue;
         }
 
-        // Built explicitly (not via copyWith) because the printer's own
-        // branding must replace these fields even when it defines none — the
-        // same unconditional override the JS spread performs. Rebuilt per
-        // printer, so each machine stamps its own logo and address.
-        final logoBytes = await readLogoBytes(printer.storeLogoPath);
-        final payload = ReceiptData(
-          businessName: receiptData.businessName,
-          logoBytes: logoBytes,
-          addrLine1: printer.addrLine1,
-          addrLine2: printer.addrLine2,
-          addrLine3: printer.addrLine3,
-          addrLine4: printer.addrLine4,
-          phoneNumber: printer.phoneNumber,
-          order: receiptData.order,
-          items: filteredItems,
-          paperSize: receiptData.paperSize,
-          document: receiptData.document,
-          voidedItems: filteredVoided,
-          kitchenAmendment: receiptData.kitchenAmendment,
-        );
-        await sendReceiptToPrinter(printer, payload);
-        printed.add(printer.printerName);
+        final assignedGroups = printer.effectivePrinterGroups;
+        if (assignedGroups.isEmpty) {
+          // Default (no Printer Group): print all items without group header.
+          final payload = _buildPrinterPayload(
+            printer,
+            receiptData,
+            logoBytes: logoBytes,
+            items: receiptData.items,
+            voidedItems: receiptData.voidedItems,
+          );
+          await sendReceiptToPrinter(printer, payload);
+          if (!printed.contains(printer.printerName)) {
+            printed.add(printer.printerName);
+          }
+          continue;
+        }
+
+        // Single or multiple Printer Groups assigned: print a dedicated
+        // Kitchen Receipt for each group that has matching items (or all items
+        // when the group is unscoped), displaying the Printer Group name at
+        // the top of each ticket.
+        for (final group in assignedGroups) {
+          final filteredItems =
+              filterItemsForPrinterGroup(group, receiptData.items);
+          final filteredVoided =
+              filterItemsForPrinterGroup(group, receiptData.voidedItems);
+
+          if (group.hasItemFilter &&
+              filteredItems.isEmpty &&
+              filteredVoided.isEmpty) {
+            continue;
+          }
+
+          final groupHeader =
+              group.name.trim().isNotEmpty ? group.name.trim() : null;
+          final payload = _buildPrinterPayload(
+            printer,
+            receiptData,
+            logoBytes: logoBytes,
+            items: filteredItems,
+            voidedItems: filteredVoided,
+            printerGroupName: groupHeader,
+          );
+          await sendReceiptToPrinter(printer, payload);
+          if (!printed.contains(printer.printerName)) {
+            printed.add(printer.printerName);
+          }
+        }
       } catch (err) {
         failures.add('${printer.printerName}: ${_message(err)}');
       }

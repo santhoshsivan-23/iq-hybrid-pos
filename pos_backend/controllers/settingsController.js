@@ -19,6 +19,17 @@ const {
   getBusinessPointsConfig,
   saveBusinessPointsConfig,
 } = require('../utils/pointsHelper');
+const {
+  REGISTER_WITH_PASSWORD_KEY,
+  PHONE_ONLY_KEY,
+  ENABLE_DELIVERY_MODULE_KEY,
+  CUSTOMER_SETTING_DEFAULTS,
+  parseBooleanSetting,
+  formatBooleanSetting,
+  isCustomerBooleanSettingKey,
+  applyCustomerSettingsDefaults,
+} = require('../utils/customerSettingsHelper');
+const { disconnectTableSockets } = require('../socket');
 
 // GET /api/settings
 async function getSettings(req, res) {
@@ -41,6 +52,8 @@ async function getSettings(req, res) {
       }
     });
     settingsObj[QR_ORDER_TYPE_KEY] = String(qrOrderType);
+
+    const customerCfg = applyCustomerSettingsDefaults(settingsObj);
 
     const [bizTaxCfg, taxes, taxGroups, pointsCfg] = await Promise.all([
       getBusinessTaxConfig(db, businessId),
@@ -67,6 +80,11 @@ async function getSettings(req, res) {
       points_min_order_amount: pointsCfg.points_min_order_amount,
       points_redeem_amount: pointsCfg.points_redeem_amount,
       points_conversion_base: pointsCfg.points_conversion_base,
+      register_with_password: customerCfg.register_with_password,
+      phone_only: customerCfg.phone_only,
+      enable_delivery_module: customerCfg.enable_delivery_module,
+      customer_credits_enabled: customerCfg.customer_credits_enabled,
+      customer_points_enabled: customerCfg.customer_points_enabled,
       settings: settingsObj,
     });
   } catch (error) {
@@ -76,6 +94,36 @@ async function getSettings(req, res) {
       message: 'Internal server error.',
     });
   }
+}
+
+async function upsertSettingRow(businessId, settingKey, settingValue) {
+  await db.execute(
+    `INSERT INTO settings (setting_key, setting_value, business_id) 
+     VALUES (?, ?, ?) 
+     ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+    [settingKey, settingValue, businessId]
+  );
+}
+
+async function saveStandardSetting(businessId, keyStr, rawVal) {
+  const defaultBool = CUSTOMER_SETTING_DEFAULTS[keyStr] ?? false;
+  const valStr = isCustomerBooleanSettingKey(keyStr)
+    ? formatBooleanSetting(rawVal, keyStr === PHONE_ONLY_KEY ? true : defaultBool)
+    : String(rawVal !== undefined && rawVal !== null ? rawVal : '').trim();
+
+  await upsertSettingRow(businessId, keyStr, valStr);
+
+  if (keyStr === REGISTER_WITH_PASSWORD_KEY) {
+    const isPass = parseBooleanSetting(valStr, false);
+    await upsertSettingRow(businessId, PHONE_ONLY_KEY, isPass ? 'false' : 'true');
+  } else if (keyStr === PHONE_ONLY_KEY) {
+    const isPhoneOnly = parseBooleanSetting(valStr, true);
+    await upsertSettingRow(businessId, REGISTER_WITH_PASSWORD_KEY, isPhoneOnly ? 'false' : 'true');
+  } else if (keyStr === ENABLE_DELIVERY_MODULE_KEY && !parseBooleanSetting(valStr, false)) {
+    disconnectTableSockets(businessId);
+  }
+
+  return valStr;
 }
 
 // POST /api/settings
@@ -159,14 +207,21 @@ async function updateSetting(req, res) {
         } else if (keyTrimmed === ACTIVE_TAX_GROUP_KEY) {
           await setBusinessActiveTaxGroup(db, businessId, mergedSettings[keyTrimmed]);
         } else {
-          const rawVal = mergedSettings[keyTrimmed];
-          const valStr = String(rawVal !== undefined && rawVal !== null ? rawVal : '').trim();
-          await db.execute(
-            `INSERT INTO settings (setting_key, setting_value, business_id) 
-             VALUES (?, ?, ?) 
-             ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-            [keyTrimmed, valStr, businessId]
-          );
+          // If both register_with_password and phone_only are in the batch, skip phone_only
+          // here so register_with_password stays authoritative and syncs phone_only deterministically.
+          if (
+            keyTrimmed === PHONE_ONLY_KEY &&
+            otherKeys.includes(REGISTER_WITH_PASSWORD_KEY)
+          ) {
+            continue;
+          }
+          const savedVal = await saveStandardSetting(businessId, keyTrimmed, mergedSettings[keyTrimmed]);
+          mergedSettings[keyTrimmed] = savedVal;
+          if (keyTrimmed === REGISTER_WITH_PASSWORD_KEY) {
+            mergedSettings[PHONE_ONLY_KEY] = parseBooleanSetting(savedVal, false) ? 'false' : 'true';
+          } else if (keyTrimmed === PHONE_ONLY_KEY) {
+            mergedSettings[REGISTER_WITH_PASSWORD_KEY] = parseBooleanSetting(savedVal, true) ? 'false' : 'true';
+          }
         }
       }
 
@@ -241,19 +296,14 @@ async function updateSetting(req, res) {
       });
     }
 
-    await db.execute(
-      `INSERT INTO settings (setting_key, setting_value, business_id) 
-       VALUES (?, ?, ?) 
-       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-      [keyStr, valStr, businessId]
-    );
+    const savedVal = await saveStandardSetting(businessId, keyStr, setting_value);
 
     return res.status(200).json({
       success: true,
       business_id: businessId,
       message: 'Setting saved successfully.',
       key: keyStr,
-      value: valStr,
+      value: savedVal,
     });
   } catch (error) {
     if (error.statusCode === 400) {
@@ -341,6 +391,8 @@ async function syncSettings(req, res) {
     settingsObj[POINTS_MIN_ORDER_AMOUNT_KEY] = pointsCfg.points_min_order_amount.toFixed(2);
     settingsObj[POINTS_REDEEM_AMOUNT_KEY] = pointsCfg.points_redeem_amount.toFixed(2);
 
+    const customerCfg = applyCustomerSettingsDefaults(settingsObj);
+
     const roundOffEnabled = settingsObj.round_off_enabled === 'true' || settingsObj.round_off_enabled === '1';
     const roundOffType = settingsObj.round_off_type || 'Round Up';
     const roundOffValue = settingsObj.round_off_value || '0.05';
@@ -380,6 +432,11 @@ async function syncSettings(req, res) {
       points_min_order_amount: pointsCfg.points_min_order_amount,
       points_redeem_amount: pointsCfg.points_redeem_amount,
       points_conversion_base: pointsCfg.points_conversion_base,
+      register_with_password: customerCfg.register_with_password,
+      phone_only: customerCfg.phone_only,
+      enable_delivery_module: customerCfg.enable_delivery_module,
+      customer_credits_enabled: customerCfg.customer_credits_enabled,
+      customer_points_enabled: customerCfg.customer_points_enabled,
       floors,
       tables: formattedTables,
       payment_methods: paymentMethods,

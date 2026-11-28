@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../models/category_model.dart';
+import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
 
 class CategoryService {
@@ -33,7 +34,7 @@ class CategoryService {
 
       final headers = await AuthService.instance.getAuthHeaders();
       final response = await client.get(uri, headers: headers).timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
 
       if (body['success'] == true) {
         final rawList = body['categories'] as List<dynamic>? ?? [];
@@ -47,17 +48,15 @@ class CategoryService {
         };
       } else {
         return {
-          'success': false,
-          'message': body['message'] ?? 'Failed to load categories',
+          ...body,
           'categories': <CategoryModel>[],
         };
       }
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-        'categories': <CategoryModel>[],
-      };
+      return ApiErrorHelper.fromException(
+        e,
+        extra: {'categories': <CategoryModel>[]},
+      );
     }
   }
 
@@ -84,13 +83,9 @@ class CategoryService {
           )
           .timeout(const Duration(seconds: 15));
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -118,13 +113,9 @@ class CategoryService {
           )
           .timeout(const Duration(seconds: 15));
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -136,13 +127,9 @@ class CategoryService {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/categories/$id$bizParam');
       final headers = await AuthService.instance.getAuthHeaders();
       final response = await client.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 }

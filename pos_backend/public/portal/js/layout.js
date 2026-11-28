@@ -28,6 +28,7 @@
     { key: 'analytics', label: 'Analytics Dashboard', href: 'analytics.html', icon: '📈' },
     { key: 'business-details', label: 'Business Details', href: 'business-details.html', icon: '🏢' },
     { key: 'business-settings', label: 'Business Settings', href: 'business-settings.html', icon: '⚙️' },
+    { key: 'customer-settings', label: 'Customer Settings', href: 'customer-settings.html', isSubItem: true, icon: '👥' },
     { key: 'tables', label: 'Tables & QR Codes', href: 'tables.html', icon: '🪑' },
     {
       key: 'smart-ordering',

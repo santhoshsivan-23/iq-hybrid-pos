@@ -62,6 +62,50 @@
     { value: 'true', label: 'Enabled (Track Stock Quantity)' },
   ];
 
+  var WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+  var WEEKDAY_ALIASES = {
+    mon: 'Mon', monday: 'Mon', '1': 'Mon',
+    tue: 'Tue', tues: 'Tue', tuesday: 'Tue', '2': 'Tue',
+    wed: 'Wed', weds: 'Wed', wednesday: 'Wed', '3': 'Wed',
+    thu: 'Thu', thur: 'Thu', thurs: 'Thu', thursday: 'Thu', '4': 'Thu',
+    fri: 'Fri', friday: 'Fri', '5': 'Fri',
+    sat: 'Sat', saturday: 'Sat', '6': 'Sat',
+    sun: 'Sun', sunday: 'Sun', '7': 'Sun', '0': 'Sun',
+  };
+
+  function normalizeDaysList(raw) {
+    if (!raw) return [];
+    var tokens = Array.isArray(raw) ? raw : String(raw).split(/[,;|]+/);
+    var seen = {};
+    tokens.forEach(function (t) {
+      var mapped = WEEKDAY_ALIASES[String(t || '').trim().toLowerCase()];
+      if (mapped) seen[mapped] = true;
+    });
+    return WEEKDAYS.filter(function (d) { return seen[d]; });
+  }
+
+  function normalizeDaysCsv(raw) {
+    var list = normalizeDaysList(raw);
+    return list.length ? list.join(',') : null;
+  }
+
+  function toYmdValue(raw) {
+    if (!raw) return '';
+    var s = String(raw).trim();
+    var m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+    return m ? m[1] : '';
+  }
+
+  function toTimeInputValue(raw) {
+    if (!raw) return '';
+    var s = String(raw).trim();
+    var m = s.match(/^(\d{1,2}):(\d{2})/);
+    if (!m) return '';
+    var hh = m[1].length < 2 ? '0' + m[1] : m[1];
+    return hh + ':' + m[2];
+  }
+
   /**
    * Every column the product form writes, in the order it is presented.
    *
@@ -99,6 +143,12 @@
       product_type: productType || 'normal',
       modifiers: [],
       combo_item_ids: [],
+      serving_start_date: '',
+      serving_end_date: '',
+      serving_start_time: '',
+      serving_end_time: '',
+      serving_days: '',
+      serving_sequence: '',
       // Tracks how many image uploads are currently in flight for this draft.
       // The submit handler blocks until this reaches 0, preventing a race where
       // the user clicks Save before the upload XHR has come back.
@@ -139,6 +189,12 @@
     draft.combo_item_ids = (row.combo_items || []).map(function (c) {
       return c.id;
     });
+    draft.serving_start_date = toYmdValue(row.serving_start_date);
+    draft.serving_end_date = toYmdValue(row.serving_end_date);
+    draft.serving_start_time = toTimeInputValue(row.serving_start_time);
+    draft.serving_end_time = toTimeInputValue(row.serving_end_time);
+    draft.serving_days = normalizeDaysList(row.serving_days).join(',');
+    draft.serving_sequence = row.serving_sequence === null || row.serving_sequence === undefined ? '' : String(row.serving_sequence);
     return draft;
   }
 
@@ -267,6 +323,17 @@
       errors.push('Select at least one product for the combo.');
     }
 
+    var startDate = String(draft.serving_start_date || '').trim();
+    var endDate = String(draft.serving_end_date || '').trim();
+    if (startDate && endDate && startDate > endDate) {
+      errors.push('Serving end date cannot be earlier than serving start date.');
+    }
+
+    var seqText = String(draft.serving_sequence === null || draft.serving_sequence === undefined ? '' : draft.serving_sequence).trim();
+    if (seqText !== '' && (!/^-?\d+$/.test(seqText) || parseInt(seqText, 10) < 0)) {
+      errors.push('Serving sequence must be a whole number of zero or more.');
+    }
+
     return errors;
   }
 
@@ -296,6 +363,14 @@
       product_type: ['normal', 'modifier', 'combo'].indexOf(draft.product_type) >= 0
         ? draft.product_type
         : 'normal',
+      serving_start_date: String(draft.serving_start_date || '').trim() || null,
+      serving_end_date: String(draft.serving_end_date || '').trim() || null,
+      serving_start_time: String(draft.serving_start_time || '').trim() || null,
+      serving_end_time: String(draft.serving_end_time || '').trim() || null,
+      serving_days: normalizeDaysCsv(draft.serving_days),
+      serving_sequence: String(draft.serving_sequence === null || draft.serving_sequence === undefined ? '' : draft.serving_sequence).trim() === ''
+        ? null
+        : parseInt(draft.serving_sequence, 10),
     };
 
     if (body.product_type === 'modifier') {
@@ -388,6 +463,8 @@
     STOCK_STATUSES: STOCK_STATUSES,
     TRACK_STOCK_OPTIONS: TRACK_STOCK_OPTIONS,
     FIELDS: FIELDS,
+    WEEKDAYS: WEEKDAYS,
+    normalizeDaysList: normalizeDaysList,
     emptyProduct: emptyProduct,
     fromApi: fromApi,
     fieldControl: fieldControl,

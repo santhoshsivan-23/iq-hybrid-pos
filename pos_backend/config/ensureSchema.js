@@ -504,6 +504,19 @@ async function ensureCustomerSchema() {
       ON DUPLICATE KEY UPDATE setting_key = setting_key
     `);
 
+    // Customer Credits & Customer Points POS payment toggles — ON by default ('true')
+    await db.query(`
+      INSERT INTO settings (setting_key, setting_value) 
+      VALUES ('customer_credits_enabled', 'true') 
+      ON DUPLICATE KEY UPDATE setting_key = setting_key
+    `);
+
+    await db.query(`
+      INSERT INTO settings (setting_key, setting_value) 
+      VALUES ('customer_points_enabled', 'true') 
+      ON DUPLICATE KEY UPDATE setting_key = setting_key
+    `);
+
     // Create customers table
     if (!(await tableExists('customers'))) {
       await db.query(`
@@ -1507,6 +1520,7 @@ async function ensureStockManagementSchema() {
         'track_stock',
         'TINYINT(1) NOT NULL DEFAULT 0 AFTER stock'
       );
+      await ensureProductServingScheduleSchema();
       await ensureIndex('products', 'idx_products_stock_track', 'status, track_stock, stock');
       await ensureIndex('products', 'idx_products_updated_at', 'updated_at');
     }
@@ -1535,6 +1549,23 @@ async function ensureStockManagementSchema() {
     }
   } catch (error) {
     console.error('⚠️  ensureStockManagementSchema failed:', error.message);
+  }
+}
+
+/**
+ * Ensures the six nullable Serving Schedule columns exist on the products table.
+ */
+async function ensureProductServingScheduleSchema() {
+  try {
+    if (!(await tableExists('products'))) return;
+    await ensureColumn('products', 'serving_start_date', 'DATE NULL DEFAULT NULL');
+    await ensureColumn('products', 'serving_end_date', 'DATE NULL DEFAULT NULL');
+    await ensureColumn('products', 'serving_start_time', 'TIME NULL DEFAULT NULL');
+    await ensureColumn('products', 'serving_end_time', 'TIME NULL DEFAULT NULL');
+    await ensureColumn('products', 'serving_days', 'VARCHAR(64) NULL DEFAULT NULL');
+    await ensureColumn('products', 'serving_sequence', 'INT NULL DEFAULT NULL');
+  } catch (error) {
+    console.error('⚠️  ensureProductServingScheduleSchema failed:', error.message);
   }
 }
 
@@ -1604,6 +1635,7 @@ async function ensurePrintersSchema() {
           phone_number            VARCHAR(50) NULL,
           business_name           VARCHAR(255) NULL,
           printer_group_id        INT NULL,
+          printer_group_ids       JSON NULL,
           created_at              TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           updated_at              TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
           UNIQUE KEY uq_business_lan_ip_port (business_id, ip_address, port),
@@ -1631,6 +1663,7 @@ async function ensurePrintersSchema() {
       await ensureColumn('printers', 'phone_number', 'VARCHAR(50) NULL');
       await ensureColumn('printers', 'business_name', 'VARCHAR(255) NULL');
       await ensureColumn('printers', 'printer_group_id', 'INT NULL');
+      await ensureColumn('printers', 'printer_group_ids', 'JSON NULL');
       await ensureIndex('printers', 'idx_printers_business', 'business_id');
       try {
         const [idxRows] = await db.execute(
@@ -2441,6 +2474,7 @@ module.exports = {
   ensureQrOrderTypeSchema,
   ensureMultiTaxSchema,
   ensureCustomerPointsSchema,
+  ensureProductServingScheduleSchema,
 };
 
 

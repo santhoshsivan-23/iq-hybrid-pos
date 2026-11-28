@@ -148,6 +148,32 @@ class _PrintersScreenState extends State<PrintersScreen> {
     await _loadPrinters();
   }
 
+  Future<void> _handleEditPrinterGroups(PrinterSettings printer) async {
+    final selectedGroups = await showDialog<List<PrinterGroupModel>>(
+      context: context,
+      builder: (_) => _EditPrinterGroupsDialog(printer: printer),
+    );
+    if (selectedGroups == null || !mounted) return;
+
+    final res = await PrinterService.instance.updatePrinterGroups(
+      printer.id,
+      selectedGroups,
+    );
+    if (!mounted) return;
+    await _loadPrinters();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          res.success
+              ? 'Printer Groups updated for ${printer.printerName}.'
+              : (res.error ?? 'Failed to update Printer Groups.'),
+        ),
+        backgroundColor: res.success ? AppConstants.posGreen : AppConstants.posRed,
+      ),
+    );
+  }
+
   Future<void> _handleSyncPrinters() async {
     setState(() => _isSyncingPrinters = true);
     try {
@@ -737,13 +763,13 @@ class _PrintersScreenState extends State<PrintersScreen> {
                         if (printer.isDefault)
                           _chip('DEFAULT', const Color(0xFFECFDF5),
                               const Color(0xFF10B981)),
-                        if (printer.printerGroupName != null &&
-                            printer.printerGroupName!.isNotEmpty)
-                          _chip(
-                            'GROUP: ${printer.printerGroupName!.toUpperCase()} (${printer.assignmentType?.toUpperCase() ?? 'CATEGORY'})',
-                            const Color(0xFFEFF6FF),
-                            const Color(0xFF2563EB),
-                          )
+                        if (printer.effectivePrinterGroups.isNotEmpty)
+                          for (final g in printer.effectivePrinterGroups)
+                            _chip(
+                              'GROUP: ${(g.name.isNotEmpty ? g.name : 'GROUP #${g.id}').toUpperCase()} (${g.assignmentType.toUpperCase()})',
+                              const Color(0xFFEFF6FF),
+                              const Color(0xFF2563EB),
+                            )
                         else
                           _chip(
                             'ALL PRODUCTS',
@@ -853,6 +879,10 @@ class _PrintersScreenState extends State<PrintersScreen> {
                         () => _handleTestPrint(printer.id,
                             document: PrintDocument.kitchenTicket)),
                   _smallButton(
+                    'Edit Printer Group',
+                    () => _handleEditPrinterGroups(printer),
+                  ),
+                  _smallButton(
                       'Edit', () => setState(() {
                         _isAdding = false;
                         _editingPrinter = printer;
@@ -892,9 +922,20 @@ class _PrintersScreenState extends State<PrintersScreen> {
       tint = AppConstants.posTextLight;
     } else {
       final roleText = roleLabels.join(' · ');
-      final groupText = printer.hasItemFilter
-          ? ' · Routing: ${printer.printerGroupName} (${printer.assignmentType == 'Category' ? '${printer.categoryIds.length} categories' : '${printer.productIds.length} products'})'
-          : ' · Routing: All products';
+      final groups = printer.effectivePrinterGroups;
+      final String groupText;
+      if (groups.length > 1) {
+        final names = groups
+            .map((g) => g.name.isNotEmpty ? g.name : 'Group #${g.id}')
+            .join(', ');
+        groupText = ' · Routing: $names (${groups.length} groups)';
+      } else if (groups.length == 1 && printer.hasItemFilter) {
+        final g = groups.first;
+        groupText =
+            ' · Routing: ${g.name} (${g.assignmentType == 'Category' ? '${g.categoryIds.length} categories' : '${g.productIds.length} products'})';
+      } else {
+        groupText = ' · Routing: All products';
+      }
       text = 'Prints: $roleText$groupText';
       tint = AppConstants.posGreen;
     }
@@ -1199,7 +1240,7 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
 
   List<SystemPrinter> _systemPrinters = [];
   List<PrinterGroupModel> _printerGroups = [];
-  int? _selectedPrinterGroupId;
+  Set<int> _selectedPrinterGroupIds = {};
   bool _loadingGroups = false;
   String _error = '';
   bool _submitting = false;
@@ -1235,7 +1276,7 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
     _addrLine3 = TextEditingController(text: p?.addrLine3 ?? '');
     _addrLine4 = TextEditingController(text: p?.addrLine4 ?? '');
     _phoneNumber = TextEditingController(text: p?.phoneNumber ?? '');
-    _selectedPrinterGroupId = p?.printerGroupId;
+    _selectedPrinterGroupIds = p?.effectivePrinterGroupIds.toSet() ?? {};
 
     // On edit mode: load the existing logo as a preview
     if (p?.storeLogoPath != null) {
@@ -1390,27 +1431,12 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
 
     setState(() => _submitting = true);
 
-    PrinterGroupModel? chosenGroup;
-    if (_selectedPrinterGroupId != null) {
-      for (final g in _printerGroups) {
-        if (g.id == _selectedPrinterGroupId) {
-          chosenGroup = g;
-          break;
-        }
-      }
-      if (chosenGroup == null &&
-          widget.initialPrinter?.printerGroupId == _selectedPrinterGroupId) {
-        chosenGroup = PrinterGroupModel(
-          id: widget.initialPrinter!.printerGroupId!,
-          name: widget.initialPrinter!.printerGroupName ?? '',
-          assignmentType: widget.initialPrinter!.assignmentType ?? 'Category',
-          categoryIds: widget.initialPrinter!.categoryIds,
-          productIds: widget.initialPrinter!.productIds,
-          categoryNames: widget.initialPrinter!.categoryNames,
-          productNames: widget.initialPrinter!.productNames,
-        );
-      }
-    }
+    final chosenGroups = _resolveSelectedPrinterGroups(
+      _selectedPrinterGroupIds,
+      _printerGroups,
+      widget.initialPrinter?.effectivePrinterGroups ?? const [],
+    );
+    final primaryGroup = chosenGroups.isNotEmpty ? chosenGroups.first : null;
 
     final result = _isEdit
         ? await PrinterService.instance.update(
@@ -1431,13 +1457,14 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
             addrLine3: _nullIfEmpty(_addrLine3.text),
             addrLine4: _nullIfEmpty(_addrLine4.text),
             phoneNumber: _nullIfEmpty(_phoneNumber.text),
-            printerGroupId: chosenGroup?.id,
-            printerGroupName: chosenGroup?.name,
-            assignmentType: chosenGroup?.assignmentType,
-            categoryIds: chosenGroup?.categoryIds,
-            productIds: chosenGroup?.productIds,
-            categoryNames: chosenGroup?.categoryNames,
-            productNames: chosenGroup?.productNames,
+            printerGroups: chosenGroups,
+            printerGroupId: primaryGroup?.id,
+            printerGroupName: primaryGroup?.name,
+            assignmentType: primaryGroup?.assignmentType,
+            categoryIds: primaryGroup?.categoryIds,
+            productIds: primaryGroup?.productIds,
+            categoryNames: primaryGroup?.categoryNames,
+            productNames: primaryGroup?.productNames,
             printReports: _printReports,
           )
         : await PrinterService.instance.create(
@@ -1457,13 +1484,14 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
             addrLine3: _nullIfEmpty(_addrLine3.text),
             addrLine4: _nullIfEmpty(_addrLine4.text),
             phoneNumber: _nullIfEmpty(_phoneNumber.text),
-            printerGroupId: chosenGroup?.id,
-            printerGroupName: chosenGroup?.name,
-            assignmentType: chosenGroup?.assignmentType,
-            categoryIds: chosenGroup?.categoryIds,
-            productIds: chosenGroup?.productIds,
-            categoryNames: chosenGroup?.categoryNames,
-            productNames: chosenGroup?.productNames,
+            printerGroups: chosenGroups,
+            printerGroupId: primaryGroup?.id,
+            printerGroupName: primaryGroup?.name,
+            assignmentType: primaryGroup?.assignmentType,
+            categoryIds: primaryGroup?.categoryIds,
+            productIds: primaryGroup?.productIds,
+            categoryNames: primaryGroup?.categoryNames,
+            productNames: primaryGroup?.productNames,
             printReports: _printReports,
           );
 
@@ -2368,146 +2396,211 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
       );
 
   Widget _buildPrinterGroupSelector() {
-    final items = <DropdownMenuItem<int?>>[
-      DropdownMenuItem<int?>(
-        value: null,
-        child: Row(
-          children: [
-            const Icon(Icons.all_inclusive_rounded,
-                size: 16, color: AppConstants.posTextMedium),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                'None — Default (Print All Products)',
-                overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: AppConstants.posTextDark,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-      for (final g in _printerGroups)
-        DropdownMenuItem<int?>(
-          value: g.id,
-          child: Row(
-            children: [
-              Icon(
-                g.isCategoryBased
-                    ? Icons.category_rounded
-                    : Icons.fastfood_rounded,
-                size: 16,
-                color: AppConstants.posGreen,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '${g.name} (${g.assignmentType} · ${g.summaryLabel})',
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: AppConstants.posTextDark,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-    ];
+    return _PrinterGroupCheckboxPicker(
+      availableGroups: _printerGroups,
+      fallbackSavedGroups: widget.initialPrinter?.effectivePrinterGroups ?? const [],
+      selectedIds: _selectedPrinterGroupIds,
+      isLoading: _loadingGroups,
+      onChanged: (nextIds) => setState(() => _selectedPrinterGroupIds = nextIds),
+    );
+  }
+}
 
-    if (_selectedPrinterGroupId != null &&
-        !_printerGroups.any((g) => g.id == _selectedPrinterGroupId)) {
-      final fallbackName = widget.initialPrinter?.printerGroupName ??
-          'Group #$_selectedPrinterGroupId';
-      items.add(
-        DropdownMenuItem<int?>(
-          value: _selectedPrinterGroupId,
-          child: Text(
-            '$fallbackName (Saved)',
-            overflow: TextOverflow.ellipsis,
-            style: GoogleFonts.inter(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: AppConstants.posTextDark,
-            ),
-          ),
-        ),
-      );
+List<PrinterGroupModel> _mergePrinterGroupsForDisplay(
+  List<PrinterGroupModel> available,
+  List<PrinterGroupModel> saved,
+) {
+  final seen = <int>{};
+  final merged = <PrinterGroupModel>[];
+  for (final g in available) {
+    if (g.id > 0 && seen.add(g.id)) {
+      merged.add(g);
     }
+  }
+  for (final g in saved) {
+    if (g.id > 0 && seen.add(g.id)) {
+      merged.add(g);
+    }
+  }
+  return merged;
+}
 
-    PrinterGroupModel? currentGroup;
-    for (final g in _printerGroups) {
-      if (g.id == _selectedPrinterGroupId) {
-        currentGroup = g;
-        break;
-      }
+List<PrinterGroupModel> _resolveSelectedPrinterGroups(
+  Set<int> selectedIds,
+  List<PrinterGroupModel> available,
+  List<PrinterGroupModel> saved,
+) {
+  if (selectedIds.isEmpty) return const [];
+  final merged = _mergePrinterGroupsForDisplay(available, saved);
+  final map = <int, PrinterGroupModel>{for (final g in merged) g.id: g};
+  final selected = <PrinterGroupModel>[];
+  for (final g in merged) {
+    if (selectedIds.contains(g.id)) {
+      selected.add(g);
     }
-    if (currentGroup == null &&
-        widget.initialPrinter?.printerGroupId == _selectedPrinterGroupId &&
-        _selectedPrinterGroupId != null) {
-      currentGroup = PrinterGroupModel(
-        id: widget.initialPrinter!.printerGroupId!,
-        name: widget.initialPrinter!.printerGroupName ?? '',
-        assignmentType: widget.initialPrinter!.assignmentType ?? 'Category',
-        categoryIds: widget.initialPrinter!.categoryIds,
-        productIds: widget.initialPrinter!.productIds,
-        categoryNames: widget.initialPrinter!.categoryNames,
-        productNames: widget.initialPrinter!.productNames,
-      );
+  }
+  for (final gid in selectedIds) {
+    if (!map.containsKey(gid)) {
+      selected.add(PrinterGroupModel(id: gid, name: 'Group #$gid'));
     }
+  }
+  return selected;
+}
 
-    final detailNames = currentGroup == null
-        ? const <String>[]
-        : (currentGroup.isCategoryBased
-            ? currentGroup.categoryNames
-            : currentGroup.productNames);
+/// Shared multi-select checkbox picker for assigning Printer Groups to a printer.
+class _PrinterGroupCheckboxPicker extends StatelessWidget {
+  final List<PrinterGroupModel> availableGroups;
+  final List<PrinterGroupModel> fallbackSavedGroups;
+  final Set<int> selectedIds;
+  final ValueChanged<Set<int>> onChanged;
+  final bool isLoading;
+  final double maxListHeight;
+
+  const _PrinterGroupCheckboxPicker({
+    required this.availableGroups,
+    required this.fallbackSavedGroups,
+    required this.selectedIds,
+    required this.onChanged,
+    this.isLoading = false,
+    this.maxListHeight = 220,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final allGroups = _mergePrinterGroupsForDisplay(
+      availableGroups,
+      fallbackSavedGroups,
+    );
+    final selectedGroups = _resolveSelectedPrinterGroups(
+      selectedIds,
+      availableGroups,
+      fallbackSavedGroups,
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        DropdownButtonFormField<int?>(
-          key: ValueKey('printer_group_dropdown_${_printerGroups.length}_$_selectedPrinterGroupId'),
-          initialValue: _selectedPrinterGroupId,
-          isExpanded: true,
-          dropdownColor: Colors.white,
-          style: GoogleFonts.inter(
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-            color: AppConstants.posTextDark,
+        Container(
+          decoration: BoxDecoration(
+            color: const Color(0xFFF9FAFB),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppConstants.posBorderMedium),
           ),
-          icon: const Icon(Icons.keyboard_arrow_down_rounded,
-              color: AppConstants.posTextMedium),
-          items: items,
-          onChanged: (val) {
-            setState(() => _selectedPrinterGroupId = val);
-          },
-          decoration: InputDecoration(
-            isDense: true,
-            contentPadding:
-                const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-            filled: true,
-            fillColor: const Color(0xFFF9FAFB),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: AppConstants.posBorderMedium),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: AppConstants.posBorderMedium),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: AppConstants.posGreen),
-            ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 8, 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        selectedGroups.isEmpty
+                            ? 'None selected (Prints all products by default)'
+                            : '${selectedGroups.length} Printer Group${selectedGroups.length == 1 ? '' : 's'} selected',
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: selectedGroups.isEmpty
+                              ? AppConstants.posTextMedium
+                              : AppConstants.posGreenDark,
+                        ),
+                      ),
+                    ),
+                    if (allGroups.isNotEmpty) ...[
+                      TextButton(
+                        onPressed: () {
+                          onChanged(allGroups.map((g) => g.id).toSet());
+                        },
+                        style: TextButton.styleFrom(
+                          foregroundColor: AppConstants.posGreenDark,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(0, 28),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: Text(
+                          'Select All',
+                          style: GoogleFonts.inter(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: selectedIds.isEmpty
+                            ? null
+                            : () => onChanged(<int>{}),
+                        style: TextButton.styleFrom(
+                          foregroundColor: AppConstants.posTextMedium,
+                          disabledForegroundColor: AppConstants.posTextLight,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(0, 28),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: Text(
+                          'Clear',
+                          style: GoogleFonts.inter(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const Divider(height: 1, color: AppConstants.posBorderMedium),
+              if (isLoading && allGroups.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 18),
+                  child: Center(
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        color: AppConstants.posGreen,
+                      ),
+                    ),
+                  ),
+                )
+              else if (allGroups.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Text(
+                    'No Printer Groups found. Create groups in the Admin Panel or leave unselected to print all items.',
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      color: AppConstants.posTextMedium,
+                    ),
+                  ),
+                )
+              else
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: maxListHeight),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (var i = 0; i < allGroups.length; i++) ...[
+                          if (i > 0)
+                            const Divider(
+                              height: 1,
+                              color: Color(0xFFE5E7EB),
+                            ),
+                          _buildGroupCheckboxTile(allGroups[i]),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
         const SizedBox(height: 8),
-
-        if (currentGroup == null)
+        if (selectedGroups.isEmpty)
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
@@ -2544,80 +2637,316 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Icon(
-                      currentGroup.isCategoryBased
-                          ? Icons.category_rounded
-                          : Icons.fastfood_rounded,
-                      size: 16,
-                      color: AppConstants.posGreen,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '${currentGroup.name} — ${currentGroup.assignmentType} Assignment (${currentGroup.summaryLabel})',
-                        style: GoogleFonts.inter(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppConstants.posGreenDark,
-                        ),
-                      ),
-                    ),
-                  ],
+                Text(
+                  selectedGroups.length == 1
+                      ? '${selectedGroups.first.name} — ${selectedGroups.first.assignmentType} Assignment (${selectedGroups.first.summaryLabel})'
+                      : '${selectedGroups.length} Printer Groups Active — Separate Kitchen Receipt Printed Per Group',
+                  style: GoogleFonts.inter(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posGreenDark,
+                  ),
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  currentGroup.isCategoryBased
-                      ? 'Kitchen Receipts: Only products belonging to the assigned categories will print through this printer. Order Receipts always print all products.'
-                      : 'Kitchen Receipts: Only the assigned products will print through this printer. Order Receipts always print all products.',
+                  selectedGroups.length == 1
+                      ? (selectedGroups.first.isCategoryBased
+                          ? 'Kitchen Receipts: Only products belonging to the assigned categories will print through this printer. Order Receipts always print all products.'
+                          : 'Kitchen Receipts: Only the assigned products will print through this printer. Order Receipts always print all products.')
+                      : 'Kitchen Receipts: A separate Kitchen Receipt will print for each selected Printer Group with its group name at the top. Order Receipts always print all products.',
                   style: GoogleFonts.inter(
                     fontSize: 11.5,
                     color: const Color(0xFF166534),
                     height: 1.35,
                   ),
                 ),
-                if (detailNames.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: detailNames.map((name) {
-                      return Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(
-                              color: AppConstants.posGreenBorder),
+                const SizedBox(height: 8),
+                for (final g in selectedGroups) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              g.isCategoryBased
+                                  ? Icons.category_rounded
+                                  : Icons.fastfood_rounded,
+                              size: 14,
+                              color: AppConstants.posGreen,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                '${g.name} (${g.assignmentType} · ${g.summaryLabel})',
+                                style: GoogleFonts.inter(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppConstants.posGreenDark,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                        child: Text(
-                          name,
-                          style: GoogleFonts.inter(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: AppConstants.posGreenDark,
+                        if ((g.isCategoryBased ? g.categoryNames : g.productNames)
+                            .isNotEmpty) ...[
+                          const SizedBox(height: 5),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: (g.isCategoryBased
+                                    ? g.categoryNames
+                                    : g.productNames)
+                                .map((name) {
+                              return Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(
+                                      color: AppConstants.posGreenBorder),
+                                ),
+                                child: Text(
+                                  name,
+                                  style: GoogleFonts.inter(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppConstants.posGreenDark,
+                                  ),
+                                ),
+                              );
+                            }).toList(),
                           ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                ],
-                if (currentGroup.description != null &&
-                    currentGroup.description!.trim().isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    currentGroup.description!.trim(),
-                    style: GoogleFonts.inter(
-                      fontSize: 11,
-                      color: AppConstants.posTextMedium,
+                        ],
+                        if (g.description != null &&
+                            g.description!.trim().isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            g.description!.trim(),
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              color: AppConstants.posTextMedium,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
                 ],
               ],
             ),
           ),
+      ],
+    );
+  }
+
+  Widget _buildGroupCheckboxTile(PrinterGroupModel g) {
+    final isChecked = selectedIds.contains(g.id);
+    void toggle() {
+      final next = Set<int>.from(selectedIds);
+      if (isChecked) {
+        next.remove(g.id);
+      } else {
+        next.add(g.id);
+      }
+      onChanged(next);
+    }
+
+    return InkWell(
+      onTap: toggle,
+      child: Container(
+        color: isChecked ? const Color(0xFFF0FDF4) : Colors.transparent,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: Row(
+          children: [
+            Checkbox(
+              value: isChecked,
+              activeColor: AppConstants.posGreen,
+              checkColor: Colors.white,
+              side: const BorderSide(color: AppConstants.posTextMedium, width: 1.5),
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onChanged: (_) => toggle(),
+            ),
+            Icon(
+              g.isCategoryBased
+                  ? Icons.category_rounded
+                  : Icons.fastfood_rounded,
+              size: 16,
+              color: isChecked
+                  ? AppConstants.posGreenDark
+                  : AppConstants.posTextMedium,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    g.name.isNotEmpty ? g.name : 'Group #${g.id}',
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: AppConstants.posTextDark,
+                    ),
+                  ),
+                  Text(
+                    '${g.assignmentType} · ${g.summaryLabel}',
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                      fontSize: 11.5,
+                      color: AppConstants.posTextMedium,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EditPrinterGroupsDialog extends StatefulWidget {
+  final PrinterSettings printer;
+
+  const _EditPrinterGroupsDialog({required this.printer});
+
+  @override
+  State<_EditPrinterGroupsDialog> createState() =>
+      _EditPrinterGroupsDialogState();
+}
+
+class _EditPrinterGroupsDialogState extends State<_EditPrinterGroupsDialog> {
+  List<PrinterGroupModel> _groups = [];
+  late Set<int> _selectedIds;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedIds = widget.printer.effectivePrinterGroupIds.toSet();
+    _groups = PrinterService.instance.cachedPrinterGroups;
+    _loadGroups();
+  }
+
+  Future<void> _loadGroups() async {
+    setState(() => _loading = true);
+    try {
+      final fetched =
+          await PrinterService.instance.fetchPrinterGroups(forceRefresh: true);
+      if (!mounted) return;
+      setState(() {
+        _groups = fetched;
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fallbackSaved = widget.printer.effectivePrinterGroups;
+    return AlertDialog(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      title: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: AppConstants.posGreenLight,
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: const Icon(Icons.layers_rounded,
+                size: 20, color: AppConstants.posGreen),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Edit Printer Group',
+                  style: GoogleFonts.inter(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                Text(
+                  widget.printer.printerName,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    color: AppConstants.posTextMedium,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: _loading ? null : _loadGroups,
+            icon: const Icon(Icons.refresh_rounded,
+                size: 18, color: AppConstants.posGreenDark),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 500,
+        child: SingleChildScrollView(
+          child: _PrinterGroupCheckboxPicker(
+            availableGroups: _groups,
+            fallbackSavedGroups: fallbackSaved,
+            selectedIds: _selectedIds,
+            isLoading: _loading,
+            maxListHeight: 260,
+            onChanged: (next) => setState(() => _selectedIds = next),
+          ),
+        ),
+      ),
+      actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          style: TextButton.styleFrom(
+            foregroundColor: AppConstants.posTextMedium,
+          ),
+          child: Text(
+            'Cancel',
+            style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+          ),
+        ),
+        ElevatedButton.icon(
+          onPressed: () {
+            final chosen = _resolveSelectedPrinterGroups(
+              _selectedIds,
+              _groups,
+              fallbackSaved,
+            );
+            Navigator.pop(context, chosen);
+          },
+          icon: const Icon(Icons.check_rounded, size: 16),
+          label: Text(
+            'Save',
+            style: GoogleFonts.inter(fontWeight: FontWeight.w700),
+          ),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppConstants.posGreen,
+            foregroundColor: Colors.white,
+            elevation: 0,
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+          ),
+        ),
       ],
     );
   }

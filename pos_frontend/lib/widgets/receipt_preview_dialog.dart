@@ -621,6 +621,29 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                             bold: true),
                       ],
 
+                      if (order.paymentMethod != null &&
+                          order.paymentMethod!.trim().isNotEmpty) ...[
+                        if (order.isSplitPayment &&
+                            order.splitPayments != null &&
+                            order.splitPayments!.isNotEmpty) ...[
+                          _totalRow('Payment', 'Split'),
+                          for (final split in order.splitPayments!)
+                            _totalRow(
+                              '  ${split['payment_method']?.toString().trim() ?? split['method']?.toString().trim() ?? 'Other'}',
+                              formatCurrency(AppConstants.parseDouble(split['amount'])),
+                            ),
+                        ] else
+                          _totalRow('Payment', order.paymentMethod!.trim()),
+                      ],
+                      if (order.pointsRedeemed > 0)
+                        _totalRow('Points Redeemed', '${order.pointsRedeemed} pts'),
+                      if (order.pointsEarned > 0)
+                        _totalRow(
+                          'Points Earned',
+                          '+${order.pointsEarned} pts',
+                          bold: true,
+                          color: AppConstants.posGreenDark,
+                        ),
                       if (order.totalRefundedAmount > 0) ...[
                         _totalRow(
                           'Refunded Amount',
@@ -632,31 +655,6 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                           formatCurrency(order.netAmount),
                           bold: true,
                         ),
-                        if (order.refundDestinationTotals.isNotEmpty) ...[
-                          const SizedBox(height: 4),
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              'Refund Details',
-                              style: GoogleFonts.robotoMono(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
-                                color: Colors.black87,
-                              ),
-                            ),
-                          ),
-                          for (final d in order.refundDestinationTotals)
-                            if (AppConstants.parseDouble(d['amount']) > 0)
-                              _totalRow(
-                                '  ${d['refund_method']} Refund',
-                                formatCurrency(AppConstants.parseDouble(d['amount'])),
-                              ),
-                          _totalRow(
-                            '  Total Refunded',
-                            formatCurrency(order.totalRefundedAmount),
-                            bold: true,
-                          ),
-                        ],
                         if (order.hasProportionalRefundDetails) ...[
                           _sep(),
                           Align(
@@ -743,23 +741,7 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                           ),
                         ],
                       ],
-
-                      if (order.paymentMethod != null &&
-                          order.paymentMethod!.trim().isNotEmpty) ...[
-                        if (order.isSplitPayment &&
-                            order.splitPayments != null &&
-                            order.splitPayments!.isNotEmpty) ...[
-                          _totalRow('Payment', 'Split'),
-                          for (final split in order.splitPayments!)
-                            _totalRow(
-                              '  ${split['payment_method']?.toString().trim() ?? split['method']?.toString().trim() ?? 'Other'}',
-                              formatCurrency(AppConstants.parseDouble(split['amount'])),
-                            ),
-                        ] else
-                          _totalRow('Payment', order.paymentMethod!.trim()),
-                      ],
-                      if (order.totalRefundedAmount <= 0 &&
-                          order.refundDestinationTotals.isNotEmpty) ...[
+                      if (order.refundDestinationTotals.isNotEmpty) ...[
                         const SizedBox(height: 4),
                         Align(
                           alignment: Alignment.centerLeft,
@@ -778,22 +760,15 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                               '  ${d['refund_method']} Refund',
                               formatCurrency(AppConstants.parseDouble(d['amount'])),
                             ),
-                        if (order.total != null)
+                        if (order.totalRefundedAmount > 0 || order.total != null)
                           _totalRow(
                             '  Total Refunded',
-                            formatCurrency(order.total!),
+                            formatCurrency(order.totalRefundedAmount > 0
+                                ? order.totalRefundedAmount
+                                : order.total!),
                             bold: true,
                           ),
                       ],
-                      if (order.pointsRedeemed > 0)
-                        _totalRow('Points Redeemed', '${order.pointsRedeemed} pts'),
-                      if (order.pointsEarned > 0)
-                        _totalRow(
-                          'Points Earned',
-                          '+${order.pointsEarned} pts',
-                          bold: true,
-                          color: AppConstants.posGreenDark,
-                        ),
 
                       _sep(),
 

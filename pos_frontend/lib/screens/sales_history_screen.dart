@@ -3,8 +3,11 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/receipt_model.dart';
+import '../models/receipt_routing_model.dart';
 import '../services/order_pdf_service.dart';
 import '../services/order_service.dart';
+import '../services/print_gate.dart';
+import '../services/printer_service.dart';
 import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
 import '../services/report_email_service.dart';
@@ -17,6 +20,8 @@ import '../widgets/receipt_preview_dialog.dart';
 import '../widgets/refund_dialog.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
 import '../widgets/product_sync_required_dialog.dart';
+
+enum _SalesHistoryPrintChoice { orderReceipt, kitchenReceipt, bothReceipts }
 
 // ══════════════════════════════════════════════════════
 //  SALES HISTORY SCREEN
@@ -233,7 +238,14 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   ///
   /// Immediately displays the Receipt Preview popup with its fixed dimensions
   /// and shows a loader while fetching the order data and preparing the print job.
-  Future<void> _printReceiptFor(Map<String, dynamic> order) async {
+  Future<void> _printReceiptFor(Map<String, dynamic> order) =>
+      _openOrderReceiptPreview(order, includeKitchen: true, useClaimedKitchen: true);
+
+  Future<void> _openOrderReceiptPreview(
+    Map<String, dynamic> order, {
+    bool includeKitchen = false,
+    bool useClaimedKitchen = false,
+  }) async {
     final orderId = AppConstants.parseInt(order['id']);
     if (orderId > 0) {
       ReceiptAutoPrint.instance.markAsPrinted(orderId);
@@ -243,17 +255,235 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
       context: context,
       forceShowPreview: true,
       loadReceipt: () async {
-        // Run kitchen ticket print in parallel/safely without blocking UI
-        ReceiptService.printKitchenTicket(order: order).catchError((_) => null);
-
         final full = await ReceiptService.fetchFullOrder(order);
         final resolvedName = await ReceiptService.resolveBusinessName();
+        if (includeKitchen) {
+          if (useClaimedKitchen) {
+            ReceiptService.printKitchenTicket(order: full)
+                .catchError((_) => null);
+          } else {
+            await ReceiptService.reprintKitchenTicket(
+              order: full,
+              businessName: resolvedName,
+            ).catchError((_) => null);
+          }
+        }
         return ReceiptLoadPayload(
           order: ReceiptOrder.fromOrderMap(full),
           items: ReceiptData.itemsFromOrderMap(full),
           businessName: resolvedName,
         );
       },
+    );
+  }
+
+  Future<void> _printKitchenReceiptOnly(Map<String, dynamic> order) async {
+    if (!PrintGate.allowed) {
+      PrintGate.explain(context);
+      return;
+    }
+    final res = await ReceiptService.reprintKitchenTicket(order: order);
+    if (!mounted) return;
+    if (res != null && res.success) {
+      _showSnackBar('Kitchen Receipt sent to ${res.printerName ?? 'printer'}.');
+    } else {
+      _showSnackBar(
+        res?.error ?? 'Could not print Kitchen Receipt. Verify printer connectivity.',
+        isError: true,
+      );
+    }
+  }
+
+  Future<void> _handleOrderDetailsPrintPressed(Map<String, dynamic> order) async {
+    final orderEnabled =
+        await PrinterService.instance.isRoleActive(ReceiptRole.orderReceipt);
+    final kitchenEnabled =
+        await PrinterService.instance.isRoleActive(ReceiptRole.kitchenReceipt);
+    if (!mounted) return;
+
+    if (orderEnabled && kitchenEnabled) {
+      final choice = await _showReceiptSelectionPopup(order);
+      if (choice == null || !mounted) return;
+      switch (choice) {
+        case _SalesHistoryPrintChoice.orderReceipt:
+          await _openOrderReceiptPreview(order);
+        case _SalesHistoryPrintChoice.kitchenReceipt:
+          await _printKitchenReceiptOnly(order);
+        case _SalesHistoryPrintChoice.bothReceipts:
+          await _openOrderReceiptPreview(
+            order,
+            includeKitchen: true,
+            useClaimedKitchen: false,
+          );
+      }
+    } else if (kitchenEnabled) {
+      await _printKitchenReceiptOnly(order);
+    } else {
+      await _openOrderReceiptPreview(order);
+    }
+  }
+
+  Future<_SalesHistoryPrintChoice?> _showReceiptSelectionPopup(
+    Map<String, dynamic> order,
+  ) {
+    final orderNum = order['order_number']?.toString().trim();
+    final orderLabel =
+        (orderNum != null && orderNum.isNotEmpty) ? '#$orderNum' : 'this order';
+
+    Widget optionTile({
+      required BuildContext ctx,
+      required _SalesHistoryPrintChoice choice,
+      required IconData icon,
+      required String title,
+      required String subtitle,
+      required Color accentColor,
+      required Color bgColor,
+    }) {
+      return InkWell(
+        onTap: () => Navigator.pop(ctx, choice),
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: accentColor.withValues(alpha: 0.3)),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Icon(icon, color: accentColor, size: 20),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: GoogleFonts.inter(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppConstants.posTextDark,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: GoogleFonts.inter(
+                        fontSize: 11.5,
+                        color: AppConstants.posTextMedium,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right_rounded, color: accentColor, size: 20),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return showDialog<_SalesHistoryPrintChoice>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: AppConstants.posGreenLight,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(
+                Icons.print_rounded,
+                color: AppConstants.posGreenDark,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Select Receipt to Print',
+                style: GoogleFonts.inter(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: AppConstants.posTextDark,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 380,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Choose which receipt to print for Order $orderLabel.',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  color: AppConstants.posTextMedium,
+                ),
+              ),
+              const SizedBox(height: 14),
+              optionTile(
+                ctx: ctx,
+                choice: _SalesHistoryPrintChoice.orderReceipt,
+                icon: Icons.receipt_long_rounded,
+                title: 'Order Receipt',
+                subtitle: 'Customer payment & order summary copy',
+                accentColor: AppConstants.posGreenDark,
+                bgColor: AppConstants.posGreenLight,
+              ),
+              const SizedBox(height: 10),
+              optionTile(
+                ctx: ctx,
+                choice: _SalesHistoryPrintChoice.kitchenReceipt,
+                icon: Icons.soup_kitchen_rounded,
+                title: 'Kitchen Receipt',
+                subtitle: 'Kitchen preparation copy',
+                accentColor: const Color(0xFF1D4ED8),
+                bgColor: const Color(0xFFEFF6FF),
+              ),
+              const SizedBox(height: 10),
+              optionTile(
+                ctx: ctx,
+                choice: _SalesHistoryPrintChoice.bothReceipts,
+                icon: Icons.library_books_rounded,
+                title: 'Both Receipts',
+                subtitle: 'Print Order Receipt and Kitchen Receipt',
+                accentColor: const Color(0xFF7C3AED),
+                bgColor: const Color(0xFFF5F3FF),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(
+              'Cancel',
+              style: GoogleFonts.inter(
+                color: AppConstants.posTextMedium,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -2641,6 +2871,60 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
                 ],
               ),
             ],
+            if (receiptInfo.isSplitPayment &&
+                receiptInfo.splitPayments != null &&
+                receiptInfo.splitPayments!.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.call_split_rounded, size: 14, color: AppConstants.posGreenDark),
+                        const SizedBox(width: 6),
+                        Text(
+                          'SPLIT PAYMENT BREAKDOWN',
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppConstants.posGreenDark,
+                            letterSpacing: 0.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    for (final split in receiptInfo.splitPayments!)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              split['payment_method']?.toString().trim() ??
+                                  split['method']?.toString().trim() ??
+                                  'Other',
+                              style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: const Color(0xFF475569)),
+                            ),
+                            Text(
+                              '₹${AppConstants.parseDouble(split['amount']).toStringAsFixed(2)}',
+                              style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
             if (totalRefunded > 0) ...[
               const SizedBox(height: 4),
               widget.state._summaryRow('Refunded Amount', totalRefunded, prefix: '- ', color: const Color(0xFFB45309)),
@@ -2655,64 +2939,6 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
                   ),
                 ],
               ),
-              if (receiptInfo.refundDestinationTotals.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFFFBEB),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0xFFFDE68A)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'REFUND DETAILS',
-                        style: GoogleFonts.inter(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w800,
-                          color: const Color(0xFFB45309),
-                          letterSpacing: 0.4,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      for (final d in receiptInfo.refundDestinationTotals)
-                        if (AppConstants.parseDouble(d['amount']) > 0)
-                          widget.state._summaryRow(
-                            '${d['refund_method']} Refund',
-                            AppConstants.parseDouble(d['amount']),
-                            color: RefundCalculator.isCreditsPaymentMethod(
-                                    d['refund_method']?.toString())
-                                ? AppConstants.posGreenDark
-                                : const Color(0xFF92400E),
-                          ),
-                      Row(
-                        children: [
-                          Text(
-                            'Total Refunded',
-                            style: GoogleFonts.inter(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: const Color(0xFFB45309),
-                            ),
-                          ),
-                          const Spacer(),
-                          Text(
-                            '₹${totalRefunded.toStringAsFixed(2)}',
-                            style: GoogleFonts.inter(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
-                              color: const Color(0xFFB45309),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
               if (receiptInfo.hasProportionalRefundDetails) ...[
                 const SizedBox(height: 8),
                 Container(
@@ -2802,57 +3028,61 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
                 ),
               ],
             ],
-
-            if (receiptInfo.isSplitPayment &&
-                receiptInfo.splitPayments != null &&
-                receiptInfo.splitPayments!.isNotEmpty) ...[
-              const SizedBox(height: 10),
+            if (totalRefunded > 0 &&
+                receiptInfo.refundDestinationTotals.isNotEmpty) ...[
+              const SizedBox(height: 8),
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF8FAFC),
+                  color: const Color(0xFFFFFBEB),
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                  border: Border.all(color: const Color(0xFFFDE68A)),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    Text(
+                      'REFUND DETAILS',
+                      style: GoogleFonts.inter(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        color: const Color(0xFFB45309),
+                        letterSpacing: 0.4,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    for (final d in receiptInfo.refundDestinationTotals)
+                      if (AppConstants.parseDouble(d['amount']) > 0)
+                        widget.state._summaryRow(
+                          '${d['refund_method']} Refund',
+                          AppConstants.parseDouble(d['amount']),
+                          color: RefundCalculator.isCreditsPaymentMethod(
+                                  d['refund_method']?.toString())
+                              ? AppConstants.posGreenDark
+                              : const Color(0xFF92400E),
+                        ),
                     Row(
                       children: [
-                        const Icon(Icons.call_split_rounded, size: 14, color: AppConstants.posGreenDark),
-                        const SizedBox(width: 6),
                         Text(
-                          'SPLIT PAYMENT BREAKDOWN',
+                          'Total Refunded',
                           style: GoogleFonts.inter(
-                            fontSize: 11,
+                            fontSize: 12.5,
                             fontWeight: FontWeight.w700,
-                            color: AppConstants.posGreenDark,
-                            letterSpacing: 0.5,
+                            color: const Color(0xFFB45309),
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          '₹${totalRefunded.toStringAsFixed(2)}',
+                          style: GoogleFonts.inter(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            color: const Color(0xFFB45309),
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 6),
-                    for (final split in receiptInfo.splitPayments!)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 2),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              split['payment_method']?.toString().trim() ??
-                                  split['method']?.toString().trim() ??
-                                  'Other',
-                              style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: const Color(0xFF475569)),
-                            ),
-                            Text(
-                              '₹${AppConstants.parseDouble(split['amount']).toStringAsFixed(2)}',
-                              style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: AppConstants.posTextDark),
-                            ),
-                          ],
-                        ),
-                      ),
                   ],
                 ),
               ),
@@ -2934,7 +3164,7 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
           ElevatedButton.icon(
             onPressed: () {
               Navigator.pop(context);
-              widget.state._printReceiptFor(order);
+              widget.state._handleOrderDetailsPrintPressed(order);
             },
             icon: const Icon(Icons.print_rounded, size: 18, color: Colors.white),
             style: ElevatedButton.styleFrom(backgroundColor: AppConstants.posGreen),

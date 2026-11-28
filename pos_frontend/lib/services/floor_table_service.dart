@@ -5,6 +5,7 @@ import '../constants/app_constants.dart';
 import '../data/floor_table_repository.dart';
 import '../models/floor_table_model.dart';
 import '../state/floor_plan_state.dart';
+import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
 import 'settings_service.dart';
 
@@ -61,7 +62,7 @@ class FloorTableService {
       final response = await client
           .get(uri, headers: await AuthService.instance.getAuthHeaders())
           .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
 
       if (body['success'] == true) {
         final rawList = body['floors'] as List<dynamic>? ?? [];
@@ -78,8 +79,7 @@ class FloorTableService {
         return {'success': true, 'floors': floors};
       } else {
         return {
-          'success': false,
-          'message': body['message'] ?? 'Failed to load floors',
+          ...body,
           'floors': <FloorModel>[],
         };
       }
@@ -89,11 +89,10 @@ class FloorTableService {
       if (fallbackFloors.isNotEmpty) {
         return {'success': true, 'floors': fallbackFloors};
       }
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-        'floors': <FloorModel>[],
-      };
+      return ApiErrorHelper.fromException(
+        e,
+        extra: {'floors': <FloorModel>[]},
+      );
     }
   }
 
@@ -114,7 +113,7 @@ class FloorTableService {
           )
           .timeout(const Duration(seconds: 15));
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
       if (body['success'] == true && body['floor'] != null) {
         final newFloor =
             FloorModel.fromJson(body['floor'] as Map<String, dynamic>);
@@ -131,7 +130,7 @@ class FloorTableService {
       }
       return body;
     } catch (e) {
-      return {'success': false, 'message': 'Error connecting to server: $e'};
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -149,7 +148,7 @@ class FloorTableService {
           )
           .timeout(const Duration(seconds: 15));
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
       if (body['success'] == true) {
         await SettingsService.instance.updateFloorInSqlite(id, name);
         await SettingsService.instance.updateLocalFloorName(id, name);
@@ -164,7 +163,7 @@ class FloorTableService {
       }
       return body;
     } catch (e) {
-      return {'success': false, 'message': 'Error connecting to server: $e'};
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -177,7 +176,7 @@ class FloorTableService {
       final response = await client
           .delete(uri, headers: await AuthService.instance.getAuthHeaders())
           .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
       if (body['success'] == true) {
         await SettingsService.instance.deleteFloorFromSqlite(id);
         await SettingsService.instance.removeLocalFloor(id);
@@ -189,7 +188,7 @@ class FloorTableService {
       }
       return body;
     } catch (e) {
-      return {'success': false, 'message': 'Error connecting to server: $e'};
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -229,7 +228,7 @@ class FloorTableService {
       final response = await client
           .get(uri, headers: await AuthService.instance.getAuthHeaders())
           .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
 
       if (body['success'] == true) {
         final rawList = body['tables'] as List<dynamic>? ?? [];
@@ -244,8 +243,7 @@ class FloorTableService {
         return {'success': true, 'tables': tables};
       } else {
         return {
-          'success': false,
-          'message': body['message'] ?? 'Failed to load tables',
+          ...body,
           'tables': <TableModel>[],
         };
       }
@@ -255,11 +253,10 @@ class FloorTableService {
             await SettingsService.instance.getLocalTables(floorId: floorId);
         return {'success': true, 'tables': fallback};
       }
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-        'tables': <TableModel>[],
-      };
+      return ApiErrorHelper.fromException(
+        e,
+        extra: {'tables': <TableModel>[]},
+      );
     }
   }
 
@@ -286,7 +283,7 @@ class FloorTableService {
           )
           .timeout(const Duration(seconds: 15));
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
       if (body['success'] == true && body['table'] != null) {
         final newTable =
             TableModel.fromJson(body['table'] as Map<String, dynamic>);
@@ -299,7 +296,7 @@ class FloorTableService {
       }
       return body;
     } catch (e) {
-      return {'success': false, 'message': 'Error connecting to server: $e'};
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -325,7 +322,7 @@ class FloorTableService {
           )
           .timeout(const Duration(seconds: 15));
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
       if (body['success'] == true && body['table'] != null) {
         final updated =
             TableModel.fromJson(body['table'] as Map<String, dynamic>);
@@ -338,7 +335,7 @@ class FloorTableService {
       }
       return body;
     } catch (e) {
-      return {'success': false, 'message': 'Error connecting to server: $e'};
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -364,7 +361,7 @@ class FloorTableService {
           )
           .timeout(const Duration(seconds: 15));
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
       if (body['success'] == true) {
         // Immediate local update — no table refetch needed.
         await FloorPlanState.instance.onTableStatusChanged(
@@ -374,7 +371,7 @@ class FloorTableService {
       }
       return body;
     } catch (e) {
-      return {'success': false, 'message': 'Error connecting to server: $e'};
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -387,7 +384,7 @@ class FloorTableService {
       final response = await client
           .delete(uri, headers: await AuthService.instance.getAuthHeaders())
           .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
       if (body['success'] == true) {
         await SettingsService.instance.removeLocalTable(id);
         if (businessId.isNotEmpty) {
@@ -398,7 +395,7 @@ class FloorTableService {
       }
       return body;
     } catch (e) {
-      return {'success': false, 'message': 'Error connecting to server: $e'};
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -425,13 +422,13 @@ class FloorTableService {
             }),
           )
           .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
       if (body['success'] == true) {
         await FloorPlanState.instance.refresh();
       }
       return body;
     } catch (e) {
-      return {'success': false, 'message': 'Error connecting to server: $e'};
+      return ApiErrorHelper.fromException(e);
     }
   }
 }

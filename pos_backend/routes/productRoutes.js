@@ -3,6 +3,7 @@ const router = express.Router();
 const { attachUser } = require('../middleware/attachUser');
 const {
   addProduct,
+  bulkAddProducts,
   getProducts,
   getProductById,
   getProductByBarcode,
@@ -20,6 +21,7 @@ const {
 router.use(attachUser);
 
 router.post('/', addProduct);
+router.post('/bulk', bulkAddProducts);
 router.get('/', getProducts);
 
 // Terminal-based product synchronization tracking routes (ahead of `/:id`).

@@ -7,6 +7,10 @@ const {
   getPendingDeltaForTerminal,
   acknowledgeTerminalSync,
 } = require('../utils/productSyncTracker');
+const {
+  parseServingScheduleInput,
+  formatProductServingSchedule,
+} = require('../utils/servingScheduleHelper');
 
 /**
  * Extracts the originating POS terminal ID from request headers/body/query.
@@ -64,6 +68,21 @@ async function ensureTablesExist() {
     const [barcodeCols] = await db.execute("SHOW COLUMNS FROM products LIKE 'barcode'");
     if (barcodeCols.length === 0) {
       await db.execute('ALTER TABLE products ADD COLUMN barcode VARCHAR(64) NULL AFTER sku');
+    }
+
+    const scheduleColumns = [
+      ['serving_start_date', 'DATE NULL DEFAULT NULL'],
+      ['serving_end_date', 'DATE NULL DEFAULT NULL'],
+      ['serving_start_time', 'TIME NULL DEFAULT NULL'],
+      ['serving_end_time', 'TIME NULL DEFAULT NULL'],
+      ['serving_days', 'VARCHAR(64) NULL DEFAULT NULL'],
+      ['serving_sequence', 'INT NULL DEFAULT NULL'],
+    ];
+    for (const [colName, colDef] of scheduleColumns) {
+      const [colRows] = await db.execute(`SHOW COLUMNS FROM products LIKE '${colName}'`);
+      if (colRows.length === 0) {
+        await db.execute(`ALTER TABLE products ADD COLUMN ${colName} ${colDef}`);
+      }
     }
 
     // Indexed because scanning is on the critical path of a sale: the lookup
@@ -211,7 +230,7 @@ async function getComboItemsForProduct(comboId) {
 
   const formattedItems = [];
   for (let item of rows) {
-    const formatted = { ...item };
+    const formatted = { ...item, ...formatProductServingSchedule(item) };
     formatted.price = parseFloat(formatted.price) || 0.0;
     formatted.product_type = formatted.product_type || 'normal';
     if (formatted.product_type === 'modifier') {
@@ -306,7 +325,7 @@ function normalizeImageUrl(value) {
 
 async function formatProduct(p, options = {}) {
   if (!p) return null;
-  const product = { ...p };
+  const product = { ...p, ...formatProductServingSchedule(p) };
   product.business_id = p.business_id ? String(p.business_id).trim() : null;
   product.price = parseFloat(product.price) || 0.0;
   product.product_type = product.product_type || 'normal';
@@ -332,6 +351,196 @@ async function formatProduct(p, options = {}) {
   return product;
 }
 
+/**
+ * Shared product creation pipeline used by both single add and bulk import.
+ */
+async function createProductForBusiness({
+  businessId,
+  payload = {},
+  userId = null,
+  originTerminalId = null,
+}) {
+  const {
+    name,
+    subtitle,
+    category_id,
+    sku,
+    barcode,
+    brand,
+    price,
+    stock = 0,
+    track_stock = false,
+    status = 'Active',
+    stock_status,
+    image_url,
+    product_type = 'normal',
+    modifiers = [],
+    combo_item_ids = [],
+  } = payload;
+
+  if (!name || String(name).trim() === '') {
+    return { ok: false, statusCode: 400, message: 'Product name is required.' };
+  }
+
+  if (price === undefined || price === null || isNaN(parseFloat(price))) {
+    return { ok: false, statusCode: 400, message: 'Valid price is required.' };
+  }
+
+  const schedRes = parseServingScheduleInput(payload);
+  if (!schedRes.ok) {
+    return { ok: false, statusCode: 400, message: schedRes.message };
+  }
+  const schedule = schedRes.schedule;
+
+  const validProductType = ['normal', 'modifier', 'combo'].includes(product_type)
+    ? product_type
+    : 'normal';
+
+  const trimmedName = String(name).trim();
+  const trimmedSubtitle = subtitle ? String(subtitle).trim() : null;
+  const trimmedSku = normalizeCode(sku);
+  const normalizedBarcode = normalizeCode(barcode);
+  const trimmedBrand = brand ? String(brand).trim() : null;
+  const trimmedImageUrl = normalizeImageUrl(image_url);
+  const productPrice = parseFloat(price);
+
+  const trackStockBool = track_stock === true || track_stock === 1 || track_stock === '1' || track_stock === 'true';
+  const trackStockVal = trackStockBool ? 1 : 0;
+  const productStock = trackStockBool ? Math.max(0, parseInt(stock, 10) || 0) : 0;
+  const productStockStatus = trackStockBool
+    ? (productStock > 0 ? (stock_status ? normalizeStockStatus(stock_status) : 'InStock') : 'OutOfStock')
+    : normalizeStockStatus(stock_status, 'InStock');
+
+  const productStatus = status === 'Inactive' ? 'Inactive' : 'Active';
+  const catId = category_id ? parseInt(category_id, 10) : null;
+
+  const conflict = await skuConflict(trimmedSku, null, businessId);
+  if (conflict) {
+    return { ok: false, statusCode: 409, message: conflict };
+  }
+
+  if (normalizedBarcode !== null) {
+    const [clash] = await db.execute(
+      'SELECT id, name FROM products WHERE barcode = ? AND business_id = ? LIMIT 1',
+      [normalizedBarcode, businessId]
+    );
+    if (clash.length > 0) {
+      return {
+        ok: false,
+        statusCode: 409,
+        message: `Barcode ${normalizedBarcode} is already used by "${clash[0].name}".`,
+      };
+    }
+  }
+
+  const [result] = await db.execute(
+    `INSERT INTO products
+      (business_id, name, subtitle, category_id, sku, barcode, brand, price, stock, track_stock, status, stock_status, image_url, product_type,
+       serving_start_date, serving_end_date, serving_start_time, serving_end_time, serving_days, serving_sequence)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      businessId,
+      trimmedName,
+      trimmedSubtitle,
+      catId,
+      trimmedSku,
+      normalizedBarcode,
+      trimmedBrand,
+      productPrice,
+      productStock,
+      trackStockVal,
+      productStatus,
+      productStockStatus,
+      trimmedImageUrl,
+      validProductType,
+      schedule.serving_start_date,
+      schedule.serving_end_date,
+      schedule.serving_start_time,
+      schedule.serving_end_time,
+      schedule.serving_days,
+      schedule.serving_sequence,
+    ]
+  );
+
+  const productId = result.insertId;
+  const bId = businessId;
+
+  if (trackStockBool && productStock > 0) {
+    try {
+      await db.execute(
+        `INSERT INTO stock_movements (business_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
+         VALUES (?, ?, ?, 'Initial', ?, 0, ?, 'Product created')`,
+        [bId, productId, userId || null, productStock, productStock]
+      );
+    } catch (smErr) {
+      console.error('Failed to log stock movement on addProduct:', smErr.message);
+    }
+  }
+
+  if (validProductType === 'modifier' && Array.isArray(modifiers) && modifiers.length > 0) {
+    for (const mod of modifiers) {
+      if (mod && mod.name && String(mod.name).trim() !== '') {
+        const modName = String(mod.name).trim();
+        const modPrice = parseFloat(mod.price) || 0.0;
+        await db.execute(
+          'INSERT INTO product_modifiers (product_id, name, price) VALUES (?, ?, ?)',
+          [productId, modName, modPrice]
+        );
+      }
+    }
+  }
+
+  if (validProductType === 'combo' && Array.isArray(combo_item_ids) && combo_item_ids.length > 0) {
+    for (const itemId of combo_item_ids) {
+      const itemInt = parseInt(itemId, 10);
+      if (!isNaN(itemInt)) {
+        await db.execute(
+          'INSERT INTO combo_items (combo_id, item_product_id) VALUES (?, ?)',
+          [productId, itemInt]
+        );
+      }
+    }
+  }
+
+  const [newProd] = await db.execute(
+    `SELECT p.*, c.name AS category_name 
+     FROM products p 
+     LEFT JOIN categories c ON p.category_id = c.id 
+     WHERE p.id = ?`,
+    [productId]
+  );
+
+  const formattedProduct = await formatProduct(newProd[0]);
+  const syncTrack = await markProductUpdatedForAllTerminals(
+    productId,
+    businessId,
+    'created',
+    { excludeTerminalId: originTerminalId }
+  );
+  const effectiveBizId = syncTrack.businessId || businessId;
+
+  try {
+    emitToBusiness(effectiveBizId, 'product.created', {
+      ...formattedProduct,
+      ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+    });
+    if (formattedProduct.track_stock) {
+      emitToBusiness(effectiveBizId, 'stock.updated', {
+        business_id: effectiveBizId,
+        ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+        updates: [{
+          product_id: formattedProduct.id,
+          stock: formattedProduct.stock,
+          track_stock: true,
+          stock_status: formattedProduct.stock_status,
+        }],
+      });
+    }
+  } catch (_) { }
+
+  return { ok: true, statusCode: 201, product: formattedProduct };
+}
+
 // ─────────────────────────────────────────
 // POST /api/products - Add Product
 // ─────────────────────────────────────────
@@ -345,190 +554,103 @@ async function addProduct(req, res) {
       });
     }
 
-    const {
-      name,
-      subtitle,
-      category_id,
-      sku,
-      barcode,
-      brand,
-      price,
-      stock = 0,
-      track_stock = false,
-      status = 'Active',
-      stock_status,
-      image_url,
-      product_type = 'normal',
-      modifiers = [],
-      combo_item_ids = [],
-    } = req.body;
-
-    // Validate required fields
-    if (!name || String(name).trim() === '') {
-      return res.status(400).json({
-        success: false,
-        message: 'Product name is required.',
-      });
-    }
-
-    if (price === undefined || price === null || isNaN(parseFloat(price))) {
-      return res.status(400).json({
-        success: false,
-        message: 'Valid price is required.',
-      });
-    }
-
-    const validProductType = ['normal', 'modifier', 'combo'].includes(product_type)
-      ? product_type
-      : 'normal';
-
-    const trimmedName = String(name).trim();
-    const trimmedSubtitle = subtitle ? String(subtitle).trim() : null;
-    const trimmedSku = normalizeCode(sku);
-    const normalizedBarcode = normalizeCode(barcode);
-    const trimmedBrand = brand ? String(brand).trim() : null;
-    const trimmedImageUrl = normalizeImageUrl(image_url);
-    const productPrice = parseFloat(price);
-
-    const trackStockBool = track_stock === true || track_stock === 1 || track_stock === '1' || track_stock === 'true';
-    const trackStockVal = trackStockBool ? 1 : 0;
-    const productStock = trackStockBool ? Math.max(0, parseInt(stock, 10) || 0) : 0;
-    const productStockStatus = trackStockBool
-      ? (productStock > 0 ? (stock_status ? normalizeStockStatus(stock_status) : 'InStock') : 'OutOfStock')
-      : normalizeStockStatus(stock_status, 'InStock');
-
-    const productStatus = status === 'Inactive' ? 'Inactive' : 'Active';
-    const catId = category_id ? parseInt(category_id, 10) : null;
-
-    const conflict = await skuConflict(trimmedSku, null, businessId);
-    if (conflict) {
-      return res.status(409).json({ success: false, message: conflict });
-    }
-
-    if (normalizedBarcode !== null) {
-      const [clash] = await db.execute(
-        'SELECT id, name FROM products WHERE barcode = ? AND business_id = ? LIMIT 1',
-        [normalizedBarcode, businessId]
-      );
-      if (clash.length > 0) {
-        return res.status(409).json({
-          success: false,
-          message: `Barcode ${normalizedBarcode} is already used by "${clash[0].name}".`,
-        });
-      }
-    }
-
-    const [result] = await db.execute(
-      `INSERT INTO products
-        (business_id, name, subtitle, category_id, sku, barcode, brand, price, stock, track_stock, status, stock_status, image_url, product_type)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        businessId,
-        trimmedName,
-        trimmedSubtitle,
-        catId,
-        trimmedSku,
-        normalizedBarcode,
-        trimmedBrand,
-        productPrice,
-        productStock,
-        trackStockVal,
-        productStatus,
-        productStockStatus,
-        trimmedImageUrl,
-        validProductType,
-      ]
-    );
-
-    const productId = result.insertId;
-    const bId = businessId;
-
-    if (trackStockBool && productStock > 0) {
-      try {
-        await db.execute(
-          `INSERT INTO stock_movements (business_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
-           VALUES (?, ?, ?, 'Initial', ?, 0, ?, 'Product created')`,
-          [bId, productId, req.user?.id || null, productStock, productStock]
-        );
-      } catch (smErr) {
-        console.error('Failed to log stock movement on addProduct:', smErr.message);
-      }
-    }
-
-    // Handle Modifiers
-    if (validProductType === 'modifier' && Array.isArray(modifiers) && modifiers.length > 0) {
-      for (const mod of modifiers) {
-        if (mod && mod.name && String(mod.name).trim() !== '') {
-          const modName = String(mod.name).trim();
-          const modPrice = parseFloat(mod.price) || 0.0;
-          await db.execute(
-            'INSERT INTO product_modifiers (product_id, name, price) VALUES (?, ?, ?)',
-            [productId, modName, modPrice]
-          );
-        }
-      }
-    }
-
-    // Handle Combo Items
-    if (validProductType === 'combo' && Array.isArray(combo_item_ids) && combo_item_ids.length > 0) {
-      for (const itemId of combo_item_ids) {
-        const itemInt = parseInt(itemId, 10);
-        if (!isNaN(itemInt)) {
-          await db.execute(
-            'INSERT INTO combo_items (combo_id, item_product_id) VALUES (?, ?)',
-            [productId, itemInt]
-          );
-        }
-      }
-    }
-
-    const [newProd] = await db.execute(
-      `SELECT p.*, c.name AS category_name 
-       FROM products p 
-       LEFT JOIN categories c ON p.category_id = c.id 
-       WHERE p.id = ?`,
-      [productId]
-    );
-
-    const formattedProduct = await formatProduct(newProd[0]);
     const originTerminalId = resolveOriginTerminalId(req);
-
-    // Record pending synchronization for all other active terminals
-    // (excludes Primary POS terminal ID when the product was added from Primary POS).
-    const syncTrack = await markProductUpdatedForAllTerminals(
-      productId,
+    const created = await createProductForBusiness({
       businessId,
-      'created',
-      { excludeTerminalId: originTerminalId }
-    );
-    const effectiveBizId = syncTrack.businessId || businessId;
+      payload: req.body || {},
+      userId: req.user?.id || null,
+      originTerminalId,
+    });
 
-    try {
-      emitToBusiness(effectiveBizId, 'product.created', {
-        ...formattedProduct,
-        ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+    if (!created.ok) {
+      return res.status(created.statusCode || 400).json({
+        success: false,
+        message: created.message,
       });
-      if (formattedProduct.track_stock) {
-        emitToBusiness(effectiveBizId, 'stock.updated', {
-          business_id: effectiveBizId,
-          ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
-          updates: [{
-            product_id: formattedProduct.id,
-            stock: formattedProduct.stock,
-            track_stock: true,
-            stock_status: formattedProduct.stock_status,
-          }],
-        });
-      }
-    } catch (_) { }
+    }
 
     return res.status(201).json({
       success: true,
       message: 'Product created successfully.',
-      product: formattedProduct,
+      product: created.product,
     });
   } catch (error) {
     console.error('addProduct error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Internal server error.',
+    });
+  }
+}
+
+// ─────────────────────────────────────────
+// POST /api/products/bulk - Bulk Add Products
+// ─────────────────────────────────────────
+async function bulkAddProducts(req, res) {
+  try {
+    const businessId = resolveExplicitBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'business_id is required for bulk product creation.',
+      });
+    }
+
+    const items = Array.isArray(req.body?.products) ? req.body.products : null;
+    if (!items || items.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'products array with at least one item is required.',
+      });
+    }
+
+    const originTerminalId = resolveOriginTerminalId(req);
+    const createdProducts = [];
+    const failed = [];
+    const results = [];
+
+    for (let i = 0; i < items.length; i++) {
+      const outcome = await createProductForBusiness({
+        businessId,
+        payload: items[i] || {},
+        userId: req.user?.id || null,
+        originTerminalId,
+      });
+      if (outcome.ok) {
+        createdProducts.push(outcome.product);
+        results.push({ index: i, success: true, product: outcome.product });
+      } else {
+        failed.push({ index: i, message: outcome.message, statusCode: outcome.statusCode || 400 });
+        results.push({ index: i, success: false, message: outcome.message });
+      }
+    }
+
+    if (createdProducts.length === 0) {
+      return res.status(failed[0]?.statusCode || 400).json({
+        success: false,
+        message: failed[0]?.message || 'All bulk product entries failed validation.',
+        created_count: 0,
+        failed_count: failed.length,
+        products: [],
+        errors: failed,
+        results,
+      });
+    }
+
+    return res.status(failed.length === 0 ? 201 : 200).json({
+      success: true,
+      partial: failed.length > 0,
+      message: failed.length === 0
+        ? `${createdProducts.length} products created successfully.`
+        : `${createdProducts.length} products created, ${failed.length} failed.`,
+      created_count: createdProducts.length,
+      failed_count: failed.length,
+      products: createdProducts,
+      errors: failed,
+      results,
+    });
+  } catch (error) {
+    console.error('bulkAddProducts error:', error);
     return res.status(500).json({
       success: false,
       message: 'Internal server error.',
@@ -553,7 +675,10 @@ async function getProducts(req, res) {
 
     if (all === 'true') {
       const [rows] = await db.execute(`
-        SELECT p.id, p.business_id, p.name, p.price, p.sku, p.category_id, p.status, c.name AS category_name
+        SELECT p.id, p.business_id, p.name, p.price, p.sku, p.category_id, p.status,
+               p.serving_start_date, p.serving_end_date, p.serving_start_time, p.serving_end_time,
+               p.serving_days, p.serving_sequence,
+               c.name AS category_name
         FROM products p
         LEFT JOIN categories c ON p.category_id = c.id
         WHERE p.business_id = ?
@@ -562,7 +687,11 @@ async function getProducts(req, res) {
       return res.status(200).json({
         success: true,
         business_id: businessId,
-        products: rows.map((r) => ({ ...r, price: parseFloat(r.price) || 0.0 })),
+        products: rows.map((r) => ({
+          ...r,
+          ...formatProductServingSchedule(r),
+          price: parseFloat(r.price) || 0.0,
+        })),
       });
     }
 
@@ -812,7 +941,9 @@ async function updateProduct(req, res) {
 
     const explicitBizId = resolveExplicitBusinessId(req);
 
-    let checkSql = 'SELECT id, business_id, stock, track_stock, stock_status, barcode FROM products WHERE id = ?';
+    let checkSql = `SELECT id, business_id, stock, track_stock, stock_status, barcode, image_url,
+      serving_start_date, serving_end_date, serving_start_time, serving_end_time, serving_days, serving_sequence
+      FROM products WHERE id = ?`;
     const checkParams = [id];
     if (explicitBizId) {
       checkSql += ' AND business_id = ?';
@@ -890,6 +1021,15 @@ async function updateProduct(req, res) {
       );
     }
 
+    const schedRes = parseServingScheduleInput(req.body, existing[0]);
+    if (!schedRes.ok) {
+      return res.status(400).json({
+        success: false,
+        message: schedRes.message,
+      });
+    }
+    const schedule = schedRes.schedule;
+
     const conflict = await skuConflict(trimmedSku, id, effectiveBizId);
     if (conflict) {
       return res.status(409).json({ success: false, message: conflict });
@@ -914,7 +1054,8 @@ async function updateProduct(req, res) {
 
     await db.execute(
       `UPDATE products
-       SET name = ?, subtitle = ?, category_id = ?, sku = ?, barcode = ?, brand = ?, price = ?, stock = ?, track_stock = ?, status = ?, stock_status = ?, image_url = ?, product_type = ?
+       SET name = ?, subtitle = ?, category_id = ?, sku = ?, barcode = ?, brand = ?, price = ?, stock = ?, track_stock = ?, status = ?, stock_status = ?, image_url = ?, product_type = ?,
+           serving_start_date = ?, serving_end_date = ?, serving_start_time = ?, serving_end_time = ?, serving_days = ?, serving_sequence = ?
        WHERE id = ?`,
       [
         trimmedName,
@@ -930,6 +1071,12 @@ async function updateProduct(req, res) {
         productStockStatus,
         trimmedImageUrl,
         validProductType,
+        schedule.serving_start_date,
+        schedule.serving_end_date,
+        schedule.serving_start_time,
+        schedule.serving_end_time,
+        schedule.serving_days,
+        schedule.serving_sequence,
         id,
       ]
     );
@@ -1558,6 +1705,7 @@ async function acknowledgeProductSync(req, res) {
 
 module.exports = {
   addProduct,
+  bulkAddProducts,
   getProducts,
   getProductById,
   getProductByBarcode,

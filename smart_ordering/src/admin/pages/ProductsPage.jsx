@@ -1,10 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   FiAlertTriangle,
   FiBox,
+  FiCalendar,
   FiCheckCircle,
+  FiClock,
   FiCopy,
   FiDollarSign,
+  FiDownload,
   FiEdit2,
   FiFolder,
   FiHash,
@@ -17,11 +20,20 @@ import {
   FiSliders,
   FiTag,
   FiTrash2,
+  FiUpload,
   FiUploadCloud,
   FiX,
 } from 'react-icons/fi';
 import { ADMIN_API_BASE, AdminApi, AdminSession } from '../adminApi';
-import { AdminModal, AdminPagination, AdminSelect, AdminSwitch, useAdminFeedback } from '../adminUi';
+import {
+  AdminCheckbox,
+  AdminDatePicker,
+  AdminModal,
+  AdminPagination,
+  AdminSelect,
+  AdminSwitch,
+  useAdminFeedback,
+} from '../adminUi';
 import './ProductsPage.css';
 
 const PRODUCT_TYPES = [
@@ -29,6 +41,122 @@ const PRODUCT_TYPES = [
   { value: 'combo', label: 'Combo Product', hint: 'A bundle sold at its own price.' },
   { value: 'modifier', label: 'Modifier Product', hint: 'An item with customizable extras.' },
 ];
+
+const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const WEEKDAY_ALIASES = {
+  mon: 'Mon', monday: 'Mon', '1': 'Mon',
+  tue: 'Tue', tues: 'Tue', tuesday: 'Tue', '2': 'Tue',
+  wed: 'Wed', weds: 'Wed', wednesday: 'Wed', '3': 'Wed',
+  thu: 'Thu', thur: 'Thu', thurs: 'Thu', thursday: 'Thu', '4': 'Thu',
+  fri: 'Fri', friday: 'Fri', '5': 'Fri',
+  sat: 'Sat', saturday: 'Sat', '6': 'Sat',
+  sun: 'Sun', sunday: 'Sun', '7': 'Sun', '0': 'Sun',
+};
+
+function normalizeDaysList(raw) {
+  if (!raw) return [];
+  const tokens = Array.isArray(raw) ? raw : String(raw).split(/[,;|]+/);
+  const set = new Set();
+  tokens.forEach((tok) => {
+    const mapped = WEEKDAY_ALIASES[String(tok || '').trim().toLowerCase()];
+    if (mapped) set.add(mapped);
+  });
+  return WEEKDAYS.filter((d) => set.has(d));
+}
+
+function normalizeDaysCsv(raw) {
+  const list = normalizeDaysList(raw);
+  return list.length ? list.join(',') : null;
+}
+
+function toYmdValue(raw) {
+  if (!raw) return '';
+  const m = String(raw).trim().match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : '';
+}
+
+function toTimeInputValue(raw) {
+  if (!raw) return '';
+  const m = String(raw).trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return '';
+  return `${m[1].padStart(2, '0')}:${m[2]}`;
+}
+
+function parseCsvLine(line) {
+  const out = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      out.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur);
+  return out.map((v) => v.trim());
+}
+
+function parseBulkCsvRows(csvText, bulkType, categories) {
+  const lines = String(csvText || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .filter((l) => l.trim() !== '');
+  if (lines.length < 2) return [];
+
+  const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''));
+  const catByName = new Map(categories.map((c) => [String(c.name || '').trim().toLowerCase(), String(c.id)]));
+
+  const imported = [];
+  for (let r = 1; r < lines.length; r += 1) {
+    const cols = parseCsvLine(lines[r]);
+    const rec = {};
+    headers.forEach((h, idx) => {
+      if (h) rec[h] = cols[idx] ?? '';
+    });
+    const draft = emptyProduct(bulkType);
+    draft.name = rec.name || rec.product_name || '';
+    draft.price = rec.price || '';
+    draft.subtitle = rec.subtitle || '';
+    draft.sku = rec.sku || '';
+    draft.brand = rec.brand || '';
+
+    const rawCatId = rec.category_id || '';
+    const rawCatName = (rec.category || rec.category_name || '').trim().toLowerCase();
+    draft.category_id = rawCatId ? String(rawCatId) : (catByName.get(rawCatName) || '');
+
+    const rawTrack = String(rec.track_stock || '').trim().toLowerCase();
+    const isTracked = rawTrack === 'true' || rawTrack === '1' || rawTrack === 'yes';
+    draft.track_stock = isTracked ? 'true' : 'false';
+    draft.stock = isTracked ? (rec.stock || '0') : '';
+    draft.status = String(rec.status || '').trim().toLowerCase() === 'inactive' ? 'Inactive' : 'Active';
+    draft.stock_status = String(rec.stock_status || '').trim().toLowerCase() === 'outofstock' ? 'OutOfStock' : 'InStock';
+
+    draft.serving_start_date = toYmdValue(rec.serving_start_date);
+    draft.serving_end_date = toYmdValue(rec.serving_end_date);
+    draft.serving_start_time = toTimeInputValue(rec.serving_start_time);
+    draft.serving_end_time = toTimeInputValue(rec.serving_end_time);
+    draft.serving_days = normalizeDaysList(rec.serving_days).join(',');
+    draft.serving_sequence = rec.serving_sequence ? String(rec.serving_sequence).trim() : '';
+
+    imported.push(draft);
+  }
+  return imported;
+}
 
 function normalizeImageUrl(url) {
   if (!url) return '';
@@ -62,6 +190,12 @@ function emptyProduct(productType = 'normal') {
     modifiers: [],
     combo_item_ids: [],
     _combo_items: [],
+    serving_start_date: '',
+    serving_end_date: '',
+    serving_start_time: '',
+    serving_end_time: '',
+    serving_days: '',
+    serving_sequence: '',
     _uploading: 0,
   };
 }
@@ -94,6 +228,13 @@ function fromApiProduct(row) {
     })),
     combo_item_ids: comboItems.map((c) => c.id),
     _combo_items: comboItems,
+    serving_start_date: toYmdValue(row.serving_start_date),
+    serving_end_date: toYmdValue(row.serving_end_date),
+    serving_start_time: toTimeInputValue(row.serving_start_time),
+    serving_end_time: toTimeInputValue(row.serving_end_time),
+    serving_days: normalizeDaysList(row.serving_days).join(','),
+    serving_sequence:
+      row.serving_sequence === null || row.serving_sequence === undefined ? '' : String(row.serving_sequence),
     _uploading: 0,
   };
 }
@@ -126,11 +267,21 @@ function validateProductDraft(d) {
   if (d.product_type === 'combo' && !(d.combo_item_ids || []).length) {
     errors.push('Select at least one product for the combo.');
   }
+  const sDate = String(d.serving_start_date || '').trim();
+  const eDate = String(d.serving_end_date || '').trim();
+  if (sDate && eDate && sDate > eDate) {
+    errors.push('Serving end date cannot be earlier than serving start date.');
+  }
+  const seqStr = String(d.serving_sequence ?? '').trim();
+  if (seqStr !== '' && (!/^-?\d+$/.test(seqStr) || parseInt(seqStr, 10) < 0)) {
+    errors.push('Serving sequence must be a whole number of zero or more.');
+  }
   return errors;
 }
 
 function toProductPayload(d) {
   const isTracked = d.track_stock === true || d.track_stock === 'true';
+  const seqStr = String(d.serving_sequence ?? '').trim();
   const body = {
     name: String(d.name || '').trim(),
     subtitle: String(d.subtitle || '').trim() || null,
@@ -144,6 +295,12 @@ function toProductPayload(d) {
     stock_status: d.stock_status === 'OutOfStock' ? 'OutOfStock' : 'InStock',
     image_url: String(d.image_url || '').trim() || null,
     product_type: ['normal', 'modifier', 'combo'].includes(d.product_type) ? d.product_type : 'normal',
+    serving_start_date: String(d.serving_start_date || '').trim() || null,
+    serving_end_date: String(d.serving_end_date || '').trim() || null,
+    serving_start_time: String(d.serving_start_time || '').trim() || null,
+    serving_end_time: String(d.serving_end_time || '').trim() || null,
+    serving_days: normalizeDaysCsv(d.serving_days),
+    serving_sequence: seqStr === '' ? null : parseInt(seqStr, 10),
   };
   if (body.product_type === 'modifier') {
     body.modifiers = (d.modifiers || [])
@@ -199,6 +356,7 @@ export default function ProductsPage() {
   const [comboResults, setComboResults] = useState([]);
 
   // Bulk modals
+  const csvInputRef = useRef(null);
   const [bulkTypeOpen, setBulkTypeOpen] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkType, setBulkType] = useState('normal');
@@ -379,30 +537,57 @@ export default function ProductsPage() {
 
     setBulkUploading(true);
     const totalCount = bulkRows.length;
-    let done = 0;
-    const failedIndices = [];
     setBulkProgress({ show: true, done: 0, total: totalCount });
 
-    const BATCH = 5;
-    for (let i = 0; i < totalCount; i += BATCH) {
-      const slice = bulkRows.slice(i, i + BATCH);
-      await Promise.all(
-        slice.map(async (row, offset) => {
-          const idx = i + offset;
-          try {
-            await AdminApi.post('/api/products', toProductPayload(row));
-          } catch (err) {
-            failedIndices.push({ index: idx, message: err.message });
-          } finally {
-            done += 1;
-            setBulkProgress({ show: true, done, total: totalCount });
-          }
-        }),
-      );
+    const payloads = bulkRows.map((row) => toProductPayload(row));
+    let failedIndices = [];
+    let succeededCount = 0;
+
+    try {
+      const bulkRes = await AdminApi.post('/api/products/bulk', { products: payloads });
+      const results = Array.isArray(bulkRes?.results) ? bulkRes.results : [];
+      results.forEach((r) => {
+        if (!r.success) {
+          failedIndices.push({ index: r.index, message: r.message || 'Failed to create product.' });
+        }
+      });
+      succeededCount =
+        bulkRes?.created_count !== undefined
+          ? bulkRes.created_count
+          : totalCount - failedIndices.length;
+      setBulkProgress({ show: true, done: totalCount, total: totalCount });
+    } catch (bulkErr) {
+      // If bulk endpoint returned 400 with per-row results or 404 on older servers, handle appropriately
+      const msg = String(bulkErr?.message || '');
+      if (msg.includes('404')) {
+        let done = 0;
+        const BATCH = 5;
+        for (let i = 0; i < totalCount; i += BATCH) {
+          const slice = payloads.slice(i, i + BATCH);
+          await Promise.all(
+            slice.map(async (payload, offset) => {
+              const idx = i + offset;
+              try {
+                await AdminApi.post('/api/products', payload);
+              } catch (err) {
+                failedIndices.push({ index: idx, message: err.message });
+              } finally {
+                done += 1;
+                setBulkProgress({ show: true, done, total: totalCount });
+              }
+            }),
+          );
+        }
+        succeededCount = totalCount - failedIndices.length;
+      } else {
+        setBulkUploading(false);
+        setBulkProgress({ show: false, done: 0, total: 0 });
+        toast(msg || 'Bulk upload failed.', 'error');
+        return;
+      }
     }
 
     setBulkUploading(false);
-    const succeededCount = totalCount - failedIndices.length;
     if (!failedIndices.length) {
       toast(`${succeededCount} products uploaded.`, 'success');
       setBulkOpen(false);
@@ -414,6 +599,88 @@ export default function ProductsPage() {
       setBulkRows(keep);
       load(1, categoryId, search);
     }
+  };
+
+  const handleBulkCsvPick = async (file) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseBulkCsvRows(text, bulkType, categories);
+      if (!parsed.length) {
+        toast('CSV file is empty or missing data rows.', 'error');
+        return;
+      }
+      setBulkRows(parsed);
+      toast(`Loaded ${parsed.length} row(s) from CSV.`, 'success');
+    } catch (err) {
+      toast(err.message || 'Could not read CSV file.', 'error');
+    } finally {
+      if (csvInputRef.current) csvInputRef.current.value = '';
+    }
+  };
+
+  const downloadSampleCsv = () => {
+    const headers = [
+      'name',
+      'price',
+      'category',
+      'sku',
+      'subtitle',
+      'brand',
+      'track_stock',
+      'stock',
+      'status',
+      'stock_status',
+      'serving_start_date',
+      'serving_end_date',
+      'serving_start_time',
+      'serving_end_time',
+      'serving_days',
+      'serving_sequence',
+    ].join(',');
+    const row1 = [
+      '"Masala Dosa"',
+      '120',
+      'Breakfast',
+      'DOSA-01',
+      '"Morning Special"',
+      'House',
+      'false',
+      '',
+      'Active',
+      'InStock',
+      '2026-11-01',
+      '2026-12-31',
+      '07:00',
+      '11:30',
+      '"Mon,Tue,Wed,Thu,Fri"',
+      '1',
+    ].join(',');
+    const row2 = [
+      '"Filter Coffee"',
+      '45',
+      'Beverages',
+      'COF-01',
+      '"Fresh brew"',
+      'House',
+      'false',
+      '',
+      'Active',
+      'InStock',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+    ].join(',');
+    const blob = new Blob([[headers, row1, row2].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bulk_products_${bulkType}_sample.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const activePreviewImg = localPreview || (draft.image_url ? resolveImgSrc(draft.image_url) : '');
@@ -862,6 +1129,134 @@ export default function ProductsPage() {
             </div>
           </div>
 
+          <div className="adm-modal-section">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+              <div className="adm-modal-section-title" style={{ marginBottom: 0 }}>
+                <FiCalendar /> Serving Schedule (Optional)
+              </div>
+              <button
+                type="button"
+                className="adm-act-btn delete"
+                onClick={() =>
+                  setDraft((p) => ({
+                    ...p,
+                    serving_start_date: '',
+                    serving_end_date: '',
+                    serving_start_time: '',
+                    serving_end_time: '',
+                    serving_days: '',
+                    serving_sequence: '',
+                  }))
+                }
+              >
+                <FiTrash2 /> Remove
+              </button>
+            </div>
+
+            <div className="prd-schedule-grid">
+              <div className="adm-field">
+                <label className="adm-label"><FiCalendar /> Start Date</label>
+                <AdminDatePicker
+                  value={draft.serving_start_date}
+                  onChange={(val) => setDraft((p) => ({ ...p, serving_start_date: val }))}
+                  placeholder="Select start date"
+                  isClearable
+                />
+              </div>
+
+              <div className="adm-field">
+                <label className="adm-label"><FiCalendar /> End Date</label>
+                <AdminDatePicker
+                  value={draft.serving_end_date}
+                  onChange={(val) => setDraft((p) => ({ ...p, serving_end_date: val }))}
+                  minDate={draft.serving_start_date || undefined}
+                  placeholder="Select end date"
+                  isClearable
+                />
+              </div>
+
+              <div className="adm-field">
+                <label className="adm-label"><FiClock /> Start Time</label>
+                <input
+                  type="time"
+                  className="adm-input"
+                  value={draft.serving_start_time}
+                  onChange={(e) => setDraft((p) => ({ ...p, serving_start_time: e.target.value }))}
+                />
+              </div>
+
+              <div className="adm-field">
+                <label className="adm-label"><FiClock /> End Time</label>
+                <input
+                  type="time"
+                  className="adm-input"
+                  value={draft.serving_end_time}
+                  onChange={(e) => setDraft((p) => ({ ...p, serving_end_time: e.target.value }))}
+                />
+              </div>
+
+              <div className="adm-field">
+                <label className="adm-label"><FiHash /> Serving Sequence</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  className="adm-input"
+                  placeholder="e.g. 1"
+                  value={draft.serving_sequence}
+                  onChange={(e) => setDraft((p) => ({ ...p, serving_sequence: e.target.value }))}
+                />
+              </div>
+            </div>
+
+            <div className="adm-field" style={{ marginBottom: 0 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                <label className="adm-label" style={{ marginBottom: 0 }}>
+                  <FiCalendar /> Serving Days
+                </label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="adm-btn adm-btn-secondary adm-btn-sm"
+                    onClick={() => setDraft((p) => ({ ...p, serving_days: WEEKDAYS.join(',') }))}
+                  >
+                    All Days
+                  </button>
+                  <button
+                    type="button"
+                    className="adm-btn adm-btn-secondary adm-btn-sm"
+                    onClick={() => setDraft((p) => ({ ...p, serving_days: 'Mon,Tue,Wed,Thu,Fri' }))}
+                  >
+                    Weekdays
+                  </button>
+                </div>
+              </div>
+              <div className="prd-weekday-grid">
+                {WEEKDAYS.map((day) => {
+                  const selectedList = normalizeDaysList(draft.serving_days);
+                  const isChecked = selectedList.includes(day);
+                  return (
+                    <div key={day} className={`prd-weekday-pill ${isChecked ? 'checked' : ''}`}>
+                      <AdminCheckbox
+                        checked={isChecked}
+                        label={day}
+                        onChange={(checked) => {
+                          const set = new Set(normalizeDaysList(draft.serving_days));
+                          if (checked) set.add(day);
+                          else set.delete(day);
+                          setDraft((p) => ({
+                            ...p,
+                            serving_days: WEEKDAYS.filter((d) => set.has(d)).join(','),
+                          }));
+                        }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
           <div className="adm-modal-section" style={{ marginBottom: draft.product_type === 'normal' ? 0 : 16 }}>
             <div className="adm-modal-section-title">
               <FiImage /> Product Image
@@ -1085,6 +1480,27 @@ export default function ProductsPage() {
         size="xl"
         footer={
           <>
+            <input
+              ref={csvInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              style={{ display: 'none' }}
+              onChange={(e) => handleBulkCsvPick(e.target.files?.[0])}
+            />
+            <button
+              type="button"
+              className="adm-btn adm-btn-secondary adm-btn-sm"
+              onClick={downloadSampleCsv}
+            >
+              <FiDownload color="#16a34a" /> Sample CSV
+            </button>
+            <button
+              type="button"
+              className="adm-btn adm-btn-secondary adm-btn-sm"
+              onClick={() => csvInputRef.current?.click()}
+            >
+              <FiUpload color="#16a34a" /> Import CSV
+            </button>
             <button
               type="button"
               className="adm-btn adm-btn-secondary adm-btn-sm"
@@ -1209,6 +1625,121 @@ export default function ProductsPage() {
                     setBulkRows((p) => p.map((r, i) => (i === idx ? { ...r, sku: e.target.value } : r)))
                   }
                 />
+              </div>
+
+              <div className="prd-bulk-schedule-bar">
+                <div className="prd-bulk-schedule-head">
+                  <span><FiCalendar /> Serving Schedule (Optional)</span>
+                  <button
+                    type="button"
+                    className="adm-act-btn delete"
+                    style={{ height: 28, fontSize: 11.5 }}
+                    onClick={() =>
+                      setBulkRows((p) =>
+                        p.map((r, i) =>
+                          i === idx
+                            ? {
+                                ...r,
+                                serving_start_date: '',
+                                serving_end_date: '',
+                                serving_start_time: '',
+                                serving_end_time: '',
+                                serving_days: '',
+                                serving_sequence: '',
+                              }
+                            : r,
+                        ),
+                      )
+                    }
+                  >
+                    <FiTrash2 size={12} /> Clear
+                  </button>
+                </div>
+                <div className="prd-bulk-schedule-grid">
+                  <div>
+                    <label className="prd-mini-label">Start Date</label>
+                    <input
+                      type="date"
+                      className="adm-input"
+                      value={row.serving_start_date || ''}
+                      onChange={(e) =>
+                        setBulkRows((p) => p.map((r, i) => (i === idx ? { ...r, serving_start_date: e.target.value } : r)))
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="prd-mini-label">End Date</label>
+                    <input
+                      type="date"
+                      className="adm-input"
+                      value={row.serving_end_date || ''}
+                      onChange={(e) =>
+                        setBulkRows((p) => p.map((r, i) => (i === idx ? { ...r, serving_end_date: e.target.value } : r)))
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="prd-mini-label">Start Time</label>
+                    <input
+                      type="time"
+                      className="adm-input"
+                      value={row.serving_start_time || ''}
+                      onChange={(e) =>
+                        setBulkRows((p) => p.map((r, i) => (i === idx ? { ...r, serving_start_time: e.target.value } : r)))
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="prd-mini-label">End Time</label>
+                    <input
+                      type="time"
+                      className="adm-input"
+                      value={row.serving_end_time || ''}
+                      onChange={(e) =>
+                        setBulkRows((p) => p.map((r, i) => (i === idx ? { ...r, serving_end_time: e.target.value } : r)))
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="prd-mini-label">Sequence</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      className="adm-input"
+                      placeholder="Seq"
+                      value={row.serving_sequence || ''}
+                      onChange={(e) =>
+                        setBulkRows((p) => p.map((r, i) => (i === idx ? { ...r, serving_sequence: e.target.value } : r)))
+                      }
+                    />
+                  </div>
+                </div>
+                <div className="prd-bulk-days">
+                  {WEEKDAYS.map((day) => {
+                    const checked = normalizeDaysList(row.serving_days).includes(day);
+                    return (
+                      <button
+                        key={day}
+                        type="button"
+                        className={`prd-bulk-day-chip ${checked ? 'checked' : ''}`}
+                        onClick={() =>
+                          setBulkRows((p) =>
+                            p.map((r, i) => {
+                              if (i !== idx) return r;
+                              const set = new Set(normalizeDaysList(r.serving_days));
+                              if (set.has(day)) set.delete(day);
+                              else set.add(day);
+                              return { ...r, serving_days: WEEKDAYS.filter((d) => set.has(d)).join(',') };
+                            }),
+                          )
+                        }
+                      >
+                        {day}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {row._error ? <div style={{ color: '#dc2626', fontSize: 12, marginTop: 6 }}>{row._error}</div> : null}

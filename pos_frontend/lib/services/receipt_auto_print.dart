@@ -31,6 +31,15 @@ class ReceiptAutoPrint {
   /// Orders currently in flight to prevent concurrent duplicate print jobs.
   final Set<int> _inFlight = {};
 
+  /// Active local Quick Sale checkouts currently placing a Completed order on
+  /// this Primary terminal before [markAsPrinted] runs with the new `orderId`.
+  ///
+  /// Because the backend emits `order.created` over Socket.IO before the HTTP
+  /// `POST /api/orders` response reaches [OrderService.placeOrder], incoming
+  /// own-terminal Quick Sale events wait briefly for these checkouts to settle
+  /// so [markAsPrinted] suppresses a duplicate auto-print.
+  final Map<Object, Completer<void>> _localQuickSaleCheckouts = {};
+
   /// Orders this device has already put a customer receipt on paper for —
   /// either through this listener or through a local checkout screen that
   /// printed the receipt itself before saving the status change.
@@ -44,6 +53,44 @@ class ReceiptAutoPrint {
   /// without this cache the local checkout print and this listener's print
   /// both fire for the same order.
   final Set<int> _printedOrderIds = {};
+
+  /// Marks an in-flight local Quick Sale checkout so incoming own-terminal
+  /// Quick Sale socket events wait until `orderId` is known and marked printed.
+  Object beginLocalQuickSaleCheckout() {
+    final token = Object();
+    _localQuickSaleCheckouts[token] = Completer<void>();
+    return token;
+  }
+
+  /// Releases a token obtained from [beginLocalQuickSaleCheckout].
+  void endLocalQuickSaleCheckout(Object token) {
+    final completer = _localQuickSaleCheckouts.remove(token);
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
+  }
+
+  void _completeAllLocalQuickSaleCheckouts() {
+    if (_localQuickSaleCheckouts.isEmpty) return;
+    final completers = _localQuickSaleCheckouts.values.toList(growable: false);
+    _localQuickSaleCheckouts.clear();
+    for (final c in completers) {
+      if (!c.isCompleted) c.complete();
+    }
+  }
+
+  Future<void> _waitForLocalQuickSaleCheckouts() async {
+    while (_localQuickSaleCheckouts.isNotEmpty) {
+      final pending = _localQuickSaleCheckouts.values
+          .map((c) => c.future)
+          .toList(growable: false);
+      try {
+        await Future.wait(pending).timeout(const Duration(seconds: 20));
+      } catch (_) {
+        break;
+      }
+    }
+  }
 
   /// Call right before (or immediately after) a local screen prints an
   /// order's customer receipt itself, so this listener does not print a
@@ -60,6 +107,7 @@ class ReceiptAutoPrint {
   void clearPrintedHistory() {
     _inFlight.clear();
     _printedOrderIds.clear();
+    _completeAllLocalQuickSaleCheckouts();
   }
 
   /// Starts listening for completed Sub-terminal orders and prints their receipts.
@@ -80,6 +128,7 @@ class ReceiptAutoPrint {
     _sub = null;
     _inFlight.clear();
     _printedOrderIds.clear();
+    _completeAllLocalQuickSaleCheckouts();
   }
 
   bool get isRunning => _running;
@@ -99,17 +148,28 @@ class ReceiptAutoPrint {
     final orderId = event.orderId;
     if (orderId <= 0) return;
 
+    // If this Primary terminal is mid-flight placing a Completed Quick Sale
+    // order, wait for placeOrder() to register markAsPrinted(orderId) first so
+    // the socket broadcast cannot trigger a duplicate Order Receipt.
+    final isOwnTerminalQuickSale = !event.isDineIn &&
+        !event.isSmartOrdering &&
+        (event.terminalId == null || event.terminalId == currentTerminal.id);
+    if (isOwnTerminalQuickSale && _localQuickSaleCheckouts.isNotEmpty) {
+      await _waitForLocalQuickSaleCheckouts();
+    }
+
     // If local checkout UI on Primary POS already printed this order's receipt, skip.
     if (isAlreadyPrinted(orderId)) return;
-
-    // Check that the Order Receipt role is active and a printer is available locally.
-    final roleActive =
-        await PrinterService.instance.isRoleActive(ReceiptRole.orderReceipt);
-    if (!roleActive) return;
 
     if (!_inFlight.add(orderId)) return;
 
     try {
+      // Check that the Order Receipt role is active and re-verify printed cache
+      // after awaiting so a concurrent markAsPrinted still suppresses duplicates.
+      final roleActive =
+          await PrinterService.instance.isRoleActive(ReceiptRole.orderReceipt);
+      if (!roleActive || isAlreadyPrinted(orderId)) return;
+
       await _printReceiptForOrder(orderId);
     } finally {
       _inFlight.remove(orderId);

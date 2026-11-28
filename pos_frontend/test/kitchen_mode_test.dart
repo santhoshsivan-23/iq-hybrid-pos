@@ -197,34 +197,60 @@ void main() {
   });
 
   group('Kitchen Mode Navigation Buttons', () {
-    testWidgets('KitchenInScreen contains Kitchen Mode button beside Refresh', (tester) async {
+    testWidgets('KitchenInScreen opens KitchenModeScreen defaulting to Both and allows manual switching', (tester) async {
       await _pumpScreen(tester, const KitchenInScreen());
 
       expect(find.widgetWithText(ElevatedButton, 'Kitchen Mode'), findsOneWidget);
       expect(find.widgetWithText(OutlinedButton, 'Refresh'), findsOneWidget);
 
-      // Tap Kitchen Mode button and verify KitchenModeScreen opens
+      // Tap Kitchen Mode button and verify KitchenModeScreen opens on Both by default
       await tester.tap(find.widgetWithText(ElevatedButton, 'Kitchen Mode'));
       await tester.pumpAndSettle();
 
       expect(find.text('Kitchen Mode'), findsWidgets);
       expect(find.text('Exit Kitchen Mode'), findsOneWidget);
-      expect(find.text('Dine In'), findsWidgets);
+      expect(find.text('Both'), findsWidgets);
+      expect(find.text('DIN-001'), findsOneWidget);
+      expect(find.text('QS-001'), findsOneWidget);
+
+      // User can manually switch between Dine In, Quick Sale, and Both
+      await tester.tap(find.text('Dine In').first);
+      await tester.pumpAndSettle();
+      expect(find.text('DIN-001'), findsOneWidget);
+      expect(find.text('QS-001'), findsNothing);
+
+      await tester.tap(find.text('Quick Sale').first);
+      await tester.pumpAndSettle();
+      expect(find.text('QS-001'), findsOneWidget);
+      expect(find.text('DIN-001'), findsNothing);
+
+      await tester.tap(find.text('Both').first);
+      await tester.pumpAndSettle();
+      expect(find.text('DIN-001'), findsOneWidget);
+      expect(find.text('QS-001'), findsOneWidget);
     });
 
-    testWidgets('KitchenInTScreen contains Kitchen Mode button beside Refresh', (tester) async {
+    testWidgets('KitchenInTScreen opens KitchenModeScreen defaulting to Both and allows manual switching', (tester) async {
       await _pumpScreen(tester, const KitchenInTScreen());
 
       expect(find.widgetWithText(ElevatedButton, 'Kitchen Mode'), findsOneWidget);
       expect(find.widgetWithText(OutlinedButton, 'Refresh'), findsOneWidget);
 
-      // Tap Kitchen Mode button and verify KitchenModeScreen opens
+      // Tap Kitchen Mode button and verify KitchenModeScreen opens on Both by default
       await tester.tap(find.widgetWithText(ElevatedButton, 'Kitchen Mode'));
       await tester.pumpAndSettle();
 
       expect(find.text('Kitchen Mode'), findsWidgets);
       expect(find.text('Exit Kitchen Mode'), findsOneWidget);
-      expect(find.text('Quick Sale'), findsWidgets);
+      expect(find.text('Both'), findsWidgets);
+      expect(find.text('DIN-001'), findsOneWidget);
+      expect(find.text('QS-001'), findsOneWidget);
+
+      // User can manually switch to Quick Sale or Dine In
+      await tester.tap(find.text('Quick Sale').first);
+      await tester.pumpAndSettle();
+      expect(find.text('QS-001'), findsOneWidget);
+      expect(find.text('DIN-001'), findsNothing);
     });
   });
 

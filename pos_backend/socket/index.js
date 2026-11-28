@@ -21,6 +21,10 @@
 const { Server } = require('socket.io');
 const jwt = require('jsonwebtoken');
 const db = require('../config/db');
+const {
+  ENABLE_DELIVERY_MODULE_KEY,
+  parseBooleanSetting,
+} = require('../utils/customerSettingsHelper');
 require('dotenv').config();
 
 let io = null;
@@ -71,13 +75,24 @@ function readToken(socket) {
  * settings table. Falls back to false (off) when the row is absent or the
  * query fails, so customer sockets are never accidentally opened.
  */
-async function isDeliveryModuleEnabled() {
+async function isDeliveryModuleEnabled(businessId = null) {
   try {
+    const biz = businessId ? String(businessId).trim() : '';
+    if (biz) {
+      const [bizRows] = await db.execute(
+        'SELECT setting_value FROM settings WHERE business_id = ? AND setting_key = ? LIMIT 1',
+        [biz, ENABLE_DELIVERY_MODULE_KEY]
+      );
+      if (bizRows.length > 0) {
+        return parseBooleanSetting(bizRows[0].setting_value, false);
+      }
+    }
     const [rows] = await db.execute(
-      "SELECT setting_value FROM settings WHERE setting_key = 'enable_delivery_module' LIMIT 1"
+      'SELECT setting_value FROM settings WHERE setting_key = ? LIMIT 1',
+      [ENABLE_DELIVERY_MODULE_KEY]
     );
     if (rows.length === 0) return false;
-    return rows[0].setting_value === 'true' || rows[0].setting_value === '1';
+    return parseBooleanSetting(rows[0].setting_value, false);
   } catch {
     return false;
   }
@@ -113,13 +128,13 @@ function init(httpServer) {
         return next(new Error('table_id is required for table connections.'));
       }
 
+      const rawBiz = auth.business_id || socket.handshake.query?.business_id || socket.handshake.headers?.['x-business-id'];
+
       // Gate on the Delivery Module setting — default OFF.
-      const enabled = await isDeliveryModuleEnabled();
+      const enabled = await isDeliveryModuleEnabled(rawBiz);
       if (!enabled) {
         return next(new Error('Smart Ordering & Delivery module is disabled.'));
       }
-
-      const rawBiz = auth.business_id || socket.handshake.query?.business_id || socket.handshake.headers?.['x-business-id'];
 
       // Store identity for later use in the connection handler.
       socket.data.clientType = 'table';
@@ -269,5 +284,29 @@ function connectedTerminals(businessId) {
     .filter(Boolean);
 }
 
-module.exports = { init, emitToBusiness, emitToTable, connectedTerminals, businessRoom, tableRoom };
+/** Disconnects active customer table sockets while preserving staff (POS/KDS/ODS) connections. */
+function disconnectTableSockets(businessId = null) {
+  if (!io) return 0;
+  const biz = businessId ? String(businessId).trim() : null;
+  let disconnected = 0;
+  for (const socket of io.sockets.sockets.values()) {
+    if (socket.data?.clientType !== 'table') continue;
+    if (biz && socket.data?.businessId && String(socket.data.businessId).trim() !== biz) {
+      continue;
+    }
+    socket.disconnect(true);
+    disconnected++;
+  }
+  return disconnected;
+}
+
+module.exports = {
+  init,
+  emitToBusiness,
+  emitToTable,
+  connectedTerminals,
+  disconnectTableSockets,
+  businessRoom,
+  tableRoom,
+};
 

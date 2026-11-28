@@ -116,6 +116,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
   // Order session number for Quick Sale
   String? _currentOrderNumber;
+  bool _isPlacingOrder = false;
 
   void _ensureOrderNumber() {
     if (_currentOrderNumber == null) {
@@ -147,6 +148,16 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   String _roundOffType = 'Round Up';
   double _roundOffValue = 0.05;
 
+  Timer? _servingScheduleTimer;
+  int? _lastScheduleMinuteKey;
+
+  int _minuteKey(DateTime dt) =>
+      dt.year * 100000000 +
+      dt.month * 1000000 +
+      dt.day * 10000 +
+      dt.hour * 100 +
+      dt.minute;
+
   @override
   void initState() {
     super.initState();
@@ -157,6 +168,17 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     // from Dine-In issues no request at all.
     _catalog.ensureLoaded();
     _loadScreenSettings();
+    _lastScheduleMinuteKey = _minuteKey(DateTime.now());
+    _servingScheduleTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (!mounted) return;
+      final minuteKey = _minuteKey(DateTime.now());
+      if (minuteKey != _lastScheduleMinuteKey) {
+        _lastScheduleMinuteKey = minuteKey;
+        if (_catalog.products.any((p) => p.hasServingSchedule)) {
+          setState(() {});
+        }
+      }
+    });
     startBarcodeScanning();
   }
 
@@ -173,6 +195,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
   @override
   void dispose() {
+    _servingScheduleTimer?.cancel();
     _catalog.removeListener(_onCatalogChanged);
     SettingsService.instance.syncRevision.removeListener(_onSettingsSynced);
     SettingsService.instance.activeTaxGroupNotifier.removeListener(_onActiveTaxGroupChanged);
@@ -2351,7 +2374,16 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   }
 
   Future<void> _handlePlaceOrder() async {
-    if (_cart.isEmpty) return;
+    if (_isPlacingOrder || _cart.isEmpty) return;
+    _isPlacingOrder = true;
+    try {
+      await _performPlaceOrder();
+    } finally {
+      _isPlacingOrder = false;
+    }
+  }
+
+  Future<void> _performPlaceOrder() async {
     if (!_revalidateAppliedCoupon()) return;
 
     // Call GET /api/products/sync-status before Place Order
@@ -2360,7 +2392,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       actionTitle: 'Place Order',
     );
     if (syncResult == ProductSyncGateResult.synced ||
-        syncResult == ProductSyncGateResult.cancelled) {
+        syncResult == ProductSyncGateResult.cancelled ||
+        !mounted) {
       return;
     }
 
@@ -2609,7 +2642,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         final serverRoType = res['round_off_type']?.toString();
         final finalRoType = serverRoType ?? (_pricing.hasRoundOff ? _roundOffType : null);
 
-        final completedId = AppConstants.parseInt(res['order_id']);
+        final completedId = AppConstants.parseInt(res['order_id'] ?? res['id']);
         if (completedId > 0) {
           ReceiptAutoPrint.instance.markAsPrinted(completedId);
           final fullOrderMap = Map<String, dynamic>.from(

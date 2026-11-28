@@ -397,8 +397,8 @@ class ReceiptOrder {
   });
 
   bool get isSplitPayment =>
-      paymentMethod?.toLowerCase() == 'split' ||
-      (splitPayments != null && splitPayments!.isNotEmpty);
+      paymentMethod?.trim().toLowerCase() == 'split' ||
+      (splitPayments != null && splitPayments!.length > 1);
 
   bool get hasRefund => totalRefundedAmount > 0;
 
@@ -655,6 +655,28 @@ class ReceiptOrder {
     return null;
   }
 
+  /// Resolves itemized split tender lines only for genuine split payments.
+  ///
+  /// The backend records every completed order—including single-tender Cash or
+  /// Card payments—as a 1-row entry in `order_payments`. Treating a 1-row
+  /// `order_payments` fallback as split lines when `payment_method` is not
+  /// `'Split'` falsely prints receipts with `Payment: Split` and `Cash`.
+  static List<Map<String, dynamic>>? _resolveSplitPayments(
+      Map<String, dynamic> raw) {
+    final paymentMethod =
+        _nonEmptyString(raw['payment_method'])?.toLowerCase();
+    final explicitSplit = _parseSplitPayments(raw['split_payments']);
+    final orderPayments = _parseSplitPayments(raw['order_payments']);
+    final isGenuineSplit = paymentMethod == 'split' ||
+        (explicitSplit != null && explicitSplit.length > 1) ||
+        (orderPayments != null && orderPayments.length > 1);
+    if (!isGenuineSplit) return null;
+    if (explicitSplit != null && explicitSplit.isNotEmpty) {
+      return explicitSplit;
+    }
+    return orderPayments;
+  }
+
   /// Maps a backend order row (`/api/orders`) onto the receipt fields the
   /// JavaScript printer expects.
   factory ReceiptOrder.fromOrderMap(Map<String, dynamic> raw) {
@@ -787,8 +809,7 @@ class ReceiptOrder {
       customerPhone: raw['customer_phone'] as String?,
       terminalName: raw['terminal_name'] as String?,
       paymentMethod: raw['payment_method'] as String?,
-      splitPayments: _parseSplitPayments(raw['split_payments']) ??
-          _parseSplitPayments(raw['order_payments']),
+      splitPayments: _resolveSplitPayments(raw),
       pointsEarned: raw['points_earned'] != null
           ? AppConstants.parseInt(raw['points_earned'])
           : 0,
@@ -844,6 +865,9 @@ class ReceiptData {
   /// [items] into the VOID and NEW PRODUCTS sections.
   final bool kitchenAmendment;
 
+  /// Optional Printer Group header displayed at the top of kitchen receipts.
+  final String? printerGroupName;
+
   const ReceiptData({
     this.businessName,
     this.logoBytes,
@@ -858,6 +882,7 @@ class ReceiptData {
     this.document = PrintDocument.receipt,
     this.voidedItems = const [],
     this.kitchenAmendment = false,
+    this.printerGroupName,
   });
 
   ReceiptData copyWith({
@@ -874,6 +899,7 @@ class ReceiptData {
     PrintDocument? document,
     List<ReceiptItem>? voidedItems,
     bool? kitchenAmendment,
+    String? printerGroupName,
   }) {
     return ReceiptData(
       businessName: businessName ?? this.businessName,
@@ -889,6 +915,7 @@ class ReceiptData {
       document: document ?? this.document,
       voidedItems: voidedItems ?? this.voidedItems,
       kitchenAmendment: kitchenAmendment ?? this.kitchenAmendment,
+      printerGroupName: printerGroupName ?? this.printerGroupName,
     );
   }
 

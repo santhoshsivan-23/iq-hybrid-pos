@@ -20,7 +20,9 @@ import '../services/table_qr_pdf_service.dart';
 import '../services/report_email_service.dart';
 import '../widgets/smart_order_qr_dialog.dart';
 import '../state/floor_plan_state.dart';
+import '../utils/api_error_helper.dart';
 import '../utils/order_pricing.dart';
+import '../widgets/api_error_dialog.dart';
 import 'app_restart_loading_screen.dart';
 import 'floor_plan_editor_screen.dart';
 
@@ -380,12 +382,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _syncSettingsFeedback = null;
     });
 
-    final res = await SettingsService.instance.syncSettings();
+    late final Map<String, dynamic> res;
+    try {
+      res = await SettingsService.instance.syncSettings();
+    } catch (e) {
+      res = ApiErrorHelper.fromException(e);
+    }
     if (!mounted) return;
 
-    setState(() {
-      _isSyncingSettings = false;
-      if (res['success'] == true) {
+    if (res['success'] == true) {
+      setState(() {
+        _isSyncingSettings = false;
         _lastSyncedSettingsAt = DateTime.now();
         _syncedTax = res['tax'] as double?;
         _syncedFloorCount = res['floorCount'] as int?;
@@ -405,13 +412,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _loadRoundOffSettings();
         _loadPointsSettings();
         _loadQrOrderType();
-      } else {
-        _syncSettingsFeedback = _CardFeedback(
-          res['message']?.toString() ?? 'Sync failed. Please try again.',
-          isError: true,
-        );
-      }
-    });
+      });
+    } else {
+      setState(() {
+        _isSyncingSettings = false;
+        _syncSettingsFeedback = null;
+      });
+      await showApiErrorPopupFromResult(context, res);
+    }
   }
 
   // ══════════════════════════════════════════════════
@@ -530,11 +538,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _isSavingViewOrders = false;
-        _viewOrdersFeedback = _CardFeedback(
-          'Error saving View Orders settings: $e',
-          isError: true,
-        );
+        _viewOrdersFeedback = null;
       });
+      await showApiErrorPopupFromResult(context, ApiErrorHelper.fromException(e));
     }
   }
 
@@ -598,147 +604,192 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _floorFeedback = _CardFeedback(message, isError: isError));
   }
 
+  // ── Floor & Table shared dialog helper ──
+
+  void _openNameInputDialog({
+    required String title,
+    IconData? titleIcon,
+    String? subtitle,
+    required String hintText,
+    String initialValue = '',
+    required String submitLabel,
+    required Future<Map<String, dynamic>> Function(String value) onSubmit,
+    required void Function(String value, Map<String, dynamic> res) onSuccess,
+  }) {
+    final ctrl = TextEditingController(text: initialValue);
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) {
+        var isSaving = false;
+        return StatefulBuilder(
+          builder: (dialogCtx, setDialogState) => AlertDialog(
+            backgroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: titleIcon != null
+                ? Row(
+                    children: [
+                      Icon(titleIcon, color: AppConstants.posGreen, size: 22),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          title,
+                          style: GoogleFonts.inter(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 16,
+                            color: AppConstants.posTextDark,
+                          ),
+                        ),
+                      ),
+                    ],
+                  )
+                : Text(
+                    title,
+                    style: GoogleFonts.inter(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 16,
+                      color: AppConstants.posTextDark,
+                    ),
+                  ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (subtitle != null) ...[
+                  Text(
+                    subtitle,
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      color: AppConstants.posTextMedium,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                TextFormField(
+                  controller: ctrl,
+                  autofocus: initialValue.isEmpty,
+                  enabled: !isSaving,
+                  style: GoogleFonts.inter(
+                    fontSize: 14,
+                    color: AppConstants.posTextDark,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  decoration: InputDecoration(
+                    hintText: hintText,
+                    hintStyle: GoogleFonts.inter(
+                      fontSize: 14,
+                      color: AppConstants.posTextLight,
+                    ),
+                    filled: true,
+                    fillColor: const Color(0xFFF9FAFB),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(color: AppConstants.posBorderMedium),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(color: AppConstants.posBorderMedium),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(
+                        color: AppConstants.posGreen,
+                        width: 1.5,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: isSaving ? null : () => Navigator.pop(dialogCtx),
+                child: Text(
+                  'Cancel',
+                  style: GoogleFonts.inter(color: AppConstants.posTextMedium),
+                ),
+              ),
+              ElevatedButton(
+                onPressed: isSaving
+                    ? null
+                    : () async {
+                        final value = ctrl.text.trim();
+                        if (value.isEmpty) return;
+                        setDialogState(() => isSaving = true);
+
+                        late final Map<String, dynamic> res;
+                        try {
+                          res = await onSubmit(value);
+                        } catch (e) {
+                          res = ApiErrorHelper.fromException(e);
+                        }
+
+                        if (!dialogCtx.mounted) return;
+                        if (res['success'] == true) {
+                          Navigator.pop(dialogCtx);
+                          if (mounted) onSuccess(value, res);
+                        } else {
+                          setDialogState(() => isSaving = false);
+                          await showApiErrorPopupFromResult(dialogCtx, res);
+                        }
+                      },
+                style: ElevatedButton.styleFrom(backgroundColor: AppConstants.posGreen),
+                child: isSaving
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : Text(
+                        submitLabel,
+                        style: GoogleFonts.inter(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   // ── Floor dialogs ──
 
   void _openAddFloorDialog() {
-    final ctrl = TextEditingController();
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: [
-            const Icon(Icons.domain_add_rounded, color: AppConstants.posGreen, size: 22),
-            const SizedBox(width: 10),
-            Text(
-              'Create New Floor',
-              style: GoogleFonts.inter(
-                fontWeight: FontWeight.w700,
-                fontSize: 16,
-                color: AppConstants.posTextDark,
-              ),
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Enter floor name (e.g. Ground Floor, VIP Area, Outdoor):',
-              style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
-            ),
-            const SizedBox(height: 10),
-            TextFormField(
-              controller: ctrl,
-              autofocus: true,
-              style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark, fontWeight: FontWeight.w600),
-              decoration: InputDecoration(
-                hintText: 'Floor name',
-                hintStyle: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextLight),
-                filled: true,
-                fillColor: const Color(0xFFF9FAFB),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: const BorderSide(color: AppConstants.posBorderMedium),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: const BorderSide(color: AppConstants.posBorderMedium),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.5),
-                ),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium))),
-          ElevatedButton(
-            onPressed: () async {
-              final name = ctrl.text.trim();
-              if (name.isEmpty) return;
-              Navigator.pop(ctx);
-
-              final res = await FloorTableService.instance.addFloor(name);
-              if (res['success'] == true) {
-                _setFloorFeedback('Floor "$name" created successfully.');
-                _loadFloors();
-              } else {
-                _setFloorFeedback(res['message'] ?? 'Failed to create floor', isError: true);
-              }
-            },
-            style: ElevatedButton.styleFrom(backgroundColor: AppConstants.posGreen),
-            child: Text('Create Floor', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
-          ),
-        ],
-      ),
+    _openNameInputDialog(
+      title: 'Create New Floor',
+      titleIcon: Icons.domain_add_rounded,
+      subtitle: 'Enter floor name (e.g. Ground Floor, VIP Area, Outdoor):',
+      hintText: 'Floor name',
+      submitLabel: 'Create Floor',
+      onSubmit: FloorTableService.instance.addFloor,
+      onSuccess: (name, _) {
+        _setFloorFeedback('Floor "$name" created successfully.');
+        _loadFloors();
+      },
     );
   }
 
   void _openEditFloorDialog(FloorModel floor) {
-    final ctrl = TextEditingController(text: floor.name);
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(
-          'Edit Floor Name',
-          style: GoogleFonts.inter(
-            fontWeight: FontWeight.w700,
-            fontSize: 16,
-            color: AppConstants.posTextDark,
-          ),
-        ),
-        content: TextFormField(
-          controller: ctrl,
-          style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark, fontWeight: FontWeight.w600),
-          decoration: InputDecoration(
-            hintText: 'Floor name',
-            hintStyle: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextLight),
-            filled: true,
-            fillColor: const Color(0xFFF9FAFB),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: AppConstants.posBorderMedium),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: AppConstants.posBorderMedium),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.5),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium))),
-          ElevatedButton(
-            onPressed: () async {
-              final name = ctrl.text.trim();
-              if (name.isEmpty) return;
-              Navigator.pop(ctx);
-
-              final res = await FloorTableService.instance.updateFloor(floor.id, name);
-              if (res['success'] == true) {
-                _setFloorFeedback('Floor updated successfully.');
-                _loadFloors();
-              } else {
-                _setFloorFeedback(res['message'] ?? 'Failed to update floor', isError: true);
-              }
-            },
-            style: ElevatedButton.styleFrom(backgroundColor: AppConstants.posGreen),
-            child: Text('Save Changes', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
-          ),
-        ],
-      ),
+    _openNameInputDialog(
+      title: 'Edit Floor Name',
+      hintText: 'Floor name',
+      initialValue: floor.name,
+      submitLabel: 'Save Changes',
+      onSubmit: (name) => FloorTableService.instance.updateFloor(floor.id, name),
+      onSuccess: (_, _) {
+        _setFloorFeedback('Floor updated successfully.');
+        _loadFloors();
+      },
     );
   }
 
@@ -765,7 +816,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ElevatedButton(
             onPressed: () async {
               Navigator.pop(ctx);
-              final res = await FloorTableService.instance.deleteFloor(floor.id);
+              late final Map<String, dynamic> res;
+              try {
+                res = await FloorTableService.instance.deleteFloor(floor.id);
+              } catch (e) {
+                res = ApiErrorHelper.fromException(e);
+              }
+              if (!mounted) return;
               if (res['success'] == true) {
                 _setFloorFeedback('Floor deleted successfully.');
                 if (_selectedFloor?.id == floor.id) {
@@ -773,7 +830,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 }
                 _loadFloors();
               } else {
-                _setFloorFeedback(res['message'] ?? 'Failed to delete floor', isError: true);
+                setState(() => _floorFeedback = null);
+                await showApiErrorPopupFromResult(context, res);
               }
             },
             style: ElevatedButton.styleFrom(backgroundColor: AppConstants.posRed),
@@ -788,153 +846,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   void _openAddTableDialog() {
     if (_selectedFloor == null) return;
-    final ctrl = TextEditingController();
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: [
-            const Icon(Icons.table_restaurant_rounded, color: AppConstants.posGreen, size: 22),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                'Add Table to ${_selectedFloor!.name}',
-                style: GoogleFonts.inter(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 16,
-                  color: AppConstants.posTextDark,
-                ),
-              ),
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Enter Table Name / Number (e.g. Table 5, VIP 2):',
-              style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextMedium),
-            ),
-            const SizedBox(height: 10),
-            TextFormField(
-              controller: ctrl,
-              autofocus: true,
-              style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark, fontWeight: FontWeight.w600),
-              decoration: InputDecoration(
-                hintText: 'e.g. Table 5',
-                hintStyle: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextLight),
-                filled: true,
-                fillColor: const Color(0xFFF9FAFB),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: const BorderSide(color: AppConstants.posBorderMedium),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: const BorderSide(color: AppConstants.posBorderMedium),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.5),
-                ),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium))),
-          ElevatedButton(
-            onPressed: () async {
-              final tableName = ctrl.text.trim();
-              if (tableName.isEmpty) return;
-              Navigator.pop(ctx);
-
-              final res = await FloorTableService.instance.addTable(
-                floorId: _selectedFloor!.id,
-                tableName: tableName,
-              );
-              if (res['success'] == true) {
-                _setFloorFeedback('Table "$tableName" added successfully.');
-                if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
-              } else {
-                _setFloorFeedback(res['message'] ?? 'Failed to add table', isError: true);
-              }
-            },
-            style: ElevatedButton.styleFrom(backgroundColor: AppConstants.posGreen),
-            child: Text('Add Table', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
-          ),
-        ],
+    final floorId = _selectedFloor!.id;
+    _openNameInputDialog(
+      title: 'Add Table to ${_selectedFloor!.name}',
+      titleIcon: Icons.table_restaurant_rounded,
+      subtitle: 'Enter Table Name / Number (e.g. Table 5, VIP 2):',
+      hintText: 'e.g. Table 5',
+      submitLabel: 'Add Table',
+      onSubmit: (tableName) => FloorTableService.instance.addTable(
+        floorId: floorId,
+        tableName: tableName,
       ),
+      onSuccess: (tableName, _) {
+        _setFloorFeedback('Table "$tableName" added successfully.');
+        if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
+      },
     );
   }
 
   void _openEditTableDialog(TableModel table) {
-    final ctrl = TextEditingController(text: table.tableName);
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(
-          'Edit Table Details',
-          style: GoogleFonts.inter(
-            fontWeight: FontWeight.w700,
-            fontSize: 16,
-            color: AppConstants.posTextDark,
-          ),
-        ),
-        content: TextFormField(
-          controller: ctrl,
-          style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextDark, fontWeight: FontWeight.w600),
-          decoration: InputDecoration(
-            hintText: 'Table name',
-            hintStyle: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextLight),
-            filled: true,
-            fillColor: const Color(0xFFF9FAFB),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: AppConstants.posBorderMedium),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: AppConstants.posBorderMedium),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.5),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: Text('Cancel', style: GoogleFonts.inter(color: AppConstants.posTextMedium))),
-          ElevatedButton(
-            onPressed: () async {
-              final name = ctrl.text.trim();
-              if (name.isEmpty) return;
-              Navigator.pop(ctx);
-
-              final res = await FloorTableService.instance.updateTable(
-                id: table.id,
-                tableName: name,
-              );
-              if (res['success'] == true) {
-                _setFloorFeedback('Table details updated successfully.');
-                if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
-              } else {
-                _setFloorFeedback(res['message'] ?? 'Failed to update table', isError: true);
-              }
-            },
-            style: ElevatedButton.styleFrom(backgroundColor: AppConstants.posGreen),
-            child: Text('Save Changes', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
-          ),
-        ],
+    _openNameInputDialog(
+      title: 'Edit Table Details',
+      hintText: 'Table name',
+      initialValue: table.tableName,
+      submitLabel: 'Save Changes',
+      onSubmit: (name) => FloorTableService.instance.updateTable(
+        id: table.id,
+        tableName: name,
       ),
+      onSuccess: (_, _) {
+        _setFloorFeedback('Table details updated successfully.');
+        if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
+      },
     );
   }
 
@@ -961,12 +904,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ElevatedButton(
             onPressed: () async {
               Navigator.pop(ctx);
-              final res = await FloorTableService.instance.deleteTable(table.id);
+              late final Map<String, dynamic> res;
+              try {
+                res = await FloorTableService.instance.deleteTable(table.id);
+              } catch (e) {
+                res = ApiErrorHelper.fromException(e);
+              }
+              if (!mounted) return;
               if (res['success'] == true) {
                 _setFloorFeedback('Table deleted successfully.');
                 if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
               } else {
-                _setFloorFeedback(res['message'] ?? 'Failed to delete table', isError: true);
+                setState(() => _floorFeedback = null);
+                await showApiErrorPopupFromResult(context, res);
               }
             },
             style: ElevatedButton.styleFrom(backgroundColor: AppConstants.posRed),
@@ -1258,22 +1208,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _taxFeedback = null;
     });
 
-    final res = await SettingsService.instance.saveTaxPercentage(draft);
+    late final Map<String, dynamic> res;
+    try {
+      res = await SettingsService.instance.saveTaxPercentage(draft);
+    } catch (e) {
+      res = ApiErrorHelper.fromException(e);
+    }
     if (!mounted) return;
 
-    setState(() {
-      _isSavingTax = false;
-      if (res['success'] == true) {
+    if (res['success'] == true) {
+      setState(() {
+        _isSavingTax = false;
         _savedTaxPercentage = draft;
         _taxCtrl.text = draft.toStringAsFixed(1);
         _taxFeedback = _CardFeedback('Tax rate saved — ${draft.toStringAsFixed(1)}%.');
-      } else {
-        _taxFeedback = _CardFeedback(
-          res['message'] as String? ?? 'Failed to update tax rate.',
-          isError: true,
-        );
-      }
-    });
+      });
+    } else {
+      setState(() {
+        _isSavingTax = false;
+        _taxFeedback = null;
+      });
+      await showApiErrorPopupFromResult(context, res);
+    }
   }
 
   // ══════════════════════════════════════════════════
@@ -1322,22 +1278,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _smartOrderingFeedback = null;
     });
 
-    final okPass = await SettingsService.instance.setRegisterWithPassword(_draftRegisterWithPassword);
-    final okUrl = await SettingsService.instance.setSmartOrderingBaseUrl(_smartOrderingUrlCtrl.text.trim());
-    final okQr = await SettingsService.instance.setShowPrintQrInCart(_draftShowPrintQrInCart);
+    late final Map<String, dynamic> res;
+    try {
+      res = await SettingsService.instance.saveSmartOrderingSettings(
+        registerWithPassword: _draftRegisterWithPassword,
+        smartOrderingUrl: _smartOrderingUrlCtrl.text.trim(),
+        showPrintQrInCart: _draftShowPrintQrInCart,
+      );
+    } catch (e) {
+      res = ApiErrorHelper.fromException(e);
+    }
 
     if (!mounted) return;
-    setState(() {
-      _isSavingSmartOrdering = false;
-      if (okPass && okUrl && okQr) {
+    if (res['success'] == true) {
+      setState(() {
+        _isSavingSmartOrdering = false;
         _savedRegisterWithPassword = _draftRegisterWithPassword;
         _savedSmartOrderingUrl = _smartOrderingUrlCtrl.text.trim();
         _savedShowPrintQrInCart = _draftShowPrintQrInCart;
         _smartOrderingFeedback = const _CardFeedback('Smart Ordering settings saved successfully.');
-      } else {
-        _smartOrderingFeedback = const _CardFeedback('Could not save Smart Ordering settings.', isError: true);
-      }
-    });
+      });
+    } else {
+      setState(() {
+        _isSavingSmartOrdering = false;
+        _smartOrderingFeedback = null;
+      });
+      await showApiErrorPopupFromResult(context, res);
+    }
   }
 
   // ══════════════════════════════════════════════════
@@ -1365,28 +1332,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _roundOffFeedback = null;
     });
 
-    final res = await SettingsService.instance.setRoundOffSettings(
-      enabled: _draftRoundOffEnabled,
-      type: _draftRoundOffType,
-      value: _draftRoundOffValue,
-    );
+    late final Map<String, dynamic> res;
+    try {
+      res = await SettingsService.instance.setRoundOffSettings(
+        enabled: _draftRoundOffEnabled,
+        type: _draftRoundOffType,
+        value: _draftRoundOffValue,
+      );
+    } catch (e) {
+      res = ApiErrorHelper.fromException(e);
+    }
 
     if (!mounted) return;
-    setState(() {
-      _isSavingRoundOff = false;
-      if (res['success'] == true) {
+    if (res['success'] == true) {
+      setState(() {
+        _isSavingRoundOff = false;
         _savedRoundOffEnabled = _draftRoundOffEnabled;
         _savedRoundOffType = _draftRoundOffType;
         _savedRoundOffValue = _draftRoundOffValue;
         _roundOffFeedback =
             const _CardFeedback('Round-Off configuration saved and synchronized.');
-      } else {
-        _roundOffFeedback = _CardFeedback(
-          res['message']?.toString() ?? 'Failed to save Round-Off configuration.',
-          isError: true,
-        );
-      }
-    });
+      });
+    } else {
+      setState(() {
+        _isSavingRoundOff = false;
+        _roundOffFeedback = null;
+      });
+      await showApiErrorPopupFromResult(context, res);
+    }
   }
 
   // ══════════════════════════════════════════════════
@@ -1450,16 +1423,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _pointsFeedback = null;
     });
 
-    final res = await SettingsService.instance.setPointsSettings(
-      pointsValue: ptsVal,
-      minOrderAmount: minAmt,
-      redeemAmount: redeemAmt,
-    );
+    late final Map<String, dynamic> res;
+    try {
+      res = await SettingsService.instance.setPointsSettings(
+        pointsValue: ptsVal,
+        minOrderAmount: minAmt,
+        redeemAmount: redeemAmt,
+      );
+    } catch (e) {
+      res = ApiErrorHelper.fromException(e);
+    }
 
     if (!mounted) return;
-    setState(() {
-      _isSavingPoints = false;
-      if (res['success'] == true) {
+    if (res['success'] == true) {
+      setState(() {
+        _isSavingPoints = false;
         _savedPointsValue = ptsVal;
         _savedPointsMinOrder = double.parse(minAmt.toStringAsFixed(2));
         _savedPointsRedeemAmount = double.parse(redeemAmt.toStringAsFixed(2));
@@ -1470,14 +1448,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
           'Customer Points configuration saved and synchronized.',
         );
         _loadSyncSettingsStatus();
-      } else {
-        _pointsFeedback = _CardFeedback(
-          res['message']?.toString() ??
-              'Failed to save Customer Points configuration.',
-          isError: true,
-        );
-      }
-    });
+      });
+    } else {
+      setState(() {
+        _isSavingPoints = false;
+        _pointsFeedback = null;
+      });
+      await showApiErrorPopupFromResult(context, res);
+    }
   }
 
   // ══════════════════════════════════════════════════
@@ -3570,18 +3548,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
       } else {
         setState(() {
           _isUpdatingFloorPlan = false;
-          _fpFeedback = _CardFeedback(
-            FloorPlanState.instance.lastError ?? 'Failed to update floor plan from server.',
-            isError: true,
-          );
+          _fpFeedback = null;
         });
+        await showApiErrorPopupFromResult(
+          context,
+          FloorPlanState.instance.lastErrorResult,
+        );
       }
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _isUpdatingFloorPlan = false;
-        _fpFeedback = _CardFeedback('Error updating floor plan: $e', isError: true);
+        _fpFeedback = null;
       });
+      await showApiErrorPopupFromResult(context, ApiErrorHelper.fromException(e));
     }
   }
 

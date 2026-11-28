@@ -1655,6 +1655,7 @@ return (
       logoUrl={logoUrl}
       isTakeaway={isTakeaway}
       tableNameDisplay={tableNameDisplay}
+      registerWithPassword={settings.register_with_password}
       initialPhone={authPrefill.phone}
       initialPassword={authPrefill.password}
       registrationNotice={authNotice}
@@ -1670,6 +1671,7 @@ return (
     {viewMode === 'signup' && (
       <SignUpView
         businessId={businessId}
+        registerWithPassword={settings.register_with_password}
         onRegisterSuccess={handleRegisterSuccess}
         onGoToLogin={handleGoToLogin}
       />

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -28,6 +29,11 @@ class PrinterSqlite {
   @visibleForTesting
   static String? directoryOverride;
 
+  /// When true, keeps SQLite operations strictly in-memory so FakeAsync widget
+  /// tests do not block on platform/isolate channels when seeding LAN printers.
+  @visibleForTesting
+  static bool useInMemoryOnlyForTests = false;
+
   /// In-memory cache fallback for environments without SQLite (e.g. web or mocked unit tests).
   final Map<int, int> _inMemoryLanReports = {};
 
@@ -38,7 +44,7 @@ class PrinterSqlite {
     if (_opened && _db != null) return;
     _opened = true;
 
-    if (kIsWeb) return;
+    if (kIsWeb || useInMemoryOnlyForTests) return;
 
     try {
       final factory = _databaseFactory();
@@ -95,6 +101,7 @@ class PrinterSqlite {
         phone_number TEXT,
         business_name TEXT,
         printer_group_id INTEGER,
+        printer_group_ids TEXT,
         created_at TEXT,
         updated_at TEXT
       )
@@ -108,6 +115,11 @@ class PrinterSqlite {
       if (!columns.contains('print_reports')) {
         await db.execute(
           'ALTER TABLE printers ADD COLUMN print_reports INTEGER NOT NULL DEFAULT 0',
+        );
+      }
+      if (!columns.contains('printer_group_ids')) {
+        await db.execute(
+          'ALTER TABLE printers ADD COLUMN printer_group_ids TEXT',
         );
       }
     } catch (e) {
@@ -128,6 +140,7 @@ class PrinterSqlite {
     await open();
     if (_db != null) {
       final now = DateTime.now().toIso8601String();
+      final groupIds = printer.effectivePrinterGroupIds;
       await _db!.insert(
         'printers',
         {
@@ -150,7 +163,8 @@ class PrinterSqlite {
           'addr_line4': printer.addrLine4,
           'phone_number': printer.phoneNumber,
           'business_name': printer.businessName,
-          'printer_group_id': printer.printerGroupId,
+          'printer_group_id': groupIds.isNotEmpty ? groupIds.first : printer.printerGroupId,
+          'printer_group_ids': groupIds.isNotEmpty ? jsonEncode(groupIds) : null,
           'created_at': now,
           'updated_at': now,
         },

@@ -87,6 +87,13 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
   List<dynamic> _selectedTerminalRefunds = [];
   StreamSubscription? _cashFloatSub;
 
+  // ── Print Loading State ──
+  final Set<String> _printingZReportKeys = <String>{};
+  bool _isPrintingDaily = false;
+
+  String _zReportPrintKey(int shiftId, {int? terminalId}) =>
+      'z_${shiftId}_${terminalId ?? 0}';
+
   @override
   void initState() {
     super.initState();
@@ -474,62 +481,150 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
     int? terminalId,
     String? terminalName,
   }) async {
-    final summary = await CashFloatService.instance.fetchShiftSummary(
-      shift.id,
-      terminalId: terminalId,
-    );
-    if (summary == null) {
+    if (shift.id <= 0) return;
+    final printKey = _zReportPrintKey(shift.id, terminalId: terminalId);
+    if (_printingZReportKeys.contains(printKey)) return;
+
+    setState(() => _printingZReportKeys.add(printKey));
+    try {
+      final summary = await CashFloatService.instance.fetchShiftSummary(
+        shift.id,
+        terminalId: terminalId,
+      );
+      if (summary == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Could not load shift summary for printing.'),
+              backgroundColor: AppConstants.posRed,
+            ),
+          );
+        }
+        return;
+      }
+
+      final success = await ReceiptService.printShiftZReport(
+        summary: summary,
+        includeDetailedRevenue: true,
+      );
+      final label = terminalName != null && terminalName.isNotEmpty
+          ? 'Shift #${shift.shiftNumber} ($terminalName)'
+          : 'Shift #${shift.shiftNumber}';
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not load shift summary for printing.'),
-            backgroundColor: AppConstants.posRed,
+          SnackBar(
+            content: Text(success
+                ? 'Z-Report sent to printer for $label'
+                : 'Could not print Z-Report. Please verify printer connectivity.'),
+            backgroundColor: success ? AppConstants.posGreen : AppConstants.posRed,
           ),
         );
       }
-      return;
-    }
-
-    final success = await ReceiptService.printShiftZReport(
-      summary: summary,
-      includeDetailedRevenue: true,
-    );
-    final label = terminalName != null && terminalName.isNotEmpty
-        ? 'Shift #${shift.shiftNumber} ($terminalName)'
-        : 'Shift #${shift.shiftNumber}';
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(success
-              ? 'Z-Report sent to printer for $label'
-              : 'Could not print Z-Report. Please verify printer connectivity.'),
-          backgroundColor: success ? AppConstants.posGreen : AppConstants.posRed,
-        ),
-      );
+    } finally {
+      if (mounted) {
+        setState(() => _printingZReportKeys.remove(printKey));
+      }
     }
   }
 
   Future<void> _handlePrintDailyConsolidated() async {
-    if (_dailySummary == null) return;
-    final targetLabel = _isDailySingleDay
-        ? _dailyStartDateStr
-        : '$_dailyStartDateStr to $_dailyEndDateStr';
-    final success = await ReceiptService.printDailyConsolidatedReport(
-      targetDate: targetLabel,
-      summary: _dailySummary!,
-      shifts: _dailyShifts,
-    );
-
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(success
-              ? 'Daily Consolidated Report sent to printer.'
-              : 'Could not print Daily Report. Please check printer.'),
-          backgroundColor: success ? AppConstants.posGreen : AppConstants.posRed,
-        ),
+    if (_dailySummary == null || _isPrintingDaily) return;
+    setState(() => _isPrintingDaily = true);
+    try {
+      final targetLabel = _isDailySingleDay
+          ? _dailyStartDateStr
+          : '$_dailyStartDateStr to $_dailyEndDateStr';
+      final success = await ReceiptService.printDailyConsolidatedReport(
+        targetDate: targetLabel,
+        summary: _dailySummary!,
+        shifts: _dailyShifts,
       );
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(success
+                ? 'Daily Consolidated Report sent to printer.'
+                : 'Could not print Daily Report. Please check printer.'),
+            backgroundColor: success ? AppConstants.posGreen : AppConstants.posRed,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isPrintingDaily = false);
+      }
     }
+  }
+
+  Widget _buildGreenReportPrintButton({
+    required String label,
+    required bool enabled,
+    required bool isPrinting,
+    required VoidCallback onPressed,
+    double height = 40,
+    double horizontalPadding = 16,
+    double fontSize = 13,
+    double borderRadius = 9,
+    double iconSize = 16,
+  }) {
+    return SizedBox(
+      height: height,
+      child: ElevatedButton.icon(
+        onPressed: (enabled && !isPrinting) ? onPressed : null,
+        icon: isPrinting
+            ? SizedBox(
+                width: iconSize,
+                height: iconSize,
+                child: const CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Colors.white,
+                ),
+              )
+            : Icon(Icons.print_rounded, size: iconSize),
+        label: Text(
+          isPrinting ? 'Printing...' : label,
+          style: GoogleFonts.inter(fontSize: fontSize, fontWeight: FontWeight.w700),
+        ),
+        style: ElevatedButton.styleFrom(
+          backgroundColor: AppConstants.posGreen,
+          foregroundColor: Colors.white,
+          disabledBackgroundColor: isPrinting
+              ? AppConstants.posGreen.withValues(alpha: 0.85)
+              : const Color(0xFFE5E7EB),
+          disabledForegroundColor:
+              isPrinting ? Colors.white : const Color(0xFF9CA3AF),
+          elevation: 0,
+          padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(borderRadius),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPrintIconButton({
+    required String tooltip,
+    required bool isPrinting,
+    required VoidCallback onPressed,
+  }) {
+    return IconButton(
+      icon: isPrinting
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: AppConstants.posGreen,
+              ),
+            )
+          : const Icon(Icons.print_rounded, size: 18, color: AppConstants.posGreen),
+      tooltip: isPrinting ? 'Printing...' : tooltip,
+      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+      padding: EdgeInsets.zero,
+      onPressed: isPrinting ? null : onPressed,
+    );
   }
 
   // ══════════════════════════════════════════════════════
@@ -1506,23 +1601,11 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
                     ),
                   ),
                 ),
-                SizedBox(
-                  height: 40,
-                  child: ElevatedButton.icon(
-                    onPressed: () => _handlePrintZReport(shift),
-                    icon: const Icon(Icons.print_rounded, size: 16),
-                    label: Text(
-                      'Reprint Z-Report',
-                      style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppConstants.posGreen,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-                    ),
-                  ),
+                _buildGreenReportPrintButton(
+                  label: 'Reprint Z-Report',
+                  enabled: true,
+                  isPrinting: _printingZReportKeys.contains(_zReportPrintKey(shift.id)),
+                  onPressed: () => _handlePrintZReport(shift),
                 ),
               ],
             ),
@@ -1776,25 +1859,15 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
           runSpacing: 12,
           children: [
             _buildDailyDateRangeField(),
-            SizedBox(
+            _buildGreenReportPrintButton(
+              label: 'Print Daily Consolidated Report',
+              enabled: _dailySummary != null && _dailyShifts.isNotEmpty,
+              isPrinting: _isPrintingDaily,
+              onPressed: _handlePrintDailyConsolidated,
               height: 46,
-              child: ElevatedButton.icon(
-                onPressed: _dailySummary != null && _dailyShifts.isNotEmpty
-                    ? _handlePrintDailyConsolidated
-                    : null,
-                icon: const Icon(Icons.print_rounded, size: 17),
-                label: Text(
-                  'Print Daily Consolidated Report',
-                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppConstants.posGreen,
-                  foregroundColor: Colors.white,
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(horizontal: 18),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                ),
-              ),
+              horizontalPadding: 18,
+              borderRadius: 10,
+              iconSize: 17,
             ),
           ],
         ),
@@ -2096,42 +2169,15 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
                                           _showShiftBreakdownModal(shiftModel);
                                         },
                                       ),
-                                      IconButton(
-                                        icon: const Icon(Icons.print_rounded, size: 18, color: AppConstants.posGreen),
+                                      _buildPrintIconButton(
                                         tooltip: 'Reprint Z-Report',
-                                        constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-                                        padding: EdgeInsets.zero,
-                                        onPressed: () async {
-                                      final shiftId = AppConstants.parseInt(s['id']);
-                                      if (shiftId <= 0) return;
-                                      final summary = await CashFloatService.instance.fetchShiftSummary(shiftId);
-                                      if (summary == null) {
-                                        if (mounted) {
-                                          ScaffoldMessenger.of(context).showSnackBar(
-                                            const SnackBar(
-                                              content: Text('Could not load shift summary for printing.'),
-                                              backgroundColor: AppConstants.posRed,
-                                            ),
-                                          );
-                                        }
-                                        return;
-                                      }
-                                      final success = await ReceiptService.printShiftZReport(
-                                        summary: summary,
-                                        includeDetailedRevenue: true,
-                                      );
-                                      if (mounted) {
-                                        ScaffoldMessenger.of(context).showSnackBar(
-                                          SnackBar(
-                                            content: Text(success
-                                                ? 'Z-Report sent to printer for Shift #$sNum'
-                                                : 'Could not print Z-Report. Please verify printer connectivity.'),
-                                            backgroundColor: success ? AppConstants.posGreen : AppConstants.posRed,
-                                          ),
-                                        );
-                                      }
-                                    },
-                                  ),
+                                        isPrinting: _printingZReportKeys.contains(
+                                          _zReportPrintKey(AppConstants.parseInt(s['id'])),
+                                        ),
+                                        onPressed: () => _handlePrintZReport(
+                                          CashShiftModel.fromJson(Map<String, dynamic>.from(s)),
+                                        ),
+                                      ),
                                 ],
                               ),
                             ),
@@ -3542,11 +3588,11 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
                                     ),
                                   ),
                                   if (ReceiptService.canPrintHere)
-                                    IconButton(
-                                      icon: const Icon(Icons.print_rounded, size: 18, color: AppConstants.posGreen),
+                                    _buildPrintIconButton(
                                       tooltip: 'Print Terminal Z-Report',
-                                      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-                                      padding: EdgeInsets.zero,
+                                      isPrinting: _printingZReportKeys.contains(
+                                        _zReportPrintKey(shiftModel.id, terminalId: terminalId),
+                                      ),
                                       onPressed: () => _handlePrintZReport(
                                         shiftModel,
                                         terminalId: terminalId,
@@ -4491,44 +4537,45 @@ class _ShiftBreakdownDialogState extends State<_ShiftBreakdownDialog> {
   Future<void> _printZReport(CashShiftModel s) async {
     if (_isPrinting) return;
     setState(() => _isPrinting = true);
+    try {
+      Map<String, dynamic>? summary = await CashFloatService.instance.fetchShiftSummary(
+        widget.shiftId,
+        terminalId: widget.terminalId,
+      );
 
-    Map<String, dynamic>? summary = await CashFloatService.instance.fetchShiftSummary(
-      widget.shiftId,
-      terminalId: widget.terminalId,
-    );
+      if (summary == null && _details?['summary'] is Map) {
+        summary = Map<String, dynamic>.from(_details!['summary'] as Map);
+      }
 
-    if (summary == null && _details?['summary'] is Map) {
-      summary = Map<String, dynamic>.from(_details!['summary'] as Map);
-    }
+      if (summary == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Could not load shift Z-Report summary for printing.'),
+              backgroundColor: AppConstants.posRed,
+            ),
+          );
+        }
+        return;
+      }
 
-    if (summary == null) {
+      final success = await ReceiptService.printShiftZReport(
+        summary: summary,
+        includeDetailedRevenue: true,
+      );
       if (mounted) {
-        setState(() => _isPrinting = false);
+        final targetName = widget.terminalName ?? s.terminalName;
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not load shift Z-Report summary for printing.'),
-            backgroundColor: AppConstants.posRed,
+          SnackBar(
+            content: Text(success
+                ? 'Z-Report sent to printer for Shift #${s.shiftNumber} ($targetName)'
+                : 'Could not print Z-Report. Please verify printer connectivity.'),
+            backgroundColor: success ? AppConstants.posGreen : AppConstants.posRed,
           ),
         );
       }
-      return;
-    }
-
-    final success = await ReceiptService.printShiftZReport(
-      summary: summary,
-      includeDetailedRevenue: true,
-    );
-    if (mounted) {
-      setState(() => _isPrinting = false);
-      final targetName = widget.terminalName ?? s.terminalName;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(success
-              ? 'Z-Report sent to printer for Shift #${s.shiftNumber} ($targetName)'
-              : 'Could not print Z-Report. Please verify printer connectivity.'),
-          backgroundColor: success ? AppConstants.posGreen : AppConstants.posRed,
-        ),
-      );
+    } finally {
+      if (mounted) setState(() => _isPrinting = false);
     }
   }
 
@@ -4907,14 +4954,31 @@ class _ShiftBreakdownDialogState extends State<_ShiftBreakdownDialog> {
                       height: 42,
                       child: OutlinedButton.icon(
                         onPressed: _isLoading || _isPrinting ? null : () => _printZReport(s),
-                        icon: const Icon(Icons.print_rounded, size: 16),
+                        icon: _isPrinting
+                            ? const SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: AppConstants.posGreenDark,
+                                ),
+                              )
+                            : const Icon(Icons.print_rounded, size: 16),
                         label: Text(
                           _isPrinting ? 'Printing...' : 'Print Z-Report',
                           style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600),
                         ),
                         style: OutlinedButton.styleFrom(
+                          backgroundColor: Colors.white,
                           foregroundColor: AppConstants.posGreenDark,
-                          side: const BorderSide(color: AppConstants.posGreen),
+                          disabledBackgroundColor: Colors.white,
+                          disabledForegroundColor:
+                              _isPrinting ? AppConstants.posGreenDark : const Color(0xFF9CA3AF),
+                          side: BorderSide(
+                            color: (_isLoading && !_isPrinting)
+                                ? const Color(0xFFD1D5DB)
+                                : AppConstants.posGreen,
+                          ),
                           padding: const EdgeInsets.symmetric(horizontal: 16),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
                         ),
