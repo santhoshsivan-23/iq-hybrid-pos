@@ -1663,115 +1663,6 @@ List<ThermalReceiptLine> buildShiftZReportLines({
     ]);
   }
 
-  final pmBreakdownRaw = summary['product_modifier_breakdown'];
-  if (isToday && pmBreakdownRaw is Map) {
-    final normalProducts = (pmBreakdownRaw['normal_products'] is List)
-        ? (pmBreakdownRaw['normal_products'] as List)
-            .whereType<Map>()
-            .toList(growable: false)
-        : const <Map>[];
-    final comboProducts = (pmBreakdownRaw['combo_products'] is List)
-        ? (pmBreakdownRaw['combo_products'] as List)
-            .whereType<Map>()
-            .toList(growable: false)
-        : const <Map>[];
-    final pmTotals = pmBreakdownRaw['totals'] is Map
-        ? pmBreakdownRaw['totals'] as Map
-        : const <String, dynamic>{};
-
-    if (normalProducts.isNotEmpty || comboProducts.isNotEmpty) {
-      lines.addAll([
-        ThermalReceiptLine(sep, isSeparator: true),
-        ThermalReceiptLine('PRODUCT & MODIFIER BREAKDOWN',
-            bold: true, align: ThermalLineAlign.center),
-        ThermalReceiptLine(sep, isSeparator: true),
-      ]);
-
-      for (final p in normalProducts) {
-        final name = (p['product_name'] ?? 'Product').toString();
-        final netQty = parseCount(p['net_qty']);
-        final lineNet = parseNum(p['line_net_total']);
-        lines.add(ThermalReceiptLine(
-          padLine('${netQty}x $name', formatRs(lineNet), width),
-          bold: true,
-        ));
-        final pMods = (p['modifiers'] is List)
-            ? (p['modifiers'] as List).whereType<Map>()
-            : const <Map>[];
-        for (final m in pMods) {
-          final mName = (m['modifier_name'] ?? 'Modifier').toString();
-          final setName = (m['modifier_set_name'] ?? '').toString().trim();
-          final mQty = parseCount(m['qty']);
-          final mTotal = parseNum(m['total']);
-          final label = setName.isNotEmpty
-              ? '  + ${mQty}x $mName ($setName)'
-              : '  + ${mQty}x $mName';
-          lines.add(ThermalReceiptLine(padLine(label, formatRs(mTotal), width)));
-        }
-      }
-
-      if (comboProducts.isNotEmpty) {
-        if (normalProducts.isNotEmpty) {
-          lines.add(ThermalReceiptLine(sep, isSeparator: true));
-        }
-        lines.add(const ThermalReceiptLine('COMBO PRODUCTS:', bold: true));
-        for (final c in comboProducts) {
-          final cName =
-              (c['combo_name'] ?? c['product_name'] ?? 'Combo').toString();
-          final cQty = parseCount(c['net_qty']);
-          final cTotal = parseNum(c['line_net_total']);
-          lines.add(ThermalReceiptLine(
-            padLine('${cQty}x $cName', formatRs(cTotal), width),
-            bold: true,
-          ));
-          final included = (c['included_items'] is List)
-              ? (c['included_items'] as List).whereType<Map>()
-              : const <Map>[];
-          for (final inc in included) {
-            final incName =
-                (inc['included_product_name'] ?? 'Item').toString().trim();
-            final incQty = parseCount(inc['qty']);
-            final incModsTotal = parseNum(inc['modifiers_net_total']);
-            lines.add(ThermalReceiptLine(
-              incModsTotal > 0
-                  ? padLine(
-                      '  > ${incQty}x $incName', formatRs(incModsTotal), width)
-                  : '  > ${incQty}x $incName',
-            ));
-            final incMods = (inc['modifiers'] is List)
-                ? (inc['modifiers'] as List).whereType<Map>()
-                : const <Map>[];
-            for (final im in incMods) {
-              final mName = (im['modifier_name'] ?? 'Modifier').toString();
-              final mQty = parseCount(im['qty']);
-              final mTotal = parseNum(im['total']);
-              lines.add(ThermalReceiptLine(
-                padLine('    + ${mQty}x $mName', formatRs(mTotal), width),
-              ));
-            }
-          }
-        }
-      }
-
-      final baseTotal = parseNum(pmTotals['base_products_total']);
-      final modTotal = parseNum(pmTotals['modifiers_total']);
-      final grossTotal = parseNum(pmTotals['gross_items_subtotal']);
-      lines.addAll([
-        ThermalReceiptLine(sep, isSeparator: true),
-        ThermalReceiptLine(
-          padLine('Base Products:', formatRs(baseTotal), width),
-        ),
-        ThermalReceiptLine(
-          padLine('Modifiers Total:', formatRs(modTotal), width),
-        ),
-        ThermalReceiptLine(
-          padLine('Gross Items:', formatRs(grossTotal), width),
-          bold: true,
-        ),
-      ]);
-    }
-  }
-
   final denoms = summary['denominations'];
   if (denoms is Map && denoms.isNotEmpty) {
     lines.addAll([
@@ -2678,4 +2569,234 @@ Uint8List buildDailyConsolidatedReport({
   ]);
 
   return _concat(parts);
+}
+
+/// Builds formatted lines for the dedicated Product with Modifier Report receipt.
+List<ThermalReceiptLine> buildProductWithModifierReportLines({
+  required String businessName,
+  String? address,
+  String? addrLine1,
+  String? addrLine2,
+  String? phoneNumber,
+  required String targetDate,
+  required List<Map<String, dynamic>> normalProducts,
+  List<Map<String, dynamic>> comboProducts = const [],
+  required Map<String, dynamic> summary,
+  String paperSize = PaperSize.mm80,
+  String? printedAt,
+}) {
+  final width = charsPerLine[paperSize] ?? 48;
+  final sep = '-' * width;
+  final dSep = '=' * width;
+
+  String formatRs(num? amt) => 'Rs ${(amt ?? 0).toDouble().toStringAsFixed(2)}';
+  double parseNum(dynamic val) {
+    if (val == null) return 0.0;
+    if (val is num) return val.toDouble();
+    return double.tryParse(val.toString()) ?? 0.0;
+  }
+
+  int parseIntVal(dynamic val) {
+    if (val == null) return 0;
+    if (val is int) return val;
+    if (val is num) return val.toInt();
+    return int.tryParse(val.toString()) ?? 0;
+  }
+
+  final nowStr = printedAt ?? DateTime.now().toString().substring(0, 16);
+  final productSales = parseNum(
+    summary['product_sales'] ?? summary['base_products_total'],
+  );
+  final modifierSales = parseNum(
+    summary['modifier_sales'] ?? summary['modifiers_total'],
+  );
+  final grandTotal = parseNum(
+    summary['grand_total'] ??
+        summary['gross_items_subtotal'] ??
+        (productSales + modifierSales),
+  );
+
+  final lines = <ThermalReceiptLine>[
+    if (businessName.trim().isNotEmpty)
+      ThermalReceiptLine(
+        businessName.trim(),
+        align: ThermalLineAlign.center,
+        bold: true,
+      ),
+    if (address != null && address.trim().isNotEmpty)
+      ThermalReceiptLine(address.trim(), align: ThermalLineAlign.center),
+    if (addrLine1 != null &&
+        addrLine1.trim().isNotEmpty &&
+        addrLine1.trim() != address?.trim())
+      ThermalReceiptLine(addrLine1.trim(), align: ThermalLineAlign.center),
+    if (addrLine2 != null && addrLine2.trim().isNotEmpty)
+      ThermalReceiptLine(addrLine2.trim(), align: ThermalLineAlign.center),
+    if (phoneNumber != null && phoneNumber.trim().isNotEmpty)
+      ThermalReceiptLine(
+        'Tel: ${phoneNumber.trim()}',
+        align: ThermalLineAlign.center,
+      ),
+    ThermalReceiptLine(dSep, align: ThermalLineAlign.center, isSeparator: true),
+    const ThermalReceiptLine(
+      'PRODUCT WITH MODIFIER',
+      align: ThermalLineAlign.center,
+      bold: true,
+      doubleSize: true,
+    ),
+    const ThermalReceiptLine(
+      'REPORT RECEIPT',
+      align: ThermalLineAlign.center,
+      bold: true,
+    ),
+    ThermalReceiptLine(dSep, align: ThermalLineAlign.center, isSeparator: true),
+    ThermalReceiptLine(padLine('Report Date:', targetDate, width)),
+    ThermalReceiptLine(padLine('Printed At:', nowStr, width)),
+    ThermalReceiptLine(dSep, isSeparator: true),
+  ];
+
+  const qtyWidth = 5;
+  final amtWidth = width >= 48 ? 13 : 10;
+  final nameWidth = width - qtyWidth - amtWidth;
+
+  final tableHeader = 'Product / Modifier'.padRight(nameWidth) +
+      'Qty'.padLeft(qtyWidth) +
+      'Amount'.padLeft(amtWidth);
+
+  lines.add(ThermalReceiptLine(tableHeader, bold: true));
+  lines.add(ThermalReceiptLine(sep, isSeparator: true));
+
+  void addBreakdownRow(String label, int qty, double amount, {bool bold = false, int indent = 0}) {
+    final prefix = indent > 0 ? ' ' * indent : '';
+    final availWidth = (nameWidth - prefix.length).clamp(6, nameWidth);
+    final wrapped = _wrapThermalText(label, availWidth);
+    final qtyStr = '$qty'.padLeft(qtyWidth);
+    final amtStr = formatRs(amount).padLeft(amtWidth);
+
+    if (wrapped.isEmpty) {
+      lines.add(
+        ThermalReceiptLine(
+          prefix.padRight(nameWidth) + qtyStr + amtStr,
+          bold: bold,
+        ),
+      );
+      return;
+    }
+
+    lines.add(
+      ThermalReceiptLine(
+        (prefix + wrapped[0]).padRight(nameWidth) + qtyStr + amtStr,
+        bold: bold,
+      ),
+    );
+    for (var i = 1; i < wrapped.length; i++) {
+      lines.add(
+        ThermalReceiptLine(
+          (prefix + wrapped[i]).padRight(width),
+          bold: bold,
+        ),
+      );
+    }
+  }
+
+  if (normalProducts.isEmpty && comboProducts.isEmpty) {
+    lines.add(
+      const ThermalReceiptLine(
+        'No product or modifier sales for this date.',
+        align: ThermalLineAlign.center,
+      ),
+    );
+  } else {
+    for (final p in normalProducts) {
+      final pName = (p['product_name'] ?? 'Product').toString();
+      final pQty = parseIntVal(p['net_qty']);
+      final pAmt = parseNum(p['base_net_total']);
+      addBreakdownRow(pName, pQty, pAmt, bold: true);
+
+      final mods = (p['modifiers'] is List)
+          ? (p['modifiers'] as List).whereType<Map>()
+          : const <Map>[];
+      for (final m in mods) {
+        final mName = (m['modifier_name'] ?? 'Modifier').toString();
+        final mQty = parseIntVal(m['qty']);
+        final mTotal = parseNum(m['total']);
+        addBreakdownRow('-> $mName', mQty, mTotal, indent: 2);
+      }
+    }
+
+    for (final c in comboProducts) {
+      final cName = (c['combo_name'] ?? c['product_name'] ?? 'Combo').toString();
+      final cQty = parseIntVal(c['net_qty']);
+      final cAmt = parseNum(c['base_net_total']);
+      addBreakdownRow('[Combo] $cName', cQty, cAmt, bold: true);
+
+      final included = (c['included_items'] is List)
+          ? (c['included_items'] as List).whereType<Map>()
+          : const <Map>[];
+      for (final inc in included) {
+        final incName = (inc['included_product_name'] ?? '').toString().trim();
+        final incMods = (inc['modifiers'] is List)
+            ? (inc['modifiers'] as List).whereType<Map>()
+            : const <Map>[];
+        for (final im in incMods) {
+          final mName = (im['modifier_name'] ?? 'Modifier').toString();
+          final label = incName.isNotEmpty ? '-> $incName - $mName' : '-> $mName';
+          addBreakdownRow(
+            label,
+            parseIntVal(im['qty']),
+            parseNum(im['total']),
+            indent: 2,
+          );
+        }
+      }
+    }
+  }
+
+  lines.addAll([
+    ThermalReceiptLine(sep, isSeparator: true),
+    const ThermalReceiptLine('SUMMARY', bold: true),
+    ThermalReceiptLine(sep, isSeparator: true),
+    ThermalReceiptLine(padLine('Product Sales:', formatRs(productSales), width)),
+    ThermalReceiptLine(padLine('Modifier Sales:', formatRs(modifierSales), width)),
+    ThermalReceiptLine(sep, isSeparator: true),
+    ThermalReceiptLine(
+      padLine('Grand Total:', formatRs(grandTotal), width),
+      bold: true,
+    ),
+    ThermalReceiptLine(dSep, isSeparator: true),
+  ]);
+
+  return lines;
+}
+
+/// Builds ESC/POS thermal print bytes for Product with Modifier Report.
+Uint8List buildProductWithModifierReport({
+  required String businessName,
+  String? address,
+  String? addrLine1,
+  String? addrLine2,
+  String? phoneNumber,
+  required String targetDate,
+  required List<Map<String, dynamic>> normalProducts,
+  List<Map<String, dynamic>> comboProducts = const [],
+  required Map<String, dynamic> summary,
+  String paperSize = PaperSize.mm80,
+  String? printedAt,
+  Uint8List? prebuiltLogoEscPos,
+}) {
+  return encodeThermalReceiptLines(
+    buildProductWithModifierReportLines(
+      businessName: businessName,
+      address: address,
+      addrLine1: addrLine1,
+      addrLine2: addrLine2,
+      phoneNumber: phoneNumber,
+      targetDate: targetDate,
+      normalProducts: normalProducts,
+      comboProducts: comboProducts,
+      summary: summary,
+      paperSize: paperSize,
+      printedAt: printedAt,
+    ),
+    prebuiltLogoEscPos: prebuiltLogoEscPos,
+  );
 }

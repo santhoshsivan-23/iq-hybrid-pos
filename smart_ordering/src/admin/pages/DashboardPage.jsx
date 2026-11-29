@@ -85,7 +85,7 @@ const MODULES = [
   {
     key: 'products',
     title: 'Product Inventory',
-    body: 'Add normal, combo and modifier products one at a time, or in bulk.',
+    body: 'Add products and combo products one at a time, or in bulk.',
     action: 'Open inventory',
     icon: <FiBox />,
     color: 'orange',

@@ -417,78 +417,85 @@ void main() {
     ]);
   });
 
-  test('buildShiftZReportLines renders product_modifier_breakdown ONLY on Today Report, not Shift Z-Report', () {
-    final summary = {
+  test('Today Report omits product_modifier_breakdown and buildProductWithModifierReportLines renders separate receipt', () {
+    final summaryWithLegacyPm = {
       'shift_number': 'TODAY-2026-11-29',
       'terminal_name': 'All Terminals',
       'is_todays_report': true,
+      'gross_sales': 60.0,
+      'net_sales': 60.0,
       'product_modifier_breakdown': {
         'normal_products': [
           {
             'product_name': 'Classic Burger',
             'net_qty': 3,
-            'line_net_total': 44.0,
+            'base_net_total': 30.0,
+            'line_net_total': 40.0,
             'modifiers': [
-              {
-                'modifier_set_name': 'Burger Add-ons',
-                'modifier_name': 'Extra Cheese',
-                'qty': 5,
-                'total': 10.0,
-              },
+              {'modifier_name': 'Extra Cheese', 'qty': 5, 'total': 10.0},
             ],
           },
         ],
-        'combo_products': [
-          {
-            'combo_name': 'Burger Combo Meal',
-            'net_qty': 1,
-            'line_net_total': 20.0,
-            'included_items': [
-              {
-                'included_product_name': 'Classic Burger',
-                'qty': 1,
-                'modifiers_net_total': 5.0,
-                'modifiers': [
-                  {'modifier_name': 'Extra Cheese', 'qty': 1, 'total': 2.0},
-                  {'modifier_name': 'Extra Patty', 'qty': 1, 'total': 3.0},
-                ],
-              },
-            ],
-          },
-        ],
-        'totals': {
-          'base_products_total': 45.0,
-          'modifiers_total': 15.0,
-          'gross_items_subtotal': 60.0,
-        },
       },
     };
 
     final todayLines = buildShiftZReportLines(
       businessName: 'Test Grill',
-      summary: summary,
+      summary: summaryWithLegacyPm,
       isTodaysReport: true,
     ).map((l) => l.text).join('\n');
 
-    expect(todayLines, contains('PRODUCT & MODIFIER BREAKDOWN'));
-    expect(todayLines, contains('3x Classic Burger'));
-    expect(todayLines, contains('5x Extra Cheese (Burger Add-ons)'));
-    expect(todayLines, contains('COMBO PRODUCTS:'));
-    expect(todayLines, contains('1x Burger Combo Meal'));
-    expect(todayLines, contains('Base Products:'));
+    expect(todayLines.contains('PRODUCT & MODIFIER BREAKDOWN'), isFalse);
 
-    final shiftSummary = {
-      ...summary,
-      'shift_number': 'SHIFT-001',
-      'is_todays_report': false,
-    };
-    final shiftLines = buildShiftZReportLines(
+    final pmLines = buildProductWithModifierReportLines(
       businessName: 'Test Grill',
-      summary: shiftSummary,
-      isTodaysReport: false,
+      targetDate: '29-11-2026',
+      normalProducts: const [
+        {
+          'product_name': 'Classic Burger',
+          'net_qty': 3,
+          'base_net_total': 30.0,
+          'modifiers': [
+            {'modifier_name': 'Extra Cheese', 'qty': 5, 'total': 10.0},
+          ],
+        },
+      ],
+      comboProducts: const [
+        {
+          'combo_name': 'Burger Combo Meal',
+          'net_qty': 1,
+          'base_net_total': 15.0,
+          'included_items': [
+            {
+              'included_product_name': 'Classic Burger',
+              'modifiers': [
+                {'modifier_name': 'Extra Patty', 'qty': 1, 'total': 3.0},
+              ],
+            },
+          ],
+        },
+      ],
+      summary: const {
+        'product_sales': 45.0,
+        'modifier_sales': 13.0,
+        'grand_total': 58.0,
+      },
     ).map((l) => l.text).join('\n');
 
-    expect(shiftLines.contains('PRODUCT & MODIFIER BREAKDOWN'), isFalse);
+    expect(pmLines, contains('PRODUCT WITH MODIFIER'));
+    expect(pmLines, contains('29-11-2026'));
+    expect(pmLines, contains('Classic Burger'));
+    expect(pmLines, contains('Extra Cheese'));
+    expect(pmLines, contains('[Combo] Burger Combo Meal'));
+    expect(pmLines, contains('Classic Burger - Extra'));
+    expect(pmLines, contains('Patty'));
+    expect(pmLines, contains('Rs 3.00'));
+    expect(pmLines, contains('Product Sales:'));
+    expect(pmLines, contains('Rs 45.00'));
+    expect(pmLines, contains('Modifier Sales:'));
+    expect(pmLines, contains('Rs 13.00'));
+    expect(pmLines, contains('Grand Total:'));
+    expect(pmLines, contains('Rs 58.00'));
   });
 
   test('ProductCatalog.refresh(forceFull: true) resolves typed List<ResolvedModifierSet> without type cast errors', () async {

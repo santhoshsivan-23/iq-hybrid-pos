@@ -32,18 +32,13 @@
   var PRODUCT_TYPES = [
     {
       value: 'normal',
-      label: 'Normal Product',
+      label: 'Product',
       hint: 'A single item with one price.',
     },
     {
       value: 'combo',
       label: 'Combo Product',
-      hint: 'A bundle sold at its own price. Pick the products inside it.',
-    },
-    {
-      value: 'modifier',
-      label: 'Modifier Product',
-      hint: 'An item with optional extras, each with its own price.',
+      hint: 'A bundle sold at its own price.',
     },
   ];
 
@@ -170,7 +165,8 @@
 
   /** Reads an API product row back into the shape the form edits. */
   function fromApi(row) {
-    var draft = emptyProduct(row.product_type);
+    var normalizedType = row.product_type === 'combo' ? 'combo' : 'normal';
+    var draft = emptyProduct(normalizedType);
     draft.name = row.name || '';
     draft.price = row.price === null || row.price === undefined ? '' : String(row.price);
     draft.category_id = row.category_id === null || row.category_id === undefined ? '' : String(row.category_id);
@@ -303,22 +299,6 @@
       errors.push('Image is still uploading — please wait a moment before saving.');
     }
 
-    if (draft.product_type === 'modifier') {
-      var named = (draft.modifiers || []).filter(function (m) {
-        return String(m.name || '').trim() !== '';
-      });
-      // Matches the POS: a modifier product with no extras is a normal product
-      // that will never show its customisation dialog.
-      if (named.length === 0) {
-        errors.push('Add at least one modifier with a valid name.');
-      }
-      var badPrice = named.some(function (m) {
-        var text = String(m.price === null || m.price === undefined ? '' : m.price).trim();
-        return text !== '' && isNaN(parseFloat(text));
-      });
-      if (badPrice) errors.push('Every modifier price must be a number.');
-    }
-
     if (draft.product_type === 'combo' && (draft.combo_item_ids || []).length === 0) {
       errors.push('Select at least one product for the combo.');
     }
@@ -360,9 +340,7 @@
       status: draft.status === 'Inactive' ? 'Inactive' : 'Active',
       stock_status: draft.stock_status === 'OutOfStock' ? 'OutOfStock' : 'InStock',
       image_url: String(draft.image_url || '').trim() || null,
-      product_type: ['normal', 'modifier', 'combo'].indexOf(draft.product_type) >= 0
-        ? draft.product_type
-        : 'normal',
+      product_type: draft.product_type === 'combo' ? 'combo' : 'normal',
       serving_start_date: String(draft.serving_start_date || '').trim() || null,
       serving_end_date: String(draft.serving_end_date || '').trim() || null,
       serving_start_time: String(draft.serving_start_time || '').trim() || null,
@@ -372,19 +350,6 @@
         ? null
         : parseInt(draft.serving_sequence, 10),
     };
-
-    if (body.product_type === 'modifier') {
-      body.modifiers = (draft.modifiers || [])
-        .filter(function (m) {
-          return String(m.name || '').trim() !== '';
-        })
-        .map(function (m) {
-          return {
-            name: String(m.name).trim(),
-            price: parseFloat(m.price) || 0,
-          };
-        });
-    }
 
     if (body.product_type === 'combo') {
       body.combo_item_ids = (draft.combo_item_ids || []).map(function (id) {

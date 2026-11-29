@@ -267,7 +267,7 @@ export default function ModifierSetsPage() {
             <FiLayers />
           </div>
           <div>
-            <h1>Modifier Sets</h1>
+            <h1>Modifier Set</h1>
             <p>Group modifiers, configure Min/Max limits, and link sets across multiple products.</p>
           </div>
         </div>
@@ -383,7 +383,7 @@ export default function ModifierSetsPage() {
                         <div className="mod-chip-list">
                           {mods.slice(0, 4).map((m) => (
                             <span key={m.id} className="mod-chip price-chip">
-                              {m.name} (+${formatMoney(m.price)})
+                              {m.name} (+{formatMoney(m.price)})
                             </span>
                           ))}
                           {mods.length > 4 && (
@@ -619,7 +619,7 @@ export default function ModifierSetsPage() {
                           ) : null}
                         </span>
                       </span>
-                      <span className="mod-selector-meta">${formatMoney(prod.price)}</span>
+                      <span className="mod-selector-meta">{formatMoney(prod.price)}</span>
                     </label>
                   );
                 })
@@ -650,7 +650,7 @@ export default function ModifierSetsPage() {
                       onClick={() => toggleModifierId(mid)}
                       title="Click to remove"
                     >
-                      {m ? `${m.name} (+$${formatMoney(m.price)})` : `Modifier #${mid}`}
+                      {m ? `${m.name} (+${formatMoney(m.price)})` : `Modifier #${mid}`}
                       <button type="button"><FiX /></button>
                     </span>
                   );
@@ -692,7 +692,7 @@ export default function ModifierSetsPage() {
                           ) : null}
                         </span>
                       </span>
-                      <span className="mod-chip price-chip">+${formatMoney(m.price)}</span>
+                      <span className="mod-chip price-chip">+{formatMoney(m.price)}</span>
                     </label>
                   );
                 })

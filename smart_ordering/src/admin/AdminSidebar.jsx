@@ -212,10 +212,19 @@ const SIDEBAR_ITEMS = [
     ],
   },
   { key: 'coupons', label: 'Coupon Management', icon: 'coupon', color: 'icon-orange' },
-  { key: 'categories', label: 'Category Management', icon: 'folder', color: 'icon-orange' },
-  { key: 'products', label: 'Product Inventory', icon: 'box', color: 'icon-orange' },
-  { key: 'modifiers', label: 'Modifiers', icon: 'sliders', color: 'icon-orange' },
-  { key: 'modifier-sets', label: 'Modifier Sets', icon: 'layers', color: 'icon-orange' },
+  {
+    key: 'product-management',
+    label: 'Product Management',
+    icon: 'box',
+    color: 'icon-orange',
+    defaultOpen: false,
+    children: [
+      { key: 'categories', label: 'Category Management', icon: 'folder' },
+      { key: 'products', label: 'Product Inventory', icon: 'box' },
+      { key: 'modifiers', label: 'Add Modifier', icon: 'sliders' },
+      { key: 'modifier-sets', label: 'Modifier Set', icon: 'layers' },
+    ],
+  },
   { key: 'printers', label: 'Printers', icon: 'printer', color: 'icon-pink' },
   { key: 'printer-groups', label: 'Printer Groups', icon: 'printer-group', color: 'icon-pink' },
   { key: 'terminals', label: 'Terminal Management', icon: 'terminal', color: 'icon-blue' },
@@ -235,7 +244,12 @@ export default function AdminSidebar({
   onLogout,
 }) {
   const [openMenus, setOpenMenus] = useState(() => {
-    const initial = { 'business-settings': true, 'smart-ordering': true, customers: true };
+    const initial = {
+      'business-settings': true,
+      'smart-ordering': true,
+      customers: true,
+      'product-management': false,
+    };
     try {
       const savedBiz = sessionStorage.getItem('nav_expanded_business-settings');
       if (savedBiz !== null) initial['business-settings'] = savedBiz === '1';
@@ -243,6 +257,12 @@ export default function AdminSidebar({
       if (savedSmart !== null) initial['smart-ordering'] = savedSmart === '1';
       const savedCust = sessionStorage.getItem('nav_expanded_customers');
       if (savedCust !== null) initial.customers = savedCust === '1';
+      const savedProdMgmt = sessionStorage.getItem('nav_expanded_product-management');
+      if (savedProdMgmt !== null) {
+        initial['product-management'] = savedProdMgmt === '1';
+      } else if (['categories', 'products', 'modifiers', 'modifier-sets'].includes(activeKey)) {
+        initial['product-management'] = true;
+      }
     } catch {
       // ignore
     }

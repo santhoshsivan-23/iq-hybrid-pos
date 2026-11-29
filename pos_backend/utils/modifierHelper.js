@@ -1288,34 +1288,65 @@ async function buildTodaysProductModifierBreakdown(
     }
   }
 
-  const normalProducts = Array.from(normalMap.values()).map((p) => {
-    const mods = Array.from(p._modsMap.values());
-    const out = { ...p, modifiers: mods };
-    delete out._modsMap;
-    return out;
-  });
+  const normalProducts = Array.from(normalMap.values())
+    .map((p) => {
+      const mods = Array.from(p._modsMap.values()).sort((a, b) =>
+        String(a.modifier_name || '').localeCompare(String(b.modifier_name || ''))
+      );
+      const out = { ...p, modifiers: mods };
+      delete out._modsMap;
+      return out;
+    })
+    .sort((a, b) => String(a.product_name || '').localeCompare(String(b.product_name || '')));
 
-  const comboProducts = Array.from(comboMap.values()).map((c) => {
-    const includedItems = Array.from(c._incMap.values()).map((inc) => {
-      const mods = Array.from(inc._modsMap.values());
-      const outInc = { ...inc, modifiers: mods };
-      delete outInc._modsMap;
-      return outInc;
-    });
-    const out = { ...c, included_items: includedItems };
-    delete out._incMap;
-    return out;
-  });
+  const comboProducts = Array.from(comboMap.values())
+    .map((c) => {
+      const includedItems = Array.from(c._incMap.values()).map((inc) => {
+        const mods = Array.from(inc._modsMap.values()).sort((a, b) =>
+          String(a.modifier_name || '').localeCompare(String(b.modifier_name || ''))
+        );
+        const outInc = { ...inc, modifiers: mods };
+        delete outInc._modsMap;
+        return outInc;
+      });
+      const out = { ...c, included_items: includedItems };
+      delete out._incMap;
+      return out;
+    })
+    .sort((a, b) => String(a.combo_name || '').localeCompare(String(b.combo_name || '')));
 
   const grossItemsSubtotal = roundMoney(baseProductsTotal + modifiersTotal);
+  const totalProductQty =
+    normalProducts.reduce((s, p) => s + Number(p.net_qty || 0), 0) +
+    comboProducts.reduce((s, c) => s + Number(c.net_qty || 0), 0);
+  const totalModifierQty =
+    normalProducts.reduce(
+      (s, p) => s + (p.modifiers || []).reduce((ms, m) => ms + Number(m.qty || 0), 0),
+      0
+    ) +
+    comboProducts.reduce(
+      (s, c) =>
+        s +
+        (c.included_items || []).reduce(
+          (is, inc) => is + (inc.modifiers || []).reduce((ms, m) => ms + Number(m.qty || 0), 0),
+          0
+        ),
+      0
+    );
 
   return {
     normal_products: normalProducts,
     combo_products: comboProducts,
     totals: {
+      product_count: normalProducts.length + comboProducts.length,
+      total_product_qty: totalProductQty,
+      total_modifier_qty: totalModifierQty,
       base_products_total: baseProductsTotal,
+      product_sales: baseProductsTotal,
       modifiers_total: modifiersTotal,
+      modifier_sales: modifiersTotal,
       gross_items_subtotal: grossItemsSubtotal,
+      grand_total: grossItemsSubtotal,
       discount: roundMoney(zReportRevenue.discount || 0),
       coupons: roundMoney(zReportRevenue.coupons || 0),
       net_sales_excl_tax: roundMoney(zReportRevenue.net_sales || 0),
@@ -1325,6 +1356,13 @@ async function buildTodaysProductModifierBreakdown(
       final_total_collection: roundMoney(zReportRevenue.total_collection || 0),
     },
   };
+}
+
+/**
+ * Alias for the dedicated Product with Modifier Report dataset builder.
+ */
+async function buildProductWithModifierReport(runner = db, businessId, startDt, endDt) {
+  return buildTodaysProductModifierBreakdown(runner, businessId, startDt, endDt, {});
 }
 
 module.exports = {
@@ -1344,4 +1382,5 @@ module.exports = {
   persistOrderItemModifiers,
   attachOrderItemModifiersAndCombos,
   buildTodaysProductModifierBreakdown,
+  buildProductWithModifierReport,
 };

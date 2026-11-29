@@ -13,6 +13,7 @@ const {
   getTodaysReport,
   getProductReport,
   getHourlyReport,
+  getProductWithModifierReport,
 } = require('../controllers/reportController');
 
 function mockRes() {
@@ -55,8 +56,8 @@ async function main() {
     await db.execute('DELETE FROM cash_float_transactions WHERE business_id = ?', [BIZ]);
     await db.execute('DELETE FROM cash_shifts WHERE business_id = ?', [BIZ]);
     await db.execute('DELETE FROM terminals WHERE business_id = ?', [BIZ]);
-    await db.execute("DELETE FROM products WHERE name LIKE '__RPT_TEST_%'");
-    await db.execute("DELETE FROM categories WHERE name LIKE '__RPT_CAT_%'");
+    await db.execute("DELETE FROM products WHERE business_id = ? OR name LIKE '__RPT_TEST_%'", [BIZ]);
+    await db.execute("DELETE FROM categories WHERE business_id = ? OR name LIKE '__RPT_CAT_%'", [BIZ]);
   }
 
   await cleanup();
@@ -64,22 +65,24 @@ async function main() {
   try {
     // 1. Seed categories and products
     const [catPizza] = await db.execute(
-      "INSERT INTO categories (name, status) VALUES ('__RPT_CAT_Pizza', 'Active')"
+      "INSERT INTO categories (business_id, name, status) VALUES (?, '__RPT_CAT_Pizza', 'Active')",
+      [BIZ]
     );
     const [catBev] = await db.execute(
-      "INSERT INTO categories (name, status) VALUES ('__RPT_CAT_Beverages', 'Active')"
+      "INSERT INTO categories (business_id, name, status) VALUES (?, '__RPT_CAT_Beverages', 'Active')",
+      [BIZ]
     );
     const [prodA] = await db.execute(
-      "INSERT INTO products (name, category_id, price, stock, status, stock_status) VALUES ('__RPT_TEST_ProdA', ?, 100.00, 100, 'Active', 'in_stock')",
-      [catPizza.insertId]
+      "INSERT INTO products (business_id, name, category_id, price, stock, status, stock_status) VALUES (?, '__RPT_TEST_ProdA', ?, 100.00, 100, 'Active', 'in_stock')",
+      [BIZ, catPizza.insertId]
     );
     const [prodB] = await db.execute(
-      "INSERT INTO products (name, category_id, price, stock, status, stock_status) VALUES ('__RPT_TEST_ProdB', ?, 100.00, 100, 'Active', 'in_stock')",
-      [catPizza.insertId]
+      "INSERT INTO products (business_id, name, category_id, price, stock, status, stock_status) VALUES (?, '__RPT_TEST_ProdB', ?, 100.00, 100, 'Active', 'in_stock')",
+      [BIZ, catPizza.insertId]
     );
     const [prodC] = await db.execute(
-      "INSERT INTO products (name, category_id, price, stock, status, stock_status) VALUES ('__RPT_TEST_ProdC', ?, 80.00, 100, 'Active', 'in_stock')",
-      [catBev.insertId]
+      "INSERT INTO products (business_id, name, category_id, price, stock, status, stock_status) VALUES (?, '__RPT_TEST_ProdC', ?, 80.00, 100, 'Active', 'in_stock')",
+      [BIZ, catBev.insertId]
     );
 
     // 2. Seed Primary & Sub terminals
@@ -237,6 +240,7 @@ async function main() {
     );
     assert.strictEqual(todayRes.body.success, true);
     const s = todayRes.body.summary;
+    assert.strictEqual(s.product_modifier_breakdown, undefined, 'Today report must omit product_modifier_breakdown');
     assert.strictEqual(s.opening_float, 1000);
     assert.strictEqual(s.cash_in, 200);
     assert.strictEqual(s.cash_out, 50);
@@ -378,6 +382,17 @@ async function main() {
     assert.strictEqual(cz.round_off, 0.05);
     assert.strictEqual(cz.total_collection, 184.05);
     assert.strictEqual(exCombinedRes.body.summary.total_collection, 184.05);
+
+    // Test 5: Dedicated Product with Modifier Report endpoint
+    const pmRes = mockRes();
+    await getProductWithModifierReport(
+      { user: { business_id: BIZ }, query: { date: todayStr } },
+      pmRes
+    );
+    assert.strictEqual(pmRes.body.success, true);
+    assert.strictEqual(pmRes.body.date, todayStr);
+    assert(Array.isArray(pmRes.body.normal_products));
+    assert(pmRes.body.summary && typeof pmRes.body.summary.grand_total === 'number');
 
     console.log('✅ All backend Reports Page endpoint checks passed!');
   } finally {

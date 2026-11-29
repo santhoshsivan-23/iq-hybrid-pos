@@ -160,7 +160,7 @@ export default function ModifiersPage() {
             <FiSliders />
           </div>
           <div>
-            <h1>Modifiers</h1>
+            <h1>Add Modifier</h1>
             <p>Manage reusable add-ons independently and assign them to Modifier Sets.</p>
           </div>
         </div>
@@ -250,7 +250,7 @@ export default function ModifiersPage() {
                   <tr key={mod.id}>
                     <td><strong>{mod.name}</strong></td>
                     <td>
-                      <span className="mod-chip price-chip">+${formatMoney(mod.price)}</span>
+                      <span className="mod-chip price-chip">+{formatMoney(mod.price)}</span>
                     </td>
                     <td>{mod.modifier_set_count || 0} set(s)</td>
                     <td>

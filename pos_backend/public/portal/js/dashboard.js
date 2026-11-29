@@ -58,8 +58,7 @@
     },
     {
       title: 'Product Inventory',
-      body: 'Add normal, combo and modifier products one at a time, or in bulk. '
-        + 'Available in the POS immediately.',
+      body: 'Add products and combo products one at a time, or in bulk. Available in the POS immediately.',
       href: 'products.html',
       action: 'Open inventory',
     },

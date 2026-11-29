@@ -1001,6 +1001,67 @@ class ReceiptService {
     return res.success;
   }
 
+  /// Prints Product with Modifier Report and returns the [PrintResult].
+  static Future<PrintResult> printProductWithModifierReportResult({
+    required String targetDate,
+    required List<Map<String, dynamic>> normalProducts,
+    List<Map<String, dynamic>> comboProducts = const [],
+    required Map<String, dynamic> summary,
+    String? printedAt,
+  }) async {
+    if (!canPrintHere) {
+      return PrintResult(success: false, error: PrintGate.reason);
+    }
+    try {
+      final header = await resolveReportHeaderInfo();
+      Uint8List? prebuiltLogo;
+      if (header.logoBytes != null && header.logoBytes!.isNotEmpty) {
+        try {
+          prebuiltLogo = await convertLogoToEscPos(header.logoBytes);
+        } catch (_) {}
+      }
+      final reportBytes = buildProductWithModifierReport(
+        businessName: header.businessName,
+        address: header.address,
+        addrLine1: header.addrLine1,
+        addrLine2: header.addrLine2,
+        phoneNumber: header.phoneNumber,
+        targetDate: targetDate,
+        normalProducts: normalProducts,
+        comboProducts: comboProducts,
+        summary: summary,
+        paperSize: header.paperSize,
+        printedAt: printedAt,
+        prebuiltLogoEscPos: prebuiltLogo,
+      );
+      return await PrinterService.instance.sendReportRawBytes(
+        reportBytes,
+        reportName: 'Product with Modifier Report',
+      );
+    } catch (e) {
+      debugPrint('printProductWithModifierReport error: $e');
+      return PrintResult(success: false, error: e.toString());
+    }
+  }
+
+  /// Prints Product with Modifier Report on thermal printer.
+  static Future<bool> printProductWithModifierReport({
+    required String targetDate,
+    required List<Map<String, dynamic>> normalProducts,
+    List<Map<String, dynamic>> comboProducts = const [],
+    required Map<String, dynamic> summary,
+    String? printedAt,
+  }) async {
+    final res = await printProductWithModifierReportResult(
+      targetDate: targetDate,
+      normalProducts: normalProducts,
+      comboProducts: comboProducts,
+      summary: summary,
+      printedAt: printedAt,
+    );
+    return res.success;
+  }
+
   /// Prints the full Daily Consolidated Cash Report on thermal printer.
   static Future<bool> printDailyConsolidatedReport({
     required String targetDate,

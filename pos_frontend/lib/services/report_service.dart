@@ -36,7 +36,7 @@ class ReportService {
       final headers = await _headers();
       final bizId = await AuthService.instance.getBusinessId();
       final effectiveParams = <String, String>{
-        if (queryParameters != null) ...queryParameters,
+        ...?queryParameters,
         if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
       };
       final uri = Uri.parse('${AppConstants.baseUrl}$path')
@@ -171,6 +171,27 @@ class ReportService {
       '/api/reports/category',
       queryParameters: query,
       fallbackError: 'Failed to load Category Report.',
+    );
+  }
+
+  /// Fetches dedicated Product with Modifier Report for a selected [date].
+  Future<Map<String, dynamic>> fetchProductWithModifierReport({
+    String? date,
+    String? startDate,
+    String? endDate,
+  }) {
+    final targetDate = (date != null && date.isNotEmpty)
+        ? date
+        : (startDate != null && startDate.isNotEmpty)
+            ? startDate
+            : formatLocalDate(DateTime.now());
+    final query = <String, String>{
+      'date': targetDate,
+    };
+    return _get(
+      '/api/reports/product-modifiers',
+      queryParameters: query,
+      fallbackError: 'Failed to load Product with Modifier Report.',
     );
   }
 }

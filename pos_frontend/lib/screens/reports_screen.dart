@@ -14,6 +14,7 @@ enum _ReportOption {
   productReport,
   categoryReport,
   hourlyReport,
+  productWithModifierReport,
 }
 
 class _ReportNavMeta {
@@ -55,6 +56,12 @@ const List<_ReportNavMeta> _kReportOptions = [
     subtitle: 'Hour-by-hour gross sales, GST, discounts, coupons & net sales',
     icon: Icons.schedule_rounded,
   ),
+  _ReportNavMeta(
+    option: _ReportOption.productWithModifierReport,
+    title: 'Product with Modifier Report',
+    subtitle: 'Product & modifier sales breakdown by date with receipt preview',
+    icon: Icons.tune_rounded,
+  ),
 ];
 
 /// Dedicated Reports page accessible from header Settings → Reports.
@@ -84,6 +91,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
   // ── Date Range Filter state ──
   late DateTime _startDate;
   late DateTime _endDate;
+  late DateTime _pmSelectedDate;
 
   // ── Today's Report state ──
   Map<String, dynamic>? _todaysSummary;
@@ -103,6 +111,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
   List<Map<String, dynamic>> _hourlyRows = const [];
   Map<String, dynamic> _hourlySummary = const {};
 
+  // ── Product with Modifier Report state ──
+  String _pmReportDateLabel = '';
+  List<Map<String, dynamic>> _pmNormalProducts = const [];
+  List<Map<String, dynamic>> _pmComboProducts = const [];
+  Map<String, dynamic> _pmSummary = const {};
+
   String _formatDateYMD(DateTime dt) {
     final y = dt.year.toString().padLeft(4, '0');
     final m = dt.month.toString().padLeft(2, '0');
@@ -119,14 +133,21 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   String get _dateRangeQueryStart => _formatDateYMD(_startDate);
   String get _dateRangeQueryEnd => _formatDateYMD(_endDate);
-  bool get _isMultiDayRange => _dateRangeQueryStart != _dateRangeQueryEnd;
-  String get _dateDisplayLabel => _isMultiDayRange
-      ? '${_formatDateDMY(_startDate)}  →  ${_formatDateDMY(_endDate)}'
-      : _formatDateDMY(_startDate);
+  bool get _isSingleDateReport =>
+      _selectedOption == _ReportOption.productWithModifierReport;
+  bool get _isMultiDayRange =>
+      !_isSingleDateReport && _dateRangeQueryStart != _dateRangeQueryEnd;
+  String get _dateDisplayLabel {
+    if (_isSingleDateReport) return _formatDateDMY(_pmSelectedDate);
+    return _isMultiDayRange
+        ? '${_formatDateDMY(_startDate)}  →  ${_formatDateDMY(_endDate)}'
+        : _formatDateDMY(_startDate);
+  }
 
   String get _todayDateStr => ReportService.formatLocalDate(DateTime.now());
 
   Future<void> _pickDateRange() async {
+    final isSingle = _isSingleDateReport;
     final picked = await showDialog<DateTimeRange>(
       context: context,
       barrierDismissible: true,
@@ -135,16 +156,21 @@ class _ReportsScreenState extends State<ReportsScreen> {
         elevation: 0,
         insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
         child: CompactDateRangePickerPopup(
-          initialStartDate: _startDate,
-          initialEndDate: _endDate,
+          initialStartDate: isSingle ? _pmSelectedDate : _startDate,
+          initialEndDate: isSingle ? _pmSelectedDate : _endDate,
+          singleDateOnly: isSingle,
         ),
       ),
     );
 
     if (picked == null) return;
     setState(() {
-      _startDate = picked.start;
-      _endDate = picked.end;
+      if (isSingle) {
+        _pmSelectedDate = picked.start;
+      } else {
+        _startDate = picked.start;
+        _endDate = picked.end;
+      }
     });
     await _refreshCurrentReport();
   }
@@ -163,6 +189,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final now = DateTime.now();
     _startDate = DateTime(now.year, now.month, now.day);
     _endDate = DateTime(now.year, now.month, now.day);
+    _pmSelectedDate = DateTime(now.year, now.month, now.day);
     _printedAtStamp = _formatNowStamp();
     _initScreen();
   }
@@ -343,6 +370,52 @@ class _ReportsScreenState extends State<ReportsScreen> {
     }
   }
 
+  Future<void> _loadProductWithModifierReport() async {
+    if (!mounted) return;
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+      _printedAtStamp = _formatNowStamp();
+    });
+
+    final queryDate = _formatDateYMD(_pmSelectedDate);
+    final res = await ReportService.instance.fetchProductWithModifierReport(
+      date: queryDate,
+    );
+    if (!mounted) return;
+
+    if (res['success'] == true) {
+      final rawNormal = res['normal_products'] as List? ?? [];
+      final rawCombo = res['combo_products'] as List? ?? [];
+      final rawSum = res['summary'];
+      setState(() {
+        _isLoading = false;
+        _pmReportDateLabel = _formatDateDMY(_pmSelectedDate);
+        _pmNormalProducts = rawNormal
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        _pmComboProducts = rawCombo
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        _pmSummary = rawSum is Map
+            ? Map<String, dynamic>.from(rawSum)
+            : <String, dynamic>{};
+      });
+    } else {
+      setState(() {
+        _isLoading = false;
+        _pmReportDateLabel = '';
+        _pmNormalProducts = const [];
+        _pmComboProducts = const [];
+        _pmSummary = const {};
+        _errorMessage = res['message']?.toString() ??
+            'Failed to load Product with Modifier Report.';
+      });
+    }
+  }
+
   // ══════════════════════════════════════════════════════
   //  OPTION SELECTION
   // ══════════════════════════════════════════════════════
@@ -366,6 +439,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
         await _loadCategoryReport();
       case _ReportOption.hourlyReport:
         await _loadHourlyReport();
+      case _ReportOption.productWithModifierReport:
+        await _loadProductWithModifierReport();
     }
   }
 
@@ -381,6 +456,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
         await _loadCategoryReport();
       case _ReportOption.hourlyReport:
         await _loadHourlyReport();
+      case _ReportOption.productWithModifierReport:
+        await _loadProductWithModifierReport();
     }
   }
 
@@ -398,6 +475,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
         return _categoryDate.isNotEmpty;
       case _ReportOption.hourlyReport:
         return _hourlyDate.isNotEmpty;
+      case _ReportOption.productWithModifierReport:
+        return _pmReportDateLabel.isNotEmpty;
     }
   }
 
@@ -458,6 +537,21 @@ class _ReportsScreenState extends State<ReportsScreen> {
           paperSize: _headerInfo.paperSize,
           printedAt: _printedAtStamp,
         );
+      case _ReportOption.productWithModifierReport:
+        if (_pmReportDateLabel.isEmpty) return const [];
+        return buildProductWithModifierReportLines(
+          businessName: _headerInfo.businessName,
+          address: _headerInfo.address,
+          addrLine1: _headerInfo.addrLine1,
+          addrLine2: _headerInfo.addrLine2,
+          phoneNumber: _headerInfo.phoneNumber,
+          targetDate: _pmReportDateLabel,
+          normalProducts: _pmNormalProducts,
+          comboProducts: _pmComboProducts,
+          summary: _pmSummary,
+          paperSize: _headerInfo.paperSize,
+          printedAt: _printedAtStamp,
+        );
     }
   }
 
@@ -496,6 +590,14 @@ class _ReportsScreenState extends State<ReportsScreen> {
             targetDate: _hourlyDate,
             hours: _hourlyRows,
             summary: _hourlySummary,
+            printedAt: _printedAtStamp,
+          ),
+        _ReportOption.productWithModifierReport =>
+          await ReceiptService.printProductWithModifierReportResult(
+            targetDate: _pmReportDateLabel,
+            normalProducts: _pmNormalProducts,
+            comboProducts: _pmComboProducts,
+            summary: _pmSummary,
             printedAt: _printedAtStamp,
           ),
       };

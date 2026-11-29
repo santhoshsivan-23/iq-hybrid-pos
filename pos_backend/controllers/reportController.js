@@ -1,7 +1,7 @@
 const db = require('../config/db');
 const { computeZReportRevenueFromOrders } = require('./cashFloatController');
 const { getBusinessRoundOffSettings } = require('../utils/roundOffCalculator');
-const { buildTodaysProductModifierBreakdown } = require('../utils/modifierHelper');
+const { buildProductWithModifierReport } = require('../utils/modifierHelper');
 
 const round2 = (num) =>
   Math.round(((Number(num) || 0) + Number.EPSILON) * 100) / 100;
@@ -415,14 +415,6 @@ async function getTodaysReport(req, res) {
     };
     delete zReportRevenue.total_shift_revenue;
 
-    const productModifierBreakdown = await buildTodaysProductModifierBreakdown(
-      db,
-      businessId,
-      startDt,
-      endDt,
-      zReportRevenue
-    );
-
     return res.status(200).json({
       success: true,
       date: label,
@@ -479,7 +471,6 @@ async function getTodaysReport(req, res) {
         round_down: zReportRevenue.round_down,
         total_collection: zReportRevenue.total_collection,
         z_report_revenue: zReportRevenue,
-        product_modifier_breakdown: productModifierBreakdown,
         expected_cash: expectedCash,
         actual_cash: actualCash,
         discrepancy,
@@ -838,9 +829,69 @@ async function getHourlyReport(req, res) {
   }
 }
 
+/**
+ * GET /api/reports/product-modifiers
+ *
+ * Returns dedicated Product with Modifier Report breakdown strictly scoped to
+ * historical completed order snapshots (`orders`, `order_items`, `order_item_modifiers`)
+ * for the selected date (or date range), separated from Today's Report.
+ */
+async function getProductWithModifierReport(req, res) {
+  try {
+    const businessId = resolveBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+    const range = resolveTargetDateRange(req.query);
+    if (!range) {
+      return res.status(400).json({
+        success: false,
+        message: 'Date parameters must use YYYY-MM-DD format.',
+      });
+    }
+
+    const { startDate, endDate, startDt, endDt, label } = range;
+    const breakdown = await buildProductWithModifierReport(
+      db,
+      businessId,
+      startDt,
+      endDt
+    );
+
+    return res.status(200).json({
+      success: true,
+      date: label,
+      startDate,
+      endDate,
+      normal_products: breakdown.normal_products,
+      combo_products: breakdown.combo_products,
+      summary: {
+        product_count: breakdown.totals.product_count,
+        total_product_qty: breakdown.totals.total_product_qty,
+        total_modifier_qty: breakdown.totals.total_modifier_qty,
+        product_sales: breakdown.totals.product_sales,
+        modifier_sales: breakdown.totals.modifier_sales,
+        grand_total: breakdown.totals.grand_total,
+        base_products_total: breakdown.totals.base_products_total,
+        modifiers_total: breakdown.totals.modifiers_total,
+        gross_items_subtotal: breakdown.totals.gross_items_subtotal,
+      },
+      breakdown,
+    });
+  } catch (error) {
+    console.error('getProductWithModifierReport error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to generate Product with Modifier Report.',
+      error: error.message,
+    });
+  }
+}
+
 module.exports = {
   getTodaysReport,
   getProductReport,
   getHourlyReport,
+  getProductWithModifierReport,
 };
 

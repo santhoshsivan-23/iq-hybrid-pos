@@ -216,30 +216,6 @@
 
   // ── Type-specific extras ──────────────────────────────
 
-  function modifierRowsHtml(draft) {
-    var rows = (draft.modifiers || []).map(function (m, index) {
-      return (
-        '<div class="mod-row" data-mod-index="' + index + '">' +
-          '<input type="text" data-mod="name" placeholder="Extra cheese" value="' +
-            escapeHtml(m.name || '') + '" />' +
-          '<input type="number" step="0.01" min="0" data-mod="price" placeholder="0.00" value="' +
-            escapeHtml(m.price === null || m.price === undefined ? '' : m.price) + '" />' +
-          '<button type="button" class="btn-link danger" data-act="remove-mod">Remove</button>' +
-        '</div>'
-      );
-    }).join('');
-
-    return (
-      '<div class="extras-block">' +
-        '<label>Modifiers *</label>' +
-        '<span class="hint">Each extra a customer can add, with the price it adds. ' +
-          'At least one is required for a modifier product.</span>' +
-        '<div class="mod-rows">' + rows + '</div>' +
-        '<button type="button" class="btn btn-secondary btn-small" data-act="add-mod">Add Modifier</button>' +
-      '</div>'
-    );
-  }
-
   // ── Combo Picker: server-side search ─────────────────
   // State: selected items stored as { id, name, price, category_name }
   // so chips can be rendered without a second lookup.
@@ -281,9 +257,7 @@
   }
 
   function renderTypeExtras(container, draft) {
-    if (draft.product_type === 'modifier') {
-      container.innerHTML = modifierRowsHtml(draft);
-    } else if (draft.product_type === 'combo') {
+    if (draft.product_type === 'combo') {
       container.innerHTML = comboPickerHtml(draft);
       wireComboSearch(container, draft);
     } else {
@@ -419,10 +393,9 @@
   // ══════════════════════════════════════════════════════
 
   function typeBadge(type) {
-    var cls = type === 'combo' ? 'badge-primary'
-      : type === 'modifier' ? 'badge-sub' : 'badge-inactive';
-    var label = type === 'combo' ? 'Combo'
-      : type === 'modifier' ? 'Modifier' : 'Normal';
+    var isCombo = type === 'combo';
+    var cls = isCombo ? 'badge-primary' : 'badge-inactive';
+    var label = isCombo ? 'Combo' : 'Product';
     return '<span class="badge ' + cls + '">' + label + '</span>';
   }
 
@@ -430,9 +403,8 @@
     if (stats) {
       document.getElementById('stat-total').textContent = stats.totalProducts || 0;
       document.getElementById('stat-normal').textContent =
-        (stats.totalProducts || 0) - (stats.comboCount || 0) - (stats.modifierCount || 0);
+        (stats.totalProducts || 0) - (stats.comboCount || 0);
       document.getElementById('stat-combo').textContent = stats.comboCount || 0;
-      document.getElementById('stat-modifier').textContent = stats.modifierCount || 0;
     }
   }
 
@@ -480,12 +452,10 @@
         var imgHtml = p.image_url
           ? '<img src="' + escapeHtml(Form.normalizeImageUrl(p.image_url)) + '" class="table-product-thumb" alt="" onerror="this.style.display=\'none\'" style="width:34px;height:34px;border-radius:6px;object-fit:cover;border:1px solid var(--border-soft);flex-shrink:0;" />'
           : '<div class="table-product-thumb-placeholder" style="width:34px;height:34px;border-radius:6px;background:var(--bg-card,#f3f4f6);display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--border-soft,#e5e7eb);flex-shrink:0;color:var(--text-light,#9ca3af);"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></div>';
-        var rowClass = p.product_type === 'combo' ? 'row-combo' : p.product_type === 'modifier' ? 'row-modifier' : '';
+        var rowClass = p.product_type === 'combo' ? 'row-combo' : '';
         var rowStyle = p.product_type === 'combo'
           ? 'background:#fffbeb;border-left:4px solid #f59e0b;'
-          : p.product_type === 'modifier'
-            ? 'background:#faf5ff;border-left:4px solid #8b5cf6;'
-            : '';
+          : '';
         return '<tr class="' + rowClass + '" style="' + rowStyle + '">' +
           '<td>' +
             '<div style="display:flex;align-items:center;gap:10px;">' +
@@ -634,17 +604,14 @@
         document.getElementById('stat-total').textContent = apiStats.totalProducts || pagination.total || 0;
         document.getElementById('stat-normal').textContent = '…';
         document.getElementById('stat-combo').textContent = '…';
-        document.getElementById('stat-modifier').textContent = '…';
 
         // Fetch type counts separately (lightweight queries)
         Promise.all([
           Api.get('/api/products?page=1&limit=1&product_type=normal'),
           Api.get('/api/products?page=1&limit=1&product_type=combo'),
-          Api.get('/api/products?page=1&limit=1&product_type=modifier'),
         ]).then(function (counts) {
           document.getElementById('stat-normal').textContent = counts[0].pagination ? counts[0].pagination.total : '—';
           document.getElementById('stat-combo').textContent = counts[1].pagination ? counts[1].pagination.total : '—';
-          document.getElementById('stat-modifier').textContent = counts[2].pagination ? counts[2].pagination.total : '—';
         }).catch(function () {});
 
         renderTable();
@@ -754,26 +721,6 @@
     } else if (act === 'days-weekdays') {
       draft.serving_days = 'Mon,Tue,Wed,Thu,Fri';
       renderFields(fieldsHost, draft);
-    }
-  });
-
-  extrasHost.addEventListener('click', function (event) {
-    var act = event.target.getAttribute('data-act');
-    if (act === 'add-mod') {
-      draft.modifiers.push({ name: '', price: '' });
-      renderTypeExtras(extrasHost, draft);
-    } else if (act === 'remove-mod') {
-      var row = event.target.closest('[data-mod-index]');
-      draft.modifiers.splice(parseInt(row.getAttribute('data-mod-index'), 10), 1);
-      renderTypeExtras(extrasHost, draft);
-    }
-  });
-
-  extrasHost.addEventListener('input', function (event) {
-    var modKey = event.target.getAttribute('data-mod');
-    if (modKey) {
-      var row = event.target.closest('[data-mod-index]');
-      draft.modifiers[parseInt(row.getAttribute('data-mod-index'), 10)][modKey] = event.target.value;
     }
   });
 
@@ -956,7 +903,6 @@
     }).join('');
 
     var extras = '';
-    if (bulkType === 'modifier') extras = modifierRowsHtml(row);
     // Combo in bulk: simple text note — combo picker needs API access which
     // is not well-suited to inline bulk rows. Users can add combo products
     // individually via the single-product dialog.
@@ -1071,13 +1017,6 @@
     if (!found) return;
     var row = bulkRows[found.index];
 
-    var modKey = event.target.getAttribute('data-mod');
-    if (modKey) {
-      var modRow = event.target.closest('[data-mod-index]');
-      row.modifiers[parseInt(modRow.getAttribute('data-mod-index'), 10)][modKey] = event.target.value;
-      return;
-    }
-
     if (event.target.getAttribute('data-role') === 'image-file') return;
     if (event.target.hasAttribute('data-schedule-day')) return;
     applyChange(event.target, row);
@@ -1097,7 +1036,7 @@
       return;
     }
 
-    if (!event.target.getAttribute('data-mod')) applyChange(event.target, row);
+    if (!event.target.hasAttribute('data-mod')) applyChange(event.target, row);
 
     if (event.target.getAttribute('data-field') === 'track_stock') {
       var isTracked = event.target.value === 'true';
@@ -1144,13 +1083,6 @@
       renderBulkRows();
     } else if (act === 'days-weekdays') {
       row.serving_days = 'Mon,Tue,Wed,Thu,Fri';
-      renderBulkRows();
-    } else if (act === 'add-mod') {
-      row.modifiers.push({ name: '', price: '' });
-      renderBulkRows();
-    } else if (act === 'remove-mod') {
-      var modRow = event.target.closest('[data-mod-index]');
-      row.modifiers.splice(parseInt(modRow.getAttribute('data-mod-index'), 10), 1);
       renderBulkRows();
     }
   });
