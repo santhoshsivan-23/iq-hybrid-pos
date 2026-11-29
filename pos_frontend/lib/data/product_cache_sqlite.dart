@@ -410,13 +410,24 @@ class SqliteProductCache implements ProductCache {
           .map((row) => _decodeModifier(row['payload']))
           .whereType<ModifierModel>()
           .toList(growable: false);
+      final modsByIdMap = <int, ModifierModel>{
+        for (final m in modifiers) m.id: m,
+      };
 
       final modifierSets = setRows
           .map((row) => _decodeModifierSet(row['payload']))
           .whereType<ModifierSetModel>()
           .map((s) {
-            final pIds = prodIdsBySet[s.id] ?? s.productIds;
-            final mIds = modIdsBySet[s.id] ?? s.modifierIds;
+            final pIds = prodIdsBySet[s.id] ?? const <int>[];
+            final mIds = modIdsBySet[s.id] ?? const <int>[];
+            final inlineMods = modsByIdMap.isNotEmpty
+                ? mIds
+                    .map((mid) => modsByIdMap[mid])
+                    .whereType<ModifierModel>()
+                    .toList(growable: false)
+                : s.inlineModifiers
+                    .where((m) => mIds.contains(m.id))
+                    .toList(growable: false);
             return ModifierSetModel(
               id: s.id,
               businessId: s.businessId,
@@ -427,7 +438,7 @@ class SqliteProductCache implements ProductCache {
               displayOrder: s.displayOrder,
               productIds: List<int>.unmodifiable(pIds),
               modifierIds: List<int>.unmodifiable(mIds),
-              inlineModifiers: s.inlineModifiers,
+              inlineModifiers: List<ModifierModel>.unmodifiable(inlineMods),
               updatedAt: s.updatedAt,
             );
           })

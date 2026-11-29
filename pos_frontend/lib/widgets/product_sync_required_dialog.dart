@@ -31,13 +31,19 @@ Future<ProductSyncGateResult> checkProductSyncBeforeProceeding(
   int? pendingCount,
   String? message,
   List<int>? pendingProductIds,
+  List<int>? pendingModifierIds,
+  List<int>? pendingModifierSetIds,
   bool hasModifierChanges = false,
   bool forcePrompt = false,
 }) async {
   int count = pendingCount ?? 0;
   String? promptMessage = message;
   List<int>? pIds = pendingProductIds;
-  bool modChanges = hasModifierChanges;
+  List<int>? mIds = pendingModifierIds;
+  List<int>? sIds = pendingModifierSetIds;
+  bool modChanges = hasModifierChanges ||
+      (mIds != null && mIds.isNotEmpty) ||
+      (sIds != null && sIds.isNotEmpty);
 
   if (!forcePrompt) {
     final status = await ProductService.instance.checkSyncStatus();
@@ -77,11 +83,13 @@ Future<ProductSyncGateResult> checkProductSyncBeforeProceeding(
       return ProductSyncGateResult.cancelled;
     }
 
-    // 2. Check if product updates are required
+    // 2. Check if product / modifier / modifier set updates are required
     if (status.syncRequired) {
       count = status.pendingCount;
       promptMessage = status.message;
       pIds = status.pendingProductIds;
+      mIds = status.pendingModifierIds;
+      sIds = status.pendingModifierSetIds;
       modChanges = modChanges || status.hasModifierUpdates;
 
       if (!context.mounted) return ProductSyncGateResult.cancelled;
@@ -94,6 +102,8 @@ Future<ProductSyncGateResult> checkProductSyncBeforeProceeding(
           pendingCount: count,
           message: promptMessage,
           pendingProductIds: pIds,
+          pendingModifierIds: mIds,
+          pendingModifierSetIds: sIds,
           hasModifierChanges: modChanges,
         ),
       );
@@ -130,6 +140,8 @@ Future<ProductSyncGateResult> checkProductSyncBeforeProceeding(
       pendingCount: count,
       message: promptMessage,
       pendingProductIds: pIds,
+      pendingModifierIds: mIds,
+      pendingModifierSetIds: sIds,
       hasModifierChanges: modChanges,
     ),
   );
@@ -265,6 +277,8 @@ class ProductSyncRequiredDialog extends StatefulWidget {
   final int pendingCount;
   final String? message;
   final List<int>? pendingProductIds;
+  final List<int>? pendingModifierIds;
+  final List<int>? pendingModifierSetIds;
   final bool hasModifierChanges;
 
   const ProductSyncRequiredDialog({
@@ -273,6 +287,8 @@ class ProductSyncRequiredDialog extends StatefulWidget {
     this.pendingCount = 0,
     this.message,
     this.pendingProductIds,
+    this.pendingModifierIds,
+    this.pendingModifierSetIds,
     this.hasModifierChanges = false,
   });
 
@@ -292,12 +308,21 @@ class _ProductSyncRequiredDialogState extends State<ProductSyncRequiredDialog> {
       _error = null;
     });
 
-    // Incremental synchronization: fetches only newly added/updated products, modifiers, and sets
-    final ok = !widget.hasModifierChanges &&
+    final hasModOrSetChanges = widget.hasModifierChanges ||
+        (widget.pendingModifierIds?.isNotEmpty ?? false) ||
+        (widget.pendingModifierSetIds?.isNotEmpty ?? false);
+
+    // Incremental synchronization: fetches ONLY changed products or delta modifiers/sets
+    final ok = !hasModOrSetChanges &&
             widget.pendingProductIds != null &&
             widget.pendingProductIds!.isNotEmpty
         ? await ProductCatalog.instance.syncUpdatedProducts(widget.pendingProductIds!)
-        : await ProductCatalog.instance.syncPendingUpdates();
+        : await ProductCatalog.instance.syncUpdatedProducts(
+            widget.pendingProductIds,
+            modifierIds: widget.pendingModifierIds,
+            modifierSetIds: widget.pendingModifierSetIds,
+            syncModifiersToo: true,
+          );
     if (!mounted) return;
 
     if (ok) {

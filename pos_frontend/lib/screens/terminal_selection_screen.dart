@@ -151,9 +151,9 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
     ReceiptAutoPrint.instance.start();
     unawaited(NotificationCenter.instance.start());
 
-    // Pre-load the floor plan from SQLite in the background so Dine-In
-    // opens instantly without a network request.
-    unawaited(FloorPlanState.instance.ensureLoaded());
+    // Pre-load the floor plan from SQLite and synchronize latest table statuses
+    // once for this session so Dine-In reflects live table states immediately.
+    unawaited(FloorPlanState.instance.syncTableStatusesOnLaunch());
 
     // When connecting to the POS terminal, check product_sync_tracking for pending updates
     unawaited(ProductCatalog.instance.syncPendingUpdates());

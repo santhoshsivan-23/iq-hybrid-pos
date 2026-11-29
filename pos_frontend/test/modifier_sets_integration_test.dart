@@ -30,6 +30,7 @@ import 'package:flutter_frontend/state/product_catalog.dart';
 import 'package:flutter_frontend/utils/cart_signature.dart';
 import 'package:flutter_frontend/utils/currency.dart';
 import 'package:flutter_frontend/widgets/modifier_selection_dialogs.dart';
+import 'package:flutter_frontend/widgets/product_sync_required_dialog.dart';
 
 ProductModel _normalProduct(int id, String name, double price) {
   return ProductModel(
@@ -1009,5 +1010,187 @@ void main() {
 
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('Cart sync gate handles pending_modifier_ids and pending_modifier_set_ids via sync-delta without fetching unrelated products', (tester) async {
+    const term = TerminalModel(
+      id: 12,
+      businessId: 'B2',
+      terminalName: 'Counter',
+      terminalCode: 'POS-12',
+      terminalType: 'Primary',
+      status: 'Active',
+    );
+    SharedPreferences.setMockInitialValues({
+      'business_id': 'B2',
+      AppConstants.prefTerminal: term.toJsonString(),
+    });
+    await TerminalService.instance.loadStoredTerminal();
+    final memCache = InMemoryProductCache();
+    ProductRepository.instance.cache = memCache;
+    ProductCatalog.instance.resolveBusinessId = () async => 'B2';
+    await ProductCatalog.instance.resetForTests();
+
+    final linkedBurger = _normalProduct(10, 'Linked Burger', 10.0);
+    final unrelatedSalad = _normalProduct(11, 'Unrelated Salad', 8.0);
+    await memCache.replaceCatalog(
+      businessId: 'B2',
+      products: [linkedBurger, unrelatedSalad],
+      categories: [CategoryModel(id: 1, name: 'Food')],
+      modifiers: const [
+        ModifierModel(id: 301, name: 'Extra Cheese', price: 2.0, status: 'Active'),
+      ],
+      modifierSets: const [
+        ModifierSetModel(
+          id: 401,
+          name: 'Burger Extras',
+          minSelection: 0,
+          maxSelection: 2,
+          status: 'Active',
+          productIds: [10],
+          modifierIds: [301],
+        ),
+      ],
+      syncedAt: DateTime.now(),
+    );
+    await ProductCatalog.instance.ensureLoaded();
+
+    final seenPaths = <String>[];
+    Map<String, dynamic>? ackBody;
+    ProductService.instance.client = MockClient((req) async {
+      seenPaths.add(req.url.path);
+      if (req.url.path.endsWith('/api/products/sync-status')) {
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'terminal_id': 12,
+            'sync_required': true,
+            'pending_count': 2,
+            'pending_product_ids': [],
+            'pending_modifier_ids': [301],
+            'pending_modifier_set_ids': [401],
+          }),
+          200,
+        );
+      }
+      if (req.url.path.endsWith('/api/products/sync-delta')) {
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'has_changes': true,
+            'server_time': '2026-11-29T19:00:00Z',
+            'upserted_products': [],
+            'deleted_product_ids': [],
+            'synced_product_ids': [],
+            'upserted_modifiers': [
+              {'id': 301, 'name': 'Aged Cheddar', 'price': 3.5, 'status': 'Active'},
+            ],
+            'deleted_modifier_ids': [],
+            'synced_modifier_ids': [301],
+            'upserted_modifier_sets': [
+              {
+                'id': 401,
+                'name': 'Burger Extras',
+                'min_selection': 1,
+                'max_selection': 2,
+                'status': 'Active',
+                'product_ids': [10],
+                'modifier_ids': [301],
+              },
+            ],
+            'deleted_modifier_set_ids': [],
+            'synced_modifier_set_ids': [401],
+          }),
+          200,
+        );
+      }
+      if (req.url.path.endsWith('/api/products/sync-ack')) {
+        ackBody = jsonDecode(req.body) as Map<String, dynamic>;
+        return http.Response(jsonEncode({'success': true}), 200);
+      }
+      return http.Response('{"success":false}', 404);
+    });
+
+    ProductSyncGateResult? gateResult;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) => ElevatedButton(
+              onPressed: () async {
+                gateResult = await checkProductSyncBeforeProceeding(
+                  ctx,
+                  actionTitle: 'Kitchen In',
+                );
+              },
+              child: const Text('Place Order Gate'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Place Order Gate'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Update Product'), findsOneWidget);
+    await tester.tap(find.text('Update Product'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Products Updated Successfully'), findsOneWidget);
+    await tester.tap(find.text('Okay'));
+    await tester.pumpAndSettle();
+
+    expect(gateResult, ProductSyncGateResult.synced);
+    expect(seenPaths.any((p) => p == '/api/products/11'), isFalse);
+    expect(seenPaths, contains('/api/products/sync-delta'));
+    expect(seenPaths, contains('/api/products/sync-ack'));
+    expect(ackBody?['modifier_ids'], [301]);
+    expect(ackBody?['modifier_set_ids'], [401]);
+
+    // Cart reconciliation helper reflects updated modifier price/name cleanly
+    final reconciled = reconcileCartItemWithCatalog(
+      product: linkedBurger,
+      modifierEntries: const [
+        SelectedModifierEntry(
+          modifierSetId: 401,
+          modifierSetName: 'Burger Extras',
+          modifierId: 301,
+          modifierName: 'Extra Cheese',
+          unitPrice: 2.0,
+          quantity: 1,
+        ),
+      ],
+      comboSelections: const [],
+      legacyModifiers: const [],
+      currentCustomPrice: 12.0,
+      allModifiers: ProductCatalog.instance.modifiers,
+      allModifierSets: ProductCatalog.instance.modifierSets,
+      productLookup: ProductCatalog.instance.productById,
+    );
+    expect(reconciled.changed, isTrue);
+    expect(reconciled.modifierEntries.single.modifierName, 'Aged Cheddar');
+    expect(reconciled.modifierEntries.single.unitPrice, 3.5);
+    expect(reconciled.customPrice, 13.5);
+
+    // Unrelated product remained untouched
+    expect(ProductCatalog.instance.productById(11)?.name, 'Unrelated Salad');
+
+    // Typed 409 parser preserves modifier & set IDs cleanly
+    final parsed409 = ProductSyncRequiredException.tryFromResponseMap({
+      'code': 'PRODUCT_SYNC_REQUIRED',
+      'pending_product_ids': [],
+      'pending_modifier_ids': [301],
+      'pending_modifier_set_ids': [401],
+      'message': 'Sync required',
+    });
+    expect(parsed409, isNotNull);
+    expect(parsed409!.pendingModifierIds, [301]);
+    expect(parsed409.pendingModifierSetIds, [401]);
+    expect(parsed409.hasModifierUpdates, isTrue);
+
+    await ProductCatalog.instance.resetForTests();
+    await TerminalService.instance.clearTerminal();
+    ProductService.instance.client = http.Client();
   });
 }

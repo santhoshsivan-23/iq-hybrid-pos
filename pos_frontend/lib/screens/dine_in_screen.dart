@@ -439,7 +439,57 @@ class _DineInScreenState extends State<DineInScreen>
   }
 
   void _onCatalogChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    _reconcileDineInCartWithCatalog();
+    setState(() {});
+  }
+
+  void _reconcileDineInCartWithCatalog() {
+    final allMods = _catalog.modifiers;
+    final allSets = _catalog.modifierSets;
+    final items = _cartState.items;
+    for (var idx = 0; idx < items.length; idx++) {
+      final item = items[idx];
+      if (item.isHistoricalSnapshot) continue;
+      if ((_cartState.kitchenSent[item.kitchenKey] ?? 0) > 0) continue;
+      final res = reconcileCartItemWithCatalog(
+        product: item.product,
+        modifierEntries: item.modifierEntries,
+        comboSelections: item.comboSelections,
+        legacyModifiers: item.selectedModifiers,
+        currentCustomPrice: item.customPrice,
+        allModifiers: allMods,
+        allModifierSets: allSets,
+        productLookup: _catalog.productById,
+      );
+      if (res.changed) {
+        items[idx] = _DineInCartItem(
+          product: res.product,
+          quantity: item.quantity,
+          customPrice: res.customPrice,
+          selectedModifiers: item.selectedModifiers,
+          modifierEntries: res.modifierEntries,
+          comboSelections: res.comboSelections,
+          explicitBasePrice: res.product.price,
+        );
+      }
+    }
+  }
+
+  String? _findDineInCartModifierError() {
+    for (final item in _cartState.items) {
+      if (item.isHistoricalSnapshot) continue;
+      final sentQty = _cartState.kitchenSent[item.kitchenKey] ?? 0;
+      if (sentQty >= item.quantity) continue;
+      final err = validateCartItemModifiersAfterSync(
+        product: item.product,
+        modifierEntries: item.modifierEntries,
+        comboSelections: item.comboSelections,
+        getSetsForProduct: _catalog.getModifierSetsForProduct,
+      );
+      if (err != null) return err;
+    }
+    return null;
   }
 
   /// Repaint the floor grid when FloorPlanState notifies a table change.
@@ -2029,11 +2079,18 @@ class _DineInScreenState extends State<DineInScreen>
       actionTitle: 'Kitchen In',
     );
     if (syncResult == ProductSyncGateResult.synced ||
-        syncResult == ProductSyncGateResult.cancelled) {
+        syncResult == ProductSyncGateResult.cancelled ||
+        !mounted) {
       return;
     }
 
-    // 1. Immediately display the existing Send to Kitchen popup with its exact current height and width.
+    final modErr = _findDineInCartModifierError();
+    if (modErr != null) {
+      _showSnackBar(modErr, isError: true);
+      return;
+    }
+
+    // 1. Display the existing Send to Kitchen popup immediately.
     // While the API request is processing, display only a loader inside the popup.
     final initialOrderNum = cartState.activeOrderNumber ?? 'ORD-DINEIN';
     final initialTotal = _grandTotal;
@@ -2229,9 +2286,15 @@ class _DineInScreenState extends State<DineInScreen>
             'grand_total': savedTotal,
           };
         } else {
+          final syncEx = ProductSyncRequiredException.tryFromResponseMap(res);
+          if (syncEx != null) {
+            throw syncEx;
+          }
           return {
             'success': false,
-            'message': 'Something went wrong. Please try again.',
+            'message': res['message']?.toString().isNotEmpty == true
+                ? res['message'].toString()
+                : 'Something went wrong. Please try again.',
           };
         }
       },
@@ -2336,7 +2399,14 @@ class _DineInScreenState extends State<DineInScreen>
       actionTitle: 'Complete Order',
     );
     if (syncResult == ProductSyncGateResult.synced ||
-        syncResult == ProductSyncGateResult.cancelled) {
+        syncResult == ProductSyncGateResult.cancelled ||
+        !mounted) {
+      return;
+    }
+
+    final modErr = _findDineInCartModifierError();
+    if (modErr != null) {
+      _showSnackBar(modErr, isError: true);
       return;
     }
 
@@ -2445,6 +2515,8 @@ class _DineInScreenState extends State<DineInScreen>
           );
 
           if (saveRes['success'] != true) {
+            final syncEx = ProductSyncRequiredException.tryFromResponseMap(saveRes);
+            if (syncEx != null) throw syncEx;
             throw Exception(saveRes['message'] ?? 'Failed to save the order');
           }
 

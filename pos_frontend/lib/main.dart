@@ -92,8 +92,8 @@ void main() async {
       unawaited(ProductCatalog.instance.ensureLoaded());
 
       // Same pattern for the floor plan. Dine-In opens onto the cached floor
-      // map rather than showing a spinner while tables are fetched.
-      unawaited(FloorPlanState.instance.ensureLoaded());
+      // map immediately while syncing latest table statuses once at launch.
+      unawaited(FloorPlanState.instance.syncTableStatusesOnLaunch());
     }
   }
 

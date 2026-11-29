@@ -1,8 +1,14 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_frontend/data/floor_table_cache.dart';
 import 'package:flutter_frontend/data/floor_table_repository.dart';
 import 'package:flutter_frontend/models/floor_table_model.dart';
+import 'package:flutter_frontend/services/floor_table_service.dart';
 import 'package:flutter_frontend/state/floor_plan_state.dart';
 
 // ══════════════════════════════════════════════════════
@@ -372,6 +378,134 @@ void main() {
       expect(ok, isFalse);
       // Existing floors must still be there.
       expect(state.floors.any((f) => f.name == 'Keep Me'), isTrue);
+    });
+  });
+
+  group('syncTableStatusesOnLaunch', () {
+    test('calls lightweight /api/floors/statuses once per launch, preserves geometry, and skips repeat navigation calls', () async {
+      SharedPreferences.setMockInitialValues({});
+
+      final repo = FloorTableRepository.forTesting();
+      final memCache = InMemoryFloorTableCache();
+      repo.cache = memCache;
+      await memCache.replaceFloorPlan(
+        businessId: 'biz-launch',
+        floors: [
+          FloorModel(id: 1, name: 'Ground', tableCount: 2, canvasWidth: 1400, canvasHeight: 900),
+        ],
+        tables: [
+          TableModel(
+            id: 11,
+            floorId: 1,
+            floorName: 'Ground',
+            tableName: 'T1',
+            status: 'Available',
+            shape: 'Circle',
+            positionX: 180.0,
+            positionY: 220.0,
+            width: 110.0,
+            height: 110.0,
+          ),
+          TableModel(
+            id: 12,
+            floorId: 1,
+            floorName: 'Ground',
+            tableName: 'T2',
+            status: 'Reserved',
+            hasActiveOrder: true,
+            activeOrderId: 50,
+            activeOrderNumber: 'ORD-50',
+          ),
+        ],
+        syncedAt: DateTime.now().subtract(const Duration(hours: 2)),
+      );
+
+      final apiPaths = <String>[];
+      FloorTableService.instance.client = MockClient((req) async {
+        apiPaths.add(req.url.path);
+        if (req.url.path.endsWith('/api/floors/statuses')) {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'business_id': 'biz-launch',
+              'floors': [
+                {
+                  'id': 1,
+                  'name': 'Ground',
+                  'table_count': 2,
+                  'tables': [
+                    {
+                      'id': 11,
+                      'floor_id': 1,
+                      'table_name': 'T1',
+                      'status': 'Reserved',
+                      'pax': 3,
+                      'has_active_order': true,
+                      'active_order_id': 77,
+                      'active_order_number': 'ORD-77',
+                    },
+                    {
+                      'id': 12,
+                      'floor_id': 1,
+                      'table_name': 'T2',
+                      'status': 'Available',
+                      'pax': 0,
+                      'has_active_order': false,
+                      'active_order_id': null,
+                      'active_order_number': null,
+                    },
+                  ],
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response('{"success":false}', 404);
+      });
+
+      final state = FloorPlanState.instance;
+      state.repository = repo;
+      state.resolveBusinessId = () async => 'biz-launch';
+
+      // First launch sync runs fast API once and notifies listeners
+      var notifyCount = 0;
+      void listener() => notifyCount++;
+      state.addListener(listener);
+
+      final ok1 = await state.syncTableStatusesOnLaunch();
+      expect(ok1, isTrue);
+      expect(apiPaths, ['/api/floors/statuses']);
+      expect(notifyCount, greaterThan(0));
+
+      // Verify statuses updated while preserving layout geometry
+      final t1 = state.tableById(11)!;
+      expect(t1.status, 'Reserved');
+      expect(t1.pax, 3);
+      expect(t1.hasActiveOrder, isTrue);
+      expect(t1.activeOrderId, 77);
+      expect(t1.activeOrderNumber, 'ORD-77');
+      expect(t1.shape, 'Circle');
+      expect(t1.positionX, 180.0);
+      expect(t1.width, 110.0);
+
+      final t2 = state.tableById(12)!;
+      expect(t2.status, 'Available');
+      expect(t2.hasActiveOrder, isFalse);
+      expect(t2.activeOrderId, isNull);
+
+      // Floor canvas size preserved
+      expect(state.floors.single.canvasWidth, 1400);
+
+      // Subsequent calls (and ensureLoaded during navigation) make ZERO extra HTTP requests
+      final ok2 = await state.syncTableStatusesOnLaunch();
+      await state.ensureLoaded();
+      expect(ok2, isTrue);
+      expect(apiPaths, ['/api/floors/statuses']);
+
+      state.removeListener(listener);
+      FloorTableService.instance.client = http.Client();
+      await state.resetForTests();
     });
   });
 }

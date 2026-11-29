@@ -334,14 +334,28 @@ class ProductCatalog extends ChangeNotifier {
   /// Synchronizes ONLY the specified updated product(s) and their images from the
   /// Admin Panel without triggering a complete product catalogue sync,
   /// preserving existing locally stored products and SQLite data.
+  ///
+  /// When [modifierIds], [modifierSetIds], or [syncModifiersToo] indicate
+  /// pending Modifier or Modifier Set changes, performs incremental delta sync
+  /// (`GET /api/products/sync-delta` + `/api/products/sync-ack`) so affected
+  /// modifiers, modifier sets, and only linked products update cleanly without
+  /// touching unrelated products.
   Future<bool> syncUpdatedProducts(
     List<int>? productIds, {
+    List<int>? modifierIds,
+    List<int>? modifierSetIds,
     bool syncModifiersToo = false,
   }) async {
     _businessId = await resolveBusinessId();
     final bizId = _businessId;
 
-    if (!syncModifiersToo && productIds != null && productIds.isNotEmpty) {
+    final hasModifierOrSetUpdates = syncModifiersToo ||
+        (modifierIds != null && modifierIds.isNotEmpty) ||
+        (modifierSetIds != null && modifierSetIds.isNotEmpty);
+
+    if (!hasModifierOrSetUpdates &&
+        productIds != null &&
+        productIds.isNotEmpty) {
       try {
         final List<ProductModel> updatedProducts = [];
         for (final id in productIds) {

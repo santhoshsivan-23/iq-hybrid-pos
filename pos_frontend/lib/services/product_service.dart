@@ -79,6 +79,51 @@ class ProductSyncRequiredException implements Exception {
   bool get hasModifierUpdates =>
       pendingModifierIds.isNotEmpty || pendingModifierSetIds.isNotEmpty;
 
+  /// Parses an HTTP 409 / `PRODUCT_SYNC_REQUIRED` response body into a typed
+  /// [ProductSyncRequiredException] carrying pending product, modifier, and
+  /// modifier set IDs. Returns null for unrelated failures.
+  static ProductSyncRequiredException? tryFromResponseMap(
+    Map<String, dynamic> body, {
+    String? fallbackMessage,
+  }) {
+    final code = body['code']?.toString() ?? body['error_code']?.toString() ?? '';
+    final msg = body['message']?.toString() ?? '';
+    final isSync = code == 'PRODUCT_SYNC_REQUIRED' ||
+        body['sync_required'] == true ||
+        msg.toLowerCase().contains('out of sync') ||
+        msg.toLowerCase().contains('updated in the admin panel');
+    if (!isSync) return null;
+
+    List<int> parseIds(dynamic raw) {
+      if (raw is! List) return const [];
+      return raw
+          .map((e) => int.tryParse('$e'))
+          .whereType<int>()
+          .where((id) => id > 0)
+          .toList(growable: false);
+    }
+
+    final pIds = parseIds(body['pending_product_ids']);
+    final mIds = parseIds(body['pending_modifier_ids']);
+    final sIds = parseIds(body['pending_modifier_set_ids']);
+    final total = pIds.length + mIds.length + sIds.length;
+    final count = AppConstants.parseInt(
+      body['pending_count'],
+      total > 0 ? total : 1,
+    );
+
+    return ProductSyncRequiredException(
+      message: msg.isNotEmpty
+          ? msg
+          : (fallbackMessage ??
+              'Some products or modifiers have been updated in the Admin Panel. Please synchronize before proceeding.'),
+      pendingProductIds: pIds,
+      pendingModifierIds: mIds,
+      pendingModifierSetIds: sIds,
+      pendingCount: count,
+    );
+  }
+
   @override
   String toString() => message;
 }

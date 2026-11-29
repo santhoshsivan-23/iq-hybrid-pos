@@ -176,6 +176,89 @@ class FloorTableRepository {
     }
   }
 
+  /// Lightweight status sync for app launch: fetches only floors, tables, and
+  /// latest table statuses from `GET /api/floors/statuses` and merges them onto
+  /// the locally cached geometry before persisting to SQLite.
+  Future<FloorPlanSyncResult> syncStatuses({required String businessId}) async {
+    await _ensureCacheOpen();
+
+    try {
+      final statusResult = await FloorTableService.instance.getFloorTableStatuses();
+      if (statusResult['success'] != true) {
+        final offline =
+            ApiErrorHelper.classifyResult(statusResult) == ApiErrorKind.offline;
+        return FloorPlanSyncResult.failure(
+          statusResult['message'] as String? ??
+              (offline
+                  ? ApiErrorHelper.internetUnavailableMessage
+                  : ApiErrorHelper.somethingWentWrongMessage),
+          offline: offline,
+        );
+      }
+
+      final remoteFloors =
+          (statusResult['floors'] as List<dynamic>).cast<FloorModel>();
+      final remoteTables =
+          (statusResult['tables'] as List<dynamic>).cast<TableModel>();
+
+      final existing = await loadCached(businessId);
+      final prevFloorById = {for (final f in existing.floors) f.id: f};
+      final prevTableById = {for (final t in existing.tables) t.id: t};
+
+      final mergedFloors = remoteFloors.map((rf) {
+        final prev = prevFloorById[rf.id];
+        if (prev == null) return rf;
+        return FloorModel(
+          id: rf.id,
+          name: rf.name,
+          tableCount: rf.tableCount,
+          canvasWidth: prev.canvasWidth,
+          canvasHeight: prev.canvasHeight,
+          createdAt: prev.createdAt,
+        );
+      }).toList(growable: false);
+
+      final mergedTables = remoteTables.map((rt) {
+        final prev = prevTableById[rt.id];
+        if (prev == null) return rt;
+        return prev.copyWith(
+          floorId: rt.floorId,
+          floorName: rt.floorName ?? prev.floorName,
+          tableName: rt.tableName,
+          status: rt.status,
+          pax: rt.pax,
+          hasActiveOrder: rt.hasActiveOrder,
+          activeOrderId: rt.activeOrderId,
+          activeOrderNumber: rt.activeOrderNumber,
+          clearActiveOrder: !rt.hasActiveOrder,
+        );
+      }).toList(growable: false);
+
+      final syncedAt = DateTime.now();
+      await _withCacheTimeout(() => cache.retainOnly(businessId));
+      await _withCacheTimeout(
+        () => cache.replaceFloorPlan(
+          businessId: businessId,
+          floors: mergedFloors,
+          tables: mergedTables,
+          syncedAt: syncedAt,
+        ),
+      );
+
+      return FloorPlanSyncResult.success(
+        floors: mergedFloors,
+        tables: mergedTables,
+        syncedAt: syncedAt,
+      );
+    } catch (e) {
+      final err = ApiErrorHelper.fromException(e);
+      return FloorPlanSyncResult.failure(
+        err['message'] as String,
+        offline: err['offline'] == true,
+      );
+    }
+  }
+
   // ── Targeted local mutations ───────────────────────
 
   /// Stores already-synced floors and tables into the local cache without
