@@ -425,8 +425,8 @@ class SqliteProductCache implements ProductCache {
               maxSelection: s.maxSelection,
               status: s.status,
               displayOrder: s.displayOrder,
-              productIds: List.unmodifiable(pIds),
-              modifierIds: List.unmodifiable(mIds),
+              productIds: List<int>.unmodifiable(pIds),
+              modifierIds: List<int>.unmodifiable(mIds),
               inlineModifiers: s.inlineModifiers,
               updatedAt: s.updatedAt,
             );

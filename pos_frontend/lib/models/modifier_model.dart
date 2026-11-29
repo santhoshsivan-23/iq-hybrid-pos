@@ -143,9 +143,9 @@ class ModifierSetModel {
       maxSelection: rawMax < 1 ? 1 : (rawMax < rawMin ? rawMin : rawMax),
       status: json['status']?.toString() == 'Inactive' ? 'Inactive' : 'Active',
       displayOrder: _parseInt(json['display_order']) ?? 0,
-      productIds: List.unmodifiable(pIds),
-      modifierIds: List.unmodifiable(mIds),
-      inlineModifiers: List.unmodifiable(inlineMods),
+      productIds: List<int>.unmodifiable(pIds),
+      modifierIds: List<int>.unmodifiable(mIds),
+      inlineModifiers: List<ModifierModel>.unmodifiable(inlineMods),
       updatedAt: json['updated_at']?.toString(),
     );
   }

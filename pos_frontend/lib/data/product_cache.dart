@@ -262,10 +262,10 @@ class InMemoryProductCache implements ProductCache {
     List<ModifierSetModel> modifierSets = const [],
   }) async {
     _byBusiness[businessId] = CachedCatalog(
-      products: List.unmodifiable(products),
-      categories: List.unmodifiable(categories),
-      modifiers: List.unmodifiable(modifiers),
-      modifierSets: List.unmodifiable(modifierSets),
+      products: List<ProductModel>.unmodifiable(products),
+      categories: List<CategoryModel>.unmodifiable(categories),
+      modifiers: List<ModifierModel>.unmodifiable(modifiers),
+      modifierSets: List<ModifierSetModel>.unmodifiable(modifierSets),
       syncedAt: syncedAt,
     );
   }
@@ -280,8 +280,8 @@ class InMemoryProductCache implements ProductCache {
     _byBusiness[businessId] = CachedCatalog(
       products: current.products,
       categories: current.categories,
-      modifiers: List.unmodifiable(modifiers),
-      modifierSets: List.unmodifiable(modifierSets),
+      modifiers: List<ModifierModel>.unmodifiable(modifiers),
+      modifierSets: List<ModifierSetModel>.unmodifiable(modifierSets),
       syncedAt: current.syncedAt,
     );
   }
@@ -300,7 +300,7 @@ class InMemoryProductCache implements ProductCache {
     _byBusiness[businessId] = CachedCatalog(
       products: current.products,
       categories: current.categories,
-      modifiers: List.unmodifiable(byId.values),
+      modifiers: List<ModifierModel>.unmodifiable(byId.values),
       modifierSets: current.modifierSets,
       syncedAt: current.syncedAt,
     );
@@ -324,16 +324,16 @@ class InMemoryProductCache implements ProductCache {
         status: ms.status,
         displayOrder: ms.displayOrder,
         productIds: ms.productIds,
-        modifierIds: List.unmodifiable(filteredMIds),
-        inlineModifiers: List.unmodifiable(filteredInline),
+        modifierIds: List<int>.unmodifiable(filteredMIds),
+        inlineModifiers: List<ModifierModel>.unmodifiable(filteredInline),
         updatedAt: ms.updatedAt,
       );
     }).toList();
     _byBusiness[businessId] = CachedCatalog(
       products: current.products,
       categories: current.categories,
-      modifiers: List.unmodifiable(nextMods),
-      modifierSets: List.unmodifiable(nextSets),
+      modifiers: List<ModifierModel>.unmodifiable(nextMods),
+      modifierSets: List<ModifierSetModel>.unmodifiable(nextSets),
       syncedAt: current.syncedAt,
     );
   }
@@ -353,7 +353,7 @@ class InMemoryProductCache implements ProductCache {
       products: current.products,
       categories: current.categories,
       modifiers: current.modifiers,
-      modifierSets: List.unmodifiable(byId.values),
+      modifierSets: List<ModifierSetModel>.unmodifiable(byId.values),
       syncedAt: current.syncedAt,
     );
   }
@@ -367,7 +367,7 @@ class InMemoryProductCache implements ProductCache {
       products: current.products,
       categories: current.categories,
       modifiers: current.modifiers,
-      modifierSets: List.unmodifiable(
+      modifierSets: List<ModifierSetModel>.unmodifiable(
         current.modifierSets.where((s) => !drop.contains(s.id)),
       ),
       syncedAt: current.syncedAt,

@@ -1,13 +1,17 @@
 @TestOn('vm')
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:flutter_frontend/constants/app_constants.dart';
 import 'package:flutter_frontend/data/product_cache.dart';
 import 'package:flutter_frontend/data/product_cache_sqlite.dart';
 import 'package:flutter_frontend/data/product_repository.dart';
@@ -15,7 +19,12 @@ import 'package:flutter_frontend/models/category_model.dart';
 import 'package:flutter_frontend/models/modifier_model.dart';
 import 'package:flutter_frontend/models/product_model.dart';
 import 'package:flutter_frontend/models/receipt_model.dart';
+import 'package:flutter_frontend/models/terminal_model.dart';
 import 'package:flutter_frontend/printing/esc_pos.dart';
+import 'package:flutter_frontend/services/category_service.dart';
+import 'package:flutter_frontend/services/image_sync_service.dart';
+import 'package:flutter_frontend/services/product_service.dart';
+import 'package:flutter_frontend/services/terminal_service.dart';
 import 'package:flutter_frontend/state/product_catalog.dart';
 import 'package:flutter_frontend/utils/cart_signature.dart';
 import 'package:flutter_frontend/utils/currency.dart';
@@ -479,5 +488,132 @@ void main() {
     ).map((l) => l.text).join('\n');
 
     expect(shiftLines.contains('PRODUCT & MODIFIER BREAKDOWN'), isFalse);
+  });
+
+  test('ProductCatalog.refresh(forceFull: true) resolves typed List<ResolvedModifierSet> without type cast errors', () async {
+    final imgDir = Directory.systemTemp.createTempSync('modset_refresh_img_');
+    ImageSyncService.setImagesDirPath(imgDir.path);
+    addTearDown(() {
+      try {
+        imgDir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+
+    const term = TerminalModel(
+      id: 9,
+      businessId: '100',
+      terminalName: 'Counter',
+      terminalCode: 'POS-9',
+      terminalType: 'Primary',
+      status: 'Active',
+    );
+    SharedPreferences.setMockInitialValues({
+      AppConstants.prefTerminal: term.toJsonString(),
+    });
+    await TerminalService.instance.loadStoredTerminal();
+
+    final mockClient = MockClient((request) async {
+      final path = request.url.path;
+      if (path.endsWith('/api/categories')) {
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'categories': [
+              {'id': 1, 'name': 'Mains', 'status': 'Active'},
+            ],
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/api/products/sync-ack')) {
+        return http.Response(jsonEncode({'success': true}), 200);
+      }
+      if (path.endsWith('/api/modifiers/sync-bundle')) {
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'modifiers': [
+              {
+                'id': 101,
+                'business_id': '100',
+                'name': 'Extra Cheese',
+                'price': 2.0,
+                'status': 'Active',
+              },
+            ],
+            'modifier_sets': [
+              {
+                'id': 201,
+                'business_id': '100',
+                'name': 'Burger Add-ons',
+                'min_selection': 1,
+                'max_selection': 3,
+                'status': 'Active',
+                'display_order': 0,
+                'product_ids': [10],
+                'modifier_ids': [101],
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/api/products')) {
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'products': [
+              {
+                'id': 10,
+                'name': 'Classic Burger',
+                'sku': 'SKU-10',
+                'price': 10.0,
+                'category_id': 1,
+                'category_name': 'Mains',
+                'product_type': 'normal',
+                'status': 'Active',
+              },
+            ],
+            'pagination': {'page': 1, 'limit': 100, 'totalPages': 1},
+          }),
+          200,
+        );
+      }
+      return http.Response('{"success":false}', 404);
+    });
+
+    ProductService.instance.client = mockClient;
+    CategoryService.instance.client = mockClient;
+    ProductRepository.instance.cache = SqliteProductCache();
+    ProductCatalog.instance.resolveBusinessId = () async => '100';
+    await ProductCatalog.instance.resetForTests();
+
+    addTearDown(() async {
+      await ProductCatalog.instance.resetForTests();
+      await TerminalService.instance.clearTerminal();
+      ProductService.instance.client = http.Client();
+      CategoryService.instance.client = http.Client();
+    });
+
+    // Simulate cold start load + manual Refresh button (`refresh(forceFull: true)`)
+    await ProductCatalog.instance.ensureLoaded();
+    final ok = await ProductCatalog.instance.refresh(forceFull: true);
+
+    expect(ok, isTrue);
+    expect(ProductCatalog.instance.lastError, isNull);
+    final burger = ProductCatalog.instance.productById(10)!;
+    final resolvedSets = ProductCatalog.instance.getModifierSetsForProduct(burger);
+    expect(resolvedSets, isA<List<ResolvedModifierSet>>());
+    expect(resolvedSets, hasLength(1));
+    expect(resolvedSets.first.name, 'Burger Add-ons');
+    expect(resolvedSets.first.modifiers.single.name, 'Extra Cheese');
+
+    // Simulate app reopen (warm SQLite read followed by manual Refresh)
+    await ProductCatalog.instance.resetForTests();
+    await ProductCatalog.instance.ensureLoaded();
+    final okAfterReopen = await ProductCatalog.instance.refresh(forceFull: true);
+    expect(okAfterReopen, isTrue);
+    final setsAfterReopen = ProductCatalog.instance.getModifierSetsForProduct(burger);
+    expect(setsAfterReopen, hasLength(1));
   });
 }

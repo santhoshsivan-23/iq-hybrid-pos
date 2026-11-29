@@ -808,19 +808,21 @@ class ProductCatalog extends ChangeNotifier {
     List<ModifierSetModel>? modifierSets,
     DateTime? syncedAt,
   }) {
-    _products = List.unmodifiable(products);
-    _categories = List.unmodifiable(categories);
+    _products = List<ProductModel>.unmodifiable(products);
+    _categories = List<CategoryModel>.unmodifiable(categories);
     if (modifiers != null) {
-      _modifiers = List.unmodifiable(modifiers);
+      _modifiers = List<ModifierModel>.unmodifiable(modifiers);
     }
     if (modifierSets != null) {
-      _modifierSets = List.unmodifiable(modifierSets);
+      _modifierSets = List<ModifierSetModel>.unmodifiable(modifierSets);
     }
     if (modifiers != null || modifierSets != null) {
       _hasModifierCatalogData = _modifiers.isNotEmpty || _modifierSets.isNotEmpty;
     }
 
-    _modifiersById = Map.unmodifiable({for (final m in _modifiers) m.id: m});
+    _modifiersById = Map<int, ModifierModel>.unmodifiable({
+      for (final m in _modifiers) m.id: m,
+    });
     final byProd = <int, List<ResolvedModifierSet>>{};
     for (final ms in _modifierSets) {
       if (!ms.isActive) continue;
@@ -840,14 +842,19 @@ class ProductCatalog extends ChangeNotifier {
 
       final resolvedSet = ResolvedModifierSet(
         modifierSet: ms,
-        modifiers: List.unmodifiable(resolvedMods),
+        modifiers: List<ModifierModel>.unmodifiable(resolvedMods),
       );
       for (final pid in ms.productIds) {
         byProd.putIfAbsent(pid, () => <ResolvedModifierSet>[]).add(resolvedSet);
       }
     }
-    _modifierSetsByProductId = Map.unmodifiable(
-      byProd.map((k, v) => MapEntry(k, List.unmodifiable(v))),
+    _modifierSetsByProductId = Map<int, List<ResolvedModifierSet>>.unmodifiable(
+      byProd.map(
+        (k, v) => MapEntry<int, List<ResolvedModifierSet>>(
+          k,
+          List<ResolvedModifierSet>.unmodifiable(v),
+        ),
+      ),
     );
 
     _lastSyncedAt = syncedAt ?? _lastSyncedAt;
