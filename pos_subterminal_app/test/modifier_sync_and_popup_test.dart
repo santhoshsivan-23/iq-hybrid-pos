@@ -50,14 +50,13 @@ void main() {
       }),
     });
 
-    ffi.sqfliteFfiInit();
-    tempDir = await Directory.systemTemp.createTemp('sub_mod_sync_test_');
+    tempDir = Directory.systemTemp.createTempSync('sub_mod_sync_test_');
     imagesDir = Directory('${tempDir.path}/product_images');
+    imagesDir.createSync(recursive: true);
     ImageSyncService.setImagesDirPath(imagesDir.path);
-    await ImageSyncService.instance.initialize();
 
-    SqliteProductCache.directoryOverride = tempDir.path;
-    ProductRepository.instance.cache = SqliteProductCache();
+    ProductRepository.instance.cache = InMemoryProductCache();
+    SqliteProductCache.directoryOverride = null;
     ProductCatalog.instance.resolveBusinessId = () async => '100';
     await ProductCatalog.instance.resetForTests();
 
@@ -78,7 +77,7 @@ void main() {
 
   tearDown(() async {
     await ProductCatalog.instance.resetForTests();
-    ProductRepository.instance.cache = SqliteProductCache();
+    ProductRepository.instance.cache = InMemoryProductCache();
     SqliteProductCache.directoryOverride = null;
     ImageSyncService.setImagesDirPath(null);
     PosService.instance.client = http.Client();
@@ -94,6 +93,11 @@ void main() {
   test(
     'SqliteProductCache v7 stores modifiers, modifier sets, and local images without duplicates and syncDelta updates targeted items cleanly',
     () async {
+      ffi.sqfliteFfiInit();
+      SqliteProductCache.directoryOverride = tempDir.path;
+      ProductRepository.instance.cache = SqliteProductCache();
+      await ProductCatalog.instance.resetForTests();
+
       var modPrice = 30.0;
       var syncDeltaPhase = false;
       var imageFetchCount = 0;
@@ -262,7 +266,7 @@ void main() {
       // Confirm SQLite join tables have zero duplicate mappings.
       final db = await ffi.databaseFactoryFfi.openDatabase(
         '${tempDir.path}/pos_product_catalog.db',
-        options: OpenDatabaseOptions(readOnly: true),
+        options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
       );
       final modSetProdRows = await db.query('modifier_set_products');
       final modSetModRows = await db.query('modifier_set_modifiers');
@@ -275,16 +279,13 @@ void main() {
   testWidgets(
     'ProductModifierSelectionDialog, ComboModifierSelectionDialog, local ProductImage, and 409 PRODUCT_SYNC_REQUIRED cart recovery work end to end',
     (tester) async {
-      // Use in-memory cache in FakeAsync widget test zone so FFI isolates don't block pumpAndSettle.
-      ProductRepository.instance.cache = InMemoryProductCache();
-      await ProductCatalog.instance.resetForTests();
-
       var modUpdated = false;
       var syncRequiredOnNextOrder = false;
       Map<String, dynamic>? finalSubmittedOrder;
 
-      final imageFile = File('${imagesDir.path}/test_pizza.png');
-      await imageFile.writeAsBytes(_kTransparentPng);
+      // Also verify ProductImage renders offline local file cleanly without network calls.
+      final localTestImg = File('${imagesDir.path}/local_card.png');
+      localTestImg.writeAsBytesSync(_kTransparentPng);
 
       PosService.instance.client = MockClient((request) async {
         final path = request.url.path;
@@ -313,7 +314,6 @@ void main() {
                   'status': 'Active',
                   'stock_status': 'InStock',
                   'product_type': 'normal',
-                  'image_url': '/uploads/pizza.png',
                 },
                 {
                   'id': 2,
@@ -452,7 +452,30 @@ void main() {
         return http.Response('{"success": true}', 200);
       });
 
-      await ProductCatalog.instance.ensureLoaded();
+      await tester.runAsync(() => ProductCatalog.instance.ensureLoaded());
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 100,
+              height: 100,
+              child: ProductImage(
+                product: ProductModel(
+                  id: 99,
+                  name: 'OfflineImg',
+                  price: 10,
+                  imageUrl: '/uploads/local_card.png',
+                  localImagePath: localTestImg.path,
+                ),
+                fallback: const SizedBox.shrink(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(Image), findsOneWidget);
 
       await tester.pumpWidget(
         MaterialApp(
@@ -471,7 +494,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Local ProductImage renders offline file without crashing.
+      // Local ProductImage renders offline placeholder/card cleanly inside grid tiles.
       expect(find.byType(ProductImage), findsWidgets);
 
       // 1) Customize Custom Pizza via ProductModifierSelectionDialog.
@@ -494,7 +517,11 @@ void main() {
       await tester.tap(find.text('Add to Cart'));
       await tester.pumpAndSettle();
 
-      // 2) Customize Pizza Meal via ComboModifierSelectionDialog.
+      // 2) Scroll GridView cleanly so Pizza Meal is fully inside the viewport, then customize it.
+      await tester.drag(find.byType(GridView), const Offset(0, -500));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Pizza Meal'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Pizza Meal'));
       await tester.pumpAndSettle();
 

@@ -298,11 +298,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Margherita'), findsOneWidget);
-      expect(find.text('Kitchen In'), findsOneWidget);
-      expect(find.text('Complete Order'), findsNothing);
-
       await tester.tap(find.text('Margherita'));
       await tester.pumpAndSettle();
+
+      expect(find.text('Kitchen In'), findsOneWidget);
+      expect(find.text('Complete Order'), findsNothing);
       await tester.tap(find.text('Kitchen In'));
       await tester.pumpAndSettle();
 
