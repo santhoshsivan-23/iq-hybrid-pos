@@ -65,7 +65,7 @@ async function createDynamicQrToken({ businessId, tableId, orderId = null, runne
     const parsedOrderId = parseInt(orderId, 10);
     if (Number.isFinite(parsedOrderId) && parsedOrderId > 0) {
       const [ordRows] = await runner.execute(
-        `SELECT id FROM orders
+        `SELECT id FROM transactions
          WHERE id = ? AND business_id = ? AND table_id = ?
            AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn')
          LIMIT 1`,
@@ -80,7 +80,7 @@ async function createDynamicQrToken({ businessId, tableId, orderId = null, runne
   // If caller did not pass an active order ID, check whether this table currently has an active Dine-In order
   if (!resolvedOrderId) {
     const [activeOrders] = await runner.execute(
-      `SELECT id FROM orders
+      `SELECT id FROM transactions
        WHERE business_id = ? AND table_id = ? AND order_type = 'DineIn'
          AND order_status IN ('Pending', 'KitchenIn')
        ORDER BY id DESC LIMIT 1`,
@@ -180,10 +180,16 @@ async function validateDynamicQrToken({ token, businessId = null, tableId = null
 
   // Belt-and-suspenders: if associated order already completed/cancelled, mark expired now
   if (row.order_id) {
-    const [orderRows] = await runner.execute(
+    let [orderRows] = await runner.execute(
       `SELECT id, order_status FROM orders WHERE id = ? LIMIT 1`,
       [row.order_id]
     );
+    if (orderRows.length === 0) {
+      [orderRows] = await runner.execute(
+        `SELECT id, order_status FROM transactions WHERE id = ? LIMIT 1`,
+        [row.order_id]
+      );
+    }
     if (orderRows.length > 0) {
       const ordStatus = String(orderRows[0].order_status || '').trim();
       if (['Completed', 'Cancelled', 'Canceled', 'Voided'].includes(ordStatus)) {

@@ -64,18 +64,41 @@ async function fetchReportData(startDate, endDate, businessId) {
   const startDateTime = `${startDate} 00:00:00`;
   const endDateTime = `${endDate} 23:59:59`;
 
-  // 1. Combined summary — single efficient query (adjusted for refunds)
+  const combinedSource = `
+    SELECT
+      'orders' AS source_table,
+      id, order_status, order_type, subtotal, discount_amount,
+      coupon_discount_amount, refunded_subtotal, refunded_discount_amount,
+      refunded_coupon_amount, tax_amount, applied_coupon_id, tax_percentage,
+      grand_total, refunded_tax_amount, total_refunded_amount
+    FROM orders
+    WHERE business_id = ? AND created_at >= ? AND created_at <= ?
+      AND order_status NOT IN ('Pending', 'KitchenIn')
+    UNION ALL
+    SELECT
+      'transactions' AS source_table,
+      t.id, t.order_status, t.order_type, t.subtotal, t.discount_amount,
+      t.coupon_discount_amount, t.refunded_subtotal, t.refunded_discount_amount,
+      t.refunded_coupon_amount, t.tax_amount, t.applied_coupon_id, t.tax_percentage,
+      t.grand_total, t.refunded_tax_amount, t.total_refunded_amount
+    FROM transactions t
+    WHERE t.business_id = ? AND t.created_at >= ? AND t.created_at <= ?
+      AND t.order_status IN ('Pending', 'KitchenIn')
+      AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
+  `;
+
+  // 1. Combined summary — combines eligible orders across `orders` and `transactions`
   const [statsRows] = await db.execute(
     `SELECT
       COUNT(*) as total_orders,
-      COUNT(CASE WHEN order_status = 'Completed' THEN 1 END) as completed_orders,
-      COUNT(CASE WHEN order_status IN ('Pending', 'KitchenIn') THEN 1 END) as pending_orders,
-      COUNT(CASE WHEN order_status IN ('Cancelled', 'Canceled') THEN 1 END) as cancelled_orders,
-      COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) ELSE 0 END), 0) as gross_sales,
-      COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0)) ELSE 0 END), 0) as total_discount,
+      COUNT(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN 1 END) as completed_orders,
+      COUNT(CASE WHEN source_table = 'transactions' AND order_status IN ('Pending', 'KitchenIn') THEN 1 END) as pending_orders,
+      COUNT(CASE WHEN source_table = 'orders' AND order_status IN ('Cancelled', 'Canceled') THEN 1 END) as cancelled_orders,
+      COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) ELSE 0 END), 0) as gross_sales,
+      COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0)) ELSE 0 END), 0) as total_discount,
       COALESCE(SUM(
         CASE 
-          WHEN order_status = 'Completed' THEN 
+          WHEN source_table = 'orders' AND order_status = 'Completed' THEN 
             GREATEST(0,
               (CASE 
                 WHEN tax_amount IS NOT NULL AND tax_amount > 0 THEN tax_amount
@@ -88,11 +111,10 @@ async function fetchReportData(startDate, endDate, businessId) {
           ELSE 0 
         END
       ), 0) as total_tax,
-      COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) - GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0))) ELSE 0 END), 0) as net_sales,
-      COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) as total_revenue
-    FROM orders
-    WHERE business_id = ? AND created_at >= ? AND created_at <= ?`,
-    [businessId, startDateTime, endDateTime]
+      COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN GREATEST(0, GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) - GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0))) ELSE 0 END), 0) as net_sales,
+      COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) as total_revenue
+    FROM (${combinedSource}) report_combined`,
+    [businessId, startDateTime, endDateTime, businessId, startDateTime, endDateTime]
   );
 
   // 2–5 run in parallel
@@ -138,11 +160,10 @@ async function fetchReportData(startDate, endDate, businessId) {
       `SELECT
         COALESCE(order_type, 'QuickSale') as order_type,
         COUNT(*) as order_count,
-        COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) as revenue
-      FROM orders
-      WHERE business_id = ? AND created_at >= ? AND created_at <= ?
+        COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) as revenue
+      FROM (${combinedSource}) ot_combined
       GROUP BY COALESCE(order_type, 'QuickSale')`,
-      [businessId, startDateTime, endDateTime]
+      [businessId, startDateTime, endDateTime, businessId, startDateTime, endDateTime]
     ),
     db.execute(
       `SELECT

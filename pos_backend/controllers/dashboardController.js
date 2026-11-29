@@ -58,14 +58,14 @@ async function fetchTotals(startDateTime, endDateTime, businessId) {
   const [rows] = await db.execute(
     `SELECT
        COUNT(*)                                                                  AS total_orders,
-       COUNT(CASE WHEN order_status IN ('Cancelled', 'Canceled') THEN 1 END)     AS cancelled_orders,
-       COUNT(CASE WHEN order_status = ? THEN 1 END)                              AS completed_orders,
-       COALESCE(SUM(CASE WHEN order_status = ? THEN GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) ELSE 0 END), 0) AS total_sales,
-       COALESCE(SUM(CASE WHEN order_status = ? THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) AS total_revenue,
-       COALESCE(SUM(CASE WHEN order_status = ? THEN GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0)) ELSE 0 END), 0) AS total_discount,
+       COUNT(CASE WHEN source_table = 'orders' AND order_status IN ('Cancelled', 'Canceled') THEN 1 END) AS cancelled_orders,
+       COUNT(CASE WHEN source_table = 'orders' AND order_status = ? THEN 1 END)  AS completed_orders,
+       COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = ? THEN GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) ELSE 0 END), 0) AS total_sales,
+       COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = ? THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) AS total_revenue,
+       COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = ? THEN GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0)) ELSE 0 END), 0) AS total_discount,
        COALESCE(SUM(
          CASE 
-           WHEN order_status = ? THEN 
+           WHEN source_table = 'orders' AND order_status = ? THEN 
              GREATEST(0,
                (CASE 
                  WHEN tax_amount IS NOT NULL AND tax_amount > 0 THEN tax_amount
@@ -78,9 +78,25 @@ async function fetchTotals(startDateTime, endDateTime, businessId) {
            ELSE 0 
          END
        ), 0) AS total_tax
-     FROM orders
-     WHERE business_id = ? AND created_at >= ? AND created_at <= ?`,
-    [COMPLETED, COMPLETED, COMPLETED, COMPLETED, COMPLETED, businessId, startDateTime, endDateTime]
+     FROM (
+       SELECT 'orders' AS source_table, id, order_status, subtotal, discount_amount,
+              coupon_discount_amount, refunded_subtotal, refunded_discount_amount,
+              refunded_coupon_amount, tax_amount, applied_coupon_id, tax_percentage,
+              grand_total, refunded_tax_amount, total_refunded_amount
+         FROM orders
+        WHERE business_id = ? AND created_at >= ? AND created_at <= ?
+          AND order_status NOT IN ('Pending', 'KitchenIn')
+       UNION ALL
+       SELECT 'transactions' AS source_table, t.id, t.order_status, t.subtotal, t.discount_amount,
+              t.coupon_discount_amount, t.refunded_subtotal, t.refunded_discount_amount,
+              t.refunded_coupon_amount, t.tax_amount, t.applied_coupon_id, t.tax_percentage,
+              t.grand_total, t.refunded_tax_amount, t.total_refunded_amount
+         FROM transactions t
+        WHERE t.business_id = ? AND t.created_at >= ? AND t.created_at <= ?
+          AND t.order_status IN ('Pending', 'KitchenIn')
+          AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
+     ) combined_dashboard`,
+    [COMPLETED, COMPLETED, COMPLETED, COMPLETED, COMPLETED, businessId, startDateTime, endDateTime, businessId, startDateTime, endDateTime]
   );
 
   const row = rows[0] || {};
@@ -441,9 +457,23 @@ async function getRecentOrders(req, res) {
 
     const whereSql = ` WHERE ${where.join(' AND ')}`;
 
+    let recentFrom = `FROM (
+      SELECT * FROM orders WHERE business_id = ?
+      UNION ALL
+      SELECT t.* FROM transactions t WHERE t.business_id = ? AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
+    ) o LEFT JOIN customers c ON o.customer_id = c.id`;
+    let recentFromParams = [businessId, businessId];
+    if (status === 'Pending' || status === 'KitchenIn') {
+      recentFrom = 'FROM transactions o LEFT JOIN customers c ON o.customer_id = c.id';
+      recentFromParams = [];
+    } else if (status === 'Completed' || status === 'Cancelled' || status === 'Canceled') {
+      recentFrom = 'FROM orders o LEFT JOIN customers c ON o.customer_id = c.id';
+      recentFromParams = [];
+    }
+
     const [countRows] = await db.execute(
-      `SELECT COUNT(*) AS total FROM orders o${whereSql}`,
-      params
+      `SELECT COUNT(*) AS total ${recentFrom}${whereSql}`,
+      [...recentFromParams, ...params]
     );
     const total = int(countRows[0] && countRows[0].total);
 
@@ -451,12 +481,11 @@ async function getRecentOrders(req, res) {
       `SELECT
          o.id, o.order_number, c.name AS customer_name, o.table_name, o.order_type,
          o.grand_total, o.payment_method, o.payment_status, o.order_status, o.created_at
-       FROM orders o
-       LEFT JOIN customers c ON o.customer_id = c.id
+       ${recentFrom}
        ${whereSql}
        ORDER BY o.created_at DESC, o.id DESC
        LIMIT ${limit} OFFSET ${offset}`,
-      params
+      [...recentFromParams, ...params]
     );
 
     const orders = rows.map((row) => ({

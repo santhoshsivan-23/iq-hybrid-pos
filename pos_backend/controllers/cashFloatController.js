@@ -1555,7 +1555,7 @@ async function addTransaction(req, res) {
 async function queryUncompletedOrdersSummary(runner, businessId) {
   const [rows] = await runner.execute(
     `SELECT order_type, order_status, order_source, terminal_name, terminal_type, COUNT(*) AS cnt
-       FROM orders
+       FROM transactions
       WHERE business_id = ?
         AND order_status IN ('Pending', 'KitchenIn')
       GROUP BY order_type, order_status, order_source, terminal_name, terminal_type`,

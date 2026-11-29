@@ -228,6 +228,7 @@ async function getKitchenTickets(req, res) {
     const whereStr = where.length ? ' WHERE ' + where.join(' AND ') : '';
 
     // Fetch tickets joined with order grand_total for the card footer
+    const queryParams = [businessId, businessId, ...params];
     const [tickets] = await db.execute(
       `SELECT
          kt.id                    AS ticket_id,
@@ -247,11 +248,22 @@ async function getKitchenTickets(req, res) {
          o.terminal_name,
          o.order_status           AS pos_order_status
        FROM kitchen_tickets kt
-       JOIN orders o ON o.id = kt.order_id
+       JOIN (
+         SELECT id, order_number, order_type, table_id, table_name, customer_id,
+                grand_total, subtotal, terminal_name, order_status
+           FROM orders
+          WHERE business_id = ?
+         UNION ALL
+         SELECT t.id, t.order_number, t.order_type, t.table_id, t.table_name, t.customer_id,
+                t.grand_total, t.subtotal, t.terminal_name, t.order_status
+           FROM transactions t
+          WHERE t.business_id = ?
+            AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
+       ) o ON o.id = kt.order_id
        LEFT JOIN customers c ON c.id = o.customer_id
        ${whereStr}
        ORDER BY kt.created_at ASC`,
-      params
+      queryParams
     );
 
     // Attach items to each ticket
@@ -357,10 +369,16 @@ async function markTicketReady(req, res) {
          COALESCE(NULLIF(kt.table_name, ''), o.table_name)                  AS table_name,
          COALESCE(NULLIF(kt.customer_name, ''), c.name)                    AS customer_name
        FROM kitchen_tickets kt
-       LEFT JOIN orders o ON o.id = kt.order_id
+       LEFT JOIN (
+         SELECT id, order_number, order_type, table_id, table_name, customer_id
+           FROM orders WHERE business_id = ?
+         UNION ALL
+         SELECT t.id, t.order_number, t.order_type, t.table_id, t.table_name, t.customer_id
+           FROM transactions t WHERE t.business_id = ? AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
+       ) o ON o.id = kt.order_id
        LEFT JOIN customers c ON c.id = o.customer_id
        WHERE kt.id = ? AND kt.business_id = ?`,
-      [ticketId, businessId]
+      [businessId, businessId, ticketId, businessId]
     );
 
     if (rows.length === 0) {
@@ -440,10 +458,16 @@ async function closeTicket(req, res) {
          COALESCE(NULLIF(kt.table_name, ''), o.table_name)                  AS table_name,
          COALESCE(NULLIF(kt.customer_name, ''), c.name)                    AS customer_name
        FROM kitchen_tickets kt
-       LEFT JOIN orders o ON o.id = kt.order_id
+       LEFT JOIN (
+         SELECT id, order_number, order_type, table_id, table_name, customer_id
+           FROM orders WHERE business_id = ?
+         UNION ALL
+         SELECT t.id, t.order_number, t.order_type, t.table_id, t.table_name, t.customer_id
+           FROM transactions t WHERE t.business_id = ? AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
+       ) o ON o.id = kt.order_id
        LEFT JOIN customers c ON c.id = o.customer_id
        WHERE kt.id = ? AND kt.business_id = ?`,
-      [ticketId, businessId]
+      [businessId, businessId, ticketId, businessId]
     );
 
     if (rows.length === 0) {

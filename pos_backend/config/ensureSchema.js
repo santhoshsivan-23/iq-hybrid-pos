@@ -375,9 +375,7 @@ async function ensureKitchenDeltaSchema() {
           updated_at    TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP
                                       ON UPDATE CURRENT_TIMESTAMP,
           UNIQUE KEY uniq_order_kitchen_item (order_id, item_key),
-          KEY idx_order_kitchen_order (order_id),
-          CONSTRAINT fk_order_kitchen_items_order
-            FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+          KEY idx_order_kitchen_order (order_id)
         )
       `);
       console.log('🛠️  Created table order_kitchen_items');
@@ -394,9 +392,7 @@ async function ensureKitchenDeltaSchema() {
           payload     LONGTEXT  NOT NULL,
           created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
           settled_at  TIMESTAMP NULL,
-          KEY idx_kitchen_batch_order (order_id, status),
-          CONSTRAINT fk_kitchen_print_batches_order
-            FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+          KEY idx_kitchen_batch_order (order_id, status)
         )
       `);
       console.log('🛠️  Created table kitchen_print_batches');
@@ -438,9 +434,7 @@ async function ensureKitchenTicketsSchema() {
           KEY idx_kitchen_tickets_order    (order_id),
           KEY idx_kitchen_tickets_business (business_id),
           KEY idx_kitchen_tickets_status   (kitchen_ticket_status),
-          KEY idx_kitchen_tickets_type     (order_type),
-          CONSTRAINT fk_kitchen_tickets_order
-            FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+          KEY idx_kitchen_tickets_type     (order_type)
         )
       `);
       console.log('🛠️  Created table kitchen_tickets');
@@ -2443,6 +2437,165 @@ async function ensureCustomerPointsSchema() {
   }
 }
 
+async function dropForeignKeysReferencingOrders(tableName) {
+  if (!(await tableExists(tableName))) return;
+  const [fkRows] = await db.execute(
+    `SELECT CONSTRAINT_NAME
+       FROM information_schema.KEY_COLUMN_USAGE
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = ?
+        AND REFERENCED_TABLE_NAME = 'orders'`,
+    [tableName]
+  );
+  const seen = new Set();
+  for (const row of fkRows) {
+    const constraintName = row.CONSTRAINT_NAME;
+    if (!constraintName || seen.has(constraintName)) continue;
+    seen.add(constraintName);
+    await db.query(`ALTER TABLE \`${tableName}\` DROP FOREIGN KEY \`${constraintName}\``);
+    console.log(`🛠️  Dropped FK ${tableName}.${constraintName} -> orders(id)`);
+  }
+}
+
+function buildColumnDefinitionFromMeta(col) {
+  let def = `${col.COLUMN_TYPE} ${col.IS_NULLABLE === 'NO' ? 'NOT NULL' : 'NULL'}`;
+  if (col.COLUMN_DEFAULT !== null && col.COLUMN_DEFAULT !== undefined) {
+    const rawDef = String(col.COLUMN_DEFAULT);
+    const upperDef = rawDef.toUpperCase();
+    const isKeywordDefault =
+      upperDef === 'CURRENT_TIMESTAMP' ||
+      upperDef.startsWith('CURRENT_TIMESTAMP(') ||
+      upperDef === 'NULL';
+    if (isKeywordDefault) {
+      def += ` DEFAULT ${rawDef}`;
+    } else if (/^-?\d+(\.\d+)?$/.test(rawDef) && /int|decimal|float|double|tinyint|bit/i.test(col.COLUMN_TYPE)) {
+      def += ` DEFAULT ${rawDef}`;
+    } else {
+      const escaped = rawDef.replace(/'/g, "''");
+      def += ` DEFAULT '${escaped}'`;
+    }
+  }
+  if (col.EXTRA && /on update current_timestamp/i.test(col.EXTRA)) {
+    def += ` ${col.EXTRA}`;
+  }
+  return def;
+}
+
+/**
+ * Creates and synchronizes the `transactions` table with the exact same
+ * columns, data types, defaults, and indexes as `orders`, without modifying `orders`.
+ */
+async function ensureTransactionsSchema() {
+  try {
+    if (!(await tableExists('orders'))) return;
+
+    if (!(await tableExists('transactions'))) {
+      await db.query('CREATE TABLE IF NOT EXISTS transactions LIKE orders');
+      console.log('🛠️  Created table transactions LIKE orders');
+    } else {
+      // Keep `transactions` column-for-column identical to `orders` if columns evolved.
+      const [orderCols] = await db.execute(
+        `SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, EXTRA
+           FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'orders'
+            AND COALESCE(EXTRA, '') NOT LIKE '%GENERATED%'
+          ORDER BY ORDINAL_POSITION ASC`
+      );
+      const [txCols] = await db.execute(
+        `SELECT COLUMN_NAME
+           FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'transactions'`
+      );
+      const txColSet = new Set(txCols.map((c) => c.COLUMN_NAME));
+      for (const col of orderCols) {
+        if (!txColSet.has(col.COLUMN_NAME)) {
+          await db.query(
+            `ALTER TABLE \`transactions\` ADD COLUMN \`${col.COLUMN_NAME}\` ${buildColumnDefinitionFromMeta(col)}`
+          );
+          console.log(`🛠️  Added mirrored column transactions.${col.COLUMN_NAME}`);
+        }
+      }
+    }
+
+    // Pre-completion child tables reference active orders in `transactions`
+    // before those rows transfer to `orders`; drop only their orders(id) FK constraints
+    // cleanly without touching the `orders` table itself.
+    for (const childTable of [
+      'order_items',
+      'kitchen_tickets',
+      'order_kitchen_items',
+      'kitchen_print_batches',
+    ]) {
+      await dropForeignKeysReferencingOrders(childTable);
+    }
+
+    // One-time safe migration of any pre-existing Pending / KitchenIn rows out of `orders`
+    // into `transactions`, deleting from `orders` only after confirming insertion.
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [openLegacyRows] = await conn.execute(
+        `SELECT o.id
+           FROM orders o
+          WHERE o.order_status IN ('Pending', 'KitchenIn')
+            AND NOT EXISTS (SELECT 1 FROM order_payments op WHERE op.order_id = o.id)
+            AND NOT EXISTS (SELECT 1 FROM order_refunds r WHERE r.order_id = o.id)
+            AND NOT EXISTS (SELECT 1 FROM sales_coupon_details s WHERE s.sale_id = o.id)
+          FOR UPDATE`
+      );
+      if (openLegacyRows.length > 0) {
+        const [sharedCols] = await conn.execute(
+          `SELECT c1.COLUMN_NAME
+             FROM information_schema.COLUMNS c1
+             INNER JOIN information_schema.COLUMNS c2
+               ON c2.TABLE_SCHEMA = c1.TABLE_SCHEMA
+              AND c2.TABLE_NAME = 'transactions'
+              AND c2.COLUMN_NAME = c1.COLUMN_NAME
+            WHERE c1.TABLE_SCHEMA = DATABASE()
+              AND c1.TABLE_NAME = 'orders'
+              AND COALESCE(c1.EXTRA, '') NOT LIKE '%GENERATED%'
+              AND COALESCE(c2.EXTRA, '') NOT LIKE '%GENERATED%'
+            ORDER BY c1.ORDINAL_POSITION ASC`
+        );
+        const colSql = sharedCols.map((c) => `\`${c.COLUMN_NAME}\``).join(', ');
+        const ids = openLegacyRows.map((r) => r.id);
+        const placeholders = ids.map(() => '?').join(', ');
+
+        await conn.execute(
+          `INSERT IGNORE INTO transactions (${colSql})
+           SELECT ${colSql} FROM orders WHERE id IN (${placeholders})`,
+          ids
+        );
+        await conn.execute(
+          `DELETE o FROM orders o
+           INNER JOIN transactions t ON t.id = o.id
+           WHERE o.id IN (${placeholders}) AND o.order_status IN ('Pending', 'KitchenIn')`,
+          ids
+        );
+        console.log(`🛠️  Migrated ${ids.length} active Pending/KitchenIn order(s) to transactions`);
+      }
+      await conn.commit();
+    } catch (migErr) {
+      try { await conn.rollback(); } catch (_) { }
+      console.error('⚠️  ensureTransactionsSchema active order migration warning:', migErr.message);
+    } finally {
+      conn.release();
+    }
+
+    // Align `transactions` AUTO_INCREMENT above max ID across both tables.
+    const [[maxRow]] = await db.execute(
+      `SELECT GREATEST(
+         COALESCE((SELECT MAX(id) FROM orders), 0),
+         COALESCE((SELECT MAX(id) FROM transactions), 0)
+       ) + 1 AS next_id`
+    );
+    const nextAi = Math.max(1, parseInt(maxRow?.next_id, 10) || 1);
+    await db.query(`ALTER TABLE transactions AUTO_INCREMENT = ${nextAi}`);
+  } catch (error) {
+    console.error('⚠️  ensureTransactionsSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -2475,6 +2628,7 @@ module.exports = {
   ensureMultiTaxSchema,
   ensureCustomerPointsSchema,
   ensureProductServingScheduleSchema,
+  ensureTransactionsSchema,
 };
 
 

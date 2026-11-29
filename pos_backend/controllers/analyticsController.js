@@ -1,4 +1,28 @@
 const db = require('../config/db');
+const { isTransactionStatus, insertUnifiedOrderRow } = require('../utils/orderTransactionsHelper');
+
+const COMBINED_ANALYTICS_OVERVIEW_SOURCE = `
+  SELECT
+    'orders' AS source_table,
+    id, business_id, order_status, order_type, subtotal, discount_amount,
+    coupon_discount_amount, refunded_subtotal, refunded_discount_amount,
+    refunded_coupon_amount, tax_amount, applied_coupon_id, tax_percentage,
+    grand_total, refunded_tax_amount, total_refunded_amount, created_at
+  FROM orders
+  WHERE business_id = ? AND created_at >= ? AND created_at <= ?
+    AND order_status NOT IN ('Pending', 'KitchenIn')
+  UNION ALL
+  SELECT
+    'transactions' AS source_table,
+    t.id, t.business_id, t.order_status, t.order_type, t.subtotal, t.discount_amount,
+    t.coupon_discount_amount, t.refunded_subtotal, t.refunded_discount_amount,
+    t.refunded_coupon_amount, t.tax_amount, t.applied_coupon_id, t.tax_percentage,
+    t.grand_total, t.refunded_tax_amount, t.total_refunded_amount, t.created_at
+  FROM transactions t
+  WHERE t.business_id = ? AND t.created_at >= ? AND t.created_at <= ?
+    AND t.order_status IN ('Pending', 'KitchenIn')
+    AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
+`;
 
 // Helper to format date as YYYY-MM-DD
 function formatDate(date) {
@@ -47,19 +71,21 @@ async function getAnalyticsData(req, res) {
     const startDateTime = `${start_date} 00:00:00`;
     const endDateTime = `${end_date} 23:59:59`;
 
-    // 1. Fetch Summary Statistics for current date range (adjusted for refunds)
+    // 1. Fetch Summary Statistics for current date range combining eligible orders
+    //    across `orders` (Completed/Cancelled) and `transactions` (Pending/KitchenIn)
+    //    without duplicate counting.
     const [statsResult] = await db.execute(
       `SELECT
         COUNT(*) as total_orders,
-        COUNT(CASE WHEN order_status = 'Completed' THEN 1 END) as completed_orders,
-        COUNT(CASE WHEN order_status IN ('Pending', 'KitchenIn') THEN 1 END) as pending_orders,
-        COUNT(CASE WHEN order_status IN ('Cancelled', 'Canceled') THEN 1 END) as cancelled_orders,
-        COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) as total_revenue,
-        COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) ELSE 0 END), 0) as total_sales,
-        COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0)) ELSE 0 END), 0) as total_discount,
+        COUNT(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN 1 END) as completed_orders,
+        COUNT(CASE WHEN source_table = 'transactions' AND order_status IN ('Pending', 'KitchenIn') THEN 1 END) as pending_orders,
+        COUNT(CASE WHEN source_table = 'orders' AND order_status IN ('Cancelled', 'Canceled') THEN 1 END) as cancelled_orders,
+        COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) as total_revenue,
+        COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) ELSE 0 END), 0) as total_sales,
+        COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0)) ELSE 0 END), 0) as total_discount,
         COALESCE(SUM(
           CASE 
-            WHEN order_status = 'Completed' THEN 
+            WHEN source_table = 'orders' AND order_status = 'Completed' THEN 
               GREATEST(0,
                 (CASE 
                   WHEN tax_amount IS NOT NULL AND tax_amount > 0 THEN tax_amount
@@ -72,9 +98,8 @@ async function getAnalyticsData(req, res) {
             ELSE 0 
           END
         ), 0) as total_tax
-      FROM orders
-      WHERE business_id = ? AND created_at >= ? AND created_at <= ?`,
-      [businessId, startDateTime, endDateTime]
+      FROM (${COMBINED_ANALYTICS_OVERVIEW_SOURCE}) combined_orders`,
+      [businessId, startDateTime, endDateTime, businessId, startDateTime, endDateTime]
     );
 
     const summary = statsResult[0] || {
@@ -115,13 +140,14 @@ async function getAnalyticsData(req, res) {
     const prevStartDate = formatDate(prevStartDateObj);
     const prevEndDate = formatDate(prevEndDateObj);
 
+    const prevStartDateTime = `${prevStartDate} 00:00:00`;
+    const prevEndDateTime = `${prevEndDate} 23:59:59`;
     const [prevStatsResult] = await db.execute(
       `SELECT
         COUNT(*) as prev_total_orders,
-        COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) - GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0))) ELSE 0 END), 0) as prev_total_revenue
-      FROM orders
-      WHERE business_id = ? AND created_at >= ? AND created_at <= ?`,
-      [businessId, `${prevStartDate} 00:00:00`, `${prevEndDate} 23:59:59`]
+        COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN GREATEST(0, GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) - GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0))) ELSE 0 END), 0) as prev_total_revenue
+      FROM (${COMBINED_ANALYTICS_OVERVIEW_SOURCE}) prev_combined`,
+      [businessId, prevStartDateTime, prevEndDateTime, businessId, prevStartDateTime, prevEndDateTime]
     );
 
     const prevSummary = prevStatsResult[0] || { prev_total_orders: 0, prev_total_revenue: 0 };
@@ -141,13 +167,13 @@ async function getAnalyticsData(req, res) {
       `SELECT
         DATE(created_at) as order_date,
         COUNT(*) as total_orders,
-        COUNT(CASE WHEN order_status = 'Completed' THEN 1 END) as completed_orders,
-        COUNT(CASE WHEN order_status IN ('Pending', 'KitchenIn') THEN 1 END) as pending_orders,
-        COUNT(CASE WHEN order_status IN ('Cancelled', 'Canceled') THEN 1 END) as cancelled_orders,
-        COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) - GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0))) ELSE 0 END), 0) as revenue,
+        COUNT(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN 1 END) as completed_orders,
+        COUNT(CASE WHEN source_table = 'transactions' AND order_status IN ('Pending', 'KitchenIn') THEN 1 END) as pending_orders,
+        COUNT(CASE WHEN source_table = 'orders' AND order_status IN ('Cancelled', 'Canceled') THEN 1 END) as cancelled_orders,
+        COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN GREATEST(0, GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) - GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0))) ELSE 0 END), 0) as revenue,
         COALESCE(SUM(
           CASE 
-            WHEN order_status = 'Completed' THEN 
+            WHEN source_table = 'orders' AND order_status = 'Completed' THEN 
               GREATEST(0,
                 (CASE 
                   WHEN tax_amount IS NOT NULL AND tax_amount > 0 THEN tax_amount
@@ -160,11 +186,10 @@ async function getAnalyticsData(req, res) {
             ELSE 0 
           END
         ), 0) as tax
-      FROM orders
-      WHERE business_id = ? AND created_at >= ? AND created_at <= ?
+      FROM (${COMBINED_ANALYTICS_OVERVIEW_SOURCE}) daily_combined
       GROUP BY DATE(created_at)
       ORDER BY order_date ASC`,
-      [businessId, startDateTime, endDateTime]
+      [businessId, startDateTime, endDateTime, businessId, startDateTime, endDateTime]
     );
 
     // Map daily database rows by date key
@@ -291,16 +316,15 @@ async function getAnalyticsData(req, res) {
           ORDER BY total_amount DESC`,
         [businessId, startDateTime, endDateTime, businessId, startDateTime, endDateTime]
       ),
-      // 7. Order Type Breakdown — uses idx_orders_type_created
+      // 7. Order Type Breakdown (combined across orders & transactions)
       db.execute(
         `SELECT
           COALESCE(order_type, 'QuickSale') as order_type,
           COUNT(*) as order_count,
-          COALESCE(SUM(CASE WHEN order_status = 'Completed' THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) as revenue
-        FROM orders
-        WHERE business_id = ? AND created_at >= ? AND created_at <= ?
+          COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) as revenue
+        FROM (${COMBINED_ANALYTICS_OVERVIEW_SOURCE}) ot_combined
         GROUP BY COALESCE(order_type, 'QuickSale')`,
-        [businessId, startDateTime, endDateTime]
+        [businessId, startDateTime, endDateTime, businessId, startDateTime, endDateTime]
       ),
       // 8. Total Units Sold (net of refunded_quantity)
       db.execute(
@@ -441,13 +465,22 @@ async function seedSampleData(req, res) {
         const taxAmt = parseFloat(((subtotal) * (taxRatePct / 100.0)).toFixed(2));
         const grandTotal = parseFloat((subtotal + taxAmt).toFixed(2));
 
-        const [insertRes] = await db.execute(
-          `INSERT INTO orders 
-            (order_number, business_id, subtotal, discount_type, discount_value, discount_amount,
-             tax_percentage, tax_amount, grand_total, payment_status, order_status, order_type, created_at)
-           VALUES (?, '100', ?, 'none', 0, 0, ?, ?, ?, 'Paid', ?, 'QuickSale', ?)`,
-          [orderNum, subtotal, taxRatePct, taxAmt, grandTotal, status, createdAt]
-        );
+        const targetTable = isTransactionStatus(status) ? 'transactions' : 'orders';
+        const insertRes = await insertUnifiedOrderRow(db, targetTable, {
+          order_number: orderNum,
+          business_id: '100',
+          subtotal,
+          discount_type: 'none',
+          discount_value: 0,
+          discount_amount: 0,
+          tax_percentage: taxRatePct,
+          tax_amount: taxAmt,
+          grand_total: grandTotal,
+          payment_status: 'Paid',
+          order_status: status,
+          order_type: 'QuickSale',
+          created_at: createdAt,
+        });
 
         const orderId = insertRes.insertId;
 

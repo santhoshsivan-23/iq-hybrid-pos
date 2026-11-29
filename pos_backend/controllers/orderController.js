@@ -42,6 +42,13 @@ const {
   normalizePaymentMethodName,
   isCreditsMethod,
 } = require('../utils/refundPaymentAllocator');
+const {
+  isTransactionStatus,
+  insertUnifiedOrderRow,
+  findOrderAcrossTables,
+  transferTransactionToOrders,
+  isOrderNumberAvailable,
+} = require('../utils/orderTransactionsHelper');
 
 function attachRefundSummaries(orders, roundOffSettings = null) {
   if (!Array.isArray(orders)) return;
@@ -195,14 +202,7 @@ async function generateOrderNumber(runner = db, businessId = null) {
 
   while (!unique) {
     const candidate = 'ORD-' + Math.floor(100000 + Math.random() * 900000);
-    let sql = 'SELECT id FROM orders WHERE order_number = ?';
-    const params = [candidate];
-    if (businessId) {
-      sql += ' AND business_id = ?';
-      params.push(businessId);
-    }
-    const [rows] = await runner.execute(sql, params);
-    if (rows.length === 0) {
+    if (await isOrderNumberAvailable(runner, candidate, businessId)) {
       orderNumber = candidate;
       unique = true;
     }
@@ -1823,7 +1823,7 @@ async function createOrder(req, res) {
 
     if (typeVal === 'DineIn' && tId && statusVal === 'KitchenIn') {
       const [existingOrders] = await conn.execute(
-        `SELECT id, order_number FROM orders WHERE table_id = ? AND order_type = 'DineIn' AND order_status = 'KitchenIn' ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+        `SELECT id, order_number FROM transactions WHERE table_id = ? AND order_type = 'DineIn' AND order_status = 'KitchenIn' ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
         [tId]
       );
       if (existingOrders.length > 0) {
@@ -1836,7 +1836,7 @@ async function createOrder(req, res) {
         // order keeps the credit, and a later write only fills them in when
         // they were never set.
         await conn.execute(
-          `UPDATE orders SET
+          `UPDATE transactions SET
             subtotal = ?, discount_type = ?, discount_value = ?, discount_amount = ?,
             tax_group_id = ?, tax_group_name = ?, tax_percentage = ?, tax_amount = ?, tax_breakdown = ?, grand_total = ?,
             original_amount = ?, round_off_amount = ?, payable_amount = ?,
@@ -1882,63 +1882,53 @@ async function createOrder(req, res) {
 
     if (!orderId) {
       finalOrderNum = await generateOrderNumber(conn);
-      const [result] = await conn.execute(
-        `INSERT INTO orders
-          (order_number, business_id, subtotal, discount_type, discount_value, discount_amount,
-           tax_group_id, tax_group_name, tax_percentage, tax_amount, tax_breakdown, grand_total, original_amount, round_off_amount, payable_amount,
-           round_off_enabled, round_off_type, round_off_value,
-           applied_coupon_id, applied_coupon_code, coupon_discount_amount, coupon_before_gst_amount, coupon_after_gst_amount, coupon_deduction_mode, applied_coupons_json,
-           payment_status, order_status,
-           floor_id, floor_name, table_id, table_name, pax, order_type,
-           customer_id, payment_method, split_payments,
-           terminal_id, terminal_name, terminal_type, user_id, username, cash_shift_id, order_source)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          finalOrderNum,
-          businessId,
-          subtotalVal,
-          discountTypeVal,
-          discountVal,
-          discountAmt,
-          orderTaxGroupId,
-          orderTaxGroupName,
-          effectiveTaxPctVal,
-          taxAmt,
-          taxBreakdownJson,
-          finalGrandTotalVal,
-          originalAmountVal,
-          roundOffAmountVal,
-          payableAmountVal,
-          roEnabledFlag,
-          roTypeVal,
-          roStepVal,
-          appliedCouponId,
-          appliedCouponCode,
-          couponDiscountAmt,
-          couponBeforeGstAmt,
-          couponAfterGstAmt,
-          couponDeductionMode,
-          appliedCouponsJson,
-          statusVal,
-          fId,
-          fName,
-          tId,
-          tName,
-          paxVal,
-          typeVal,
-          resolvedCustomerId,
-          finalPaymentMethod,
-          splitJson,
-          termId,
-          termName,
-          termType,
-          userId,
-          userName,
-          cashShiftId,
-          orderSource,
-        ]
-      );
-      orderId = result.insertId;
+      const targetTable = isTransactionStatus(statusVal) ? 'transactions' : 'orders';
+      const { insertId } = await insertUnifiedOrderRow(conn, targetTable, {
+        order_number: finalOrderNum,
+        business_id: businessId,
+        subtotal: subtotalVal,
+        discount_type: discountTypeVal,
+        discount_value: discountVal,
+        discount_amount: discountAmt,
+        tax_group_id: orderTaxGroupId,
+        tax_group_name: orderTaxGroupName,
+        tax_percentage: effectiveTaxPctVal,
+        tax_amount: taxAmt,
+        tax_breakdown: taxBreakdownJson,
+        grand_total: finalGrandTotalVal,
+        original_amount: originalAmountVal,
+        round_off_amount: roundOffAmountVal,
+        payable_amount: payableAmountVal,
+        round_off_enabled: roEnabledFlag,
+        round_off_type: roTypeVal,
+        round_off_value: roStepVal,
+        applied_coupon_id: appliedCouponId,
+        applied_coupon_code: appliedCouponCode,
+        coupon_discount_amount: couponDiscountAmt,
+        coupon_before_gst_amount: couponBeforeGstAmt,
+        coupon_after_gst_amount: couponAfterGstAmt,
+        coupon_deduction_mode: couponDeductionMode,
+        applied_coupons_json: appliedCouponsJson,
+        payment_status: 'Paid',
+        order_status: statusVal,
+        floor_id: fId,
+        floor_name: fName,
+        table_id: tId,
+        table_name: tName,
+        pax: paxVal,
+        order_type: typeVal,
+        customer_id: resolvedCustomerId,
+        payment_method: finalPaymentMethod,
+        split_payments: splitJson,
+        terminal_id: termId,
+        terminal_name: termName,
+        terminal_type: termType,
+        user_id: userId,
+        username: userName,
+        cash_shift_id: cashShiftId,
+        order_source: orderSource,
+      });
+      orderId = insertId;
     }
 
     // Insert order items
@@ -2125,7 +2115,7 @@ async function createOrder(req, res) {
     } else if (typeVal === 'DineIn' && tId && (statusVal === 'Completed' || statusVal === 'Cancelled')) {
       try {
         const [activeCheck] = await db.execute(
-          "SELECT COUNT(*) AS active_cnt FROM orders WHERE table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn') AND id <> ?",
+          "SELECT COUNT(*) AS active_cnt FROM transactions WHERE table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn') AND id <> ?",
           [tId, orderId]
         );
         const released = activeCheck[0].active_cnt === 0;
@@ -2351,10 +2341,30 @@ async function getOrders(req, res) {
     const limitNum = Math.max(1, parseInt(limit, 10) || 40);
     const offset = (pageNum - 1) * limitNum;
 
+    let fromClause;
+    const fromParams = [];
+    if (status === 'ongoing' || status === 'Pending' || status === 'KitchenIn') {
+      fromClause = 'FROM transactions o LEFT JOIN customers c ON o.customer_id = c.id';
+    } else if (status === 'Completed' || status === 'Cancelled' || status === 'Canceled') {
+      fromClause = 'FROM orders o LEFT JOIN customers c ON o.customer_id = c.id';
+    } else {
+      const reqBizCheck = business_id || req.query.businessId;
+      const preBizId = (req.user && req.user.business_id)
+        ? String(req.user.business_id).trim()
+        : (reqBizCheck ? String(reqBizCheck).trim() : (req.headers && req.headers['x-business-id'] ? String(req.headers['x-business-id']).trim() : null));
+      const ordSubWhere = preBizId && preBizId !== 'all' ? ' WHERE business_id = ?' : '';
+      const txSubWhere = preBizId && preBizId !== 'all'
+        ? ' WHERE t.business_id = ? AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)'
+        : ' WHERE NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)';
+      if (preBizId && preBizId !== 'all') {
+        fromParams.push(preBizId, preBizId);
+      }
+      fromClause = `FROM (SELECT * FROM orders${ordSubWhere} UNION ALL SELECT t.* FROM transactions t${txSubWhere}) o LEFT JOIN customers c ON o.customer_id = c.id`;
+    }
+
     let sql = `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points
-                 FROM orders o
-                 LEFT JOIN customers c ON o.customer_id = c.id`;
-    let countSql = 'SELECT COUNT(*) as total FROM orders o LEFT JOIN customers c ON o.customer_id = c.id';
+                 ${fromClause}`;
+    let countSql = `SELECT COUNT(*) as total ${fromClause}`;
     const whereClauses = [];
     const params = [];
 
@@ -2441,8 +2451,9 @@ async function getOrders(req, res) {
 
     sql += ` ORDER BY o.created_at DESC LIMIT ${limitNum} OFFSET ${offset}`;
 
-    const [orders] = await db.execute(sql, params);
-    const [countRes] = await db.execute(countSql, params);
+    const queryParams = [...fromParams, ...params];
+    const [orders] = await db.execute(sql, queryParams);
+    const [countRes] = await db.execute(countSql, queryParams);
     const total = countRes[0].total;
 
     // Fetch line items for each order (enriched with category_id for Printer Group routing)
@@ -2492,25 +2503,39 @@ async function getOrderStats(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
 
-    const where = ' WHERE business_id = ?';
-    const params = [resolvedBizId];
-    const andWhere = (extra) => ` WHERE business_id = ? AND (${extra})`;
+    const [[ordStats]] = await db.execute(
+      `SELECT COUNT(*) AS all_cnt,
+              COUNT(CASE WHEN order_status = 'Completed' THEN 1 END) AS comp_cnt,
+              COUNT(CASE WHEN order_status IN ('Cancelled', 'Canceled') THEN 1 END) AS canc_cnt
+         FROM orders
+        WHERE business_id = ?`,
+      [resolvedBizId]
+    );
+    const [[txStats]] = await db.execute(
+      `SELECT COUNT(*) AS tx_all_cnt,
+              COUNT(CASE WHEN order_status = 'Pending' THEN 1 END) AS pend_cnt,
+              COUNT(CASE WHEN order_status = 'KitchenIn' THEN 1 END) AS kit_cnt
+         FROM transactions t
+        WHERE t.business_id = ?
+          AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)`,
+      [resolvedBizId]
+    );
 
-    const [allRes] = await db.execute(`SELECT COUNT(*) as cnt FROM orders${where}`, params);
-    const [compRes] = await db.execute(`SELECT COUNT(*) as cnt FROM orders${andWhere('order_status = "Completed"')}`, params);
-    const [pendRes] = await db.execute(`SELECT COUNT(*) as cnt FROM orders${andWhere('order_status = "Pending"')}`, params);
-    const [cancRes] = await db.execute(`SELECT COUNT(*) as cnt FROM orders${andWhere('order_status IN ("Cancelled", "Canceled")')}`, params);
-    const [kitRes] = await db.execute(`SELECT COUNT(*) as cnt FROM orders${andWhere('order_status = "KitchenIn"')}`, params);
+    const completed = parseInt(ordStats?.comp_cnt, 10) || 0;
+    const cancelled = parseInt(ordStats?.canc_cnt, 10) || 0;
+    const pending = parseInt(txStats?.pend_cnt, 10) || 0;
+    const kitchenIn = parseInt(txStats?.kit_cnt, 10) || 0;
+    const all = (parseInt(ordStats?.all_cnt, 10) || 0) + (parseInt(txStats?.tx_all_cnt, 10) || 0);
 
     return res.status(200).json({
       success: true,
       business_id: resolvedBizId,
       stats: {
-        all: allRes[0].cnt,
-        completed: compRes[0].cnt,
-        pending: pendRes[0].cnt,
-        cancelled: cancRes[0].cnt,
-        kitchen_in: kitRes[0].cnt,
+        all,
+        completed,
+        pending,
+        cancelled,
+        kitchen_in: kitchenIn,
       },
     });
   } catch (error) {
@@ -2530,11 +2555,17 @@ async function deleteCancelledOrders(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
 
-    let sql = 'SELECT id FROM orders WHERE order_status IN ("Cancelled", "Canceled") AND business_id = ?';
-    const params = [resolvedBizId];
+    const [cancOrd] = await db.execute(
+      'SELECT id FROM orders WHERE order_status IN ("Cancelled", "Canceled") AND business_id = ?',
+      [resolvedBizId]
+    );
+    const [cancTx] = await db.execute(
+      'SELECT id FROM transactions WHERE order_status IN ("Cancelled", "Canceled") AND business_id = ?',
+      [resolvedBizId]
+    );
 
-    const [cancOrders] = await db.execute(sql, params);
-    if (cancOrders.length === 0) {
+    const allIds = [...new Set([...cancOrd.map((o) => o.id), ...cancTx.map((o) => o.id)])];
+    if (allIds.length === 0) {
       return res.status(200).json({
         success: true,
         message: 'No canceled orders to delete.',
@@ -2542,14 +2573,23 @@ async function deleteCancelledOrders(req, res) {
       });
     }
 
-    const ids = cancOrders.map((o) => o.id);
-    await db.query('DELETE FROM order_items WHERE order_id IN (?)', [ids]);
-    const [delRes] = await db.query('DELETE FROM orders WHERE id IN (?) AND business_id = ?', [ids, resolvedBizId]);
+    await db.query('DELETE FROM order_items WHERE order_id IN (?)', [allIds]);
+    let affected = 0;
+    if (cancOrd.length > 0) {
+      const ordIds = cancOrd.map((o) => o.id);
+      const [delOrd] = await db.query('DELETE FROM orders WHERE id IN (?) AND business_id = ?', [ordIds, resolvedBizId]);
+      affected += delOrd.affectedRows || 0;
+    }
+    if (cancTx.length > 0) {
+      const txIds = cancTx.map((o) => o.id);
+      const [delTx] = await db.query('DELETE FROM transactions WHERE id IN (?) AND business_id = ?', [txIds, resolvedBizId]);
+      affected += delTx.affectedRows || 0;
+    }
 
     return res.status(200).json({
       success: true,
-      message: `Permanently deleted ${delRes.affectedRows} canceled orders.`,
-      deleted_count: delRes.affectedRows,
+      message: `Permanently deleted ${affected} canceled orders.`,
+      deleted_count: affected,
     });
   } catch (error) {
     console.error('deleteCancelledOrders error:', error);
@@ -2581,14 +2621,29 @@ async function deleteOrderById(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
 
-    let [rows] = await db.execute('SELECT * FROM orders WHERE id = ? AND business_id = ?', [orderId, businessId]);
+    let sourceTable = 'transactions';
+    let [rows] = await db.execute('SELECT * FROM transactions WHERE id = ? AND business_id = ?', [orderId, businessId]);
     if (rows.length === 0) {
-      const [orderById] = await db.execute('SELECT * FROM orders WHERE id = ?', [orderId]);
-      if (orderById.length > 0) {
-        const orderBiz = String(orderById[0].business_id || '').trim();
+      const [txById] = await db.execute('SELECT * FROM transactions WHERE id = ?', [orderId]);
+      if (txById.length > 0) {
+        const orderBiz = String(txById[0].business_id || '').trim();
         const checkBiz = String(businessId).trim();
         if (!orderBiz || orderBiz === checkBiz) {
-          rows = orderById;
+          rows = txById;
+        }
+      }
+    }
+    if (rows.length === 0) {
+      sourceTable = 'orders';
+      [rows] = await db.execute('SELECT * FROM orders WHERE id = ? AND business_id = ?', [orderId, businessId]);
+      if (rows.length === 0) {
+        const [orderById] = await db.execute('SELECT * FROM orders WHERE id = ?', [orderId]);
+        if (orderById.length > 0) {
+          const orderBiz = String(orderById[0].business_id || '').trim();
+          const checkBiz = String(businessId).trim();
+          if (!orderBiz || orderBiz === checkBiz) {
+            rows = orderById;
+          }
         }
       }
     }
@@ -2630,14 +2685,19 @@ async function deleteOrderById(req, res) {
     // 6. Delete order payments
     await conn.execute('DELETE FROM order_payments WHERE order_id = ?', [orderId]);
 
-    // 7. Delete the order itself
-    await conn.execute('DELETE FROM orders WHERE id = ?', [orderId]);
+    // 7. Delete the order itself from its owning table (and ensure no leftover copy)
+    await conn.execute(`DELETE FROM \`${sourceTable}\` WHERE id = ?`, [orderId]);
+    if (sourceTable === 'transactions') {
+      await conn.execute('DELETE FROM orders WHERE id = ?', [orderId]);
+    } else {
+      await conn.execute('DELETE FROM transactions WHERE id = ?', [orderId]);
+    }
 
     // 8. If DineIn table order, release table status to Available if no other active orders exist
     let releasedTableOnDelete = false;
     if (order.table_id) {
       const [activeCheck] = await conn.execute(
-        "SELECT COUNT(*) AS active_cnt FROM orders WHERE table_id = ? AND id <> ? AND order_status IN ('Pending', 'KitchenIn')",
+        "SELECT COUNT(*) AS active_cnt FROM transactions WHERE table_id = ? AND id <> ? AND order_status IN ('Pending', 'KitchenIn')",
         [order.table_id, orderId]
       );
       if (activeCheck[0].active_cnt === 0) {
@@ -2745,11 +2805,8 @@ async function updateOrderStatus(req, res) {
     conn = await db.getConnection();
     await conn.beginTransaction();
 
-    const [existing] = await conn.execute(
-      'SELECT * FROM orders WHERE id = ? FOR UPDATE',
-      [orderIdNum]
-    );
-    if (existing.length === 0) {
+    const foundSource = await findOrderAcrossTables(conn, orderIdNum, { forUpdate: true });
+    if (!foundSource) {
       await conn.rollback();
       return res.status(404).json({
         success: false,
@@ -2757,7 +2814,8 @@ async function updateOrderStatus(req, res) {
       });
     }
 
-    const orderRow = existing[0];
+    const sourceTable = foundSource.table;
+    const orderRow = foundSource.row;
     const orderBusinessId = String(orderRow.business_id || (await getDefaultBusinessId())).trim();
 
     let nextPaymentMethod = null;
@@ -2877,6 +2935,14 @@ async function updateOrderStatus(req, res) {
         : null;
     let couponDetails = null;
     let couponDetailsList = [];
+    let deferredRedeemCoupons = null;
+    let nextItemTaxBreakdowns = null;
+    let nextTaxGroupId = orderRow.tax_group_id ?? null;
+    let nextTaxGroupName = orderRow.tax_group_name ?? null;
+    let nextTaxPercentage = orderRow.tax_percentage != null ? round2(orderRow.tax_percentage) : 5.0;
+    let nextTaxBreakdownJson = orderRow.tax_breakdown
+      ? (typeof orderRow.tax_breakdown === 'string' ? orderRow.tax_breakdown : JSON.stringify(orderRow.tax_breakdown))
+      : null;
 
     if (!wasCompleted && order_status !== 'Cancelled') {
       const [orderItemRows] = await conn.execute(
@@ -2985,14 +3051,6 @@ async function updateOrderStatus(req, res) {
       const shouldRecalculateTotals =
         hasItems || hasDiscountOverride || hasCouponInBody || removeCouponFlag || appliedCouponEntries.length > 0;
 
-      let nextTaxGroupId = orderRow.tax_group_id ?? null;
-      let nextTaxGroupName = orderRow.tax_group_name ?? null;
-      let nextTaxPercentage = orderRow.tax_percentage != null ? round2(orderRow.tax_percentage) : 5.0;
-      let nextTaxBreakdownJson = orderRow.tax_breakdown
-        ? (typeof orderRow.tax_breakdown === 'string' ? orderRow.tax_breakdown : JSON.stringify(orderRow.tax_breakdown))
-        : null;
-      let nextItemTaxBreakdowns = null;
-
       let computedAppliedCoupons = appliedCouponEntries;
       if (shouldRecalculateTotals) {
         const updateBizTaxCfg = await getBusinessTaxConfig(conn, orderBusinessId, {
@@ -3054,17 +3112,7 @@ async function updateOrderStatus(req, res) {
       }
 
       if (isCompletingNow && appliedCouponEntries.length > 0) {
-        const redeemRes = await redeemAndSnapshotCoupons(conn, {
-          orderId: orderIdNum,
-          businessId: orderBusinessId,
-          appliedEntries: computedAppliedCoupons,
-        });
-        if (!redeemRes.ok) {
-          await conn.rollback();
-          return res.status(redeemRes.statusCode || 409).json(buildCouponFailurePayload(redeemRes));
-        }
-        couponDetailsList = redeemRes.snapshots || [];
-        couponDetails = redeemRes.snapshot || couponDetailsList[0] || null;
+        deferredRedeemCoupons = computedAppliedCoupons;
       } else if (appliedCouponEntries.length > 0) {
         couponDetailsList = buildStagedCouponListFromValidated(
           {
@@ -3157,78 +3205,141 @@ async function updateOrderStatus(req, res) {
     const finalPointsRedeemed = paymentValidation.pointsRedeemed || 0;
     let finalPointsEarned = 0;
 
-    await conn.execute(
-      `UPDATE orders
-          SET order_status = ?,
-              payment_method = ?,
-              split_payments = ?,
-              pax = CASE WHEN ? > 0 THEN ? ELSE pax END,
-              customer_id = COALESCE(?, customer_id),
-              cash_shift_id = COALESCE(?, cash_shift_id),
-              subtotal = ?,
-              discount_type = ?,
-              discount_value = ?,
-              discount_amount = ?,
-              tax_group_id = ?,
-              tax_group_name = ?,
-              tax_percentage = ?,
-              tax_amount = ?,
-              tax_breakdown = ?,
-              grand_total = ?,
-              original_amount = ?,
-              round_off_amount = ?,
-              payable_amount = ?,
-              round_off_enabled = ?,
-              round_off_type = ?,
-              round_off_value = ?,
-              applied_coupon_id = ?,
-              applied_coupon_code = ?,
-              coupon_discount_amount = ?,
-              coupon_before_gst_amount = ?,
-              coupon_after_gst_amount = ?,
-              coupon_deduction_mode = ?,
-              applied_coupons_json = ?,
-              terminal_id = COALESCE(terminal_id, ?),
-              terminal_name = COALESCE(terminal_name, ?),
-              terminal_type = COALESCE(terminal_type, ?)
-        WHERE id = ?`,
-      [
+    const resolvedTaxGroupIdVal = typeof nextTaxGroupId !== 'undefined' ? nextTaxGroupId : (orderRow.tax_group_id ?? null);
+    const resolvedTaxGroupNameVal = typeof nextTaxGroupName !== 'undefined' ? nextTaxGroupName : (orderRow.tax_group_name ?? null);
+    const resolvedTaxPctVal = typeof nextTaxPercentage === 'number' ? nextTaxPercentage : nextTaxPct;
+    const resolvedTaxBreakdownVal = typeof nextTaxBreakdownJson !== 'undefined'
+      ? nextTaxBreakdownJson
+      : (orderRow.tax_breakdown ? (typeof orderRow.tax_breakdown === 'string' ? orderRow.tax_breakdown : JSON.stringify(orderRow.tax_breakdown)) : null);
+
+    const shouldTransferToOrders =
+      sourceTable === 'transactions' && (order_status === 'Completed' || order_status === 'Cancelled');
+    const destTable = shouldTransferToOrders ? 'orders' : sourceTable;
+
+    if (shouldTransferToOrders) {
+      await transferTransactionToOrders(conn, orderRow, {
         order_status,
-        effectivePaymentMethod,
-        splitJson,
-        parsedUpdatePax,
-        parsedUpdatePax,
-        resolvedUpdateCustomerId,
-        attachShiftId,
-        nextSubtotal,
-        nextDiscountType,
-        nextDiscountValue,
-        nextDiscountAmount,
-        typeof nextTaxGroupId !== 'undefined' ? nextTaxGroupId : (orderRow.tax_group_id ?? null),
-        typeof nextTaxGroupName !== 'undefined' ? nextTaxGroupName : (orderRow.tax_group_name ?? null),
-        typeof nextTaxPercentage === 'number' ? nextTaxPercentage : nextTaxPct,
-        nextTaxAmount,
-        typeof nextTaxBreakdownJson !== 'undefined' ? nextTaxBreakdownJson : (orderRow.tax_breakdown ? (typeof orderRow.tax_breakdown === 'string' ? orderRow.tax_breakdown : JSON.stringify(orderRow.tax_breakdown)) : null),
-        nextGrandTotal,
-        origAmount,
-        roundOffAmount,
-        payableAmount,
-        updateRoEnabledFlag,
-        updateRoTypeVal,
-        updateRoStepVal,
-        nextAppliedCouponId,
-        nextAppliedCouponCode,
-        nextCouponDiscountAmount,
-        nextCouponBeforeGstAmount,
-        nextCouponAfterGstAmount,
-        nextCouponDeductionMode,
-        nextAppliedCouponsJson,
-        actingTermOnUpdate?.id ?? null,
-        actingTermOnUpdate?.terminal_name ?? null,
-        actingTermOnUpdate?.terminal_type ?? null,
-        orderIdNum,
-      ]
-    );
+        payment_status: order_status === 'Completed' ? 'Paid' : 'Cancelled',
+        payment_method: effectivePaymentMethod,
+        split_payments: splitJson,
+        pax: parsedUpdatePax > 0 ? parsedUpdatePax : orderRow.pax,
+        customer_id: resolvedUpdateCustomerId ?? orderRow.customer_id,
+        cash_shift_id: attachShiftId ?? orderRow.cash_shift_id,
+        subtotal: nextSubtotal,
+        discount_type: nextDiscountType,
+        discount_value: nextDiscountValue,
+        discount_amount: nextDiscountAmount,
+        tax_group_id: resolvedTaxGroupIdVal,
+        tax_group_name: resolvedTaxGroupNameVal,
+        tax_percentage: resolvedTaxPctVal,
+        tax_amount: nextTaxAmount,
+        tax_breakdown: resolvedTaxBreakdownVal,
+        grand_total: nextGrandTotal,
+        original_amount: origAmount,
+        round_off_amount: roundOffAmount,
+        payable_amount: payableAmount,
+        round_off_enabled: updateRoEnabledFlag,
+        round_off_type: updateRoTypeVal,
+        round_off_value: updateRoStepVal,
+        applied_coupon_id: nextAppliedCouponId,
+        applied_coupon_code: nextAppliedCouponCode,
+        coupon_discount_amount: nextCouponDiscountAmount,
+        coupon_before_gst_amount: nextCouponBeforeGstAmount,
+        coupon_after_gst_amount: nextCouponAfterGstAmount,
+        coupon_deduction_mode: nextCouponDeductionMode,
+        applied_coupons_json: nextAppliedCouponsJson,
+        terminal_id: orderRow.terminal_id ?? (actingTermOnUpdate?.id ?? null),
+        terminal_name: orderRow.terminal_name ?? (actingTermOnUpdate?.terminal_name ?? null),
+        terminal_type: orderRow.terminal_type ?? (actingTermOnUpdate?.terminal_type ?? null),
+      });
+    } else {
+      await conn.execute(
+        `UPDATE \`${destTable}\`
+            SET order_status = ?,
+                payment_method = ?,
+                split_payments = ?,
+                pax = CASE WHEN ? > 0 THEN ? ELSE pax END,
+                customer_id = COALESCE(?, customer_id),
+                cash_shift_id = COALESCE(?, cash_shift_id),
+                subtotal = ?,
+                discount_type = ?,
+                discount_value = ?,
+                discount_amount = ?,
+                tax_group_id = ?,
+                tax_group_name = ?,
+                tax_percentage = ?,
+                tax_amount = ?,
+                tax_breakdown = ?,
+                grand_total = ?,
+                original_amount = ?,
+                round_off_amount = ?,
+                payable_amount = ?,
+                round_off_enabled = ?,
+                round_off_type = ?,
+                round_off_value = ?,
+                applied_coupon_id = ?,
+                applied_coupon_code = ?,
+                coupon_discount_amount = ?,
+                coupon_before_gst_amount = ?,
+                coupon_after_gst_amount = ?,
+                coupon_deduction_mode = ?,
+                applied_coupons_json = ?,
+                terminal_id = COALESCE(terminal_id, ?),
+                terminal_name = COALESCE(terminal_name, ?),
+                terminal_type = COALESCE(terminal_type, ?)
+          WHERE id = ?`,
+        [
+          order_status,
+          effectivePaymentMethod,
+          splitJson,
+          parsedUpdatePax,
+          parsedUpdatePax,
+          resolvedUpdateCustomerId,
+          attachShiftId,
+          nextSubtotal,
+          nextDiscountType,
+          nextDiscountValue,
+          nextDiscountAmount,
+          resolvedTaxGroupIdVal,
+          resolvedTaxGroupNameVal,
+          resolvedTaxPctVal,
+          nextTaxAmount,
+          resolvedTaxBreakdownVal,
+          nextGrandTotal,
+          origAmount,
+          roundOffAmount,
+          payableAmount,
+          updateRoEnabledFlag,
+          updateRoTypeVal,
+          updateRoStepVal,
+          nextAppliedCouponId,
+          nextAppliedCouponCode,
+          nextCouponDiscountAmount,
+          nextCouponBeforeGstAmount,
+          nextCouponAfterGstAmount,
+          nextCouponDeductionMode,
+          nextAppliedCouponsJson,
+          actingTermOnUpdate?.id ?? null,
+          actingTermOnUpdate?.terminal_name ?? null,
+          actingTermOnUpdate?.terminal_type ?? null,
+          orderIdNum,
+        ]
+      );
+    }
+
+    if (deferredRedeemCoupons && deferredRedeemCoupons.length > 0) {
+      const redeemRes = await redeemAndSnapshotCoupons(conn, {
+        orderId: orderIdNum,
+        businessId: orderBusinessId,
+        appliedEntries: deferredRedeemCoupons,
+      });
+      if (!redeemRes.ok) {
+        await conn.rollback();
+        return res.status(redeemRes.statusCode || 409).json(buildCouponFailurePayload(redeemRes));
+      }
+      couponDetailsList = redeemRes.snapshots || [];
+      couponDetails = redeemRes.snapshot || couponDetailsList[0] || null;
+    }
 
     if (typeof nextItemTaxBreakdowns !== 'undefined' && Array.isArray(nextItemTaxBreakdowns) && !wasCompleted && order_status !== 'Cancelled') {
       const [oiRowsToSync] = await conn.execute('SELECT id FROM order_items WHERE order_id = ? ORDER BY id ASC', [orderIdNum]);
@@ -3350,7 +3461,7 @@ async function updateOrderStatus(req, res) {
                 c.credits AS customer_credits,
                 c.points AS customer_points,
                 t.print_receipt AS terminal_print_receipt
-           FROM orders o
+           FROM \`${destTable}\` o
            LEFT JOIN customers c ON c.id = o.customer_id
            LEFT JOIN terminals t ON t.id = o.terminal_id
           WHERE o.id = ?`,
@@ -3376,7 +3487,7 @@ async function updateOrderStatus(req, res) {
               let releasedTableOnUpdate = false;
               if (ord.order_type === 'DineIn' && ord.table_id) {
                 const [activeCheck] = await db.execute(
-                  "SELECT COUNT(*) AS active_cnt FROM orders WHERE table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn') AND id <> ?",
+                  "SELECT COUNT(*) AS active_cnt FROM transactions WHERE table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn') AND id <> ?",
                   [ord.table_id, orderIdNum]
                 );
                 if (activeCheck[0].active_cnt === 0) {
@@ -3574,13 +3685,13 @@ async function claimKitchenPrint(req, res) {
       try {
         const { id } = req.params;
 
-        const [existing] = await db.execute('SELECT id FROM orders WHERE id = ?', [id]);
-        if (existing.length === 0) {
+        const found = await findOrderAcrossTables(db, id);
+        if (!found) {
           return res.status(404).json({ success: false, message: 'Order not found.' });
         }
 
         const [result] = await db.execute(
-          'UPDATE orders SET kitchen_printed_at = NOW() WHERE id = ? AND kitchen_printed_at IS NULL',
+          `UPDATE \`${found.table}\` SET kitchen_printed_at = NOW() WHERE id = ? AND kitchen_printed_at IS NULL`,
           [id]
         );
 
@@ -3702,15 +3813,26 @@ async function claimKitchenPrint(req, res) {
         conn = await db.getConnection();
         await conn.beginTransaction();
 
-        const [orderRows] = await conn.execute(
+        let [orderRows] = await conn.execute(
           `SELECT o.id, o.order_number, o.order_type, o.order_status, o.table_name,
               c.name AS customer_name, c.phone AS customer_phone,
               o.terminal_name, o.created_at
-         FROM orders o
+         FROM transactions o
          LEFT JOIN customers c ON o.customer_id = c.id
         WHERE o.id = ? FOR UPDATE`,
           [orderId]
         );
+        if (orderRows.length === 0) {
+          [orderRows] = await conn.execute(
+            `SELECT o.id, o.order_number, o.order_type, o.order_status, o.table_name,
+                c.name AS customer_name, c.phone AS customer_phone,
+                o.terminal_name, o.created_at
+           FROM orders o
+           LEFT JOIN customers c ON o.customer_id = c.id
+          WHERE o.id = ? FOR UPDATE`,
+            [orderId]
+          );
+        }
         if (orderRows.length === 0) {
           await conn.rollback();
           return res.status(404).json({ success: false, message: 'Order not found.' });
@@ -3911,8 +4033,8 @@ async function claimKitchenPrint(req, res) {
           return res.status(400).json({ success: false, message: 'Valid order id required.' });
         }
 
-        const [orderRows] = await db.execute('SELECT id FROM orders WHERE id = ?', [orderId]);
-        if (orderRows.length === 0) {
+        const foundOrder = await findOrderAcrossTables(db, orderId);
+        if (!foundOrder) {
           return res.status(404).json({ success: false, message: 'Order not found.' });
         }
 
@@ -4029,13 +4151,22 @@ async function claimKitchenPrint(req, res) {
           return res.status(400).json({ success: false, message: 'Business ID is required.' });
         }
 
-        const [rows] = await db.execute(
+        let [rows] = await db.execute(
           `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points
-         FROM orders o
+         FROM transactions o
          LEFT JOIN customers c ON o.customer_id = c.id
         WHERE o.id = ? AND o.business_id = ?`,
           [id, businessId]
         );
+        if (rows.length === 0) {
+          [rows] = await db.execute(
+            `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points
+           FROM orders o
+           LEFT JOIN customers c ON o.customer_id = c.id
+          WHERE o.id = ? AND o.business_id = ?`,
+            [id, businessId]
+          );
+        }
 
         if (rows.length === 0) {
           return res.status(404).json({ success: false, message: 'Order not found.' });
@@ -4114,7 +4245,7 @@ async function claimKitchenPrint(req, res) {
         let query = `
       SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points,
              t.table_name, t.floor_id, f.name AS floor_name
-      FROM orders o
+      FROM transactions o
       JOIN tables t ON o.table_id = t.id
       LEFT JOIN floors f ON t.floor_id = f.id
       LEFT JOIN customers c ON o.customer_id = c.id
@@ -4258,7 +4389,7 @@ async function claimKitchenPrint(req, res) {
         const [existingOrders] = await db.execute(
           `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone,
               t.table_name, t.floor_id, f.name AS floor_name
-       FROM orders o
+       FROM transactions o
        JOIN tables t ON o.table_id = t.id
        LEFT JOIN floors f ON t.floor_id = f.id
        LEFT JOIN customers c ON o.customer_id = c.id
@@ -4506,7 +4637,7 @@ async function claimKitchenPrint(req, res) {
         const paymentVal = resolvedAppendPayment.name;
 
         await db.execute(
-          `UPDATE orders SET
+          `UPDATE transactions SET
         subtotal = ?,
         discount_amount = ?,
         tax_group_id = ?,
@@ -4635,7 +4766,7 @@ async function claimKitchenPrint(req, res) {
         const [updatedOrderRows] = await db.execute(
           `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points,
               t.table_name, t.floor_id, f.name AS floor_name
-       FROM orders o
+       FROM transactions o
        JOIN tables t ON o.table_id = t.id
        LEFT JOIN floors f ON t.floor_id = f.id
        LEFT JOIN customers c ON o.customer_id = c.id
